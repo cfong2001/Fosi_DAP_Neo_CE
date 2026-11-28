@@ -1,0 +1,8 @@
+/*
+ * wav.ld.S: budget of the WAV program. The shared layout asserts it fits.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#define CE_STACK_SIZE 0x1000
+#define CE_ARENA_SIZE 0
+#include "core1.ld.S"

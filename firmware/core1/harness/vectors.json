@@ -1,0 +1,37 @@
+{
+  "about": "Pinned inputs for gen_vectors.py. Each base vector is an ffmpeg lavfi source rendered to WAV with -bitexact; its reference is ffmpeg's own s16le/s24le decode of that WAV. Each edit rewrites a base file's chunks and derives its reference from the base reference. Each invalid file must fail OPEN with the named status.",
+  "base": [
+    {"name": "sine_44k1_s16_2ch", "expr": "0.5*sin(2*PI*997*t)|0.5*sin(2*PI*1499*t)", "rate": 44100, "codec": "pcm_s16le", "frames": 44100},
+    {"name": "sweep_48k_s16_2ch", "expr": "0.8*sin(2*PI*(20*t+(19980/3)*t*t))|0.8*cos(2*PI*(20*t+(19980/3)*t*t))", "rate": 48000, "codec": "pcm_s16le", "frames": 72000},
+    {"name": "noise_96k_s24_2ch", "expr": "2*random(0)-1|2*random(1)-1", "rate": 96000, "codec": "pcm_s24le", "frames": 48000},
+    {"name": "silence_44k1_s16_1ch", "expr": "0", "rate": 44100, "codec": "pcm_s16le", "frames": 22050},
+    {"name": "odd_48k_s24_1ch", "expr": "0.7*sin(2*PI*440*t)", "rate": 48000, "codec": "pcm_s24le", "frames": 12345},
+    {"name": "sine_8k_s16_1ch", "expr": "0.9*sin(2*PI*300*t)", "rate": 8000, "codec": "pcm_s16le", "frames": 8000},
+    {"name": "sweep_192k_s24_2ch", "expr": "0.8*sin(2*PI*(20*t+(79980*2)*t*t))|0.6*sin(2*PI*(20*t+(79980*2)*t*t))", "rate": 192000, "codec": "pcm_s24le", "frames": 48000},
+    {"name": "square_44k1_s24_2ch", "expr": "if(mod(n,2),1,-1)|if(mod(n,2),-1,1)", "rate": 44100, "codec": "pcm_s24le", "frames": 4410},
+    {"name": "noise_88k2_s16_2ch", "expr": "2*random(2)-1|2*random(3)-1", "rate": 88200, "codec": "pcm_s16le", "frames": 30001},
+    {"name": "sine_22k05_s24_1ch", "expr": "0.5*sin(2*PI*1000*t)", "rate": 22050, "codec": "pcm_s24le", "frames": 11025},
+    {"name": "one_frame_44k1_s16_2ch", "expr": "0.25|-0.25", "rate": 44100, "codec": "pcm_s16le", "frames": 1}
+  ],
+  "edits": [
+    {"name": "junk_odd_chunk", "base": "sine_44k1_s16_2ch", "edit": "junk_odd_chunk"},
+    {"name": "fmt_after_data", "base": "sweep_48k_s16_2ch", "edit": "fmt_after_data"},
+    {"name": "trailing_chunk", "base": "odd_48k_s24_1ch", "edit": "trailing_chunk"},
+    {"name": "streaming_size", "base": "sine_44k1_s16_2ch", "edit": "streaming_size"},
+    {"name": "truncated", "base": "noise_96k_s24_2ch", "edit": "truncated"},
+    {"name": "extensible_s16", "base": "sine_44k1_s16_2ch", "edit": "extensible"},
+    {"name": "empty_data", "base": "sine_8k_s16_1ch", "edit": "empty_data"}
+  ],
+  "invalid": [
+    {"name": "bad_u8", "expr": "0.5*sin(2*PI*440*t)", "rate": 44100, "codec": "pcm_u8", "frames": 100, "open": "UNSUPPORTED"},
+    {"name": "bad_s32", "expr": "0.5*sin(2*PI*440*t)", "rate": 44100, "codec": "pcm_s32le", "frames": 100, "open": "UNSUPPORTED"},
+    {"name": "bad_f32", "expr": "0.5*sin(2*PI*440*t)", "rate": 44100, "codec": "pcm_f32le", "frames": 100, "open": "UNSUPPORTED"},
+    {"name": "bad_3ch", "expr": "0.1|0.2|0.3", "rate": 44100, "codec": "pcm_s16le", "frames": 100, "open": "UNSUPPORTED"},
+    {"name": "bad_rate_4k", "expr": "0.5*sin(2*PI*440*t)", "rate": 4000, "codec": "pcm_s16le", "frames": 100, "open": "UNSUPPORTED"},
+    {"name": "bad_rate_384k", "expr": "0.5*sin(2*PI*440*t)", "rate": 384000, "codec": "pcm_s24le", "frames": 100, "open": "UNSUPPORTED"},
+    {"name": "bad_not_riff", "edit": "not_riff", "open": "FORMAT"},
+    {"name": "bad_empty_file", "edit": "empty_file", "open": "FORMAT"},
+    {"name": "bad_no_data", "base": "sine_44k1_s16_2ch", "edit": "no_data", "open": "FORMAT"},
+    {"name": "bad_short_fmt", "base": "sine_44k1_s16_2ch", "edit": "short_fmt", "open": "FORMAT"}
+  ]
+}
