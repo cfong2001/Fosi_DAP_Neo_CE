@@ -9,3 +9,7 @@ version = "0.0.0"
 [[package]]
 name = "neo-device"
 version = "0.0.0"
+
+[[package]]
+name = "neo-theater"
+version = "0.0.0"
