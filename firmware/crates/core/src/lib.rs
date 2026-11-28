@@ -2,3 +2,5 @@
 //! so every module builds and tests on the host.
 
 #![no_std]
+
+pub mod sort;
