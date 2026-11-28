@@ -140,7 +140,8 @@ static uint32_t next_byte(void)
 static void refill(void)
 {
 	while (rd.bits <= 24) {
-		rd.cache |= next_byte() << (24 - rd.bits);
+		uint32_t byte = rd.pos < rd.len ? rd.buf[rd.pos++] : next_byte();
+		rd.cache |= byte << (24 - rd.bits);
 		rd.bits += 8;
 	}
 }
@@ -362,9 +363,11 @@ static ce_status read_predictor(subframe *s, uint32_t block)
 		s->shift = (uint32_t)shift;
 		for (uint32_t i = 0; i < s->order; i++)
 			s->coef[i] = get_signed(precision);
-		/* A 32-bit sum is exact when no product sum can leave int32. */
-		uint32_t log2_order = 31 - (uint32_t)__builtin_clz(s->order);
-		s->type = s->bits + precision + log2_order <= 32 ? 3 : 4;
+		/* A 32-bit sum is exact when no prediction can leave int32. */
+		uint64_t gain = 0;
+		for (uint32_t i = 0; i < s->order; i++)
+			gain += (uint32_t)(s->coef[i] < 0 ? -s->coef[i] : s->coef[i]);
+		s->type = gain << (s->bits - 1) < 1u << 31 ? 3 : 4;
 	}
 	uint32_t method = get(2);
 	if (method > 1)
@@ -377,6 +380,71 @@ static ce_status read_predictor(subframe *s, uint32_t block)
 	s->part_left = 0;
 	s->part_first = 1;
 	return CE_OK;
+}
+
+static void rice_slow(int32_t *dst, uint32_t n, uint32_t k)
+{
+	for (uint32_t i = 0; i < n; i++) {
+		uint32_t q = get_unary();
+		uint32_t u = q << k | get_long(k);
+		dst[i] = (int32_t)(u >> 1 ^ (0u - (u & 1)));
+	}
+}
+
+/* Rice-coded residuals read straight from the buffer at a bit position: one
+ * big-endian word holds at least 25 bits, so the quotient and remainder of a
+ * typical sample come from one load. A quotient that runs past the word, or
+ * a buffer that is nearly empty, takes the slow path for that sample. */
+__attribute__((noinline)) static void rice(int32_t *dst, uint32_t n, uint32_t k)
+{
+	if (k > 24) {
+		rice_slow(dst, n, k);
+		return;
+	}
+	const uint8_t *buf = rd.buf;
+	uint32_t i = 0;
+	while (i < n) {
+		/* Bits in the cache may still come from the previous buffer fill. */
+		if (rd.bits > rd.pos * 8 || rd.over) {
+			rice_slow(dst + i, 1, k);
+			i++;
+			continue;
+		}
+		uint32_t bit = rd.pos * 8 - rd.bits;
+		uint32_t limit = rd.len >= 8 ? (rd.len - 8) * 8 : 0;
+		for (; i < n && bit <= limit; i++) {
+			uint32_t word;
+			__builtin_memcpy(&word, buf + (bit >> 3), 4);
+			word = __builtin_bswap32(word) << (bit & 7);
+			if (word == 0)
+				break;
+			uint32_t zeros = (uint32_t)__builtin_clz(word);
+			uint32_t used = zeros + 1 + k;
+			uint32_t rest;
+			if (used <= 25) {
+				rest = (word << zeros << 1 >> 1) >> (31 - k);
+			} else {
+				uint32_t at = bit + zeros + 1;
+				__builtin_memcpy(&word, buf + (at >> 3), 4);
+				rest = (__builtin_bswap32(word) << (at & 7) >> 1) >> (31 - k);
+			}
+			bit += used;
+			uint32_t u = zeros << k | rest;
+			dst[i] = (int32_t)(u >> 1 ^ (0u - (u & 1)));
+		}
+		/* Back to the byte reader, with the rest of a partial byte in the cache. */
+		rd.pos = bit >> 3;
+		rd.cache = rd.bits = 0;
+		if (bit & 7) {
+			rd.cache = (uint32_t)(uint8_t)(buf[rd.pos] << (bit & 7)) << 24;
+			rd.bits = 8 - (bit & 7);
+			rd.pos++;
+		}
+		if (i < n) {
+			rice_slow(dst + i, 1, k);
+			i++;
+		}
+	}
 }
 
 static ce_status read_residual(subframe *s, int32_t *dst, uint32_t count, uint32_t block)
@@ -402,17 +470,90 @@ static ce_status read_residual(subframe *s, int32_t *dst, uint32_t count, uint32
 			for (uint32_t i = 0; i < n; i++)
 				*dst++ = get_signed(s->part_raw);
 		} else {
-			uint32_t k = s->part_rice;
-			for (uint32_t i = 0; i < n; i++) {
-				uint32_t q = get_unary();
-				uint32_t u = q << k | get_long(k);
-				*dst++ = (int32_t)(u >> 1 ^ (0u - (u & 1)));
-			}
+			rice(dst, n, s->part_rice);
+			dst += n;
 		}
 		if (in_status() != CE_OK)
 			return in_status();
 	}
 	return CE_OK;
+}
+
+/* LPC with a 32-bit sum, unrolled for the orders encoders use most. */
+#define LPC32_ORDER(n) \
+	case n: \
+		for (int i = (int)from; i < (int)to; i++) { \
+			const uint32_t *h = u + i; \
+			uint32_t sum = 0; \
+			_Pragma("GCC unroll 32") \
+			for (int j = 0; j < n; j++) \
+				sum += c[j] * h[-1 - j]; \
+			u[i] += (uint32_t)((int32_t)sum >> shift); \
+		} \
+		break;
+
+static void lpc32(const subframe *s, uint32_t *u, uint32_t from, uint32_t to)
+{
+	const uint32_t *c = (const uint32_t *)s->coef;
+	uint32_t shift = s->shift;
+	switch (s->order) {
+		LPC32_ORDER(1)
+		LPC32_ORDER(2)
+		LPC32_ORDER(3)
+		LPC32_ORDER(4)
+		LPC32_ORDER(5)
+		LPC32_ORDER(6)
+		LPC32_ORDER(7)
+		LPC32_ORDER(8)
+		LPC32_ORDER(9)
+		LPC32_ORDER(10)
+		LPC32_ORDER(11)
+		LPC32_ORDER(12)
+	default:
+		for (int i = (int)from; i < (int)to; i++) {
+			const uint32_t *h = u + i;
+			uint32_t sum = 0;
+			for (int j = 0; j < (int)s->order; j++)
+				sum += c[j] * h[-1 - j];
+			u[i] += (uint32_t)((int32_t)sum >> shift);
+		}
+		break;
+	}
+}
+
+#define LPC64_ORDER(n) \
+	case n: \
+		for (int i = (int)from; i < (int)to; i++) { \
+			const int32_t *h = d + i; \
+			int64_t sum = 0; \
+			_Pragma("GCC unroll 32") \
+			for (int j = 0; j < n; j++) \
+				sum += (int64_t)c[j] * h[-1 - j]; \
+			d[i] = (int32_t)((uint32_t)d[i] + (uint32_t)(sum >> shift)); \
+		} \
+		break;
+
+static void lpc64(const subframe *s, int32_t *d, uint32_t from, uint32_t to)
+{
+	const int32_t *c = s->coef;
+	uint32_t shift = s->shift;
+	switch (s->order) {
+		LPC64_ORDER(1)
+		LPC64_ORDER(2)
+		LPC64_ORDER(4)
+		LPC64_ORDER(6)
+		LPC64_ORDER(8)
+		LPC64_ORDER(12)
+	default:
+		for (int i = (int)from; i < (int)to; i++) {
+			const int32_t *h = d + i;
+			int64_t sum = 0;
+			for (int j = 0; j < (int)s->order; j++)
+				sum += (int64_t)c[j] * h[-1 - j];
+			d[i] = (int32_t)((uint32_t)d[i] + (uint32_t)(sum >> shift));
+		}
+		break;
+	}
 }
 
 /* Turn residuals in d[from, to) into samples; d[-order, from) hold samples. */
@@ -439,20 +580,10 @@ static void predict(const subframe *s, int32_t *d, uint32_t from, uint32_t to)
 			u[i] += 4 * (u[i - 1] + u[i - 3]) - 6 * u[i - 2] - u[i - 4];
 		break;
 	case 5:
-		for (int i = (int)from; i < (int)to; i++) {
-			uint32_t sum = 0;
-			for (int j = 0; j < (int)s->order; j++)
-				sum += (uint32_t)s->coef[j] * u[i - 1 - j];
-			u[i] += (uint32_t)((int32_t)sum >> s->shift);
-		}
+		lpc32(s, u, from, to);
 		break;
 	default:
-		for (int i = (int)from; i < (int)to; i++) {
-			int64_t sum = 0;
-			for (int j = 0; j < (int)s->order; j++)
-				sum += (int64_t)s->coef[j] * d[i - 1 - j];
-			u[i] += (uint32_t)(sum >> s->shift);
-		}
+		lpc64(s, d, from, to);
 		break;
 	}
 }
@@ -495,6 +626,26 @@ static void unwaste(const subframe *s, int32_t *d, uint32_t n)
 
 /* ---- output ---- */
 
+static uint8_t *put(uint8_t *o, uint32_t v, uint32_t bytes)
+{
+	o[0] = (uint8_t)v;
+	o[1] = (uint8_t)(v >> 8);
+	if (bytes == 3)
+		o[2] = (uint8_t)(v >> 16);
+	return o + bytes;
+}
+
+/* One output loop per stereo mode: a and b are the left and right samples
+ * computed from x (first channel) and y (last channel). */
+#define EMIT_LOOP(a, b) \
+	for (uint32_t i = start; i < end; i++) { \
+		uint32_t x = (uint32_t)ch0[i], y = (uint32_t)ch1[i]; \
+		(void)x; \
+		o = put(o, (a) << shift, bytes); \
+		if (stereo) \
+			o = put(o, (b) << shift, bytes); \
+	}
+
 /* Write frame samples [at, at + n): ch1 holds the last channel's samples. */
 static ce_status emit(const int32_t *ch1, uint32_t at, uint32_t n)
 {
@@ -502,40 +653,20 @@ static ce_status emit(const int32_t *ch1, uint32_t at, uint32_t n)
 	uint32_t end = at + n > fl.emit_end ? (fl.emit_end > at ? fl.emit_end - at : 0) : n;
 	uint8_t *o = fl.out;
 	uint32_t shift = fl.out_shift;
+	uint32_t bytes = fl.out_bits / 8;
 	int stereo = fl.channels == 2;
-	for (uint32_t i = start; i < end; i++) {
-		uint32_t a = (uint32_t)ch1[i];
-		uint32_t b = 0;
-		if (stereo) {
-			uint32_t c0 = (uint32_t)fl.block[at + i];
-			switch (fl.hdr.assign) {
-			case 8: /* left, side */
-				b = c0 - a;
-				a = c0;
-				break;
-			case 9: /* side, right */
-				b = a;
-				a = c0 + a;
-				break;
-			case 10: { /* mid, side */
-				uint32_t mid = c0 << 1 | (a & 1);
-				b = (uint32_t)((int32_t)(mid - a) >> 1);
-				a = (uint32_t)((int32_t)(mid + a) >> 1);
-				break;
-			}
-			default:
-				b = a;
-				a = c0;
-				break;
-			}
-		}
-		for (int c = 0; c <= stereo; c++) {
-			uint32_t v = (c ? b : a) << shift;
-			*o++ = (uint8_t)v;
-			*o++ = (uint8_t)(v >> 8);
-			if (fl.out_bits == 24)
-				*o++ = (uint8_t)(v >> 16);
-		}
+	const int32_t *ch0 = fl.block + at;
+	if (!stereo) {
+		EMIT_LOOP(y, 0)
+	} else if (fl.hdr.assign == 8) { /* left, side */
+		EMIT_LOOP(x, x - y)
+	} else if (fl.hdr.assign == 9) { /* side, right */
+		EMIT_LOOP(x + y, y)
+	} else if (fl.hdr.assign == 10) { /* mid, side */
+		EMIT_LOOP((uint32_t)((int32_t)((x << 1 | (y & 1)) + y) >> 1),
+			  (uint32_t)((int32_t)((x << 1 | (y & 1)) - y) >> 1))
+	} else {
+		EMIT_LOOP(x, y)
 	}
 	return ce_out_write(fl.out, (uint32_t)(o - fl.out));
 }
