@@ -6,11 +6,12 @@ name: Core-1 firmware
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'firmware/core1/**'
       - '.github/workflows/firmware-core1.yml'
   push:
-    branches: [main, dev]
+    branches: [main]
     paths:
       - 'firmware/core1/**'
       - '.github/workflows/firmware-core1.yml'
@@ -25,6 +26,7 @@ concurrency:
 
 jobs:
   core1:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Build and test core-1 programs
     runs-on: ubuntu-24.04
     timeout-minutes: 20
