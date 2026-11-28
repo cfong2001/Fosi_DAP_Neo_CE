@@ -11,6 +11,10 @@ name = "neo-device"
 version = "0.0.0"
 
 [[package]]
+name = "neo-eq"
+version = "0.0.0"
+
+[[package]]
 name = "neo-playlist"
 version = "0.0.0"
 
