@@ -86,6 +86,14 @@ negative, corroborating the Phase 2 assessment from the outside.
   loads, NeoPod v1.7.0 runs Bluetooth audio on the Neo, and FiiO added
   M3U to SDK-family stock firmware.
 
+- **`source_firmware.md`** (2026-11-28). NeoPod v1.8.2 builds from source
+  with GCC 10.3, 13.2 and 14.2, and a pinned compiler gives identical
+  output, but no compiler tried reproduces its released image. It lacks
+  ALAC, APE, DSD, WMA and Vorbis decoders, e-books, lyrics and languages
+  other than English. The RKNanoD SDK adds clock tiers, idle handling and
+  storage DMA that NeoPod lacks. The SDK is reference-only: 412 of its 533
+  source files are "All rights reserved".
+
 ## Easiest path per goal (synthesis)
 
 | Goal | Route | Build on | What remains ours |
