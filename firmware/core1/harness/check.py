@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Run every scenario through the host harness.
+"""Run every scenario through the host harness or the emulated harness.
 
     check.py host --build build    ce_host output against the ffmpeg references
+    check.py emu --build build     emulated core-1 output against ce_host output
 
 A scenario is a list of inputs played back to back, with an optional seek
 or storage error. The host run checks each scenario with three core-0
-schedules (seeds) and keeps the first seed's output.
+schedules (seeds) and keeps the first seed's output. The emulated run uses
+that seed and must match it byte for byte, with the same stream report.
 
 Lossless codecs must match exactly. compare() also reports the SNR so that
 lossy codecs can set a floor in dB instead.
@@ -22,6 +24,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 HOST_SEEDS = (1, 2, 3)
+MIN_LOAD_SECONDS = 0.2
 
 
 def scenarios(vectors, vectors_dir):
@@ -117,9 +120,58 @@ def run_host(build, vectors_dir, scenario_list, out_dir):
     return failures
 
 
+def audio_seconds(streams):
+    return sum(s["total_frames"] / s["rate"] for s in streams if s.get("end") == "END" and s["total_frames"])
+
+
+def run_emu(build, vectors_dir, scenario_list, host_dir, out_dir):
+    import emu
+    from abi import ABI
+    failures = 0
+    loads = []
+    elf, image = build / "wav.elf", (build / "wav.bin").read_bytes()
+    for name, inputs, options, _, streams in scenario_list:
+        host_raw = host_dir / f"{name}.raw"
+        host_report = json.loads((host_dir / f"{name}.json").read_text())
+        raw = out_dir / f"{name}.raw"
+        seek = tuple(int(v) for v in options[1].split(":")) if "--seek" in options else None
+        io_error_at = int(options[1]) if "--io-error-at" in options else None
+        try:
+            report = emu.play(elf, image, ABI["CE_CODEC_WAV"], [str(vectors_dir / f"{n}.wav") for n in inputs],
+                              raw, seed=HOST_SEEDS[0], seek=seek, io_error_at=io_error_at)
+        except emu.Failure as error:
+            failures += 1
+            print(f"FAIL {name}: {error}")
+            continue
+        (out_dir / f"{name}.json").write_text(json.dumps(report) + "\n")
+        problem = None
+        if report["streams"] != host_report["streams"]:
+            problem = f"streams {report['streams']} != host {host_report['streams']}"
+        elif raw.read_bytes() != host_raw.read_bytes():
+            problem = "PCM differs from the host harness"
+        if problem:
+            failures += 1
+            print(f"FAIL {name}: {problem}")
+            continue
+        seconds = audio_seconds(report["streams"])
+        print(f"ok   {name}: {report['instructions']} instructions, stack {report['stack_used']}/"
+              f"{report['stack_size']} bytes")
+        if len(inputs) == 1 and not options and seconds >= MIN_LOAD_SECONDS:
+            s = report["streams"][0]
+            top, count = report["top_functions"][0]
+            loads.append((name, s, (report["instructions"] - report["boot_instructions"]) / seconds,
+                          top, count / report["instructions"]))
+    print(f"emu: {len(scenario_list) - failures}/{len(scenario_list)} scenarios byte-identical to the host harness")
+    print("\nEmulated (not measured) core-1 instructions per second of audio, boot excluded:")
+    for name, s, per_second, top, share in sorted(loads, key=lambda item: item[2]):
+        print(f"  {per_second / 1e6:6.3f} M/s  {s['rate']:>6} Hz {s['bits']}-bit {s['channels']} ch"
+              f"  {name}  ({top} {share:.0%})")
+    return failures
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("host",))
+    parser.add_argument("mode", choices=("host", "emu"))
     parser.add_argument("--build", type=Path, default=Path("build"))
     args = parser.parse_args()
     vectors_dir = args.build / "vectors"
@@ -127,7 +179,12 @@ def main():
     scenario_list = scenarios(manifest["vectors"], vectors_dir)
     host_dir = args.build / "out" / "host"
     host_dir.mkdir(parents=True, exist_ok=True)
-    failures = run_host(args.build, vectors_dir, scenario_list, host_dir)
+    if args.mode == "host":
+        failures = run_host(args.build, vectors_dir, scenario_list, host_dir)
+    else:
+        emu_dir = args.build / "out" / "emu"
+        emu_dir.mkdir(parents=True, exist_ok=True)
+        failures = run_emu(args.build, vectors_dir, scenario_list, host_dir, emu_dir)
     sys.exit(1 if failures else 0)
 
 

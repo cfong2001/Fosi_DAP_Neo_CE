@@ -1,7 +1,7 @@
-# Core-1 programs, the host harness and its test run.
+# Core-1 programs, the host harness and both test runs.
 #
 #   make            build every program and the host harness
-#   make check      generate vectors, then run the host harness
+#   make check      generate vectors, then run the host and emulated harnesses
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -67,10 +67,14 @@ check-host: $(BUILD)/host/ce_host $(BUILD)/host/test_arena vectors
 	$(BUILD)/host/test_arena
 	$(PYTHON) harness/check.py host --build $(BUILD)
 
-check: check-host
+check-emu: check-host $(foreach p,$(PROGRAMS),$(BUILD)/$(p).bin)
+	$(PYTHON) harness/emu.py --self-test $(BUILD)/wav.elf $(BUILD)/wav.bin
+	$(PYTHON) harness/check.py emu --build $(BUILD)
+
+check: check-host check-emu
 
 clean:
 	rm -rf -- '$(BUILD)'
 
-.PHONY: all vectors check check-host clean
+.PHONY: all vectors check check-host check-emu clean
 .SECONDARY:
