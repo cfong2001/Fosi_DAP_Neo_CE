@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Refuse a firmware image that the stock installer or boot path could reject.
+
+The reference is stock DP3_V137.img. It is the template every image here is
+packed from, and it has been flashed and booted on hardware. The gate checks
+three things.
+
+1. Package integrity, with the same audit CE runs before any flash
+   (tools/prepare_flash.py) and the layout-generalized validator.
+2. Every byte outside module 0 equals the template. That keeps the boot
+   validator (module 1), the installer (module 8), every other module and
+   every resource exactly as flashed before. The only bytes allowed to
+   differ are module 0's code and data regions, its 32-byte record, the
+   header date, their copies in the header mirror, and the trailer CRC.
+3. Module 0 keeps the boot contract: code at 0x03050000 within the stock
+   length, an 8-byte entry vector at 0x03004000 whose SP is 0x03004000 and
+   whose reset address lies in the code, and .bss inside system RAM.
+
+It says nothing about whether the firmware works once it runs. That is
+tests/test_boot.py's job, and then hardware's.
+"""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import struct
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'tools'))
+sys.path.insert(0, str(REPO / 'patches' / 'framework' / 'tools'))
+from prepare_flash import audit, image_date  # noqa: E402
+from rknano_image import Image, rk_crc32  # noqa: E402,F401  (rk_crc32 for tests)
+from validate_grown import validate_grown  # noqa: E402
+
+TEMPLATE = REPO / 'DP3_V137.img'
+TEMPLATE_SHA256 = 'fcc1cd3e35b46f1f8dbcb8da39fcc5eb3f1d469cdfade5e9c6ea3bd71ac6deef'
+RECORD0 = (0x208, 0x228)
+DATE = (0, 4)
+CODE_EXEC = 0x03050000
+DATA_EXEC = 0x03004000
+ENTRY_SP = 0x03004000
+RAM_END = 0x0304C000
+STOCK_MODULES = {1: 'boot validator', 8: 'installer'}
+
+
+class Refused(Exception):
+    pass
+
+
+def allowed_spans(template, candidate):
+    """Byte ranges that replacing module 0 may change, as (start, end)."""
+    t = Image(template)
+    c = Image(candidate)
+    mirror = t.u32(0x1F4)
+    spans = [DATE, RECORD0, (mirror + DATE[0], mirror + DATE[1]),
+             (mirror + RECORD0[0], mirror + RECORD0[1]),
+             (len(template) - 4, len(template))]
+    for kind in ('code', 'data'):
+        t_off, t_len = t.module_region(0, kind)
+        c_off, c_len = c.module_region(0, kind)
+        if c_off != t_off or c_len > t_len:
+            raise Refused(f'module 0 {kind} moved or grew: file {c_off:#x}+{c_len:#x}, '
+                          f'stock {t_off:#x}+{t_len:#x}')
+        spans.append((t_off, t_off + t_len))
+    return sorted(spans)
+
+
+def first_foreign_difference(template, candidate, spans):
+    i = 0
+    for start, end in spans + [(len(template), len(template))]:
+        if template[i:start] != candidate[i:start]:
+            j = next(k for k in range(i, start) if template[k] != candidate[k])
+            return j
+        i = max(i, end)
+    return None
+
+
+def owner(template, offset):
+    """Name what a file offset belongs to, for the refusal message."""
+    t = Image(template)
+    for m in t.modules:
+        for kind in ('code', 'data'):
+            off, n = t.module_region(m['index'], kind)
+            if n and off <= offset < off + n:
+                return f'module {m["index"]} {kind}'
+    for name, s in t.sections.items():
+        if s['offset'] <= offset < s['offset'] + s['length']:
+            return f'{name} resources'
+    return 'header or padding'
+
+
+def check_module0(candidate):
+    c = Image(candidate)
+    m = c.modules[0]
+    code_off, code_len = c.module_region(0, 'code')
+    data_off, data_len = c.module_region(0, 'data')
+    if m['code_exec'] != CODE_EXEC:
+        raise Refused(f'module 0 code executes at {m["code_exec"]:#x}, not {CODE_EXEC:#x}')
+    if m['data_exec'] != DATA_EXEC or data_len != 8:
+        raise Refused(f'module 0 data must be the 8-byte entry vector at {DATA_EXEC:#x}, '
+                      f'found {data_len} bytes at {m["data_exec"]:#x}')
+    sp, reset = struct.unpack_from('<II', candidate, data_off)
+    if sp != ENTRY_SP:
+        raise Refused(f'entry vector SP {sp:#x}, not {ENTRY_SP:#x}')
+    if not reset & 1 or not CODE_EXEC <= (reset & ~1) < CODE_EXEC + code_len:
+        raise Refused(f'entry vector reset {reset:#x} is not a Thumb address inside module 0 code')
+    bss_lo, bss_hi = m['bss_exec'], m['bss_exec'] + m['bss_len']
+    if m['bss_len'] and not (DATA_EXEC + 8 <= bss_lo and bss_hi <= RAM_END):
+        raise Refused(f'module 0 .bss {bss_lo:#x}..{bss_hi:#x} leaves system RAM')
+    return {'code_bytes': code_len, 'entry_reset': hex(reset),
+            'bss': f'{bss_lo:#x}..{bss_hi:#x}'}
+
+
+def gate(candidate, template):
+    if hashlib.sha256(template).hexdigest() != TEMPLATE_SHA256:
+        raise Refused('reference is not stock DP3_V137.img')
+    if len(candidate) != len(template):
+        raise Refused(f'length {len(candidate)} differs from stock {len(template)}')
+    try:
+        pkg = audit(candidate)
+        validate_grown(candidate)
+    except ValueError as e:
+        raise Refused(f'package check: {e}') from e
+    spans = allowed_spans(template, candidate)
+    at = first_foreign_difference(template, candidate, spans)
+    if at is not None:
+        raise Refused(f'byte {at:#x} ({owner(template, at)}) differs from the flashed template')
+    t, c = Image(template), Image(candidate)
+    for index, name in STOCK_MODULES.items():
+        if t.modules[index] != c.modules[index]:
+            raise Refused(f'module {index} ({name}) record differs from stock')
+    report = {'candidate_sha256': pkg['sha256'],
+              'header_date': pkg['header_date'],
+              'template_header_date': image_date(template).isoformat(),
+              'package': 'passed', 'outside_module0': 'identical to stock V137',
+              'stock_modules_unchanged': sorted(STOCK_MODULES.values()),
+              'module0': check_module0(candidate),
+              'scope': 'flash and boot-path acceptance only; runtime behaviour is not checked'}
+    if dt.date.fromisoformat(pkg['header_date']) <= image_date(template):
+        report['warning'] = 'header date is not newer than stock V137'
+    return report
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument('image', type=Path)
+    ap.add_argument('--template', type=Path, default=TEMPLATE)
+    a = ap.parse_args()
+    try:
+        report = gate(a.image.read_bytes(), a.template.read_bytes())
+    except Refused as e:
+        print(f'flash gate: refused: {e}', file=sys.stderr)
+        return 1
+    print(json.dumps(report, indent=1))
+    print('flash gate: passed', file=sys.stderr)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

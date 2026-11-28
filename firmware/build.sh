@@ -21,6 +21,9 @@ python3 tools/pack.py --elf "$target_dir/thumbv7m-none-eabi/release/neo-device" 
 sha=$(sha256sum out/neo.img | cut -d' ' -f1)
 echo "out/neo.img sha256 $sha"
 
+# Refuse any image the stock installer or boot path could reject.
+python3 tools/flash_gate.py out/neo.img > out/neo.img.flash-gate.json
+
 if $check; then
   pinned=$(awk '$1 == "neo.img" { print $2 }' PINS.txt)
   if [[ "$sha" != "$pinned" ]]; then

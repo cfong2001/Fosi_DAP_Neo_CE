@@ -5,29 +5,25 @@ It keeps Fosi's update container, the stock boot path and the stock contract for
 CE's reverse engineering supplies the hardware facts, and each one is cited below.
 New features become ordinary code with tests instead of binary patches.
 
-## Goal: a swap for patched CE
+## Goal: replace patched CE, flashed as safely
 
 This firmware will replace the patched CE image as the main release.
-The patcher on the old branch then becomes a legacy tool.
-It stays useful in two roles: a "stock plus fixes" image for people who want Fosi's own code, and the reference that this firmware is measured against.
+The patcher then becomes a legacy tool, kept as a "stock plus fixes" image for people who want Fosi's own code.
 
-A byte-identical image is not possible, because the language and compiler differ.
-"The same" therefore means the same observable behaviour on the same inputs.
-Each row below names the reference output and the check that compares against it.
+The new firmware is meant to be better than patched CE, not identical to it.
+The comparison with known-good firmware is about flashing.
+An image must be one that the stock installer and boot path accept, in the same way as images already flashed on hardware.
 
-| Surface | Reference | Check |
-|---|---|---|
-| Install | patched CE image | same `RKNANOFW.IMG` name, DAP Sys path, container and header checks; the stock installer accepts both |
-| Screens | patched CE pixels, drawn from its own code under emulation (`tools/gen_sim_data.py`, `docs/sim-core.mjs`) | framebuffer of each screen state equal pixel for pixel |
-| Decoded audio | stock and CE decoders under emulation (`patches/harness/`), and `ffmpeg` | bit-exact for lossless, CE's SNR bar for lossy, equal sample counts |
-| Track changes | CE's transition rig (`patches/gapless/rig/`) | no silenced start-up buffers, transition time no worse than CE's 4.7 ms |
-| Library order | `patches/sort_keys/host_ref.py` | identical order over CE's vectors and fuzz |
-| Playlists | `patches/m3u/` tests | identical track lists |
-| Settings | stock SAVEINFO layout (`analysis/saveinfo_and_lock.md`) | a player's settings survive the swap in both directions |
-| Battery | patched CE on the same unit | current no worse, measured |
+`tools/flash_gate.py` checks this on every build, against stock DP3_V137.img.
+That is the template the image is packed from, and it has been flashed and booted on hardware.
 
-The swap happens when every row passes on hardware.
-Until then the patched image stays the default release.
+- **Package.** CE's pre-flash audit (`tools/prepare_flash.py`) must pass: 82 modules, an aligned and matching header mirror, the trailer CRC, the stock 13 MiB transfer and no segment outside it. `validate_grown` must also pass.
+- **Everything outside module 0 is stock.** Every byte except module 0's code and data, its record, the header date, their mirror copies and the CRC equals the template. The boot validator (module 1), the installer (module 8) and every resource are therefore the code that already flashed.
+- **Boot contract.** Code at 0x03050000 within the stock length, the 8-byte entry vector at 0x03004000 with SP 0x03004000 and a reset address inside the code, and .bss inside system RAM.
+
+The gate does not test behaviour.
+`tests/test_boot.py` checks the reset path under emulation, and the first hardware flash checks the rest.
+The release keeps the patched image as the default until the new firmware boots, plays and recovers on hardware, and its features are at least the patched image's.
 
 ## What runs where
 
