@@ -3,12 +3,14 @@
  * in-process. Decodes files to raw PCM exactly as core 0 would consume it.
  *
  *   ce_host [--codec NAME] [--seed N] [--seek AT:TO] [--io-error-at OFFSET]
- *           OUT.raw IN [IN ...]
+ *           [--split IN:OUT:ARENA] OUT.raw IN [IN ...]
  *
  * The inputs play back to back: core 0 opens the next one as soon as the
  * current one ends, so the PCM ring carries both, as in gapless playback.
  * --seek consumes AT frames of the first input, then seeks to frame TO.
  * --io-error-at makes every storage read at that offset fail.
+ * --split sets the input ring, PCM ring and arena bytes, which should be
+ * those of the core-1 program that carries the codec (default 65536:65536:0).
  * Core 0 fills and drains the rings in pseudo-random chunk sizes and runs at
  * pseudo-random points between core-1 steps, seeded by --seed.
  *
@@ -49,6 +51,8 @@ static struct core0 {
 	const volatile ce_dsp_block *dsp;
 	uint8_t *in_ring;
 	const uint8_t *out_ring;
+	uint32_t in_size;
+	uint32_t out_size;
 	uint32_t codec;
 	char **paths;
 	int count;
@@ -174,9 +178,9 @@ static int serve_input(void)
 	if (!c0.serving || c0.host->in_status != CE_OK)
 		return progress;
 	uint32_t used = c0.host->in_head - c0.dsp->in_tail;
-	if (used > CE_IN_RING_SIZE)
+	if (used > c0.in_size)
 		fail("input ring holds %u bytes", used);
-	uint32_t n = chunk(smaller(CE_IN_RING_SIZE - used, c0.file_size - c0.file_pos));
+	uint32_t n = chunk(smaller(c0.in_size - used, c0.file_size - c0.file_pos));
 	if (c0.io_error_at >= c0.file_pos && c0.io_error_at - c0.file_pos < n)
 		n = c0.io_error_at - c0.file_pos;
 	if (n == 0) {
@@ -185,8 +189,8 @@ static int serve_input(void)
 		c0.host->in_status = CE_ERR_IO;
 		return 1;
 	}
-	uint32_t at = c0.host->in_head & (CE_IN_RING_SIZE - 1);
-	uint32_t first = smaller(n, CE_IN_RING_SIZE - at);
+	uint32_t at = c0.host->in_head & (c0.in_size - 1);
+	uint32_t first = smaller(n, c0.in_size - at);
 	memcpy(c0.in_ring + at, c0.file + c0.file_pos, first);
 	memcpy(c0.in_ring, c0.file + c0.file_pos + first, n - first);
 	barrier();
@@ -205,7 +209,7 @@ static int drain_output(void)
 	uint32_t tail = c0.host->out_tail;
 	uint32_t head = c0.dsp->out_head;
 	uint32_t limit = head;
-	if (head - tail > CE_OUT_RING_SIZE)
+	if (head - tail > c0.out_size)
 		fail("PCM ring holds %u bytes", head - tail);
 	if (c0.pending)
 		limit = c0.pending_cmd == CE_CMD_SEEK ? tail : c0.end_pos;
@@ -217,8 +221,8 @@ static int drain_output(void)
 	if (n == 0)
 		return 0;
 	barrier();
-	uint32_t at = tail & (CE_OUT_RING_SIZE - 1);
-	uint32_t first = smaller(n, CE_OUT_RING_SIZE - at);
+	uint32_t at = tail & (c0.out_size - 1);
+	uint32_t first = smaller(n, c0.out_size - at);
 	if (fwrite(c0.out_ring + at, 1, first, c0.out) != first ||
 	    fwrite(c0.out_ring, 1, n - first, c0.out) != n - first)
 		fail("cannot write the output");
@@ -345,8 +349,10 @@ int main(int argc, char **argv)
 {
 	const char *codec_name = "wav";
 	uint32_t seed = 1;
+	uint32_t arena_bytes = 0;
 	int arg = 1;
 	c0.io_error_at = NO_OFFSET;
+	c0.in_size = c0.out_size = 0x10000;
 	for (; arg < argc && strncmp(argv[arg], "--", 2) == 0; arg += 2) {
 		if (arg + 1 >= argc)
 			fail("%s needs a value", argv[arg]);
@@ -359,6 +365,11 @@ int main(int argc, char **argv)
 			c0.seek_armed = 1;
 		else if (strcmp(argv[arg], "--io-error-at") == 0)
 			c0.io_error_at = (uint32_t)strtoul(argv[arg + 1], NULL, 0);
+		else if (strcmp(argv[arg], "--split") == 0 &&
+			 sscanf(argv[arg + 1], "%u:%u:%u", &c0.in_size, &c0.out_size, &arena_bytes) == 3) {
+			if (!CE_RING_OK(c0.in_size) || !CE_RING_OK(c0.out_size) || arena_bytes % 8 != 0)
+				fail("--split %s: rings must be CE_RING_OK, the arena whole words", argv[arg + 1]);
+		}
 		else
 			fail("unknown option %s", argv[arg]);
 	}
@@ -374,9 +385,10 @@ int main(int argc, char **argv)
 
 	ce_host_block *host = zeroed(sizeof *host);
 	ce_dsp_block *dsp = zeroed(sizeof *dsp);
-	uint8_t *in_ring = zeroed(CE_IN_RING_SIZE);
-	uint8_t *out_ring = zeroed(CE_OUT_RING_SIZE);
-	const ce_shared shared = {host, dsp, in_ring, out_ring, NULL, 0};
+	uint8_t *in_ring = zeroed(c0.in_size);
+	uint8_t *out_ring = zeroed(c0.out_size);
+	uint8_t *arena = zeroed(arena_bytes + 1);
+	const ce_shared shared = {host, dsp, in_ring, out_ring, arena, c0.in_size, c0.out_size, arena_bytes};
 	c0.host = host;
 	c0.dsp = dsp;
 	c0.in_ring = in_ring;
@@ -407,5 +419,6 @@ int main(int argc, char **argv)
 	free(dsp);
 	free(in_ring);
 	free(out_ring);
+	free(arena);
 	return 0;
 }

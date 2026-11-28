@@ -32,8 +32,10 @@ HOST_SRC := harness/host/registry.c $(RUNTIME_SRC)
 
 # A program is a directory programs/<name>/ with program.c and <name>.ld.S.
 PROGRAMS := $(patsubst programs/%/program.c,%,$(sort $(wildcard programs/*/program.c)))
-# The program the emulator's fence self-test runs.
+# The program the emulator's fence self-test and the split test run, and the
+# vector the split test plays.
 SELF_TEST_PROGRAM := wav
+SPLIT_TEST_VECTOR := sine_44k1_s16_2ch.wav
 
 # A codec is a directory codecs/<name>/ with a codec.mk. For each one the
 # Makefile sets codec_dir to codecs/<name>, clears the variables below and
@@ -113,12 +115,14 @@ $(BUILD)/vectors/manifest.json: harness/gen_vectors.py $(wildcard codecs/*/vecto
 		$(VECTOR_DEPS)
 	$(PYTHON) harness/gen_vectors.py --out $(BUILD)/vectors
 
-check-host: $(BUILD)/host/ce_host $(BUILD)/host/test_arena vectors
+check-host: $(BUILD)/host/ce_host $(BUILD)/host/test_arena vectors $(foreach p,$(PROGRAMS),$(BUILD)/$(p).bin)
 	$(BUILD)/host/test_arena
 	$(PYTHON) harness/check.py host --build $(BUILD)
 
-check-emu: check-host $(foreach p,$(PROGRAMS),$(BUILD)/$(p).bin)
+check-emu: check-host
 	$(PYTHON) harness/emu.py --self-test $(BUILD)/$(SELF_TEST_PROGRAM).elf $(BUILD)/$(SELF_TEST_PROGRAM).bin
+	$(PYTHON) harness/test_split.py --build $(BUILD) --cc $(CC) --ldflags '$(TARGET_LDFLAGS)' \
+		$(BUILD)/vectors/$(SPLIT_TEST_VECTOR) $(PROGRAM_OBJ_$(SELF_TEST_PROGRAM))
 	$(PYTHON) harness/check.py emu --build $(BUILD)
 
 check-upstream:

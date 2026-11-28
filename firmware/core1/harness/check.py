@@ -6,12 +6,13 @@
 
 A scenario is a list of inputs for one decoder, played back to back, with an
 optional seek or storage error. Every vector is a scenario. Each codec's
-vectors.json adds its "seeks", "gapless" and "io_errors" scenarios. The
-emulated run uses the program that carries the decoder: build/<decoder>.elf
-when its header lists the codec, else the first build/*.bin that does. The
-host run checks each scenario with three core-0 schedules (seeds) and keeps
-the first seed's output. The emulated run uses that seed and must match it
-byte for byte, with the same stream report.
+vectors.json adds its "seeks", "gapless" and "io_errors" scenarios. Both
+runs use the program that carries the decoder: build/<decoder>.elf when its
+header lists the codec, else the first build/*.bin that does. The host run
+gives ce_host that program's ring and arena sizes and checks each scenario
+with three core-0 schedules (seeds), the last with the smallest rings the
+ABI allows, and keeps the first seed's output. The emulated run uses that
+seed and must match it byte for byte, with the same stream report.
 
 Lossless codecs must match ffmpeg exactly. A vector with "min_snr_db" in
 vectors.json passes against ffmpeg at that SNR or better. The emulated run
@@ -103,17 +104,33 @@ def decoder_of(vectors, inputs):
     return decoders.pop()
 
 
+def host_split(build, decoder, splits={}):
+    """(input ring, PCM ring, arena) bytes of the program that carries decoder."""
+    if decoder not in splits:
+        import emu
+        elf, image = program_for(build, decoder)
+        header, sym = emu.check_image(image), emu.symbols(elf)[0]
+        splits[decoder] = (header["in_ring_bytes"], header["out_ring_bytes"],
+                           sym["__ce_arena_end"] - sym["__ce_arena_start"])
+    return splits[decoder]
+
+
 def run_host(build, vectors, vectors_dir, scenario_list, out_dir):
+    from abi import ABI
     failures = exact_runs = 0
     for name, inputs, options, expect, streams in scenario_list:
         paths = [str(vectors_dir / vectors[n]["file"]) for n in inputs]
         decoder = decoder_of(vectors, inputs)
         min_snr = vectors[inputs[0]].get("min_snr_db")
+        in_ring, out_ring, arena = host_split(build, decoder)
         problems = []
         for seed in HOST_SEEDS:
             raw = out_dir / (f"{name}.raw" if seed == HOST_SEEDS[0] else f"{name}.seed{seed}.raw")
+            if seed == HOST_SEEDS[-1]:
+                in_ring = out_ring = ABI["CE_RING_MIN"]
             result = subprocess.run([str(build / "host" / "ce_host"), "--codec", decoder, "--seed", str(seed),
-                                     *options, str(raw), *paths], capture_output=True, text=True)
+                                     "--split", f"{in_ring}:{out_ring}:{arena}", *options, str(raw), *paths],
+                                    capture_output=True, text=True)
             problem = None
             if result.returncode != 0:
                 problem = result.stderr.strip() or f"exit {result.returncode}"
