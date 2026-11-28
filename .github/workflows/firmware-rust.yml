@@ -1,0 +1,75 @@
+name: Rust firmware
+
+# Lints and tests the Rust firmware in firmware/, rebuilds its image and
+# checks the hash against firmware/PINS.txt, then boots it under Unicorn.
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    paths:
+      - 'firmware/**'
+      - '.github/workflows/firmware-rust.yml'
+      - 'DP3_V137.img'
+      - 'tools/rknano_image.py'
+      - 'patches/framework/tools/validate_grown.py'
+      - 'patches/sort_keys/host_ref.py'
+      - 'patches/sort_keys/test_vectors.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-rust-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: firmware
+
+jobs:
+  rust:
+    name: Lint, test, build and boot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install pinned Python tools
+        run: python -m pip install unicorn==2.1.4
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc -V
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy, host crates
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Clippy, device crate
+        run: cargo clippy --locked --release -p neo-device --target thumbv7m-none-eabi -- -D warnings
+
+      - name: Host tests
+        run: cargo test --locked
+
+      - name: Sort fixture matches CE's host reference
+        run: python tools/gen_sort_fixture.py --check
+
+      - name: Build the image and check its pin
+        run: ./build.sh --check
+
+      - name: Packer refusals
+        run: python tests/test_pack.py
+
+      - name: Boot the image under Unicorn
+        run: python tests/test_boot.py
