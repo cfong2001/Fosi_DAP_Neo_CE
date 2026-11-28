@@ -1,0 +1,81 @@
+# Firmware plan
+
+Goal: a from-scratch firmware for the Fosi DAP Neo that plays every format the
+player can decode, carries every CE feature, and lifts the limits that stock
+code imposed. It replaces the patched CE image once it flashes as safely
+(`tools/flash_gate.py`) and works on hardware.
+
+Rigor: high. Each unit ends in a check a script reruns. A unit only counts as
+done after the check passes on the real artifact. Hardware results come from
+the owner's player and are recorded with the image hash.
+
+## How the work runs
+
+- Each wave lists units that touch disjoint paths, so they run in parallel on
+  their own branches and merge into `dev` after review.
+- At most three units run at once, to stay inside the owner's usage limits.
+- Pushes to `dev` start no CI. A pull request runs CI only once it leaves draft.
+- Sources from other projects are pinned with URL, commit and SHA-256, and
+  must be GPL-3.0-compatible (`core1/tools/check_upstream.py`). The RKNanoD SDK
+  is a reference only.
+
+## Wave 1: offline foundations
+
+| Unit | Work | Check |
+|---|---|---|
+| 1a | Core-1 ABI v2: each program declares its own split of high RAM between rings and working memory. Then HE-AAC v1 and v2 (FAAD2 SBR and PS) in the MP4 program. | `make check`; HE-AAC against ffmpeg's decode |
+| 1b | Core-0 hardware layer: GPIO, clocks, power hold, the 8080 LCD and backlight, wheel and keys, timers. | the Rust drivers' register writes equal stock module 0's own init sequences recorded under emulation |
+| 1c | Core-0 logic crates: FAT32 and exFAT reader, tag readers, M3U, EQ design and AutoEQ fit, theater colour. | host tests against CE's existing references and fuzzing |
+
+Then 1d: WMA (v1, v2) on ABI v2, from Rockbox libwma or FFmpeg's decoder.
+
+## Wave 2: playing music
+
+Storage driver (DW-MMC, SD and internal), the Rust side of the core-1 loader,
+the DAC, I2S and DMA path, the playback engine with sample-exact gapless, and
+settings storage. Check: emulated playback of every format end to end, then
+the first audio on hardware.
+
+## Wave 3: the interface
+
+UI framework and simulator that renders screens to PNG. Screens: browse with
+natural sort, Now Playing with theater colour, lock screen, focus mode,
+playlists, EQ, DAC filter, Power Profile, Bluetooth on long press. Fonts and
+icons from CE's antialiased assets, with fallback fonts for other scripts.
+Check: simulator screenshots reviewed against CE's renders, then hardware.
+
+## Wave 4: the rest of stock
+
+USB mass storage and USB audio, the Bluetooth module, e-books, LRC lyrics,
+21 languages, the clock with 12/24-hour time. Check: a parity list against
+Fosi V162 and patched CE.
+
+## Wave 5: hardware and power
+
+Bring-up on the owner's player, recovery tested first. Clock tiers per
+workload, idle with the tick stopped, storage DMA, watchdog interrupt before
+reset. Check: battery current measured against patched CE.
+
+## Limits this firmware removes
+
+| Stock or CE limit | New firmware |
+|---|---|
+| WMA dropped for Opus; no HE-AAC | WMA, HE-AAC and Opus together |
+| M3U up to 150 tracks from 32 folders (CE code space) | bounded by RAM only |
+| EQ presets use 5 of 31 bands; AutoEQ only at build time | 31-band presets and AutoEQ files chosen in the menu |
+| Gapless only between same-format files, not sample-exact | sample-exact for every format with delay and padding data |
+| Library near 20,000 tracks in V162 slots | one library sized by card capacity |
+| DAC filter fixed in stock menus | selectable |
+| Bluetooth auto-off fixed at 5 minutes | configurable |
+| Vorbis decoded at about 40 dB SNR | full precision, 85 to 97 dB |
+| USB audio 16-bit 48 kHz | higher rates if the USB FIFOs allow, measured |
+
+## Decision log
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-11-28 | From-scratch Rust on core 0, C decoders on core 1 | no porting cost per Fosi release; decoders worth using are C |
+| 2026-11-28 | Own FLAC decoder | libFLAC needs 256 KiB for 16384-sample blocks |
+| 2026-11-28 | No Helix AAC | RPSL and RCSL are not GPL-compatible |
+| 2026-11-28 | ABI v2 per-program memory split | fixed 64 + 64 KiB rings left 120 KiB, too little for libwma and SBR |
+| 2026-11-28 | Workspace members by glob, device crate at `device/` | parallel crates merge without editing `Cargo.toml` |

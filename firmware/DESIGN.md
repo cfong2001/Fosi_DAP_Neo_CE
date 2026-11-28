@@ -36,7 +36,7 @@ The RKNanoD has two Cortex-M3 cores ([platform_architecture.md](../analysis/plat
 ## Crates
 
 - `crates/core` holds logic that touches no hardware. It is `no_std`, and every module builds and tests on the host. Today it holds the natural sort. Later it holds the FAT reader, the library index, the settings format, UI state and ring arithmetic.
-- `crates/device` is the module 0 binary. It holds the boot contract (`neo.ld` and the reset path) and wires the board crates together.
+- `device` is the module 0 binary. It holds the boot contract (`neo.ld` and the reset path) and wires the board crates together.
 - Board crates arrive with milestone 1, one per peripheral, under `crates/board/` (for example `crates/board/lcd`). Each one owns one register block. Its register map is written fresh from the TRM and CE's analysis.
 
 Logic moves into `crates/core` whenever it can be separated from a register.
