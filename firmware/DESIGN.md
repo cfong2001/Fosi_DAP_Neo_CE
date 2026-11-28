@@ -5,6 +5,30 @@ It keeps Fosi's update container, the stock boot path and the stock contract for
 CE's reverse engineering supplies the hardware facts, and each one is cited below.
 New features become ordinary code with tests instead of binary patches.
 
+## Goal: a swap for patched CE
+
+This firmware will replace the patched CE image as the main release.
+The patcher on the old branch then becomes a legacy tool.
+It stays useful in two roles: a "stock plus fixes" image for people who want Fosi's own code, and the reference that this firmware is measured against.
+
+A byte-identical image is not possible, because the language and compiler differ.
+"The same" therefore means the same observable behaviour on the same inputs.
+Each row below names the reference output and the check that compares against it.
+
+| Surface | Reference | Check |
+|---|---|---|
+| Install | patched CE image | same `RKNANOFW.IMG` name, DAP Sys path, container and header checks; the stock installer accepts both |
+| Screens | patched CE pixels, drawn from its own code under emulation (`tools/gen_sim_data.py`, `docs/sim-core.mjs`) | framebuffer of each screen state equal pixel for pixel |
+| Decoded audio | stock and CE decoders under emulation (`patches/harness/`), and `ffmpeg` | bit-exact for lossless, CE's SNR bar for lossy, equal sample counts |
+| Track changes | CE's transition rig (`patches/gapless/rig/`) | no silenced start-up buffers, transition time no worse than CE's 4.7 ms |
+| Library order | `patches/sort_keys/host_ref.py` | identical order over CE's vectors and fuzz |
+| Playlists | `patches/m3u/` tests | identical track lists |
+| Settings | stock SAVEINFO layout (`analysis/saveinfo_and_lock.md`) | a player's settings survive the swap in both directions |
+| Battery | patched CE on the same unit | current no worse, measured |
+
+The swap happens when every row passes on hardware.
+Until then the patched image stays the default release.
+
 ## What runs where
 
 The RKNanoD has two Cortex-M3 cores ([platform_architecture.md](../analysis/platform_architecture.md)).
