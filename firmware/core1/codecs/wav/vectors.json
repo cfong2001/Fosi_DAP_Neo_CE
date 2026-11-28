@@ -1,5 +1,5 @@
 {
-  "about": "WAV vectors for harness/gen_vectors.py and scenarios for harness/check.py. Each base vector is an ffmpeg lavfi source rendered to WAV with -bitexact; its reference is ffmpeg's own s16le/s24le decode of that WAV. Each edit (codecs/wav/gen_vectors.py) rewrites a base file's chunks and derives its reference from the base reference. Each invalid file must fail OPEN with the named status. A seek plays `at` frames, then seeks to frame `to`. A gapless scenario plays its vectors back to back. An I/O error fails every read at byte `at` and expects the first `frames` frames: the data chunk of sweep_48k_s16_2ch starts at byte 44, so (100001 - 44) // 4 whole frames play.",
+  "about": "WAV vectors for harness/gen_vectors.py and scenarios for harness/check.py. Each base vector is an ffmpeg lavfi source rendered to WAV with -bitexact; its reference is ffmpeg's own s16le/s24le decode of that WAV. Each edit (codecs/wav/gen_vectors.py) rewrites a base file's chunks and derives its reference from the base reference. Each invalid file must fail OPEN with the named status. A seek plays `at` frames, or the whole stream when it is shorter, then seeks to frame `to`. A gapless scenario plays its vectors back to back. An I/O error fails every read at byte `at` and expects the first `frames` frames: the data chunk of sweep_48k_s16_2ch starts at byte 44, so (100001 - 44) // 4 whole frames play.",
   "base": [
     {"name": "sine_44k1_s16_2ch", "expr": "0.5*sin(2*PI*997*t)|0.5*sin(2*PI*1499*t)", "rate": 44100, "codec": "pcm_s16le", "frames": 44100},
     {"name": "sweep_48k_s16_2ch", "expr": "0.8*sin(2*PI*(20*t+(19980/3)*t*t))|0.8*cos(2*PI*(20*t+(19980/3)*t*t))", "rate": 48000, "codec": "pcm_s16le", "frames": 72000},
@@ -39,7 +39,8 @@
     {"vector": "noise_96k_s24_2ch", "at": 20000, "to": 100},
     {"vector": "sweep_48k_s16_2ch", "at": 5000, "to": 72000},
     {"vector": "odd_48k_s24_1ch", "at": 12000, "to": 0},
-    {"vector": "sweep_192k_s24_2ch", "at": 47999, "to": 47998}
+    {"vector": "sweep_192k_s24_2ch", "at": 47999, "to": 47998},
+    {"vector": "sine_44k1_s16_2ch", "at": 50000, "to": 1000}
   ],
   "gapless": [
     {"name": "gapless_same_format", "vectors": ["sine_44k1_s16_2ch", "junk_odd_chunk", "streaming_size"]},

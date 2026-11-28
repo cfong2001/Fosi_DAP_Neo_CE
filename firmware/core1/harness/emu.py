@@ -401,7 +401,9 @@ class Core0:
         if not self.streaming:
             return False
         if self.seek and self.current == 0:
-            if self.bytes_before_seek() != 0:
+            # A stream that ends before the seek point plays whole, then seeks.
+            ended = self.dsp.seg_status != A["CE_OK"] and self.host.out_tail == self.dsp.out_head
+            if self.bytes_before_seek() != 0 and not ended:
                 return False
             self.host.set("seek_frame", self.seek[1])
             self.post("CE_CMD_SEEK")

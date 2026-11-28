@@ -7,7 +7,8 @@
  *
  * The inputs play back to back: core 0 opens the next one as soon as the
  * current one ends, so the PCM ring carries both, as in gapless playback.
- * --seek consumes AT frames of the first input, then seeks to frame TO.
+ * --seek consumes AT frames of the first input, then seeks to frame TO; a
+ * stream that ends first plays whole and then seeks.
  * --io-error-at makes every storage read at that offset fail.
  * --split sets the input ring, PCM ring and arena bytes, which should be
  * those of the core-1 program that carries the codec (default 65536:65536:0).
@@ -283,7 +284,9 @@ static int run_commands(void)
 	if (!c0.streaming)
 		return 0;
 	if (c0.seek_armed && c0.current == 0) {
-		if (bytes_before_seek() != 0)
+		/* A stream that ends before the seek point plays whole, then seeks. */
+		int ended = c0.dsp->seg_status != CE_OK && c0.host->out_tail == c0.dsp->out_head;
+		if (bytes_before_seek() != 0 && !ended)
 			return 0;
 		c0.host->seek_frame = c0.seek_to;
 		post(CE_CMD_SEEK);

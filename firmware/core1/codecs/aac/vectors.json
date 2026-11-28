@@ -41,7 +41,8 @@
     {"vector": "aac_sweep_48k_2ch", "at": 24000, "to": 48000},
     {"vector": "aac_odd_48k_2ch", "at": 5000, "to": 12344},
     {"vector": "aac_smpb_covr", "at": 2000, "to": 1500},
-    {"vector": "aac_co64_runs", "at": 3000, "to": 7000}
+    {"vector": "aac_co64_runs", "at": 3000, "to": 7000},
+    {"vector": "aac_sine_44k1_2ch", "at": 50000, "to": 30000}
   ],
   "gapless": [
     {"name": "aac_gapless_chain", "vectors": ["aac_sine_44k1_2ch", "aac_elst_trim", "aac_odd_48k_2ch", "aac_bad_he_aac", "aac_short_22k05_2ch", "aac_smpb_covr"]}
