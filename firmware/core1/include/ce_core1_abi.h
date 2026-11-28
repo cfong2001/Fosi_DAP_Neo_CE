@@ -91,7 +91,9 @@
 #define CE_CODEC_OPUS 5
 #define CE_CODEC_ALAC 6
 #define CE_CODEC_APE 7
-#define CE_CODEC_COUNT 8
+#define CE_CODEC_WMA 8
+#define CE_CODEC_DSD 9
+#define CE_CODEC_COUNT 10
 
 /* PCM formats in the output ring: little-endian signed, interleaved. 16-bit
  * samples take 2 bytes (s16le), 24-bit samples take 3 bytes (s24le). */

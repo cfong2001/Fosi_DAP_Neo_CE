@@ -71,7 +71,7 @@ compatible. `A AND B` needs both. Copy the upstream licence file into
 
 1. If the codec has no id in `include/ce_core1_abi.h`, add `CE_CODEC_<NAME>`
    as the next number and raise `CE_CODEC_COUNT`. FLAC, MP3, AAC, Vorbis,
-   Opus, ALAC and APE already have ids. Adding an id does not change the
+   Opus, ALAC, APE, WMA and DSD already have ids. Adding an id does not change the
    ABI version. Changing a layout does.
 2. Write `codecs/<name>/<name>.c` with one table entry and register it.
 
