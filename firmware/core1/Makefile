@@ -62,10 +62,11 @@ $$(if $$(codec_src),,$$(error codecs/$(1)/codec.mk sets no codec_src))
 $$(if $$(filter-out $$(PROGRAMS),$$(codec_programs)),$$(error codecs/$(1)/codec.mk: no program $$(filter-out $$(PROGRAMS),$$(codec_programs))))
 CODEC_SRC_$(1) := $$(codec_src)
 CODEC_PROGRAMS_$(1) := $$(codec_programs)
-VECTOR_DEPS += $$(codec_vector_deps)
+VECTOR_DEPS := $$(VECTOR_DEPS) $$(codec_vector_deps)
 $$(foreach s,$$(codec_src),$$(eval SRC_CFLAGS.$$(s) := $$(call src_cflags,$$(s))))
 $$(patsubst %.c,$(BUILD)/target/%.o,$$(codec_src)) $$(patsubst %.c,$(BUILD)/host/obj/%.o,$$(codec_src)): codecs/$(1)/codec.mk
 endef
+VECTOR_DEPS :=
 $(foreach c,$(CODECS),$(eval $(call codec,$(c))))
 
 ALL_CODEC_SRC := $(foreach c,$(CODECS),$(CODEC_SRC_$(c)))

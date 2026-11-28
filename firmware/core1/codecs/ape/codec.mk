@@ -40,6 +40,3 @@ $(APE_ENCODER): $(APE_SDK_ZIP) $(ape_dir)/codec.mk
 	cp $(BUILD)/ape/sdk/build/mac $@
 
 codec_vector_deps := $(APE_ENCODER)
-# The Makefile's VECTOR_DEPS keeps a reference to codec_vector_deps, which the
-# next codec clears, so name the prerequisite here as well.
-$(BUILD)/vectors/manifest.json: $(APE_ENCODER)
