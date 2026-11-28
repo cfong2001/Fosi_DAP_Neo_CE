@@ -1,0 +1,44 @@
+{
+  "about": "Ogg Vorbis vectors for harness/gen_vectors.py (made by codecs/vorbis/gen_vectors.py through codecs/ogg/oggvectors.py) and scenarios for harness/check.py. Each base is an aevalsrc signal encoded by ffmpeg's libvorbis at the given quality; its reference is ffmpeg's native float decoder rounded to s16, trimmed by ffmpeg from the granule positions to exactly `frames` frames. Tremor at full precision with round-to-nearest output tracks it to within about a least significant bit, so each SNR floor sits 2 to 3 dB under the SNR the vector and its scenarios measure, 85 dB or more on every signal; digital silence has floor 0, which only an exact match passes. Pages are 250 ms long, or 1 s (ffmpeg's default) for the q10 noise, or 100 ms for the gap vector: ffmpeg 6.1 does not trim the end of a stream whose first audio page is also its last (oggparsevorbis skips its first-page handling on an EOS page), so every vector has two audio pages or more, except vorbis_short_q5_2ch, whose reference is ffmpeg's decode cut to its granule length (trim_ref); the q10 noise vector's pages are larger than the 32 KiB packet window. The damaged vectors break a page inside the signal's silent gap (0.35 to 0.9 s), where silence matches the reference. vorbis_bad_pool declares 8192-sample long blocks in a 96 kHz stereo stream: their work buffers (48 KiB) and the setup overflow Tremor's 56 KiB pool, which must refuse the stream, not crash. The I/O error hits byte 5600 of vorbis_gap_q3_44k1_2ch, inside its page 5; page 4 ends at granule 14592, so the first 14592 frames play.",
+  "base": [
+    {"name": "vorbis_tones_q5_44k1_2ch", "expr": "0.4*sin(2*PI*997*t)+0.2*sin(2*PI*3001*t)|0.4*sin(2*PI*1499*t)+0.1*sin(2*PI*6007*t)", "rate": 44100, "frames": 44100, "codec": "libvorbis", "format": "ogg", "bits": 16, "args": ["-q:a", "5", "-page_duration", "250000"], "min_snr_db": 94},
+    {"name": "vorbis_sweep_q0_44k1_2ch", "expr": "0.7*sin(2*PI*(20*t+6000*t*t))|0.6*cos(2*PI*(20*t+6000*t*t))", "rate": 44100, "frames": 30001, "codec": "libvorbis", "format": "ogg", "bits": 16, "args": ["-q:a", "0", "-page_duration", "250000"], "min_snr_db": 98},
+    {"name": "vorbis_voice_q3_48k_1ch", "expr": "0.3*sin(2*PI*150*t)*(1+sin(2*PI*4*t))+0.15*sin(2*PI*300*t)+0.1*sin(2*PI*450*t)", "rate": 48000, "frames": 36000, "codec": "libvorbis", "format": "ogg", "bits": 16, "args": ["-q:a", "3", "-page_duration", "250000"], "min_snr_db": 93},
+    {"name": "vorbis_noise_q10_44k1_2ch", "expr": "0.6*random(2)-0.3|0.6*random(3)-0.3", "rate": 44100, "frames": 52920, "codec": "libvorbis", "format": "ogg", "bits": 16, "args": ["-q:a", "10"], "min_snr_db": 85},
+    {"name": "vorbis_tones_q5_22k05_1ch", "expr": "0.5*sin(2*PI*1000*t)+0.2*sin(2*PI*4000*t)", "rate": 22050, "frames": 11025, "codec": "libvorbis", "format": "ogg", "bits": 16, "args": ["-q:a", "5", "-page_duration", "250000"], "min_snr_db": 99},
+    {"name": "vorbis_sweep_q5_96k_2ch", "expr": "0.8*sin(2*PI*(20*t+40000*t*t))|0.6*sin(2*PI*(20*t+40000*t*t))", "rate": 96000, "frames": 48000, "codec": "libvorbis", "format": "ogg", "bits": 16, "args": ["-q:a", "5", "-page_duration", "250000"], "min_snr_db": 98},
+    {"name": "vorbis_tone_q0_8k_1ch", "expr": "0.9*sin(2*PI*300*t)", "rate": 8000, "frames": 8000, "codec": "libvorbis", "format": "ogg", "bits": 16, "args": ["-q:a", "0", "-page_duration", "250000"], "min_snr_db": 105},
+    {"name": "vorbis_short_q5_2ch", "expr": "0.25|-0.25", "rate": 44100, "frames": 100, "codec": "libvorbis", "format": "ogg", "bits": 16, "args": ["-q:a", "5"], "trim_ref": true, "min_snr_db": 92},
+    {"name": "vorbis_silence_q0_1ch", "expr": "0", "rate": 44100, "frames": 26460, "codec": "libvorbis", "format": "ogg", "bits": 16, "args": ["-q:a", "0", "-page_duration", "250000"], "min_snr_db": 0},
+    {"name": "vorbis_gap_q3_44k1_2ch", "expr": "if(between(t,0.35,0.9),0,0.5*sin(2*PI*660*t))|if(between(t,0.35,0.9),0,0.4*sin(2*PI*990*t))", "rate": 44100, "frames": 48510, "codec": "libvorbis", "format": "ogg", "bits": 16, "args": ["-q:a", "3", "-page_duration", "100000"], "min_snr_db": 95}
+  ],
+  "edits": [
+    {"name": "vorbis_damaged_body", "base": "vorbis_gap_q3_44k1_2ch", "edit": "damage_body", "page": 7, "format": "ogg", "min_snr_db": 95},
+    {"name": "vorbis_damaged_header", "base": "vorbis_gap_q3_44k1_2ch", "edit": "damage_header", "page": 8, "format": "ogg", "min_snr_db": 95},
+    {"name": "vorbis_truncated", "base": "vorbis_noise_q10_44k1_2ch", "edit": "truncate", "page": 3, "format": "ogg", "min_snr_db": 85},
+    {"name": "vorbis_chain", "base": "vorbis_sweep_q0_44k1_2ch", "bases": ["vorbis_sweep_q0_44k1_2ch", "vorbis_tones_q5_44k1_2ch"], "edit": "chain", "format": "ogg", "min_snr_db": 94}
+  ],
+  "invalid": [
+    {"name": "vorbis_bad_not_ogg", "edit": "not_ogg", "format": "ogg", "open": "FORMAT"},
+    {"name": "vorbis_bad_empty", "edit": "empty", "format": "ogg", "open": "FORMAT"},
+    {"name": "vorbis_bad_version", "base": "vorbis_short_q5_2ch", "edit": "set_byte", "byte": 7, "value": 1, "format": "ogg", "open": "UNSUPPORTED"},
+    {"name": "vorbis_bad_setup", "base": "vorbis_short_q5_2ch", "edit": "set_byte", "page": 1, "byte": -1, "value": 0, "format": "ogg", "open": "FORMAT"},
+    {"name": "vorbis_bad_pool", "base": "vorbis_sweep_q5_96k_2ch", "edit": "set_byte", "byte": 28, "value": 216, "format": "ogg", "open": "UNSUPPORTED"},
+    {"name": "vorbis_bad_3ch", "expr": "0.1*sin(2*PI*100*t)|0.1|0.2", "rate": 44100, "layout": "3.0", "frames": 4410, "codec": "libvorbis", "format": "ogg", "open": "UNSUPPORTED"},
+    {"name": "vorbis_bad_opus", "expr": "0.1*sin(2*PI*100*t)", "rate": 48000, "frames": 4800, "codec": "libopus", "format": "opus", "open": "UNSUPPORTED"}
+  ],
+  "seeks": [
+    {"vector": "vorbis_gap_q3_44k1_2ch", "at": 1000, "to": 40001},
+    {"vector": "vorbis_tones_q5_44k1_2ch", "at": 5000, "to": 30000},
+    {"vector": "vorbis_noise_q10_44k1_2ch", "at": 2000, "to": 45001},
+    {"vector": "vorbis_sweep_q5_96k_2ch", "at": 40000, "to": 100},
+    {"vector": "vorbis_short_q5_2ch", "at": 50, "to": 100},
+    {"vector": "vorbis_chain", "at": 1000, "to": 40000}
+  ],
+  "gapless": [
+    {"name": "vorbis_gapless", "vectors": ["vorbis_tones_q5_44k1_2ch", "vorbis_short_q5_2ch", "vorbis_bad_not_ogg", "vorbis_sweep_q0_44k1_2ch"]}
+  ],
+  "io_errors": [
+    {"name": "vorbis_io_error", "vector": "vorbis_gap_q3_44k1_2ch", "at": 5600, "frames": 14592}
+  ]
+}
