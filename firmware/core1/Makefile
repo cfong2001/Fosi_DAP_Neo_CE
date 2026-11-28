@@ -43,6 +43,8 @@ SELF_TEST_PROGRAM := wav
 #   codec_cflags        extra flags for the codec's own sources
 #   codec_cflags.<dir>  extra flags for its sources directly in <dir>
 #   codec_programs      the programs that link the codec
+#   codec_vector_deps   files to build before the vectors, such as an encoder
+#                       that the codec.mk builds for its gen_vectors.py
 CODECS := $(patsubst codecs/%/codec.mk,%,$(sort $(wildcard codecs/*/codec.mk)))
 
 src_cflags = $(addprefix -I,$(codec_includes)) $(codec_cflags) $(codec_cflags.$(patsubst %/,%,$(dir $(1))))
@@ -54,11 +56,13 @@ codec_src :=
 codec_includes :=
 codec_cflags :=
 codec_programs :=
+codec_vector_deps :=
 include codecs/$(1)/codec.mk
 $$(if $$(codec_src),,$$(error codecs/$(1)/codec.mk sets no codec_src))
 $$(if $$(filter-out $$(PROGRAMS),$$(codec_programs)),$$(error codecs/$(1)/codec.mk: no program $$(filter-out $$(PROGRAMS),$$(codec_programs))))
 CODEC_SRC_$(1) := $$(codec_src)
 CODEC_PROGRAMS_$(1) := $$(codec_programs)
+VECTOR_DEPS += $$(codec_vector_deps)
 $$(foreach s,$$(codec_src),$$(eval SRC_CFLAGS.$$(s) := $$(call src_cflags,$$(s))))
 $$(patsubst %.c,$(BUILD)/target/%.o,$$(codec_src)) $$(patsubst %.c,$(BUILD)/host/obj/%.o,$$(codec_src)): codecs/$(1)/codec.mk
 endef
@@ -104,7 +108,8 @@ $(foreach t,$(HOST_TOOLS),$(BUILD)/host/$(t)): $(BUILD)/host/%: $(BUILD)/host/ob
 	$(foreach t,$(HOST_TOOLS),$(BUILD)/host/obj/harness/host/$(t).o))
 
 vectors: $(BUILD)/vectors/manifest.json
-$(BUILD)/vectors/manifest.json: harness/gen_vectors.py harness/vectors.json
+$(BUILD)/vectors/manifest.json: harness/gen_vectors.py $(wildcard codecs/*/vectors.json codecs/*/gen_vectors.py) \
+		$(VECTOR_DEPS)
 	$(PYTHON) harness/gen_vectors.py --out $(BUILD)/vectors
 
 check-host: $(BUILD)/host/ce_host $(BUILD)/host/test_arena vectors

@@ -5,10 +5,13 @@
     check.py emu --build build     emulated core-1 output against ce_host output
 
 A scenario is a list of inputs for one decoder, played back to back, with an
-optional seek or storage error. The emulated run uses the program named after
-the decoder (build/<decoder>.elf). The host run checks each scenario with three core-0
-schedules (seeds) and keeps the first seed's output. The emulated run uses
-that seed and must match it byte for byte, with the same stream report.
+optional seek or storage error. Every vector is a scenario. Each codec's
+vectors.json adds its "seeks", "gapless" and "io_errors" scenarios. The
+emulated run uses the program that carries the decoder: build/<decoder>.elf
+when its header lists the codec, else the first build/*.bin that does. The
+host run checks each scenario with three core-0 schedules (seeds) and keeps
+the first seed's output. The emulated run uses that seed and must match it
+byte for byte, with the same stream report.
 
 Lossless codecs must match ffmpeg exactly. A vector with "min_snr_db" in
 vectors.json passes against ffmpeg at that SNR or better. The emulated run
@@ -25,11 +28,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import gen_vectors  # noqa: E402
 HOST_SEEDS = (1, 2, 3)
 MIN_LOAD_SECONDS = 0.2
 
 
-def scenarios(vectors, vectors_dir):
+def scenarios(vectors, vectors_dir, specs):
     """Return [(name, inputs, options, expected PCM, expected streams)]. The
     decoder and SNR floor come from the first input."""
     refs = {}
@@ -50,21 +54,22 @@ def scenarios(vectors, vectors_dir):
         return vectors[name]["channels"] * vectors[name]["bits"] // 8
 
     out = [(name, [name], [], ref(name), [stream(name)]) for name in vectors]
-    for name, at, to in (("sine_44k1_s16_2ch", 1000, 30000), ("noise_96k_s24_2ch", 20000, 100),
-                         ("sweep_48k_s16_2ch", 5000, 72000), ("odd_48k_s24_1ch", 12000, 0),
-                         ("sweep_192k_s24_2ch", 47999, 47998)):
-        f = frame(name)
-        expect = ref(name)[:at * f] + ref(name)[to * f:]
-        out.append((f"seek_{name}_{at}_{to}", [name], ["--seek", f"{at}:{to}"], expect, [stream(name)]))
-    for label, names in (("gapless_same_format", ["sine_44k1_s16_2ch", "junk_odd_chunk", "streaming_size"]),
-                         ("gapless_mixed", ["one_frame_44k1_s16_2ch", "empty_data", "bad_u8", "odd_48k_s24_1ch",
-                                            "bad_empty_file", "square_44k1_s24_2ch"])):
-        out.append((label, names, [], b"".join(ref(n) for n in names), [stream(n) for n in names]))
-    name, error_at = "sweep_48k_s16_2ch", 100001
-    data_start = (vectors_dir / vectors[name]["file"]).read_bytes().index(b"data") + 8
-    played = (error_at - data_start) // frame(name) * frame(name)
-    out.append(("io_error", [name], ["--io-error-at", str(error_at)], ref(name)[:played],
-                [stream(name, end="IO")]))
+    for _, spec in specs:
+        for seek in spec.get("seeks", []):
+            name, at, to = seek["vector"], seek["at"], seek["to"]
+            f = frame(name)
+            expect = ref(name)[:at * f] + ref(name)[to * f:]
+            out.append((f"seek_{name}_{at}_{to}", [name], ["--seek", f"{at}:{to}"], expect, [stream(name)]))
+        for gapless in spec.get("gapless", []):
+            names = gapless["vectors"]
+            out.append((gapless["name"], names, [], b"".join(ref(n) for n in names), [stream(n) for n in names]))
+        for error in spec.get("io_errors", []):
+            name = error["vector"]
+            out.append((error["name"], [name], ["--io-error-at", str(error["at"])],
+                        ref(name)[:error["frames"] * frame(name)], [stream(name, end="IO")]))
+    names = [scenario[0] for scenario in out]
+    if len(set(names)) != len(names):
+        raise SystemExit(f"scenario names repeat: {sorted({n for n in names if names.count(n) > 1})}")
     return out
 
 
@@ -138,6 +143,20 @@ def audio_seconds(streams):
     return sum(s["total_frames"] / s["rate"] for s in streams if s.get("end") == "END" and s["total_frames"])
 
 
+def program_for(build, decoder):
+    """(ELF, image) of the program that carries decoder: build/<decoder>.bin
+    when its header lists the codec, else the first build/*.bin that does."""
+    import emu
+    from abi import ABI
+    bit = 1 << ABI[f"CE_CODEC_{decoder.upper()}"]
+    named = build / f"{decoder}.bin"
+    for path in [named] * named.exists() + sorted(build.glob("*.bin")):
+        image = path.read_bytes()
+        if emu.check_image(image)["codec_mask"] & bit:
+            return path.with_suffix(".elf"), image
+    raise SystemExit(f"no program in {build} carries the {decoder} codec")
+
+
 def run_emu(build, vectors, vectors_dir, scenario_list, host_dir, out_dir):
     import emu
     from abi import ABI
@@ -145,7 +164,7 @@ def run_emu(build, vectors, vectors_dir, scenario_list, host_dir, out_dir):
     loads = []
     for name, inputs, options, _, streams in scenario_list:
         decoder = decoder_of(vectors, inputs)
-        elf, image = build / f"{decoder}.elf", (build / f"{decoder}.bin").read_bytes()
+        elf, image = program_for(build, decoder)
         host_raw = host_dir / f"{name}.raw"
         host_report = json.loads((host_dir / f"{name}.json").read_text())
         raw = out_dir / f"{name}.raw"
@@ -192,7 +211,7 @@ def main():
     args = parser.parse_args()
     vectors_dir = args.build / "vectors"
     manifest = json.loads((vectors_dir / "manifest.json").read_text())
-    scenario_list = scenarios(manifest["vectors"], vectors_dir)
+    scenario_list = scenarios(manifest["vectors"], vectors_dir, gen_vectors.specs())
     host_dir = args.build / "out" / "host"
     host_dir.mkdir(parents=True, exist_ok=True)
     if args.mode == "host":
