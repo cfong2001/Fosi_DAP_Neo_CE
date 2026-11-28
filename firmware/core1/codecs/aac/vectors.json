@@ -1,0 +1,52 @@
+{
+  "about": "AAC-LC vectors for harness/gen_vectors.py and scenarios for harness/check.py. Each base vector is an aevalsrc signal encoded by ffmpeg's aac encoder into MP4, moov at the end unless faststart. Its reference is ffmpeg's s16le decode cut at ffmpeg's own stream length (ffprobe duration_ts, after the edit list): ffmpeg 6 skips the 1024 priming samples its edit list names but decodes the last packet whole, past the end. ffmpeg's muxer writes edit-list durations in milliseconds, so lengths are whole milliseconds unless timescale sets the movie timescale to the sample rate. Edits (codecs/mp4demux/mp4edit.py) rewrite a base's boxes and keep or cut its reference. min_snr_db is the SNR measured against ffmpeg less 6 dB, rounded down: FAAD2 decodes in fixed point and ffmpeg in float, so a correct decode differs by rounding noise 55 to 90 dB under the signal, while a decoding or trimming bug falls under 20 dB. The exception is PNS (noise substitution), which ffmpeg's encoder uses on noise-like bands: the two decoders fill those bands from different random generators, so only their energy agrees. aac_noise_44k1_2ch and its edit keep PNS and reach about 21 dB; the other noisy signals are encoded with -aac_pns 0 so their floors test the decoder. A seek decodes the packet before the target and drops it, since AAC frames overlap. The I/O error vector's frame count depends on ffmpeg's packet sizes; gen_vectors checks it and names the right value if ffmpeg moves it.",
+  "base": [
+    {"name": "aac_sine_44k1_2ch", "expr": "0.5*sin(2*PI*997*t)|0.5*sin(2*PI*1499*t)", "rate": 44100, "frames": 44100, "codec": "aac", "bitrate": "256k", "format": "m4a", "bits": 16, "min_snr_db": 56},
+    {"name": "aac_sweep_48k_2ch", "expr": "0.8*sin(2*PI*(20*t+(19980/3)*t*t))|0.8*cos(2*PI*(20*t+(19980/3)*t*t))", "rate": 48000, "frames": 48000, "codec": "aac", "bitrate": "256k", "format": "m4a", "bits": 16, "faststart": true, "min_snr_db": 49},
+    {"name": "aac_noise_44k1_2ch", "expr": "0.5*(2*random(0)-1)|0.5*(2*random(1)-1)", "rate": 44100, "frames": 22050, "codec": "aac", "bitrate": "256k", "format": "m4a", "bits": 16, "min_snr_db": 14},
+    {"name": "aac_mix_128k_44k1_2ch", "expr": "0.3*sin(2*PI*220*t)+0.2*sin(2*PI*3300*t)+0.05*(2*random(4)-1)|0.3*sin(2*PI*330*t)+0.2*sin(2*PI*5100*t)", "rate": 44100, "frames": 22050, "codec": "aac", "bitrate": "128k", "format": "m4a", "bits": 16, "ffmpeg_args": ["-aac_pns", "0"], "min_snr_db": 74},
+    {"name": "aac_mono_22k05_1ch", "expr": "0.5*sin(2*PI*1000*t)", "rate": 22050, "frames": 11025, "codec": "aac", "bitrate": "64k", "format": "m4a", "bits": 16, "min_snr_db": 57},
+    {"name": "aac_silence_44k1_1ch", "expr": "0", "rate": 44100, "frames": 4410, "codec": "aac", "bitrate": "128k", "format": "m4a", "bits": 16},
+    {"name": "aac_sweep_96k_2ch", "expr": "0.6*sin(2*PI*(20*t+(47990/0.2)*t*t))|0.6*sin(2*PI*(20*t+(23990/0.2)*t*t))", "rate": 96000, "frames": 9600, "codec": "aac", "bitrate": "256k", "format": "m4a", "bits": 16, "min_snr_db": 50},
+    {"name": "aac_sine_8k_1ch", "expr": "0.9*sin(2*PI*300*t)", "rate": 8000, "frames": 8000, "codec": "aac", "bitrate": "32k", "format": "m4a", "bits": 16, "min_snr_db": 83},
+    {"name": "aac_odd_48k_2ch", "expr": "0.7*sin(2*PI*440*t)|0.7*sin(2*PI*660*t)", "rate": 48000, "frames": 12345, "codec": "aac", "bitrate": "192k", "format": "m4a", "bits": 16, "timescale": true, "min_snr_db": 56},
+    {"name": "aac_short_22k05_2ch", "expr": "0.5*sin(2*PI*2000*t)|0.4*sin(2*PI*3000*t)", "rate": 22050, "frames": 1025, "codec": "aac", "bitrate": "96k", "format": "m4a", "bits": 16, "timescale": true, "min_snr_db": 33},
+    {"name": "aac_square_44k1_2ch", "expr": "if(lt(mod(t*441,1),0.5),0.99,-0.99)|if(lt(mod(t*441,1),0.5),-0.99,0.99)", "rate": 44100, "frames": 4410, "codec": "aac", "bitrate": "256k", "format": "m4a", "bits": 16, "ffmpeg_args": ["-aac_pns", "0"], "min_snr_db": 85}
+  ],
+  "edits": [
+    {"name": "aac_smpb_covr", "base": "aac_sine_44k1_2ch", "edit": "smpb_covr_faststart", "covr": 300000, "format": "m4a", "min_snr_db": 56},
+    {"name": "aac_smpb_padding", "base": "aac_noise_44k1_2ch", "edit": "smpb_padding", "format": "m4a", "min_snr_db": 14},
+    {"name": "aac_truncated", "base": "aac_sweep_48k_2ch", "edit": "truncated", "format": "m4a", "min_snr_db": 47},
+    {"name": "aac_co64_runs", "base": "aac_odd_48k_2ch", "edit": "co64_runs", "format": "m4a", "min_snr_db": 56},
+    {"name": "aac_elst_empty_first", "base": "aac_mono_22k05_1ch", "edit": "elst_empty_first", "format": "m4a", "min_snr_db": 57},
+    {"name": "aac_elst_trim", "base": "aac_sine_44k1_2ch", "edit": "elst_trim", "start": 5000, "count": 20000, "format": "m4a", "min_snr_db": 77},
+    {"name": "aac_covr_end", "base": "aac_sweep_96k_2ch", "edit": "covr", "covr": 1000000, "format": "m4a", "min_snr_db": 50}
+  ],
+  "invalid": [
+    {"name": "aac_bad_garbage", "edit": "garbage", "open": "FORMAT", "format": "m4a"},
+    {"name": "aac_bad_empty", "edit": "empty", "open": "FORMAT", "format": "m4a"},
+    {"name": "aac_bad_no_moov", "base": "aac_sine_44k1_2ch", "edit": "no_moov", "open": "FORMAT", "format": "m4a"},
+    {"name": "aac_bad_he_aac", "base": "aac_sine_44k1_2ch", "edit": "he_aac", "open": "UNSUPPORTED", "format": "m4a"},
+    {"name": "aac_bad_timescale", "base": "aac_mono_22k05_1ch", "edit": "timescale", "open": "UNSUPPORTED", "format": "m4a"},
+    {"name": "aac_bad_stsz", "base": "aac_sine_44k1_2ch", "edit": "stsz_overrun", "open": "FORMAT", "format": "m4a"},
+    {"name": "aac_bad_box", "base": "aac_sine_44k1_2ch", "edit": "box_overrun", "open": "FORMAT", "format": "m4a"},
+    {"name": "aac_bad_stsc", "base": "aac_sine_44k1_2ch", "edit": "stsc_zero", "open": "FORMAT", "format": "m4a"},
+    {"name": "aac_bad_3ch", "expr": "0.1|0.2|0.3", "rate": 44100, "frames": 4410, "codec": "aac", "format": "m4a", "open": "UNSUPPORTED"},
+    {"name": "aac_bad_alac_track", "expr": "0.1|0.2", "rate": 44100, "frames": 4410, "codec": "alac", "sample_fmt": "s16p", "format": "m4a", "open": "UNSUPPORTED"},
+    {"name": "aac_bad_mp3_track", "expr": "0.1|0.2", "rate": 44100, "frames": 4410, "codec": "libmp3lame", "format": "m4a", "open": "UNSUPPORTED"}
+  ],
+  "seeks": [
+    {"vector": "aac_sine_44k1_2ch", "at": 1000, "to": 30000},
+    {"vector": "aac_sine_44k1_2ch", "at": 20000, "to": 0},
+    {"vector": "aac_sweep_48k_2ch", "at": 24000, "to": 48000},
+    {"vector": "aac_odd_48k_2ch", "at": 5000, "to": 12344},
+    {"vector": "aac_smpb_covr", "at": 2000, "to": 1500},
+    {"vector": "aac_co64_runs", "at": 3000, "to": 7000}
+  ],
+  "gapless": [
+    {"name": "aac_gapless_chain", "vectors": ["aac_sine_44k1_2ch", "aac_elst_trim", "aac_odd_48k_2ch", "aac_bad_he_aac", "aac_short_22k05_2ch", "aac_smpb_covr"]}
+  ],
+  "io_errors": [
+    {"name": "aac_io_error", "vector": "aac_sine_44k1_2ch", "at": 15000, "frames": 22528}
+  ]
+}
