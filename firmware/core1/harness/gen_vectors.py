@@ -3,9 +3,11 @@
 
     gen_vectors.py --out build/vectors
 
-Writes NAME.wav, NAME.ref (the expected PCM, s16le or s24le) and
-manifest.json (format, expected status and SHA-256 of every file, plus the
-ffmpeg version). Generated files stay out of git; vectors.json pins them.
+Writes each input file (NAME.wav unless the entry names another ffmpeg
+"format"), NAME.ref (the expected PCM, s16le or s24le) and manifest.json
+(file, core-1 decoder, PCM format, expected status, optional SNR floor and
+SHA-256 of every file, plus the ffmpeg version). Generated files stay out of
+git. vectors.json pins them.
 
 SPDX-License-Identifier: GPL-3.0-or-later
 """
@@ -25,10 +27,10 @@ def ffmpeg(*args):
 
 
 def render(spec, path):
-    """Render an aevalsrc expression to WAV with an exact frame count."""
+    """Render an aevalsrc expression with an exact frame count."""
     source = f"aevalsrc=exprs='{spec['expr']}':s={spec['rate']}"
     ffmpeg("-f", "lavfi", "-i", source, "-af", f"atrim=end_sample={spec['frames']}",
-           "-c:a", spec["codec"], "-bitexact", "-f", "wav", str(path))
+           "-c:a", spec["codec"], "-bitexact", "-f", spec.get("format", "wav"), str(path))
 
 
 def reference(wav, ref, bits):
@@ -115,36 +117,41 @@ def main():
     manifest = {"ffmpeg": subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True,
                                          check=True).stdout.splitlines()[0], "vectors": {}}
 
-    def record(name, wav, ref, fmt, open_status="OK"):
-        (out / f"{name}.wav").write_bytes(wav)
+    def record(item, data, ref, fmt, open_status="OK"):
+        name = item["name"]
+        entry = {"file": f"{name}.{item.get('format', 'wav')}", "decoder": item.get("decoder", "wav"),
+                 "open": open_status, "sha256": sha256(data), "ref_sha256": sha256(ref), **fmt}
+        if "min_snr_db" in item:
+            entry["min_snr_db"] = item["min_snr_db"]
+        (out / entry["file"]).write_bytes(data)
         (out / f"{name}.ref").write_bytes(ref)
-        manifest["vectors"][name] = {"open": open_status, "sha256": sha256(wav), "ref_sha256": sha256(ref), **fmt}
+        manifest["vectors"][name] = entry
 
     bases = {}
     for base in spec["base"]:
-        wav, ref = out / f"{base['name']}.wav", out / f"{base['name']}.ref"
+        wav, ref = out / f"{base['name']}.{base.get('format', 'wav')}", out / f"{base['name']}.ref"
         render(base, wav)
-        bits = BITS[base["codec"]]
+        bits = base.get("bits") or BITS[base["codec"]]
         reference(wav, ref, bits)
         channels = base["expr"].count("|") + 1
         fmt = {"rate": base["rate"], "channels": channels, "bits": bits, "frames": base["frames"]}
         if len(ref.read_bytes()) != base["frames"] * channels * bits // 8:
             raise SystemExit(f"{base['name']}: ffmpeg wrote {len(ref.read_bytes())} reference bytes")
         bases[base["name"]] = (wav.read_bytes(), ref.read_bytes(), fmt)
-        record(base["name"], *bases[base["name"]])
+        record(base, *bases[base["name"]])
     for item in spec["edits"]:
         base_wav, base_ref, fmt = bases[item["base"]]
         wav, ref = edit(item["edit"], base_wav, base_ref)
         frame = fmt["channels"] * fmt["bits"] // 8
-        record(item["name"], wav, ref, {**fmt, "frames": len(ref) // frame})
+        record(item, wav, ref, {**fmt, "frames": len(ref) // frame})
     for item in spec["invalid"]:
         if "expr" in item:
-            wav = out / f"{item['name']}.wav"
-            render(item, wav)
-            data = wav.read_bytes()
+            path = out / f"{item['name']}.{item.get('format', 'wav')}"
+            render(item, path)
+            data = path.read_bytes()
         else:
             data, _ = edit(item["edit"], bases[item["base"]][0] if "base" in item else b"", b"")
-        record(item["name"], data, b"", {}, item["open"])
+        record(item, data, b"", {}, item["open"])
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     print(f"{len(manifest['vectors'])} vectors in {out} ({manifest['ffmpeg']})")
 

@@ -4,13 +4,15 @@
     check.py host --build build    ce_host output against the ffmpeg references
     check.py emu --build build     emulated core-1 output against ce_host output
 
-A scenario is a list of inputs played back to back, with an optional seek
-or storage error. The host run checks each scenario with three core-0
+A scenario is a list of inputs for one decoder, played back to back, with an
+optional seek or storage error. The emulated run uses the program named after
+the decoder (build/<decoder>.elf). The host run checks each scenario with three core-0
 schedules (seeds) and keeps the first seed's output. The emulated run uses
 that seed and must match it byte for byte, with the same stream report.
 
-Lossless codecs must match exactly. compare() also reports the SNR so that
-lossy codecs can set a floor in dB instead.
+Lossless codecs must match ffmpeg exactly. A vector with "min_snr_db" in
+vectors.json passes against ffmpeg at that SNR or better. The emulated run
+must always match the host harness exactly.
 
 SPDX-License-Identifier: GPL-3.0-or-later
 """
@@ -28,7 +30,8 @@ MIN_LOAD_SECONDS = 0.2
 
 
 def scenarios(vectors, vectors_dir):
-    """Return [(name, inputs, options, expected PCM, expected streams)]."""
+    """Return [(name, inputs, options, expected PCM, expected streams)]. The
+    decoder and SNR floor come from the first input."""
     refs = {}
 
     def ref(name):
@@ -58,7 +61,7 @@ def scenarios(vectors, vectors_dir):
                                             "bad_empty_file", "square_44k1_s24_2ch"])):
         out.append((label, names, [], b"".join(ref(n) for n in names), [stream(n) for n in names]))
     name, error_at = "sweep_48k_s16_2ch", 100001
-    data_start = (vectors_dir / f"{name}.wav").read_bytes().index(b"data") + 8
+    data_start = (vectors_dir / vectors[name]["file"]).read_bytes().index(b"data") + 8
     played = (error_at - data_start) // frame(name) * frame(name)
     out.append(("io_error", [name], ["--io-error-at", str(error_at)], ref(name)[:played],
                 [stream(name, end="IO")]))
@@ -88,24 +91,34 @@ def bits_of(streams):
     return next((s["bits"] for s in streams if "bits" in s), 16)
 
 
-def run_host(build, vectors_dir, scenario_list, out_dir):
-    failures = 0
+def decoder_of(vectors, inputs):
+    decoders = {vectors[n]["decoder"] for n in inputs}
+    if len(decoders) != 1:
+        raise SystemExit(f"scenario mixes decoders {decoders}")
+    return decoders.pop()
+
+
+def run_host(build, vectors, vectors_dir, scenario_list, out_dir):
+    failures = exact_runs = 0
     for name, inputs, options, expect, streams in scenario_list:
-        paths = [str(vectors_dir / f"{n}.wav") for n in inputs]
+        paths = [str(vectors_dir / vectors[n]["file"]) for n in inputs]
+        decoder = decoder_of(vectors, inputs)
+        min_snr = vectors[inputs[0]].get("min_snr_db")
         problems = []
         for seed in HOST_SEEDS:
             raw = out_dir / (f"{name}.raw" if seed == HOST_SEEDS[0] else f"{name}.seed{seed}.raw")
-            result = subprocess.run([str(build / "host" / "ce_host"), "--seed", str(seed), *options, str(raw), *paths],
-                                    capture_output=True, text=True)
+            result = subprocess.run([str(build / "host" / "ce_host"), "--codec", decoder, "--seed", str(seed),
+                                     *options, str(raw), *paths], capture_output=True, text=True)
             problem = None
             if result.returncode != 0:
                 problem = result.stderr.strip() or f"exit {result.returncode}"
             else:
                 report = json.loads(result.stdout)
                 exact, snr, first = compare(expect, raw.read_bytes(), bits_of(streams))
+                exact_runs += exact
                 if report["streams"] != streams:
                     problem = f"streams {report['streams']} != {streams}"
-                elif not exact:
+                elif not exact and (min_snr is None or snr < min_snr):
                     problem = f"PCM differs at byte {first}, SNR {snr:.1f} dB"
                 if seed == HOST_SEEDS[0]:
                     (out_dir / f"{name}.json").write_text(result.stdout)
@@ -116,7 +129,8 @@ def run_host(build, vectors_dir, scenario_list, out_dir):
         failures += len(problems)
         print("\n".join(f"FAIL {name} {p}" for p in problems) if problems else f"ok   {name}")
     total = len(scenario_list) * len(HOST_SEEDS)
-    print(f"host: {total - failures}/{total} runs bit-exact ({len(scenario_list)} scenarios x {len(HOST_SEEDS)} seeds)")
+    print(f"host: {total - failures}/{total} runs pass, {exact_runs} bit-exact against ffmpeg "
+          f"({len(scenario_list)} scenarios x {len(HOST_SEEDS)} seeds)")
     return failures
 
 
@@ -124,21 +138,23 @@ def audio_seconds(streams):
     return sum(s["total_frames"] / s["rate"] for s in streams if s.get("end") == "END" and s["total_frames"])
 
 
-def run_emu(build, vectors_dir, scenario_list, host_dir, out_dir):
+def run_emu(build, vectors, vectors_dir, scenario_list, host_dir, out_dir):
     import emu
     from abi import ABI
     failures = 0
     loads = []
-    elf, image = build / "wav.elf", (build / "wav.bin").read_bytes()
     for name, inputs, options, _, streams in scenario_list:
+        decoder = decoder_of(vectors, inputs)
+        elf, image = build / f"{decoder}.elf", (build / f"{decoder}.bin").read_bytes()
         host_raw = host_dir / f"{name}.raw"
         host_report = json.loads((host_dir / f"{name}.json").read_text())
         raw = out_dir / f"{name}.raw"
         seek = tuple(int(v) for v in options[1].split(":")) if "--seek" in options else None
         io_error_at = int(options[1]) if "--io-error-at" in options else None
         try:
-            report = emu.play(elf, image, ABI["CE_CODEC_WAV"], [str(vectors_dir / f"{n}.wav") for n in inputs],
-                              raw, seed=HOST_SEEDS[0], seek=seek, io_error_at=io_error_at)
+            report = emu.play(elf, image, ABI[f"CE_CODEC_{decoder.upper()}"],
+                              [str(vectors_dir / vectors[n]["file"]) for n in inputs], raw,
+                              seed=HOST_SEEDS[0], seek=seek, io_error_at=io_error_at)
         except emu.Failure as error:
             failures += 1
             print(f"FAIL {name}: {error}")
@@ -180,11 +196,11 @@ def main():
     host_dir = args.build / "out" / "host"
     host_dir.mkdir(parents=True, exist_ok=True)
     if args.mode == "host":
-        failures = run_host(args.build, vectors_dir, scenario_list, host_dir)
+        failures = run_host(args.build, manifest["vectors"], vectors_dir, scenario_list, host_dir)
     else:
         emu_dir = args.build / "out" / "emu"
         emu_dir.mkdir(parents=True, exist_ok=True)
-        failures = run_emu(args.build, vectors_dir, scenario_list, host_dir, emu_dir)
+        failures = run_emu(args.build, manifest["vectors"], vectors_dir, scenario_list, host_dir, emu_dir)
     sys.exit(1 if failures else 0)
 
 
