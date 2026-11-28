@@ -39,7 +39,8 @@ from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
 from unicorn import (UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_MEM_INVALID, UC_MODE_MCLASS, UC_MODE_THUMB,
                      UC_PROT_EXEC, UC_PROT_NONE, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError)
 from unicorn import unicorn_const
-from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_SP
+from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+                               UC_ARM_REG_SP)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from abi import ABI, STATUS_NAMES  # noqa: E402
@@ -485,6 +486,52 @@ def fence_cases(sym, header):
     ]
 
 
+LIBC_LENGTHS = list(range(41)) + [100, 1000]
+LIBC_MAX_PER_BYTE = {"memset": 0.5, "memcpy": 1.0}  # instructions per byte of a 4 KiB call
+
+
+def call(core1, function, *args):
+    """Run one function of the booted program with args in r0 to r2 until it
+    returns to ce_port_wait. Returns the instructions it took."""
+    for reg, value in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2), args):
+        core1.u.reg_write(reg, value)
+    core1.u.reg_write(UC_ARM_REG_LR, core1.wait | 1)
+    core1.pc = core1.sym[function]
+    before = core1.instructions
+    while core1.pc != core1.wait:
+        core1.run()
+    return core1.instructions - before
+
+
+def libc_test(elf, image):
+    """memset and memcpy at every alignment and short length, against Python,
+    and their cost per byte on 4 KiB. Returns the problems found."""
+    core1 = boot(elf, image, slice_blocks=1 << 30)
+    u, base = core1.u, core1.header["out_ring"]
+    src_base, guard = base + 0x1000, bytes([0x11]) * 0x800
+    pattern = bytes((i * 37 + 5) & 0xFF for i in range(0x1100))
+    problems = []
+    for n in LIBC_LENGTHS:
+        for d in range(4):
+            u.mem_write(base, guard)
+            call(core1, "memset", base + 16 + d, 0x35A, n)
+            want = guard[:16 + d] + bytes([0x5A]) * n + guard[16 + d + n:]
+            if bytes(u.mem_read(base, len(guard))) != want:
+                problems.append(f"memset of {n} bytes at offset {d}")
+            for si in range(4):
+                u.mem_write(base, guard)
+                u.mem_write(src_base, pattern)
+                call(core1, "memcpy", base + 16 + d, src_base + si, n)
+                want = guard[:16 + d] + pattern[si:si + n] + guard[16 + d + n:]
+                if bytes(u.mem_read(base, len(guard))) != want:
+                    problems.append(f"memcpy of {n} bytes to offset {d} from offset {si}")
+    costs = {"memset": call(core1, "memset", base, 0, 4096) / 4096,
+             "memcpy": max(call(core1, "memcpy", base, src_base + si, 4096) / 4096 for si in (0, 1))}
+    problems += [f"{name} takes {cost:.2f} instructions a byte, more than {LIBC_MAX_PER_BYTE[name]}"
+                 for name, cost in costs.items() if cost > LIBC_MAX_PER_BYTE[name]]
+    return problems, costs
+
+
 SLICE_TEST_BLOCKS = range(1, 25)
 SLICE_TEST_SEEDS = range(1, 9)
 
@@ -534,6 +581,9 @@ def self_test(elf, image):
         results.append(("unpatched control run", True, "no failure"))
     except Failure as error:
         results.append(("unpatched control run", False, str(error)))
+    problems, costs = libc_test(elf, image)
+    results.append(("memset and memcpy", not problems, "; ".join(problems[:3]) or
+                    ", ".join(f"{name} {cost:.2f} instructions a byte" for name, cost in costs.items())))
     failed = slice_test(elf, image, elf.parent)
     runs = len(SLICE_TEST_BLOCKS) * len(SLICE_TEST_SEEDS)
     results.append((f"slices of 1 to 24 blocks, {runs} runs", not failed,
