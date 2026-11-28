@@ -1,0 +1,50 @@
+{
+  "about": "Monkey's Audio vectors for harness/gen_vectors.py and scenarios for harness/check.py. codecs/ape/gen_vectors.py renders each base signal to WAV with ffmpeg (codec is the WAV's PCM format), encodes it with Monkey's Audio 13.43 at compression level (1000 fast, 2000 normal, 3000 high, 4000 extra high, 5000 insane) and checks that ffmpeg decodes it to the WAV's samples, which are the reference. ape_sweep_48k_s24_1ch_c5000 is where ffmpeg 6.1.1 does not: from sample 17496 on it rounds a 1280-tap filter sum in 64 bits where Monkey's Audio wraps at 32, and it warns of a CRC mismatch; Monkey's Audio's own decoder and libdemac give back the WAV. Frames hold 73728 blocks below extra high, 294912 at extra high and 1179648 at insane; ape_long_8k_s16_1ch_c1000 spans three, so its seeks, truncation and I/O error cross frames. Edits: truncated cuts 1000 bytes into frame keep_frames and plays the frames before it; id3v2 prepends an ID3v2 tag of tag_bytes (an odd count, so frames are not word aligned in the file); apev2_tag appends an APEv2 tag. The I/O error fails every read from byte 135000 of ape_long_8k_s16_1ch_c1000, inside frame 1 (bytes 110727 to 221911): the decoder keeps up to 16384 bytes buffered and refills before a call of 256 blocks when fewer than 7696 remain, so the refill that reaches byte 135000 fails and the 82944 blocks decoded before it (frame 0 and 9216 blocks of frame 1) play.",
+  "base": [
+    {"name": "ape_sine_44k1_s16_2ch_c1000", "expr": "0.5*sin(2*PI*997*t)|0.5*sin(2*PI*1499*t)", "rate": 44100, "codec": "pcm_s16le", "format": "ape", "level": 1000, "frames": 44100},
+    {"name": "ape_sweep_48k_s16_2ch_c2000", "expr": "0.8*sin(2*PI*(20*t+(19980/3)*t*t))|0.8*cos(2*PI*(20*t+(19980/3)*t*t))", "rate": 48000, "codec": "pcm_s16le", "format": "ape", "level": 2000, "frames": 24000},
+    {"name": "ape_noise_96k_s24_2ch_c3000", "expr": "2*random(0)-1|2*random(1)-1", "rate": 96000, "codec": "pcm_s24le", "format": "ape", "level": 3000, "frames": 24000},
+    {"name": "ape_sine_44k1_s24_2ch_c4000", "expr": "0.7*sin(2*PI*440*t)|0.6*sin(2*PI*660*t)", "rate": 44100, "codec": "pcm_s24le", "format": "ape", "level": 4000, "frames": 11025},
+    {"name": "ape_noise_44k1_s16_1ch_c4000", "expr": "0.5*random(4)-0.25", "rate": 44100, "codec": "pcm_s16le", "format": "ape", "level": 4000, "frames": 11025},
+    {"name": "ape_sine_44k1_s16_2ch_c5000", "expr": "0.5*sin(2*PI*997*t)|0.5*sin(2*PI*1499*t)", "rate": 44100, "codec": "pcm_s16le", "format": "ape", "level": 5000, "frames": 11025},
+    {"name": "ape_sweep_48k_s24_1ch_c5000", "expr": "0.8*sin(2*PI*(20*t+(19980/3)*t*t))", "rate": 48000, "codec": "pcm_s24le", "format": "ape", "level": 5000, "frames": 20000, "ffmpeg_differs": "ffmpeg 6.1.1 rounds the 1280-tap filter sum without wrapping"},
+    {"name": "ape_sine_8k_s16_1ch_c2000", "expr": "0.9*sin(2*PI*300*t)", "rate": 8000, "codec": "pcm_s16le", "format": "ape", "level": 2000, "frames": 8000},
+    {"name": "ape_silence_44k1_s16_2ch_c2000", "expr": "0|0", "rate": 44100, "codec": "pcm_s16le", "format": "ape", "level": 2000, "frames": 22050},
+    {"name": "ape_square_192k_s24_2ch_c1000", "expr": "if(mod(n,2),1,-1)|if(mod(n,2),-1,1)", "rate": 192000, "codec": "pcm_s24le", "format": "ape", "level": 1000, "frames": 9600},
+    {"name": "ape_same_22k05_s16_2ch_c3000", "expr": "0.5*sin(2*PI*440*t)|0.5*sin(2*PI*440*t)", "rate": 22050, "codec": "pcm_s16le", "format": "ape", "level": 3000, "frames": 11025},
+    {"name": "ape_odd_88k2_s24_1ch_c2000", "expr": "0.7*sin(2*PI*440*t)", "rate": 88200, "codec": "pcm_s24le", "format": "ape", "level": 2000, "frames": 12345},
+    {"name": "ape_one_frame_44k1_s16_2ch_c2000", "expr": "0.25|-0.25", "rate": 44100, "codec": "pcm_s16le", "format": "ape", "level": 2000, "frames": 1},
+    {"name": "ape_long_8k_s16_1ch_c1000", "expr": "0.6*sin(2*PI*(50*t+20*t*t))+0.05*random(5)", "rate": 8000, "codec": "pcm_s16le", "format": "ape", "level": 1000, "frames": 159801}
+  ],
+  "edits": [
+    {"name": "ape_truncated", "base": "ape_long_8k_s16_1ch_c1000", "edit": "truncated", "keep_frames": 1},
+    {"name": "ape_id3v2", "base": "ape_sine_44k1_s16_2ch_c1000", "edit": "id3v2", "tag_bytes": 1001},
+    {"name": "ape_apev2_tag", "base": "ape_sweep_48k_s16_2ch_c2000", "edit": "apev2_tag"}
+  ],
+  "invalid": [
+    {"name": "ape_bad_u8", "expr": "0.5*sin(2*PI*440*t)", "rate": 44100, "codec": "pcm_u8", "format": "ape", "level": 2000, "frames": 1000, "open": "UNSUPPORTED"},
+    {"name": "ape_bad_s32", "expr": "0.5*sin(2*PI*440*t)", "rate": 44100, "codec": "pcm_s32le", "format": "ape", "level": 2000, "frames": 1000, "open": "UNSUPPORTED"},
+    {"name": "ape_bad_f32", "expr": "0.5*sin(2*PI*440*t)", "rate": 44100, "codec": "pcm_f32le", "format": "ape", "level": 2000, "frames": 1000, "open": "UNSUPPORTED"},
+    {"name": "ape_bad_3ch", "expr": "0.1|0.2|0.3", "rate": 44100, "codec": "pcm_s16le", "format": "ape", "level": 2000, "frames": 1000, "open": "UNSUPPORTED"},
+    {"name": "ape_bad_version_3970", "base": "ape_sine_8k_s16_1ch_c2000", "edit": "version_3970", "format": "ape", "open": "UNSUPPORTED"},
+    {"name": "ape_bad_short_header", "base": "ape_sine_8k_s16_1ch_c2000", "edit": "short_header", "format": "ape", "open": "FORMAT"},
+    {"name": "ape_bad_no_seek_table", "base": "ape_sine_8k_s16_1ch_c2000", "edit": "no_seek_table", "format": "ape", "open": "FORMAT"},
+    {"name": "ape_bad_not_ape", "edit": "not_ape", "format": "ape", "open": "FORMAT"},
+    {"name": "ape_bad_empty_file", "edit": "empty_file", "format": "ape", "open": "FORMAT"}
+  ],
+  "seeks": [
+    {"vector": "ape_long_8k_s16_1ch_c1000", "at": 1000, "to": 150000},
+    {"vector": "ape_long_8k_s16_1ch_c1000", "at": 100000, "to": 5},
+    {"vector": "ape_sine_44k1_s16_2ch_c1000", "at": 30000, "to": 44100},
+    {"vector": "ape_noise_96k_s24_2ch_c3000", "at": 100, "to": 23000},
+    {"vector": "ape_sine_44k1_s16_2ch_c5000", "at": 5000, "to": 2000},
+    {"vector": "ape_id3v2", "at": 300, "to": 40000}
+  ],
+  "gapless": [
+    {"name": "ape_gapless_levels", "vectors": ["ape_sine_44k1_s16_2ch_c1000", "ape_sine_44k1_s16_2ch_c5000", "ape_id3v2"]},
+    {"name": "ape_gapless_mixed", "vectors": ["ape_one_frame_44k1_s16_2ch_c2000", "ape_bad_not_ape", "ape_noise_96k_s24_2ch_c3000", "ape_bad_u8", "ape_truncated", "ape_odd_88k2_s24_1ch_c2000"]}
+  ],
+  "io_errors": [
+    {"name": "ape_io_error", "vector": "ape_long_8k_s16_1ch_c1000", "at": 135000, "frames": 82944}
+  ]
+}
