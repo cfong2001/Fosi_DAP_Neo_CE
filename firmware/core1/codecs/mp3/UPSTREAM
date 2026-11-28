@@ -23,7 +23,9 @@
 #   CVE-2017-11552 and CVE-2018-7263 name mad_decoder_run in decoder.c. The
 #                  bug is in mpg321's use of the library (Debian #870406);
 #                  decoder.c is not built here.
-# The patches below are this port's own.
+# The patches below are this port's own: 0001 lets the glue give Layer III
+# static buffers (core 1 has no heap); 0002 replaces two left shifts of
+# negative samples, undefined in C, with multiplications.
 name: libmad
 url: https://codeberg.org/tenacityteam/libmad.git
 commit: 75b988215cd8f3ad194d1b398c37abcf9d7c2a1e
@@ -31,4 +33,4 @@ sha256: 2b41faafcdbdc88ce5f94e773e796869f1f297428eba2146f61c39bb8573f19d
 version: 0.16.5
 licence: GPL-2.0-or-later
 licence_file: COPYING
-patches: none
+patches: patches/0001-layer3-caller-buffers.patch patches/0002-layer12-no-negative-shift.patch

@@ -2596,22 +2596,11 @@ int mad_layer_III(struct mad_stream *stream, struct mad_frame *frame)
 
   mad_bit_init(&bufend_ptr, stream->bufend);
 
-  /* allocate Layer III dynamic structures */
+  /* the caller provides the Layer III dynamic structures (no heap) */
 
-  if (stream->main_data == 0) {
-    stream->main_data = malloc(MAD_BUFFER_MDLEN);
-    if (stream->main_data == 0) {
-      stream->error = MAD_ERROR_NOMEM;
-      return -1;
-    }
-  }
-
-  if (frame->overlap == 0) {
-    frame->overlap = calloc(2 * 32 * 18, sizeof(mad_fixed_t));
-    if (frame->overlap == 0) {
-      stream->error = MAD_ERROR_NOMEM;
-      return -1;
-    }
+  if (stream->main_data == 0 || frame->overlap == 0) {
+    stream->error = MAD_ERROR_NOMEM;
+    return -1;
   }
 
   nch = MAD_NCHANNELS(header);

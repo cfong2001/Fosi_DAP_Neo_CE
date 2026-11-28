@@ -84,7 +84,7 @@ mad_fixed_t I_sample(struct mad_bitptr *ptr, unsigned int nb, struct mad_stream 
   sample ^= 1 << (nb - 1);
   sample |= -(sample & (1 << (nb - 1)));
 
-  sample <<= MAD_F_FRACBITS - (nb - 1);
+  sample *= (mad_fixed_t) 1 << (MAD_F_FRACBITS - (nb - 1));
 
   /* requantize the sample */
 
@@ -361,7 +361,7 @@ void II_samples(struct mad_bitptr *ptr,
     requantized  = sample[s] ^ (1 << (nb - 1));
     requantized |= -(requantized & (1 << (nb - 1)));
 
-    requantized <<= MAD_F_FRACBITS - (nb - 1);
+    requantized *= (mad_fixed_t) 1 << (MAD_F_FRACBITS - (nb - 1));
 
     /* requantize the sample */
 
