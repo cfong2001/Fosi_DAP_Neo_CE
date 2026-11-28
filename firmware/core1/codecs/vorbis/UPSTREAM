@@ -1,0 +1,20 @@
+# Tremor (libvorbisidec), the lowmem branch: the integer Vorbis decoder
+# that keeps codebooks packed. CE's earlier swap (patches/vorbis_swap)
+# used the same branch at the same commit. Built without _LOW_ACCURACY_
+# (full precision) and without _ARM_ASSEM_ (plain C, so the host and
+# Unicorn runs share one arithmetic). Vendored: bitwise, codebook, dsp,
+# floor0, floor1, floor_lookup, info, mapping0, mdct, res012 and the
+# headers; framing.c and vorbisfile.c are not needed, codecs/ogg reads the
+# container.
+#
+# Patch 0001 makes the four overlap-add conversion sites in mdct.c round
+# to nearest instead of flooring, as CE's vorbis_rounding.md found: the
+# delivered SNR then sits within a few hundredths of a dB of the 16-bit
+# ceiling (codecs/ogg/measure.py prints it per vector).
+name: Tremor
+url: https://gitlab.xiph.org/xiph/tremor.git
+commit: 89a7534bf2e70112e0354452b17a78675ca92dbf
+sha256: 84558dc8c1d217538139654c8fc08834141a9d1427f47dcb6c7ae8e8fcab1c26
+licence: BSD-3-Clause
+licence_file: COPYING
+patches: 0001-mdct-round-the-output-to-nearest.patch
