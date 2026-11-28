@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Record stock DP3_V137's own hardware routines under Unicorn.
+
+Runs the stock code that milestone 1 replaces, one routine at a time, and
+writes every MMIO read and write it makes (and every millisecond delay it
+asks for) to fixtures in crates/hal/tests/stock/. The Rust drivers' host
+tests replay the same scenarios against the recording fake bus and must
+produce the same sequence; see crates/hal/tests/stock_oracle.rs.
+
+Only leaf services are stubbed: the millisecond delay (0x03064944, recorded
+as `d MS`), a cycle-count busy wait (0x03056bcc), debug logging, timer
+registration in key init, and the two ADC calls in the key scan. Every
+register access is the stock Thumb code executing.
+
+Routines:
+  board_init     module 0 0x0305328c  power hold and board pin states
+  key_init       module 1 0x0307d1cc  key and wheel inputs
+  lcd_init       module 4 0x0307cd22  panel reset and init (Neo panel driver),
+                                      with its panel ID probe 0x0307c98a stubbed
+  backlight_on   module 0 0x03064972  PWM backlight start and level
+  backlight_off  module 0 0x0306499e  PWM backlight stop
+  key_scan       module 0 0x030617a0  power and OK key mask
+  wheel          module 0 0x03061936  wheel quadrature decoder counters
+
+Usage: stock_oracle.py [--check]   (--check fails if a fixture is stale)
+"""
+import struct
+import sys
+from pathlib import Path
+
+from unicorn import (UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE,
+                     UC_MEM_WRITE, UC_MODE_MCLASS, UC_MODE_THUMB, Uc)
+from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1,
+                               UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M3)
+
+FIRMWARE = Path(__file__).resolve().parents[1]
+REPO = FIRMWARE.parent
+sys.path.insert(0, str(REPO / 'tools'))
+from rknano_image import Image  # noqa: E402
+
+FIXTURES = FIRMWARE / 'crates' / 'hal' / 'tests' / 'stock'
+REGISTERS = FIRMWARE / 'crates' / 'hal-regs' / 'registers.txt'
+SENTINEL = 0x0309F000            # return address that ends a run
+MMIO = [(0x40000000, 0x40200000), (0x50000000, 0x50040000), (0x60000000, 0x60100000)]
+DELAY_MS, BUSY_WAIT, LOG = 0x03064944, 0x03056bcc, 0x0306d8f0
+KEY_INIT_TIMERS = (0x03066754, 0x030664e8, 0x03056d8e, 0x03056c88, 0x030510a2)
+ADC_READY, ADC_READ = 0x0305ff12, 0x0305ff28
+PANEL_ID_PROBE = 0x0307c98a      # reads the panel ID by bit-banging; init only stores it
+CLOCKS = 0x030064e0              # stock clock record: +0x18 core Hz, +0x2c pclk Hz
+SAVEINFO = 0x030232a0            # +0x14 brightness setting
+PCLK_HZ = 24_000_000
+BRIGHTNESS = 2                   # stock setting index; table 0x03005762 gives 70
+GPIO = {0: 0x40160000, 1: 0x40170000, 2: 0x50030000}
+CANARY = 0x80000001              # DR and DDR start values, so read-modify-writes show
+WHEEL_COUNTERS = (0x03023178, 0x03023179, 0x0302317c)
+
+
+def register_names():
+    names = {}
+    for line in REGISTERS.read_text().splitlines():
+        cols = line.split()
+        if len(cols) < 4 or cols[0].startswith('#') or cols[2] != '-':
+            continue
+        address, name = int(cols[0], 16), cols[1]
+        if '[' in name:
+            base, count = name[:-1].split('[')
+            for i in range(int(count)):
+                names[address + 4 * i] = f'{base}[{i}]'
+        else:
+            names[address] = name
+    return names
+
+
+class Stock:
+    """Stock modules 0, 1 and 4 loaded at their execution addresses."""
+
+    def __init__(self, image):
+        self.uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+        self.uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M3)
+        self.uc.mem_map(0x03000000, 0x000A0000)
+        for start, end in MMIO:
+            self.uc.mem_map(start, end - start)
+        for index in (0, 1, 4):
+            record = image.modules[index]
+            for kind in ('code', 'data'):
+                off, length = image.module_region(index, kind)
+                self.uc.mem_write(record[f'{kind}_exec'], image.raw[off:off + length])
+        self.word(CLOCKS + 0x18, 24_000_000)
+        self.word(CLOCKS + 0x2c, PCLK_HZ)
+        self.uc.mem_write(SAVEINFO + 0x14, bytes([BRIGHTNESS]))
+        for base in GPIO.values():
+            self.word(base, CANARY)
+            self.word(base + 4, CANARY)
+        self.events = []
+        self.adc = 1023
+        stubs = {DELAY_MS: self._delay, BUSY_WAIT: None, LOG: None,
+                 ADC_READY: lambda: 1, ADC_READ: lambda: self.adc}
+        stubs.update({address: None for address in KEY_INIT_TIMERS})
+        self.stubs = stubs
+        self.uc.hook_add(UC_HOOK_BLOCK, self._on_block)
+        for start, end in MMIO:
+            self.uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, self._on_mmio, begin=start, end=end - 1)
+
+    def word(self, address, value=None):
+        if value is None:
+            return struct.unpack('<I', self.uc.mem_read(address, 4))[0]
+        self.uc.mem_write(address, struct.pack('<I', value))
+
+    def _delay(self):
+        self.events.append(f'd {self.uc.reg_read(UC_ARM_REG_R0)}')
+
+    def _on_block(self, uc, address, size, _):
+        if address == SENTINEL:
+            uc.emu_stop()
+        elif address in self.stubs:
+            action = self.stubs[address]
+            result = action() if action else None
+            if result is not None:
+                uc.reg_write(UC_ARM_REG_R0, result)
+            uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+    def _on_mmio(self, uc, access, address, size, value, _):
+        assert size == 4, f'{size}-byte MMIO access at {address:#x}'
+        if access == UC_MEM_WRITE:
+            self.events.append(f'w {address:#010x} {value & 0xFFFFFFFF:#010x}')
+        else:
+            self.events.append(f'r {address:#010x} {self.word(address):#010x}')
+
+    def call(self, function, *args):
+        for reg, arg in zip((UC_ARM_REG_R0, UC_ARM_REG_R1), args):
+            self.uc.reg_write(reg, arg)
+        self.uc.reg_write(UC_ARM_REG_SP, 0x03004000)
+        self.uc.reg_write(UC_ARM_REG_LR, SENTINEL | 1)
+        self.uc.emu_start(function | 1, SENTINEL, count=2_000_000)
+        assert self.uc.reg_read(UC_ARM_REG_PC) == SENTINEL, f'{function:#x} did not return'
+        return self.uc.reg_read(UC_ARM_REG_R0)
+
+    def take(self):
+        events, self.events = self.events, []
+        return events
+
+    def set_inputs(self, port, value):
+        self.word(GPIO[port] + 0x50, value)
+
+
+def initial_state():
+    lines = [f'set {base:#010x} {CANARY:#010x}' for base in GPIO.values()]
+    lines += [f'set {base + 4:#010x} {CANARY:#010x}' for base in GPIO.values()]
+    return lines
+
+
+def sequence(stock, function, *args):
+    if function == 0x0307cd22:
+        stock.stubs[PANEL_ID_PROBE] = lambda: 0
+    stock.take()
+    stock.call(function, *args)
+    return initial_state() + stock.take()
+
+
+def key_scan(stock):
+    lines = []
+    out = 0x03021000
+    for power in (0, 1):
+        for ok in (0, 1):
+            pins = power << 5 | ok << 14
+            stock.set_inputs(2, pins)
+            stock.word(out, 0xFFFFFFFF)
+            stock.take()
+            stock.call(0x030617a0, out)
+            lines.append(f'case {pins:#010x}')
+            lines += stock.take()
+            lines.append(f'mask {stock.word(out):#06x}')
+    return lines
+
+
+def wheel_script():
+    """Pin levels (A = GPIO2.12, B = GPIO2.13) for the decoder, one per poll:
+    turns both ways, pauses, a bounce and a reversal mid-detent."""
+    falling = [(1, 0), (1, 1), (0, 1), (0, 0)]   # stock decoder phases 2, 1, 0, 3
+    states = [(0, 0)] * 3
+    for _ in range(3):
+        for state in falling:
+            states += [state, state]
+    states += [(0, 0)] * 4
+    for _ in range(3):
+        for state in reversed(falling):
+            states.append(state)
+    states += [(1, 0), (0, 0), (1, 0), (1, 1), (1, 0), (1, 1), (0, 1), (1, 1), (1, 0)]
+    states += [(1, 1), (0, 1), (0, 0), (1, 0), (0, 0), (0, 1), (1, 1)]
+    return states
+
+
+def wheel(stock):
+    stock.set_inputs(2, 0)
+    stock.call(0x0307d1cc)   # key init seeds the decoder from the pins
+    lines = ['# a b rising falling total (stock counters 0x03023178, 0x03023179, 0x0302317c)']
+    for a, b in wheel_script():
+        stock.set_inputs(2, a << 12 | b << 13)
+        stock.call(0x03061936)
+        rising, falling = (stock.uc.mem_read(address, 1)[0] for address in WHEEL_COUNTERS[:2])
+        lines.append(f'{a} {b} {rising} {falling} {stock.word(WHEEL_COUNTERS[2])}')
+    return lines
+
+
+def record():
+    image = Image((REPO / 'DP3_V137.img').read_bytes())
+    fixtures = {}
+    for name, function in (('board_init', 0x0305328c), ('key_init', 0x0307d1cc),
+                           ('lcd_init', 0x0307cd22), ('backlight_on', 0x03064972),
+                           ('backlight_off', 0x0306499e)):
+        fixtures[name] = sequence(Stock(image), function)
+    fixtures['key_scan'] = key_scan(Stock(image))
+    fixtures['wheel'] = wheel(Stock(image))
+    names = register_names()
+    out = {}
+    for name, lines in fixtures.items():
+        header = [f'# Stock DP3_V137 {name}, recorded by firmware/tests/stock_oracle.py.',
+                  f'# pclk {PCLK_HZ} Hz, brightness setting {BRIGHTNESS}. Do not edit.']
+        body = []
+        for line in lines:
+            cols = line.split()
+            if cols[0] in ('r', 'w', 'set') and len(cols) == 3:
+                line = f'{line}  {names.get(int(cols[1], 16), "?")}'
+            body.append(line)
+        out[name] = '\n'.join(header + body) + '\n'
+    return out
+
+
+def main():
+    check = sys.argv[1:] == ['--check']
+    stale = []
+    for name, text in record().items():
+        path = FIXTURES / f'{name}.txt'
+        if check:
+            if not path.exists() or path.read_text() != text:
+                stale.append(path.name)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        print(f'{name}: {text.count(chr(10))} lines')
+    if stale:
+        sys.exit(f'stale stock fixtures: {", ".join(stale)}; rerun tests/stock_oracle.py')
+    print('stock_oracle: ' + ('fixtures current' if check else 'fixtures written'))
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,73 @@
+# Register map of the Fosi DAP Neo system core (RKNanoD), one row per
+# register or field. build.rs turns it into Rust constants, and the Python
+# emulation tests read the same file to name and allow MMIO addresses.
+#
+# Columns: address, BLOCK.REGISTER, field, bits. A register row has field "-"
+# and bits 31:0. NAME[n] is an array of n registers 4 bytes apart. A field row
+# repeats its register's address. Everything after the fourth column is a note.
+#
+# Sources: RKNanoD TRM rev 1.0 and the SDK headers for names and layout
+# (reference only, analysis/rknanod_trm.md), and stock DP3_V137 module 0 for
+# how each register is used (addresses are stock routines).
+#
+# address    register                  field        bits   note
+0x50010000   GRF.GPIO0_IOMUX[4]        -            31:0   2 bits per pin, write-enable in the high half; stock 0x030526f8
+0x50010010   GRF.GPIO0_PULL[4]         -            31:0   1 bit per pin, write-enable in the high half; stock 0x03060fdc
+0x50010020   GRF.GPIO1_IOMUX[4]        -            31:0
+0x50010030   GRF.GPIO1_PULL[4]         -            31:0
+0x50010040   GRF.GPIO2_IOMUX[4]        -            31:0
+0x50010050   GRF.GPIO2_PULL[4]         -            31:0
+0x500100C4   GRF.INTER_CON0            -            31:0   stock board init clears bit 0 (0x030529de)
+
+0x40160000   GPIO0.DR                  -            31:0   output level; stock 0x030560d2
+0x40160004   GPIO0.DDR                 -            31:0   1 = output; stock 0x03056098
+0x40160050   GPIO0.EXT_PORT            -            31:0   pad level; stock 0x030560f2
+0x40170000   GPIO1.DR                  -            31:0
+0x40170004   GPIO1.DDR                 -            31:0
+0x40170050   GPIO1.EXT_PORT            -            31:0
+0x50030000   GPIO2.DR                  -            31:0
+0x50030004   GPIO2.DDR                 -            31:0
+0x50030050   GPIO2.EXT_PORT            -            31:0
+
+0x40180000   CRU.PLL_CON0              -            31:0
+0x40180000   CRU.PLL_CON0              FBDIV        11:0
+0x40180000   CRU.PLL_CON0              POSTDIV1     14:12
+0x40180004   CRU.PLL_CON1              -            31:0
+0x40180004   CRU.PLL_CON1              REFDIV       5:0
+0x40180004   CRU.PLL_CON1              POSTDIV2     8:6
+0x40180010   CRU.MODE                  -            31:0
+0x40180010   CRU.MODE                  ON_PLL       0
+0x40180010   CRU.MODE                  CRYSTAL_DIV  13:8
+0x40180014   CRU.CLKSEL0               -            31:0
+0x40180014   CRU.CLKSEL0               CORE_DIV     2:0
+0x40180018   CRU.CLKSEL1               -            31:0
+0x40180018   CRU.CLKSEL1               PCLK_SHIFT   9:8
+0x40180080   CRU.CLKGATE[10]           -            31:0   1 = clock off, write-enable in the high half; stock 0x030525ac
+0x401800C0   CRU.SOFTRST[4]            -            31:0   1 = held in reset, write-enable in the high half; stock 0x0305261c
+
+0x400F0000   PWM0.CNT                  -            31:0   channel 0 drives the backlight on GPIO2.4; stock 0x03061144
+0x400F0004   PWM0.PERIOD               -            31:0
+0x400F0008   PWM0.DUTY                 -            31:0   low time: a smaller duty is a brighter backlight
+0x400F000C   PWM0.CTRL                 -            31:0
+0x400F000C   PWM0.CTRL                 ENABLE       0
+0x400F000C   PWM0.CTRL                 MODE         2:1    1 = continuous
+0x400F000C   PWM0.CTRL                 SCALE        23:16
+
+0x60070000   VOP.CON                   -            31:0   stock panel controller; this firmware drives the bus on GPIO0
+0x60070028   VOP.CMD                   -            31:0   stock panel command write (0x0306d2ec)
+0x6007002C   VOP.DATA                  -            31:0   stock panel data write (0x0306d2da)
+
+0xE000E010   SYST.CSR                  -            31:0
+0xE000E010   SYST.CSR                  ENABLE       0
+0xE000E010   SYST.CSR                  TICKINT      1
+0xE000E010   SYST.CSR                  CLKSOURCE    2
+0xE000E010   SYST.CSR                  COUNTFLAG    16
+0xE000E014   SYST.RVR                  -            31:0
+0xE000E018   SYST.CVR                  -            31:0
+0xE000E180   NVIC.ICER[8]              -            31:0
+0xE000E280   NVIC.ICPR[8]              -            31:0
+0xE000ED04   SCB.ICSR                  -            31:0
+0xE000ED04   SCB.ICSR                  PENDSTCLR    25
+0xE000ED08   SCB.VTOR                  -            31:0
+0xE000ED0C   SCB.AIRCR                 -            31:0
+0xE000ED24   SCB.SHCSR                 -            31:0
