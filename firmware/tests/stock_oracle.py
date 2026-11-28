@@ -226,18 +226,22 @@ def record():
     return out
 
 
+def stale_fixtures():
+    """The fixtures that differ from a fresh recording of the stock image."""
+    return [name for name, text in record().items()
+            if not (FIXTURES / f'{name}.txt').exists() or (FIXTURES / f'{name}.txt').read_text() != text]
+
+
 def main():
     check = sys.argv[1:] == ['--check']
-    stale = []
-    for name, text in record().items():
-        path = FIXTURES / f'{name}.txt'
-        if check:
-            if not path.exists() or path.read_text() != text:
-                stale.append(path.name)
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        print(f'{name}: {text.count(chr(10))} lines')
+    if check:
+        stale = stale_fixtures()
+    else:
+        stale = []
+        for name, text in record().items():
+            FIXTURES.mkdir(parents=True, exist_ok=True)
+            (FIXTURES / f'{name}.txt').write_text(text)
+            print(f'{name}: {text.count(chr(10))} lines')
     if stale:
         sys.exit(f'stale stock fixtures: {", ".join(stale)}; rerun tests/stock_oracle.py')
     print('stock_oracle: ' + ('fixtures current' if check else 'fixtures written'))

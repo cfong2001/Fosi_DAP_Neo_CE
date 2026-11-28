@@ -9,6 +9,10 @@ version = "0.0.0"
 [[package]]
 name = "neo-device"
 version = "0.0.0"
+dependencies = [
+ "neo-hal",
+ "neo-hal-regs",
+]
 
 [[package]]
 name = "neo-hal"

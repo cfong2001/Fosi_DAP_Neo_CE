@@ -1,17 +1,22 @@
 //! Module 0 for the Fosi DAP Neo system core.
 //!
-//! Milestone 0 honours the boot contract and nothing else: it masks the
-//! loader's interrupts, zeroes `.bss`, points exceptions at its own vector
-//! table and waits for interrupts forever. It drives no hardware, so a real
-//! player stays dark until reset. Do not flash it.
+//! Milestone 1, a hardware-test candidate: it holds the power rail, brings
+//! up the panel and backlight, draws a test screen and counts wheel steps
+//! on it, and switches off after a long press of the power key. The reset
+//! path honours the boot contract in DESIGN.md; the drivers are neo-hal.
 
 #![no_std]
 #![no_main]
 
-use core::arch::{asm, naked_asm};
+use core::arch::naked_asm;
 use core::panic::PanicInfo;
-use core::ptr::write_volatile;
-use core::sync::atomic::{AtomicU32, Ordering};
+
+use neo_hal::clock::{self, ClockWords, Clocks};
+use neo_hal::keys::{self, PowerKey, Turn};
+use neo_hal::panel::Panel;
+use neo_hal::{Bus, backlight, board, test_card};
+use neo_hal_regs::mmio::{self, Mmio};
+use neo_hal_regs::{nvic, scb, syst};
 
 type Handler = unsafe extern "C" fn() -> !;
 
@@ -76,18 +81,13 @@ static VECTOR_TABLE: VectorTable = VectorTable {
     sys_tick: halt,
 };
 
-/// Counts the idle loop's wake-ups. With every interrupt masked this should
-/// stay near zero; a climbing count means something keeps waking the core.
-static IDLE_WAKES: AtomicU32 = AtomicU32::new(0);
-
-const SYST_CSR: *mut u32 = 0xE000_E010 as *mut u32;
-const NVIC_ICER: *mut u32 = 0xE000_E180 as *mut u32;
-const NVIC_ICPR: *mut u32 = 0xE000_E280 as *mut u32;
-const VTOR: *mut u32 = 0xE000_ED08 as *mut u32;
-const AIRCR: *mut u32 = 0xE000_ED0C as *mut u32;
-const SHCSR: *mut u32 = 0xE000_ED24 as *mut u32;
-const NVIC_WORDS: usize = 8;
 const AIRCR_VECTCLRACTIVE: u32 = 0x05FA_0002;
+/// Stock's brightness setting 3 of 5 ("60%").
+const BRIGHTNESS: usize = 2;
+/// Main-loop passes wait for the next 1 ms tick.
+const TICK_MS: u32 = 1;
+/// The power key must stay up this long before the rail is let go.
+const RELEASE_MS: u32 = 50;
 
 /// Runs before anything may touch the stack or a static: it takes the stack
 /// from the linker script rather than trusting the loader's SP, as stock's
@@ -118,37 +118,88 @@ unsafe extern "C" fn reset() -> ! {
 }
 
 /// Leaves the loader's interrupt state behind, in stock's order
-/// (module 0, 0x030556e4..0x0305571a), then idles.
+/// (module 0, 0x030556e4..0x0305571a), then runs the milestone.
 extern "C" fn start() -> ! {
-    // SAFETY: these are the architectural System Control Space registers,
-    // written with interrupts masked before anything else depends on them.
-    unsafe {
-        write_volatile(SHCSR, 0);
-        write_volatile(SYST_CSR, 0);
-        for word in 0..NVIC_WORDS {
-            write_volatile(NVIC_ICER.add(word), u32::MAX);
-            write_volatile(NVIC_ICPR.add(word), u32::MAX);
-        }
-        write_volatile(VTOR, &raw const VECTOR_TABLE as u32);
-        write_volatile(AIRCR, AIRCR_VECTCLRACTIVE);
-        asm!("dsb", "isb", options(nomem, nostack, preserves_flags));
+    let Some(mut bus) = Mmio::take() else { halt() };
+    bus.write(scb::SHCSR, 0);
+    bus.write(syst::CSR, 0);
+    for (icer, icpr) in nvic::ICER.into_iter().zip(nvic::ICPR) {
+        bus.write(icer, u32::MAX);
+        bus.write(icpr, u32::MAX);
     }
-    idle()
+    bus.write(scb::VTOR, &raw const VECTOR_TABLE as u32);
+    bus.write(scb::AIRCR, AIRCR_VECTCLRACTIVE);
+    mmio::barrier();
+    run(&mut bus)
 }
 
-fn idle() -> ! {
+fn run(bus: &mut Mmio) -> ! {
+    // Power hold is the first step: the player stays on from here.
+    board::run(bus, board::INIT);
+    let clocks = Clocks::from_words(ClockWords::read(bus));
+    clock::start_tick(bus, clocks.core_hz);
+    let mut wheel = keys::init(bus);
+    let panel = Panel::start(bus);
+    let mut shown = keys::scan(bus);
+    let mut count: i32 = 0;
+    test_card::draw(&panel, bus, count, shown);
+    backlight::on(bus, clocks.pclk_hz, backlight::LOW_PERCENT[BRIGHTNESS]);
+
+    let mut power = PowerKey::default();
     loop {
-        // SAFETY: wfi only waits; with PRIMASK set no handler runs.
-        unsafe { asm!("wfi", options(nomem, nostack, preserves_flags)) };
-        IDLE_WAKES.fetch_add(1, Ordering::Relaxed);
+        let now = keys::scan(bus);
+        let step = match keys::poll_wheel(bus, &mut wheel) {
+            Some(Turn::Rising) => 1,
+            Some(Turn::Falling) => -1,
+            None => 0,
+        };
+        if step != 0 {
+            count = count.wrapping_add(step);
+            test_card::draw_count(&panel, bus, count);
+        }
+        if now != shown {
+            test_card::draw_keys(&panel, bus, now);
+            shown = now;
+        }
+        if power.update(now.power, TICK_MS) {
+            power_off(bus, &panel);
+        }
+        wait_tick(bus);
     }
 }
 
-/// Where faults and panics stop. Unlike `idle` it never waits for an
+/// Darkens the screen, waits for the power key to come up (while it is down
+/// it keeps the rail on by itself), then lets go of the power hold.
+fn power_off(bus: &mut Mmio, panel: &Panel) -> ! {
+    backlight::off(bus);
+    panel.sleep(bus);
+    let mut released_ms = 0;
+    while released_ms < RELEASE_MS {
+        wait_tick(bus);
+        released_ms = if keys::scan(bus).power {
+            0
+        } else {
+            released_ms + TICK_MS
+        };
+    }
+    board::release_power(bus);
+    // Still running means USB power: stay dark until it goes.
+    loop {
+        wait_tick(bus);
+    }
+}
+
+/// Sleeps until the next SysTick. Interrupts stay masked; the pending tick
+/// wakes the core and is cleared here, so no handler runs.
+fn wait_tick(bus: &mut Mmio) {
+    clock::clear_tick(bus);
+    mmio::wait_for_interrupt();
+}
+
+/// Where faults and panics stop. Unlike the main loop it never waits for an
 /// interrupt, so the boot emulation can tell the two apart.
 extern "C" fn halt() -> ! {
-    // SAFETY: masking interrupts touches no memory.
-    unsafe { asm!("cpsid i", options(nomem, nostack, preserves_flags)) };
+    mmio::disable_interrupts();
     loop {
         core::hint::spin_loop();
     }
