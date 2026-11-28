@@ -5,7 +5,7 @@
  * reconstruct_channel_pair, ifilter_bank and faad_imdct keep about 45 KiB of
  * locals between them; the deepest scenario uses 45936 bytes). Everything
  * else a stream needs comes from the 60 KiB MP4_POOL_BYTES pool in .bss,
- * which AAC and ALAC share. Stack and .bss fill program RAM to within 4 KiB.
+ * which AAC and ALAC share. Stack and .bss leave about 5 KiB of program RAM.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
