@@ -5,15 +5,25 @@ codec library you are porting. [ABI.md](ABI.md) explains what core 0 and
 core 1 exchange. `include/ce_codec.h` is the interface your glue code
 implements.
 
-A finished port has these files.
+A finished port has these files, all in its own two directories. The
+Makefile, the harnesses and the lint discover them, so a port edits no
+shared file. `codecs/wav/` and `programs/wav/` are the worked example.
 
 - `codecs/<name>/UPSTREAM`, the pin and licence of the source you vendor.
 - `codecs/<name>/upstream/`, the vendored source, unchanged except for
   patches listed in `UPSTREAM`.
-- `codecs/<name>/<name>.c`, the glue that fills one `ce_codec` table entry.
+- `codecs/<name>/<name>.c`, the glue that fills and registers one
+  `ce_codec` table entry.
+- `codecs/<name>/codec.mk`, its sources, flags and programs.
+- `codecs/<name>/vectors.json`, its test vectors and scenarios.
+- `codecs/<name>/gen_vectors.py`, only when ffmpeg alone cannot make its
+  vectors.
 - `programs/<name>/program.c` and `programs/<name>/<name>.ld.S`, the program
-  image and its memory budget.
-- Entries in `harness/vectors.json`.
+  image and its memory budget. A codec that joins an existing program (ALAC
+  in the AAC program, say) has no `programs/` directory of its own.
+
+The one shared line a port may need is a codec id (step 1 below). WMA and
+DSD have none yet.
 
 ## Check the licence first
 
@@ -63,7 +73,7 @@ compatible. `A AND B` needs both. Copy the upstream licence file into
    as the next number and raise `CE_CODEC_COUNT`. FLAC, MP3, AAC, Vorbis,
    Opus, ALAC and APE already have ids. Adding an id does not change the
    ABI version. Changing a layout does.
-2. Write `codecs/<name>/<name>.c` and export one table entry.
+2. Write `codecs/<name>/<name>.c` with one table entry and register it.
 
 		const ce_codec ce_codec_<name> = {
 			.id = CE_CODEC_<NAME>,
@@ -73,9 +83,35 @@ compatible. `A AND B` needs both. Copy the upstream licence file into
 			.seek = <name>_seek,
 			.close = <name>_close,
 		};
+		CE_CODEC_REGISTER(ce_codec_<name>);
 
-3. Declare it in `codecs/codecs.h` and add it to `host_codecs` in
-   `harness/host/ce_host.c`.
+   `CE_CODEC_REGISTER` puts a pointer to the entry in section `ce_codecs`.
+   The linker collects that section, so a core-1 program's codec table is
+   every codec linked into it and the host harness's is every codec. The
+   host harness stops when two codecs share an id. The `name` is what
+   `vectors.json` calls the `decoder`, and `CE_CODEC_<NAME>` must be that
+   name in capitals.
+3. Write `codecs/<name>/codec.mk`. The Makefile sets `codec_dir` to
+   `codecs/<name>`, clears the variables below and includes the file. Paths
+   start at `firmware/core1`.
+
+		codec_src := $(codec_dir)/<name>.c $(wildcard $(codec_dir)/upstream/src/*.c)
+		codec_includes := $(codec_dir)/upstream/include
+		codec_cflags := -DFIXED_POINT
+		codec_cflags.$(codec_dir)/upstream/src := -Wno-shadow -Wno-cast-align
+		codec_programs := <name>
+
+| Variable | Meaning |
+|---|---|
+| `codec_src` | C sources. Required. |
+| `codec_includes` | include directories for the codec's own sources |
+| `codec_cflags` | extra flags for the codec's own sources |
+| `codec_cflags.<dir>` | extra flags for its sources directly in `<dir>`. Relax warnings for vendored code here, one directory at a time, never in `codec_cflags` for your glue. |
+| `codec_programs` | the programs that link the codec. The Makefile stops on a name with no `programs/<name>/`. |
+| `codec_vector_deps` | files to build before the vectors, for example an encoder that rules in your `codec.mk` build under `$(BUILD)` for your `gen_vectors.py` |
+
+Every codec builds into the host harness, with or without a program. The
+same flags apply to the target and host builds.
 
 The glue follows the contract in `ce_codec.h`.
 
@@ -118,9 +154,11 @@ static-buffer options where it has them.
 
 ## Add the program
 
-1. Write `programs/<name>/program.c` with the codec table and the image
-   header. Copy `programs/wav/program.c` and change the names and the
-   `codec_mask`.
+1. Write `programs/<name>/program.c` with the image header. Copy
+   `programs/wav/program.c` and change the name and the `codec_mask`. The
+   mask must list every codec whose `codec_programs` names the program:
+   the emulated run fails at boot when the table the runtime reports
+   differs from the header.
 2. Write `programs/<name>/<name>.ld.S` with the budget, then include the
    shared script.
 
@@ -128,8 +166,8 @@ static-buffer options where it has them.
 		#define CE_ARENA_SIZE 0
 		#include "core1.ld.S"
 
-3. In the `Makefile`, add the program to `PROGRAMS`, set
-   `CODEC_SRC_<name>` to its sources and add them to `ALL_CODEC_SRC`.
+A directory `programs/<name>/` with a `program.c` is a program, and
+`make` builds `build/<name>.bin` from it.
 
 The link fails when the program breaks the budget. The image (code,
 read-only data and the `.data` image) must fit 128 KiB. `.data`, `.bss`, the
@@ -144,9 +182,12 @@ deepest scenario.
 
 ## Add test vectors
 
-Add entries to `harness/vectors.json`. Each base entry renders an
-`aevalsrc` expression with ffmpeg and takes ffmpeg's own decode as the
-reference.
+Write `codecs/<name>/vectors.json`. `harness/gen_vectors.py` reads every
+codec's file, and vector and scenario names must be unique across codecs.
+It has three lists of vectors. Each `base` entry renders an `aevalsrc`
+expression with ffmpeg and takes ffmpeg's own decode as the reference. Each
+`edits` entry derives a file from a base (`base` names it). Each `invalid`
+entry must fail OPEN with its `open` status.
 
 | Field | Meaning |
 |---|---|
@@ -154,15 +195,42 @@ reference.
 | `expr`, `rate`, `frames` | the signal: an `aevalsrc` expression (one per channel, split by `\|`), its rate and its exact length |
 | `codec` | the ffmpeg encoder, for example `flac` |
 | `format` | the ffmpeg muxer and the file extension, `wav` when absent |
-| `decoder` | the core-1 codec name, `wav` when absent. The emulated run loads `build/<decoder>.elf`. |
+| `decoder` | the core-1 codec name, the directory name when absent. The emulated run loads `build/<decoder>.elf` when its header carries the codec, else the first program that does. |
 | `bits` | the reference bit depth, 16 or 24. Needed when `codec` is not a PCM encoder. |
 | `min_snr_db` | lossy codecs only: the SNR the decode must reach against ffmpeg |
 
 Cover the formats the codec plays: each rate family (44.1, 48, 96, 192 kHz),
 mono and stereo, 16 and 24 bits, silence, full-scale signals, noise, and a
 length that is not a whole number of codec frames. Add files the codec must
-refuse to `invalid` with their expected `open` status. Add seek and gapless
-scenarios in `scenarios()` in `harness/check.py`.
+refuse to `invalid` with their expected `open` status.
+
+Every vector is a scenario on its own. Three more lists add scenarios.
+
+| List | Entry | Scenario |
+|---|---|---|
+| `seeks` | `vector`, `at`, `to` | play `at` frames, then seek to frame `to` |
+| `gapless` | `name`, `vectors` | play the vectors back to back in one stream of commands |
+| `io_errors` | `name`, `vector`, `at`, `frames` | every read at byte `at` fails; expect the first `frames` frames and an `IO` end |
+
+### Make vectors without ffmpeg
+
+When ffmpeg cannot encode the format (APE, DSD) or the vectors edit the
+container (WAV), write `codecs/<name>/gen_vectors.py` with
+
+	def make(kind, item, ctx):
+	    return input_bytes, expected_pcm_bytes
+
+It is called for every entry, with `kind` `"base"`, `"edit"` or
+`"invalid"`. The reference of an invalid entry is ignored.
+`ctx.default(kind, item)` does what the generator does without the file.
+`ctx.render(item, path)` renders the signal with the entry's ffmpeg `codec`
+and `format`; pass a copy of the entry with `"codec": "pcm_s16le"` to get
+a WAV for your own encoder. `ctx.reference(item, path)` decodes a file with
+ffmpeg. `ctx.ffmpeg(*args)` runs ffmpeg. `ctx.base(name)` returns an earlier
+base as `(input, reference, format)`. `ctx.out` is the vectors directory and
+`ctx.build` the build directory. Build an encoder with rules in `codec.mk`
+and name it in `codec_vector_deps`. `codecs/wav/gen_vectors.py` is the
+example.
 
 `gen_vectors.py` checks that the reference holds exactly `frames` frames. A
 lossy encoder adds delay and padding. For those formats, decide how ffmpeg
