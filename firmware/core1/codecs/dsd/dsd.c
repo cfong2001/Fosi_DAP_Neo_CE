@@ -90,22 +90,41 @@ static void build_table(const int32_t *taps, uint32_t bytes, uint32_t msb_first)
 	ds.table_msb = msb_first;
 }
 
-/* First stage: p points at the newest byte of the window. */
-#define S1_SUM(name, n) \
-	static int32_t name(const uint8_t *p) \
+/* First stage, one pass over `count` windows for tables [j0, j0 + G): p
+ * points at the newest byte of the first window, windows advance by step.
+ * G tables at a time keep every table base in a register, so a lookup is a
+ * byte load, a table load and an add. */
+#define S1_PASS(G) \
+	static void s1_pass##G(int32_t *dst, const uint8_t *p, uint32_t count, uint32_t step, uint32_t j0) \
 	{ \
-		int32_t sum = 0; \
-		_Pragma("GCC unroll 32") for (int j = 0; j < n; j++) sum += ds.table[j][p[-j]]; \
-		return sum; \
+		const int32_t(*t)[256] = ds.table + j0; \
+		p -= j0; \
+		for (uint32_t k = 0; k < count; k++, p += step) { \
+			int32_t sum = j0 ? dst[k] : 0; \
+			_Pragma("GCC unroll 8") for (int j = 0; j < G; j++) sum += t[j][p[-j]]; \
+			dst[k] = sum; \
+		} \
 	}
-S1_SUM(s1_sum_16, DSD_S1_16_BYTES)
-S1_SUM(s1_sum_32, DSD_S1_32_BYTES)
+S1_PASS(6)
+S1_PASS(7)
+
+_Static_assert(DSD_S1_16_BYTES == 12 && DSD_S1_32_BYTES == 26, "the passes below cover the windows");
+
+static void first_stage(int32_t *dst, const uint8_t *p, uint32_t count, uint32_t step)
+{
+	s1_pass6(dst, p, count, step, 0);
+	s1_pass6(dst, p, count, step, 6);
+	if (step == 4) {
+		s1_pass7(dst, p, count, step, 12);
+		s1_pass7(dst, p, count, step, 19);
+	}
+}
 
 static int32_t half_band(const int32_t *u)
 {
 	/* u points at the centre of the 27-tap window. */
 	int64_t sum = (int64_t)u[0] * (1 << (DSD_HB_BITS - 1));
-	for (int k = 0; k < DSD_HB_TAPS; k++)
+	_Pragma("GCC unroll 8") for (int k = 0; k < DSD_HB_TAPS; k++)
 		sum += (int64_t)dsd_hb[k] * (u[-(2 * k + 1)] + u[2 * k + 1]);
 	int64_t v = (sum + ((int64_t)1 << (OUT_SHIFT - 1))) >> OUT_SHIFT;
 	return v > 0x7FFFFF ? 0x7FFFFF : v < -0x800000 ? -0x800000 : (int32_t)v;
@@ -120,26 +139,27 @@ static ce_status filter(uint32_t n)
 	/* The newest byte e of each first-stage window has (e + 1) % step == 0. */
 	uint32_t e = (v0 + step) / step * step - 1;
 	uint32_t first_new = ds.u_count;
-	for (; e < v0 + n; e += step) {
-		if (e + 1 - ds.restart < ds.window)
-			continue;
+	/* Skip windows that would reach before the last reset. */
+	if (e + 1 - ds.restart < ds.window)
+		e += (ds.restart + ds.window - (e + 1) + step - 1) / step * step;
+	if (e < v0 + n) {
+		uint32_t count = (v0 + n - 1 - e) / step + 1;
 		if (ds.u_count == 0)
 			ds.u_base = (e + 1) / step - 1;
-		for (uint32_t c = 0; c < channels; c++) {
-			const uint8_t *p = ds.in[c] + HISTORY + (e - v0);
-			ds.u[c][ds.u_count] = step == 2 ? s1_sum_16(p) : s1_sum_32(p);
-		}
-		ds.u_count++;
+		for (uint32_t c = 0; c < channels; c++)
+			first_stage(ds.u[c] + ds.u_count, ds.in[c] + HISTORY + (e - v0), count, step);
+		ds.u_count += count;
 	}
 	/* Half-band outputs at odd first-stage indices with a full window. */
 	uint8_t *o = ds.out;
-	for (uint32_t i = first_new; i < ds.u_count; i++) {
-		uint32_t index = ds.u_base + i;
-		if (!(index & 1) || i < HB_SPAN - 1)
+	uint32_t i = first_new > HB_SPAN - 1 ? first_new : HB_SPAN - 1;
+	i += !((ds.u_base + i) & 1);
+	for (; i < ds.u_count; i += 2) {
+		uint32_t half = (ds.u_base + i - 1) / 2;
+		if (half < ds.first_out + ds.next_frame)
 			continue;
-		uint32_t frame = (index - 1) / 2 - ds.first_out;
-		if ((index - 1) / 2 < ds.first_out || frame < ds.next_frame || frame >= ds.frames)
-			continue;
+		if (half - ds.first_out >= ds.frames)
+			break;
 		for (uint32_t c = 0; c < channels; c++) {
 			uint32_t v = (uint32_t)half_band(ds.u[c] + i - (HB_SPAN - 1) / 2);
 			*o++ = (uint8_t)v;
