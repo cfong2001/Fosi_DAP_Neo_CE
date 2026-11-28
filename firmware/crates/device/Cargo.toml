@@ -1,0 +1,13 @@
+[package]
+name = "neo-device"
+description = "Module 0 image for the Fosi DAP Neo system core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "neo-device"
+test = false
+bench = false

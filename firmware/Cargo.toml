@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/device"]
+# The device crate only builds for thumbv7m-none-eabi (see build.sh), so plain
+# `cargo test` and `cargo clippy` cover the host-testable crates.
+default-members = ["crates/core"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97"
+license = "GPL-3.0-or-later"
+publish = false
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = "s"
+debug = false
