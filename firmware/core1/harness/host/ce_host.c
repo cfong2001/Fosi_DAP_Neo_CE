@@ -23,15 +23,10 @@
 #include <string.h>
 
 #include "ce_runtime.h"
-#include "codecs.h"
+#include "registry.h"
 
 #define MAX_FILES 16
 #define NO_OFFSET 0xFFFFFFFFu
-
-static const ce_codec *const host_codecs[] = {
-	&ce_codec_wav,
-	NULL,
-};
 
 static const char *const status_names[] = {
 	"OK", "END", "UNSUPPORTED", "FORMAT", "IO", "STATE", "RANGE", "COMMAND", "INTERNAL",
@@ -369,6 +364,7 @@ int main(int argc, char **argv)
 	}
 	if (argc - arg < 2 || argc - arg - 1 > MAX_FILES)
 		fail("usage: ce_host [options] OUT.raw IN [IN ...]");
+	const ce_codec *const *host_codecs = ce_host_codecs();
 	const ce_codec *codec = NULL;
 	for (const ce_codec *const *c = host_codecs; *c != NULL; c++)
 		if (strcmp((*c)->name, codec_name) == 0)

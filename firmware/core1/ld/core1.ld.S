@@ -32,6 +32,10 @@ SECTIONS
 		*(.text .text.*)
 		*(.rodata .rodata.*)
 		. = ALIGN(4);
+		/* The program's codec table: every registered entry, then NULL. */
+		ce_program_codecs = .;
+		KEEP(*(ce_codecs))
+		LONG(0)
 	} > CODE
 
 	.data :

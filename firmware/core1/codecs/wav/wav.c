@@ -8,7 +8,7 @@
  */
 #include <string.h>
 
-#include "codecs.h"
+#include "ce_codec.h"
 
 #define TAG_PCM 0x0001
 #define TAG_EXTENSIBLE 0xFFFE
@@ -159,3 +159,4 @@ const ce_codec ce_codec_wav = {
 	.seek = wav_seek,
 	.close = wav_close,
 };
+CE_CODEC_REGISTER(ce_codec_wav);

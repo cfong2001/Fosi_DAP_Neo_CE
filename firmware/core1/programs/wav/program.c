@@ -1,14 +1,10 @@
 /*
- * program.c: the WAV program.
+ * program.c: the WAV program. Its codec table is every codec linked into it
+ * (see CE_CODEC_REGISTER), so this file holds only the image header.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-#include "codecs.h"
-
-const ce_codec *const ce_program_codecs[] = {
-	&ce_codec_wav,
-	NULL,
-};
+#include "ce_codec.h"
 
 __attribute__((section(".ce_header"), used)) const ce_image_header ce_program_header = {
 	.magic = CE_IMAGE_MAGIC,

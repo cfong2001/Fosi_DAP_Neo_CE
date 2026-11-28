@@ -45,6 +45,12 @@ typedef struct ce_codec {
 	void (*close)(void);
 } ce_codec;
 
+/* Registers a table entry. The linker collects the entries of every object it
+ * links into section ce_codecs: a core-1 program carries the codecs it links,
+ * the host harness all of them. No shared list names a codec. */
+#define CE_CODEC_REGISTER(entry) \
+	__attribute__((used, section("ce_codecs"))) static const ce_codec *const ce_codec_slot_##entry = &(entry)
+
 /* Input: the stream's bytes, read through the ring core 0 fills. */
 uint32_t ce_in_size(void);                    /* stream length in bytes */
 uint32_t ce_in_tell(void);                    /* offset of the next byte */

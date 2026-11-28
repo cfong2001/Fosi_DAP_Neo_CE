@@ -9,7 +9,7 @@
 #include <stdlib.h>
 
 #include "ce_runtime.h"
-#include "codecs.h"
+#include "registry.h"
 
 #define ARENA_BYTES 64
 
@@ -37,14 +37,13 @@ void ce_port_notify(void)
 
 int main(void)
 {
-	static const ce_codec *const codecs[] = {&ce_codec_wav, NULL};
 	static ce_host_block host;
 	static ce_dsp_block dsp;
 	static uint8_t in_ring[CE_IN_RING_SIZE];
 	static uint8_t out_ring[CE_OUT_RING_SIZE];
 	static _Alignas(8) uint8_t arena[ARENA_BYTES];
 	const ce_shared shared = {&host, &dsp, in_ring, out_ring, arena, ARENA_BYTES};
-	ce_rt_init(&shared, codecs);
+	ce_rt_init(&shared, ce_host_codecs());
 
 	uint8_t *a = ce_arena_alloc(5);
 	uint8_t *b = ce_arena_alloc(8);
