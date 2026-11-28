@@ -3,10 +3,12 @@
 #   make            build every program and the host harness
 #   make check      check codec pins, generate vectors, run both harnesses
 #
+# Programs and codecs are discovered: adding one touches only its own
+# programs/<name>/ or codecs/<name>/ directory. See PORTING.md.
+#
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 BUILD ?= build
-PROGRAMS := wav
 
 CROSS ?= arm-none-eabi-
 CC := $(CROSS)gcc
@@ -22,19 +24,58 @@ TARGET_LDFLAGS := -mcpu=cortex-m3 -mthumb -nostdlib -Wl,--gc-sections -Wl,--fata
 	-Wl,--no-warn-rwx-segments
 HOST_CFLAGS := -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
 	-fno-omit-frame-pointer $(WARN) -Iinclude -Iruntime
+DEPFLAGS := -MMD -MP
 
 RUNTIME_SRC := runtime/runtime.c
 TARGET_SRC := runtime/startup.c runtime/mailbox.c runtime/port_target.c runtime/libc.c $(RUNTIME_SRC)
-CODEC_SRC_wav := codecs/wav/wav.c
-ALL_CODEC_SRC := $(CODEC_SRC_wav)
-HEADERS := $(wildcard include/*.h runtime/*.h harness/host/*.h)
 HOST_SRC := harness/host/registry.c $(RUNTIME_SRC)
+
+# A program is a directory programs/<name>/ with program.c and <name>.ld.S.
+PROGRAMS := $(patsubst programs/%/program.c,%,$(sort $(wildcard programs/*/program.c)))
+# The program the emulator's fence self-test runs.
+SELF_TEST_PROGRAM := wav
+
+# A codec is a directory codecs/<name>/ with a codec.mk. For each one the
+# Makefile sets codec_dir to codecs/<name>, clears the variables below and
+# includes the file. Paths start at firmware/core1.
+#   codec_src           C sources
+#   codec_includes      include directories for the codec's own sources
+#   codec_cflags        extra flags for the codec's own sources
+#   codec_cflags.<dir>  extra flags for its sources directly in <dir>
+#   codec_programs      the programs that link the codec
+CODECS := $(patsubst codecs/%/codec.mk,%,$(sort $(wildcard codecs/*/codec.mk)))
+
+src_cflags = $(addprefix -I,$(codec_includes)) $(codec_cflags) $(codec_cflags.$(patsubst %/,%,$(dir $(1))))
+
+# $(1) is the codec name.
+define codec
+codec_dir := codecs/$(1)
+codec_src :=
+codec_includes :=
+codec_cflags :=
+codec_programs :=
+include codecs/$(1)/codec.mk
+$$(if $$(codec_src),,$$(error codecs/$(1)/codec.mk sets no codec_src))
+$$(if $$(filter-out $$(PROGRAMS),$$(codec_programs)),$$(error codecs/$(1)/codec.mk: no program $$(filter-out $$(PROGRAMS),$$(codec_programs))))
+CODEC_SRC_$(1) := $$(codec_src)
+CODEC_PROGRAMS_$(1) := $$(codec_programs)
+$$(foreach s,$$(codec_src),$$(eval SRC_CFLAGS.$$(s) := $$(call src_cflags,$$(s))))
+$$(patsubst %.c,$(BUILD)/target/%.o,$$(codec_src)) $$(patsubst %.c,$(BUILD)/host/obj/%.o,$$(codec_src)): codecs/$(1)/codec.mk
+endef
+$(foreach c,$(CODECS),$(eval $(call codec,$(c))))
+
+ALL_CODEC_SRC := $(foreach c,$(CODECS),$(CODEC_SRC_$(c)))
+program_codec_src = $(foreach c,$(CODECS),$(if $(filter $(1),$(CODEC_PROGRAMS_$(c))),$(CODEC_SRC_$(c))))
 
 all: $(foreach p,$(PROGRAMS),$(BUILD)/$(p).bin) $(BUILD)/host/ce_host
 
-$(BUILD)/target/%.o: %.c $(HEADERS)
+$(BUILD)/target/%.o: %.c
 	@mkdir -p $(@D)
-	$(CC) $(TARGET_CFLAGS) $(if $(filter runtime/libc.c,$<),-fno-tree-loop-distribute-patterns) -c $< -o $@
+	$(CC) $(TARGET_CFLAGS) $(SRC_CFLAGS.$<) $(if $(filter runtime/libc.c,$<),-fno-tree-loop-distribute-patterns) $(DEPFLAGS) -c $< -o $@
+
+$(BUILD)/host/obj/%.o: %.c
+	@mkdir -p $(@D)
+	$(HOSTCC) $(HOST_CFLAGS) $(SRC_CFLAGS.$<) $(DEPFLAGS) -c $< -o $@
 
 # $(1) is the program name.
 define program
@@ -42,7 +83,8 @@ $(BUILD)/$(1).ld: programs/$(1)/$(1).ld.S ld/core1.ld.S include/ce_core1_abi.h
 	@mkdir -p $$(@D)
 	$(CC) -E -P -x assembler-with-cpp -Iinclude -Ild $$< -o $$@
 
-$(BUILD)/$(1).elf: $(BUILD)/$(1).ld $(patsubst %.c,$(BUILD)/target/%.o,$(TARGET_SRC) $(CODEC_SRC_$(1)) programs/$(1)/program.c)
+PROGRAM_OBJ_$(1) := $(patsubst %.c,$(BUILD)/target/%.o,$(TARGET_SRC) $(call program_codec_src,$(1)) programs/$(1)/program.c)
+$(BUILD)/$(1).elf: $(BUILD)/$(1).ld $$(PROGRAM_OBJ_$(1))
 	$(CC) $(TARGET_LDFLAGS) -T$(BUILD)/$(1).ld -Wl,-Map=$(BUILD)/$(1).map -o $$@ $$(filter %.o,$$^) -lgcc
 	$(SIZE) $$@
 endef
@@ -52,13 +94,14 @@ $(BUILD)/%.bin: $(BUILD)/%.elf tools/stamp_image.py harness/abi.py
 	$(OBJCOPY) -O binary -j .text -j .data $< $@
 	$(PYTHON) tools/stamp_image.py $@
 
-$(BUILD)/host/ce_host: harness/host/ce_host.c $(HOST_SRC) $(ALL_CODEC_SRC) $(HEADERS)
-	@mkdir -p $(@D)
-	$(HOSTCC) $(HOST_CFLAGS) -o $@ harness/host/ce_host.c $(HOST_SRC) $(ALL_CODEC_SRC)
+HOST_OBJ := $(patsubst %.c,$(BUILD)/host/obj/%.o,$(HOST_SRC) $(ALL_CODEC_SRC))
+HOST_TOOLS := ce_host test_arena
 
-$(BUILD)/host/test_arena: harness/host/test_arena.c $(HOST_SRC) $(ALL_CODEC_SRC) $(HEADERS)
-	@mkdir -p $(@D)
-	$(HOSTCC) $(HOST_CFLAGS) -o $@ harness/host/test_arena.c $(HOST_SRC) $(ALL_CODEC_SRC)
+$(foreach t,$(HOST_TOOLS),$(BUILD)/host/$(t)): $(BUILD)/host/%: $(BUILD)/host/obj/harness/host/%.o $(HOST_OBJ)
+	$(HOSTCC) $(HOST_CFLAGS) -o $@ $^
+
+-include $(patsubst %.o,%.d,$(foreach p,$(PROGRAMS),$(PROGRAM_OBJ_$(p))) $(HOST_OBJ) \
+	$(foreach t,$(HOST_TOOLS),$(BUILD)/host/obj/harness/host/$(t).o))
 
 vectors: $(BUILD)/vectors/manifest.json
 $(BUILD)/vectors/manifest.json: harness/gen_vectors.py harness/vectors.json
@@ -69,7 +112,7 @@ check-host: $(BUILD)/host/ce_host $(BUILD)/host/test_arena vectors
 	$(PYTHON) harness/check.py host --build $(BUILD)
 
 check-emu: check-host $(foreach p,$(PROGRAMS),$(BUILD)/$(p).bin)
-	$(PYTHON) harness/emu.py --self-test $(BUILD)/wav.elf $(BUILD)/wav.bin
+	$(PYTHON) harness/emu.py --self-test $(BUILD)/$(SELF_TEST_PROGRAM).elf $(BUILD)/$(SELF_TEST_PROGRAM).bin
 	$(PYTHON) harness/check.py emu --build $(BUILD)
 
 check-upstream:
