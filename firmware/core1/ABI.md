@@ -137,7 +137,7 @@ space.
 | `DECODING` (2) | writing PCM for the current segment | end of stream, error, any command |
 | `ENDED` (3) | the segment ended with `CE_END` | OPEN, SEEK, CLOSE |
 | `FAILED` (4) | the segment ended with an error | OPEN, SEEK, CLOSE |
-| `FAULT` (5) | core 1 took a fault and parked; `fault_pc` holds the stacked PC | reset only |
+| `FAULT` (5) | core 1 took a fault and parked. `fault_pc` holds the stacked PC. | reset only |
 
 ## Input ring
 
