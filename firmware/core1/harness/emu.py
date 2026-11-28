@@ -10,6 +10,8 @@ for the READY doorbell. It then plays the inputs back to back exactly as
 harness/host/ce_host.c does: it serves input requests from the files,
 drains the PCM ring into OUT.raw and posts OPEN, SEEK and CLOSE. Core 0
 runs whenever core 1 enters ce_port_wait and every few thousand blocks.
+Core 1 is stuck only when it waits twice with nothing new from core 0 in
+between: a slice can end after it found nothing to do and before it waits.
 
 Only the regions the ABI and the program declare are mapped, each with the
 access core 1 may make: the core-0 block and the input ring are read-only,
@@ -446,10 +448,15 @@ def play(elf, image, codec, paths, out_path, seed=1, seek=None, io_error_at=None
     boot_instructions = core1.instructions
     with open(out_path, "wb") as out:
         core0 = Core0(core1, codec, paths, out, seed, seek, io_error_at)
+        idle_waits = 0
         while not core0.done:
             at_wait = core1.pc == core1.wait
-            if not core0.step() and at_wait:
-                raise Failure("core 1 waits and core 0 has nothing to do")
+            if core0.step():
+                idle_waits = 0
+            elif at_wait:
+                idle_waits += 1
+                if idle_waits == 2:
+                    raise Failure("core 1 waits and core 0 has nothing to do")
             if not core0.done:
                 core1.run()
     used, size = core1.stack_used()
@@ -476,8 +483,36 @@ def fence_cases(sym, header):
     ]
 
 
+SLICE_TEST_BLOCKS = range(1, 25)
+SLICE_TEST_SEEDS = range(1, 9)
+
+
+def slice_test(elf, image, work):
+    """Play a short WAV with core 0 running every 1 to 24 blocks, so that slices
+    end between every check core 1 makes and its wait. Returns failed runs."""
+    import wave
+    path, out = work / "slices.wav", work / "slices.raw"
+    pcm = bytes((i * 7) & 0xFF for i in range(4 * 3000))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(44100)
+        w.writeframes(pcm)
+    failed = []
+    for blocks in SLICE_TEST_BLOCKS:
+        for seed in SLICE_TEST_SEEDS:
+            try:
+                play(elf, image, A["CE_CODEC_WAV"], [str(path)], out, seed=seed, slice_blocks=blocks)
+                if out.read_bytes() != pcm:
+                    failed.append(f"{blocks} blocks, seed {seed}: PCM differs")
+            except Failure as error:
+                failed.append(f"{blocks} blocks, seed {seed}: {error}")
+    return failed
+
+
 def self_test(elf, image):
-    """Prove the fences bite: each patched access must raise Failure."""
+    """Prove the fences bite: each patched access must raise Failure. Then
+    prove that short slices do not look like a stuck core 1."""
     results = []
     for name, op, literal in fence_cases(symbols(elf)[0], check_image(image)):
         core1 = boot(elf, image)
@@ -497,6 +532,10 @@ def self_test(elf, image):
         results.append(("unpatched control run", True, "no failure"))
     except Failure as error:
         results.append(("unpatched control run", False, str(error)))
+    failed = slice_test(elf, image, elf.parent)
+    runs = len(SLICE_TEST_BLOCKS) * len(SLICE_TEST_SEEDS)
+    results.append((f"slices of 1 to 24 blocks, {runs} runs", not failed,
+                    f"{len(failed)} failed, first {failed[0]}" if failed else "all play the WAV exactly"))
     return results
 
 
