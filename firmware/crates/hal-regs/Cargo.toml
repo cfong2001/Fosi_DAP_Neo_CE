@@ -1,0 +1,13 @@
+[package]
+name = "neo-hal-regs"
+description = "Register map of the Fosi DAP Neo system core, generated from registers.txt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[features]
+# The recording fake bus for host tests. It needs std.
+fake = []

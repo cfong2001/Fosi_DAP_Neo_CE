@@ -1,0 +1,21 @@
+//! Core-0 drivers for the Fosi DAP Neo, written against [`Bus`] so the same
+//! code drives the real registers and the recording fake in host tests.
+//!
+//! Each driver replays the register sequence of the stock DP3_V137 routine
+//! it replaces; `tests/stock_oracle.rs` compares the two. Where this code
+//! departs from stock, the module says so and why.
+
+#![no_std]
+
+pub use neo_hal_regs::{Bus, Reg};
+
+pub mod backlight;
+pub mod board;
+pub mod clock;
+pub mod gpio;
+pub mod keys;
+pub mod panel;
+pub mod test_card;
+
+#[cfg(test)]
+extern crate std;

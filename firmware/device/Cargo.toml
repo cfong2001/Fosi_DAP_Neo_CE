@@ -11,3 +11,7 @@ publish.workspace = true
 name = "neo-device"
 test = false
 bench = false
+
+[dependencies]
+neo-hal = { path = "../crates/hal" }
+neo-hal-regs = { path = "../crates/hal-regs" }
