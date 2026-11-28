@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Build module 0, pack it into out/neo.img and print the image's SHA-256.
+# With --check, also fail unless the hash equals the one pinned in PINS.txt.
+# CARGO_TARGET_DIR is honoured, so two target directories can be compared.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here"
+
+check=false
+case "${1-}" in
+  --check) check=true ;;
+  '') ;;
+  *) echo "usage: $0 [--check]" >&2; exit 2 ;;
+esac
+
+target_dir=${CARGO_TARGET_DIR:-target}
+cargo build --release --locked -p neo-device --target thumbv7m-none-eabi
+python3 tools/pack.py --elf "$target_dir/thumbv7m-none-eabi/release/neo-device" --out out/neo.img
+
+sha=$(sha256sum out/neo.img | cut -d' ' -f1)
+echo "out/neo.img sha256 $sha"
+
+if $check; then
+  pinned=$(awk '$1 == "neo.img" { print $2 }' PINS.txt)
+  if [[ "$sha" != "$pinned" ]]; then
+    echo "out/neo.img does not match PINS.txt ($pinned)" >&2
+    exit 1
+  fi
+  echo "matches PINS.txt"
+fi
