@@ -170,10 +170,15 @@
 0x600001F8   DMAC.CFG5                 SUSPEND      8
 0x600001F8   DMAC.CFG5                 FIFO_EMPTY   9
 0x600001FC   DMAC.CFG5_HI              -            31:0
+0x600002F0   DMAC.STATUS_BLOCK         -            31:0   a block of a channel's chain completed, unmasked
 0x60000310   DMAC.MASK_TFR             -            31:0
 0x60000314   DMAC.MASK_TFR_HI          -            31:0
+0x60000318   DMAC.MASK_BLOCK           -            31:0   bit n + 8 write-enables bit n, as MASK_TFR
+0x6000031C   DMAC.MASK_BLOCK_HI        -            31:0
 0x60000338   DMAC.CLEAR_TFR            -            31:0
 0x6000033C   DMAC.CLEAR_TFR_HI         -            31:0
+0x60000340   DMAC.CLEAR_BLOCK          -            31:0
+0x60000344   DMAC.CLEAR_BLOCK_HI       -            31:0
 0x60000398   DMAC.DMA_CFG              -            31:0
 0x6000039C   DMAC.DMA_CFG_HI           -            31:0
 0x600003A0   DMAC.CH_EN                -            31:0   bit n enables channel n, bit n + 8 write-enables it
@@ -186,10 +191,14 @@
 0xE000E010   SYST.CSR                  COUNTFLAG    16
 0xE000E014   SYST.RVR                  -            31:0
 0xE000E018   SYST.CVR                  -            31:0
+0xE000E100   NVIC.ISER[8]              -            31:0   set-enable, a bit per line; stock 0x03056c88
 0xE000E180   NVIC.ICER[8]              -            31:0
+0xE000E200   NVIC.ISPR[8]              -            31:0   set-pending: software raises a line
 0xE000E280   NVIC.ICPR[8]              -            31:0
+0xE000E400   NVIC.IPR[11]              -            31:0   a priority byte per line, read-modify-written as words; stock module 1 0x0307dad8
 0xE000ED04   SCB.ICSR                  -            31:0
 0xE000ED04   SCB.ICSR                  PENDSTCLR    25
 0xE000ED08   SCB.VTOR                  -            31:0
 0xE000ED0C   SCB.AIRCR                 -            31:0
+0xE000ED18   SCB.SHPR[3]               -            31:0   system handler priorities, vectors 4..15, a byte each
 0xE000ED24   SCB.SHCSR                 -            31:0
