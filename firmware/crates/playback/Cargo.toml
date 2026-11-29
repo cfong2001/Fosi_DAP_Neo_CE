@@ -1,0 +1,12 @@
+[package]
+name = "neo-playback"
+description = "The playback engine: a queue over core 1, the output sink and time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+neo-link = { path = "../link" }
+neo-eq = { path = "../eq" }
