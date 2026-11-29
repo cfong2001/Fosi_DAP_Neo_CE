@@ -19,6 +19,7 @@ neo-hal-regs = { path = "../crates/hal-regs" }
 neo-link = { path = "../crates/link" }
 neo-playback = { path = "../crates/playback" }
 neo-tags = { path = "../crates/tags" }
+neo-update = { path = "../crates/update" }
 
 [features]
 # Writes the settings file in place on the card (crates/hal sd-write).

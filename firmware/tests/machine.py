@@ -253,7 +253,11 @@ def emmc_blocks(image):
 class Board:
     """Core 0 with module 0 loaded, its accesses checked, and the devices."""
 
-    def __init__(self, raw, card=None, emmc=True, core1=False):
+    def __init__(self, raw, card=None, emmc=True, core1=False, overlay=None, emmc_blocks_total=None):
+        """`emmc` may be a block source in place of the image as fw1; with
+        `emmc_blocks_total` the eMMC has that size and takes writes.
+        `overlay` is a (start, end) range of HIGH_RAM that may be written,
+        read and run: stock module 8's window, for tests/test_update.py."""
         image = Image(raw)
         record = image.modules[0]
         code_off, code_len = image.module_region(0, 'code')
@@ -268,7 +272,7 @@ class Board:
         self.uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M3)
         rw = UC_PROT_READ | UC_PROT_WRITE
         for start, end in (STACK, RAM, HIGH_RAM):
-            self.uc.mem_map(start, end - start, rw)
+            self.uc.mem_map(start, end - start, rw | (UC_PROT_EXEC if overlay and start == HIGH_RAM[0] else 0))
             self.uc.mem_write(start, bytes([STALE]) * (end - start))
         self.uc.mem_map(CODE_BASE, page_up(code_len), UC_PROT_READ | UC_PROT_EXEC)
         self.highram = Highram()
@@ -288,10 +292,10 @@ class Board:
         self.card_in = card is not None
         self.jack_in = 1            # GPIO0.13, high while headphones are in
         self.emmc_events = []
-        self.emmc = mmc_model.Controller(EMMC, mmc_model.Emmc(emmc_blocks(raw) if emmc else
-                                                             (lambda lba: bytes(512)), EMMC_BLOCKS,
-                                                             self.emmc_events),
-                                         self.emmc_events, log_registers=False)
+        source = emmc if callable(emmc) else emmc_blocks(raw) if emmc else (lambda lba: bytes(512))
+        internal = mmc_model.Emmc(source, emmc_blocks_total or EMMC_BLOCKS, self.emmc_events,
+                                  writable=emmc_blocks_total is not None)
+        self.emmc = mmc_model.Controller(EMMC, internal, self.emmc_events, log_registers=False)
         for page in self.pages:
             self.uc.mmio_map(page, 0x1000, self._read_register, page, self._write_register, page)
         self.uc.mem_write(CODE_BASE, code)
@@ -324,11 +328,13 @@ class Board:
         for at in range(0, code_len - 1, 2):
             if code[at:at + 2] == WFI:
                 self.uc.hook_add(UC_HOOK_CODE, self._on_wfi, begin=CODE_BASE + at, end=CODE_BASE + at)
-        forbidden_writes = ((ENTRY_VECTOR, self.bss[0]), (self.bss[1], RAM[1]), HIGH_RAM)
+        high = [(HIGH_RAM[0], overlay[0]), (overlay[1], HIGH_RAM[1])] if overlay else [HIGH_RAM]
+        forbidden_writes = [(ENTRY_VECTOR, self.bss[0]), (self.bss[1], RAM[1])] + high
         for begin, end in forbidden_writes:
             if begin < end:
                 self.uc.hook_add(UC_HOOK_MEM_WRITE, self._on_forbidden, begin=begin, end=end - 1)
-        self.uc.hook_add(UC_HOOK_MEM_READ, self._on_forbidden, begin=HIGH_RAM[0], end=HIGH_RAM[1] - 1)
+        for begin, end in high:
+            self.uc.hook_add(UC_HOOK_MEM_READ, self._on_forbidden, begin=begin, end=end - 1)
         self.uc.hook_add(UC_HOOK_MEM_INVALID, self._on_invalid)
 
     # Core 0's execution.

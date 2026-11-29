@@ -128,6 +128,17 @@ impl Sparse {
         })
     }
 
+    /// The same disk `by` blocks into a larger device, zeros before it.
+    pub fn shifted(mut self, by: u64) -> Self {
+        self.blocks = self
+            .blocks
+            .into_iter()
+            .map(|(lba, b)| (lba + by, b))
+            .collect();
+        self.total += by;
+        self
+    }
+
     /// Overwrites one block, for corruption tests.
     pub fn set(&mut self, lba: u64, block: [u8; 512]) {
         self.blocks.insert(lba, Block::Raw(Box::new(block)));

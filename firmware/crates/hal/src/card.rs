@@ -10,7 +10,9 @@
 //!
 //! The internal eMMC holds the firmware slots and DAP Sys
 //! (analysis/boot_slots.md, storage_stack.md). [`Internal`] has no write
-//! path at all, and only [`SdCard`] can be built with one.
+//! path; the only eMMC writes go through [`FirmwareArea`], which reaches
+//! the firmware slots and nothing else. Only [`SdCard`] can be built with
+//! a general write.
 
 use neo_hal_regs::Bus;
 
@@ -166,19 +168,26 @@ impl SdCard {
         mmc::power(bus, Slot::Card, false);
     }
 
-    /// Writes whole blocks from `data` at `lba`: CMD24 for one block, CMD25
-    /// then CMD12 for more (stock 0x0305fae4), and waits until the card
-    /// has programmed them. Not yet tested on hardware.
+    /// Writes whole blocks from `data` at `lba` ([`Card::write`]). Not yet
+    /// tested on hardware.
     #[cfg(feature = "sd-write")]
     pub fn write(&self, bus: &mut impl Bus, lba: u32, data: &[u8]) -> Result<(), Error> {
-        let card = &self.0;
+        self.0.write(bus, lba, data)
+    }
+}
+
+impl Card {
+    /// Writes whole blocks from `data` at `lba`: CMD24 for one block, CMD25
+    /// then CMD12 for more (stock 0x0305fae4), and waits until the card
+    /// has programmed them.
+    fn write(&self, bus: &mut impl Bus, lba: u32, data: &[u8]) -> Result<(), Error> {
         assert!(data.len().is_multiple_of(BLOCK));
-        card.check_range(lba, data.len() / BLOCK)?;
-        let address = card.address(lba);
+        self.check_range(lba, data.len() / BLOCK)?;
+        let address = self.address(lba);
         if data.len() == BLOCK {
             let status = mmc::write(
                 bus,
-                card.slot,
+                self.slot,
                 mmc::WRITE_SINGLE,
                 address,
                 BLOCK as u32,
@@ -188,13 +197,13 @@ impl SdCard {
         }
         let written = mmc::write(
             bus,
-            card.slot,
+            self.slot,
             mmc::WRITE_MULTIPLE,
             address,
             BLOCK as u32,
             data,
         );
-        let stop = mmc::command(bus, card.slot, mmc::STOP_TRANSMISSION, 0);
+        let stop = mmc::command(bus, self.slot, mmc::STOP_TRANSMISSION, 0);
         card_status(written?)?;
         stop.map(|_| ())
     }
@@ -541,6 +550,53 @@ impl Detect {
         }
         *self = Self::new(level);
         Some(level)
+    }
+}
+
+/// The eMMC's firmware area, device 3's subdevice 0: `sectors` blocks from
+/// eMMC block 0x2000, which hold both firmware slots. Sector `n` here is
+/// device-3 sector `n`. Reads and writes outside it fail with
+/// [`Error::Range`], so DAP Sys and the ID block are out of its reach.
+/// Stock writes this area only from its installer, with device 3's
+/// medium type set to `NAND` (module 8 0x0307e53c, device-3 write
+/// 0x0305fc46); crates/update runs that installer through it.
+#[derive(Clone, Copy, Debug)]
+pub struct FirmwareArea<B> {
+    drive: Drive<B>,
+    sectors: u32,
+}
+
+impl<B: Bus> FirmwareArea<B> {
+    pub fn new(internal: Internal, bus: B, sectors: u32) -> Self {
+        Self {
+            drive: Drive {
+                bus,
+                card: internal.0,
+            },
+            sectors,
+        }
+    }
+
+    pub fn sectors(&self) -> u32 {
+        self.sectors
+    }
+
+    fn lba(&self, sector: u32, len: usize) -> Result<u32, Error> {
+        let end = u64::from(sector) + (len / BLOCK) as u64;
+        if !len.is_multiple_of(BLOCK) || end > u64::from(self.sectors) {
+            return Err(Error::Range);
+        }
+        Ok(sector + crate::package::DEVICE3_SECTORS as u32)
+    }
+
+    pub fn read(&mut self, sector: u32, buf: &mut [u8]) -> Result<(), Error> {
+        let lba = self.lba(sector, buf.len())?;
+        self.drive.card.read(&mut self.drive.bus, lba, buf)
+    }
+
+    pub fn write(&mut self, sector: u32, data: &[u8]) -> Result<(), Error> {
+        let lba = self.lba(sector, data.len())?;
+        self.drive.card.write(&mut self.drive.bus, lba, data)
     }
 }
 

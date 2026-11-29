@@ -20,6 +20,7 @@ mod library;
 mod output;
 mod programs;
 mod screen;
+mod update;
 
 use core::arch::naked_asm;
 use core::fmt::Write;
@@ -212,6 +213,7 @@ fn run(mut bus: Board) -> ! {
     screen.clear(&mut bus);
     backlight::on(&mut bus, clocks.pclk_hz, backlight::LOW_PERCENT[BRIGHTNESS]);
     let source = Source::for_system(clocks.core_hz);
+    update::run(bus, source, &screen.panel);
     let store = Store::open(bus, source);
     let mut title = Line::default();
     let _ = match store.status() {

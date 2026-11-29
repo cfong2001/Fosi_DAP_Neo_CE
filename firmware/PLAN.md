@@ -67,6 +67,40 @@ headphones come out. An index image in `/NEOCE.IDX` loads when the
 card's folders still match it; the `sd-write` build writes it after a
 rebuild and rewrites the settings file, both in place.
 
+## Release blockers
+
+- **Update path.** Done (unit 3c). At boot the firmware looks for `RKNANOFW.IMG` or the highest `DP3_Vnnn.IMG` on DAP Sys, as stock module 1 does, and runs stock's installer (module 8, byte-identical, its calls relinked). In emulation it makes the same 53,280 eMMC writes as stock's own run, in the same order with the same data. It refuses a damaged file before any write, and it leaves a file that is already installed alone. Stock reinstalls such a file at every boot. Not yet run on hardware.
+- **Module 0 code space.** Module 0 holds at most 171,028 bytes of code. It holds 134,284 bytes with playback and the update path, before the interface (about 71 KB more) is wired in.
+
+## Wave 3.5: responsiveness
+
+Stock's interface felt slow and its audio path favoured large buffers. This
+firmware owns the whole system, so it can set its own latency and frame rate.
+Every target is measured: in emulation first (cycles counted on both cores),
+then on hardware with the image hash recorded.
+
+| Unit | Work | Target and check |
+|---|---|---|
+| 3e display | Trace stock's VOP (the RKNanoD display controller that stock drives the 8080 panel through) and replace the GPIO bit-bang with VOP transfers fed by DMA. Dirty rectangles from crates/ui go straight to the controller. Frame pacing to the panel's tearing signal if it is wired. Bus timing raised only within the panel controller's datasheet limits, with a safe default. | full-screen frame time and per-rectangle time in emulated bus cycles; 60 frames per second for scroll and focus animations; pixels equal the simulator goldens |
+| 3f latency | Interrupt-driven audio: DMA half-block interrupts at the highest priority refill I2S from the PCM ring, UI and storage run below them, and long main-loop work is split into bounded slices. Smaller output and core-1 rings with a dropout guard. Volume, pause and skip ramp over a few milliseconds instead of jumping. | button to audible change under 20 ms, skip to first sample of the next track under 50 ms, zero underruns with the worst-case UI and storage load, in dual-core emulation |
+
+## Features this firmware makes possible
+
+Stock's code space, overlays and fixed buffers ruled these out. Each is a
+candidate for wave 4 or later, in rough order of value for effort.
+
+- Sample-exact gapless for every format (done) and optional crossfade, since core 0 now mixes PCM.
+- ReplayGain (done) and a true-peak limiter instead of clipping.
+- Instant resume: last track, position and queue restored at power-on.
+- Queue editing: add next, add to end, reorder, save as M3U.
+- Search and fast-scroll by letter over the library index.
+- Smooth scrolling lists, Cover Flow and animated transitions, once 3e lands.
+- Synchronised LRC lyrics on Now Playing.
+- Battery time estimate from measured discharge curves.
+- Per-headphone EQ profiles switched by jack or Bluetooth device.
+- A spectrum or level meter from the PCM already on core 0.
+- Higher USB DAC rates, if the USB FIFOs allow (measured).
+
 ## Wave 4: the rest of stock
 
 USB mass storage and USB audio, the Bluetooth module, e-books, LRC lyrics,
@@ -110,4 +144,6 @@ reset. Check: battery current measured against patched CE.
 | 2026-11-29 | One copyable register handle in the device crate | the link reaches the mailbox, card and eMMC from inside `poll`; one core, no interrupts |
 | 2026-11-29 | EQ and ReplayGain on core 0, in the player before the sink | core 1 runs the decoders and their ABI stays as is; 35 instructions per sample and band under emulation, core 1 9% busy on the test card |
 | 2026-11-29 | Library index in one lent arena, tracks found again by directory ordinals | no track cap and no file handle per track; neo-fs stays read only |
+| 2026-11-29 | Updates run stock's module 8, not a Rust installer | its writes are the reference; test_update.py compares ours with stock's under emulation |
+| 2026-11-29 | Skip an update whose transfer fw1 already holds | stock reinstalls on every boot while the file stays; the check only reads |
 | 2026-11-29 | Settings as a text file rewritten in place, never resized | neo-fs cannot allocate; one or two sector writes touch no FAT or directory |

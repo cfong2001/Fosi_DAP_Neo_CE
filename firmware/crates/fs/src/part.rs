@@ -1,16 +1,19 @@
-//! Where the volume starts: block 0 itself, or MBR and GPT partitions.
+//! Where the volume starts: the disk's block 0 itself, or MBR and GPT
+//! partitions. The disk starts at block `first` of the device.
 
 use crate::{BLOCK, BlockDevice, le32, le64};
 
-/// The first of block 0, the four MBR entries (or the GPT entries when the
-/// MBR is protective) whose boot block `parse` accepts.
+/// The first of the disk's block 0, the four MBR entries (or the GPT
+/// entries when the MBR is protective) whose boot block `parse` accepts.
+/// `parse` gets device block numbers.
 pub fn find<D: BlockDevice, T>(
     dev: &mut D,
+    first: u64,
     parse: impl Fn(&[u8; BLOCK], u64) -> Option<T>,
 ) -> Result<Option<T>, D::Error> {
     let mut block0 = [0u8; BLOCK];
-    dev.read(0, &mut block0)?;
-    if let Some(found) = parse(&block0, 0) {
+    dev.read(first, &mut block0)?;
+    if let Some(found) = parse(&block0, first) {
         return Ok(Some(found));
     }
     if block0[510..512] != [0x55, 0xAA] {
@@ -18,11 +21,11 @@ pub fn find<D: BlockDevice, T>(
     }
     let mut block = [0u8; BLOCK];
     let mut try_at = |dev: &mut D, start: u64| -> Result<Option<T>, D::Error> {
-        if start == 0 {
+        let Some(at) = start.checked_add(first).filter(|_| start != 0) else {
             return Ok(None);
-        }
-        dev.read(start, &mut block)?;
-        Ok(parse(&block, start))
+        };
+        dev.read(at, &mut block)?;
+        Ok(parse(&block, at))
     };
     let mut gpt = false;
     for i in 0..4 {
@@ -41,7 +44,7 @@ pub fn find<D: BlockDevice, T>(
         return Ok(None);
     }
     let mut header = [0u8; BLOCK];
-    dev.read(1, &mut header)?;
+    dev.read(first + 1, &mut header)?;
     if &header[0..8] != b"EFI PART" {
         return Ok(None);
     }
@@ -55,7 +58,10 @@ pub fn find<D: BlockDevice, T>(
     let mut entries = [0u8; BLOCK];
     for n in 0..count {
         if n % per_block == 0 {
-            let Some(lba) = table.checked_add((n / per_block) as u64) else {
+            let Some(lba) = table
+                .checked_add(first)
+                .and_then(|lba| lba.checked_add((n / per_block) as u64))
+            else {
                 return Ok(None);
             };
             dev.read(lba, &mut entries)?;
