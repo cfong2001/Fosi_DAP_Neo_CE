@@ -31,6 +31,7 @@
 
 pub mod dsp;
 pub mod library;
+pub mod output;
 pub mod settings;
 
 use dsp::{
@@ -521,7 +522,9 @@ where
         }
     }
 
-    /// Starts `track` at `frame`, keeping nothing of the old stream.
+    /// Starts `track` at `frame`, keeping nothing of the old stream. A
+    /// skip to the track already opened to follow this one reuses it, so
+    /// its OPEN goes out without reading the card first.
     fn start(&mut self, track: usize, frame: u32) {
         self.sink.flush();
         self.dsp.reset();
@@ -529,9 +532,9 @@ where
         self.started = None;
         self.opened = None;
         self.close_wanted = false;
-        self.prepared = None;
+        let ready = self.prepared.take().filter(|p| p.track == track);
         self.seek_base = None;
-        let Some(p) = self.prepare(track) else {
+        let Some(p) = ready.or_else(|| self.prepare(track)) else {
             return self.end_queue();
         };
         self.cursor = p.track;

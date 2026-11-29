@@ -278,8 +278,8 @@ impl Sink for TestSink {
     }
 }
 
-/// The tracks, and the ReplayGain tags of the first few.
-struct Tracks(Vec<Option<Track>>, Vec<ReplayGain>);
+/// The tracks, the ReplayGain tags of the first few, and the files opened.
+struct Tracks(Vec<Option<Track>>, Vec<ReplayGain>, usize);
 
 impl Queue for Tracks {
     type Input = Track;
@@ -287,6 +287,7 @@ impl Queue for Tracks {
         self.0.len()
     }
     fn open(&mut self, i: usize) -> Option<(Codec, Track)> {
+        self.2 += 1;
         self.0[i].map(|t| (t.codec, t))
     }
     fn replay_gain(&self, i: usize) -> ReplayGain {
@@ -308,7 +309,7 @@ fn player(tracks: Vec<Option<Track>>) -> P {
     Player::new(
         Fake::default(),
         TestSink::default(),
-        Tracks(tracks, Vec::new()),
+        Tracks(tracks, Vec::new(), 0),
         NoClock,
     )
 }
@@ -373,6 +374,27 @@ fn same_program_tracks_join_in_the_ring() {
             QueueEnded
         ]
     );
+}
+
+#[test]
+fn a_skip_to_the_opened_next_track_reads_no_file_again() {
+    let ts = [
+        track(1, Codec::Flac, F44, 5000),
+        track(2, Codec::Flac, F44, 300),
+    ];
+    let mut p = player(ts.iter().copied().map(Some).collect());
+    let mut notices = Vec::new();
+    p.play();
+    // Track 0 decodes and track 1 is open to follow it.
+    run_until(&mut p, &mut notices, |p| {
+        p.stage() == Stage::Decoding(0) && p.queue().2 == 2
+    });
+    p.next();
+    run_until(&mut p, &mut notices, |_| false);
+    assert_eq!(p.queue().2, 2, "each file opened once");
+    let fake = p.core1_mut();
+    assert_eq!(fake.opens, [(0, Flush::Discard), (1, Flush::Discard)]);
+    assert!(notices.contains(&Notice::TrackStarted(1)));
 }
 
 #[test]
