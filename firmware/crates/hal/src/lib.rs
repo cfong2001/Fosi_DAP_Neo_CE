@@ -11,6 +11,7 @@ pub use neo_hal_regs::{Bus, Reg};
 
 pub mod backlight;
 pub mod board;
+pub mod card;
 pub mod clock;
 pub mod dac;
 pub mod dma;
@@ -19,6 +20,7 @@ pub mod i2c;
 pub mod i2s;
 pub mod jack;
 pub mod keys;
+pub mod mmc;
 pub mod panel;
 pub mod test_card;
 pub mod tone;

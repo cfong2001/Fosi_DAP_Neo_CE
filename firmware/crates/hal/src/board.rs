@@ -28,6 +28,8 @@ pub const OK_KEY: Pin = Pin::new(2, 14);
 pub const WHEEL_A: Pin = Pin::new(2, 12);
 pub const WHEEL_B: Pin = Pin::new(2, 13);
 pub const JACK_SENSE: Pin = Pin::new(0, 13);
+/// Low while a microSD card is in the slot (stock 0x03057110).
+pub const CARD_DETECT: Pin = Pin::new(0, 11);
 pub const PANEL_RESET: Pin = Pin::new(2, 15);
 pub const PANEL_READ: Pin = Pin::new(0, 12);
 pub const PANEL_SELECT: Pin = Pin::new(0, 15);
@@ -80,7 +82,7 @@ pub const INIT: &[Step] = &[
     Mux(p(0, 14), Gpio), Dir(p(0, 14), Out), Drive(p(0, 14), High),
     Mux(p(1, 5), Alt1), Mux(p(1, 6), Alt1), Mux(p(1, 7), Alt1),
     Mux(p(1, 8), Alt1), Mux(p(1, 9), Alt1), Mux(p(1, 10), Alt1),
-    Mux(p(0, 11), Gpio), Dir(p(0, 11), In), Pull(p(0, 11), false),
+    Mux(CARD_DETECT, Gpio), Dir(CARD_DETECT, In), Pull(CARD_DETECT, false),
     InterCon0(false),
     Mux(WHEEL_A, Gpio), Dir(WHEEL_A, In), Pull(WHEEL_A, false),
     Mux(p(2, 16), Alt1), Mux(p(2, 17), Alt1),

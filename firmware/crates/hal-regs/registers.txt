@@ -45,6 +45,7 @@
 0x40180018   CRU.CLKSEL1               PCLK_SHIFT   9:8
 0x40180020   CRU.CLKSEL3               -            31:0   I2S1 clock, write-enable in the high half; stock 0x03052078, 0x0305204c
 0x40180080   CRU.CLKGATE[10]           -            31:0   1 = clock off, write-enable in the high half; stock 0x030525ac
+0x40180030   CRU.CLKSEL7               -            31:0   SD and eMMC card clock: divider - 1 in bits 4:0 (SD) or 12:8 (eMMC), source bit 7 or 15 (1 = 24 MHz crystal); stock 0x0305e922
 0x401800C0   CRU.SOFTRST[4]            -            31:0   1 = held in reset, write-enable in the high half; stock 0x0305261c
 
 0x40030000   I2S1.TXCR                 -            31:0   transmit format: 0x000F 16-bit packed pairs, 0x401F 32-bit words; stock 0x03050aa4
@@ -87,6 +88,51 @@
 0x60070000   VOP.CON                   -            31:0   stock panel controller; this firmware drives the bus on GPIO0
 0x60070028   VOP.CMD                   -            31:0   stock panel command write (0x0306d2ec)
 0x6007002C   VOP.DATA                  -            31:0   stock panel data write (0x0306d2da)
+
+# Synopsys DesignWare MMC host controllers: SDMMC is drive 0, the card slot;
+# EMMC is drive 1, the internal storage (analysis/storage_stack.md). Both
+# have the same map; mmc.rs addresses EMMC through the SDMMC offsets.
+0x60020000   SDMMC.CTRL                -            31:0   bits 2:0 reset controller, FIFO, DMA (self-clearing); bit 4 interrupt enable; stock 0x0305f8d0
+0x60020004   SDMMC.PWREN               -            31:0   card power; stock 0x0305e318
+0x60020008   SDMMC.CLKDIV              -            31:0   card clock = source / (2 x CLKDIV), 0 = source; stock 0x0305e21c
+0x6002000C   SDMMC.CLKSRC              -            31:0
+0x60020010   SDMMC.CLKENA              -            31:0   bit 0 clock on, bit 16 low-power stop
+0x60020014   SDMMC.TMOUT               -            31:0
+0x60020018   SDMMC.CTYPE               -            31:0   bus width: 1 = 4-bit, 0x10000 = 8-bit; stock 0x0305f88c
+0x6002001C   SDMMC.BLKSIZ              -            31:0
+0x60020020   SDMMC.BYTCNT              -            31:0
+0x60020024   SDMMC.INTMASK             -            31:0
+0x60020028   SDMMC.CMDARG              -            31:0
+0x6002002C   SDMMC.CMD                 -            31:0   start bit 31; stock command descriptors are this register (0x0305e390)
+0x60020030   SDMMC.RESP[4]             -            31:0   RESP3 holds bits 127:96 of a long response
+0x60020040   SDMMC.MINTSTS             -            31:0
+0x60020044   SDMMC.RINTSTS             -            31:0   raw interrupt status, write 1 to clear
+0x60020048   SDMMC.STATUS              -            31:0   bit 2 FIFO empty, bit 9 data busy, bits 29:17 FIFO count
+0x6002004C   SDMMC.FIFOTH              -            31:0
+0x60020050   SDMMC.CDETECT             -            31:0
+0x60020064   SDMMC.DEBNCE              -            31:0
+0x60020200   SDMMC.FIFO                -            31:0   data FIFO, 32 words
+
+0x60030000   EMMC.CTRL                 -            31:0
+0x60030004   EMMC.PWREN                -            31:0
+0x60030008   EMMC.CLKDIV               -            31:0
+0x6003000C   EMMC.CLKSRC               -            31:0
+0x60030010   EMMC.CLKENA               -            31:0
+0x60030014   EMMC.TMOUT                -            31:0
+0x60030018   EMMC.CTYPE                -            31:0
+0x6003001C   EMMC.BLKSIZ               -            31:0
+0x60030020   EMMC.BYTCNT               -            31:0
+0x60030024   EMMC.INTMASK              -            31:0
+0x60030028   EMMC.CMDARG               -            31:0
+0x6003002C   EMMC.CMD                  -            31:0
+0x60030030   EMMC.RESP[4]              -            31:0
+0x60030040   EMMC.MINTSTS              -            31:0
+0x60030044   EMMC.RINTSTS              -            31:0
+0x60030048   EMMC.STATUS               -            31:0
+0x6003004C   EMMC.FIFOTH               -            31:0
+0x60030050   EMMC.CDETECT              -            31:0
+0x60030064   EMMC.DEBNCE               -            31:0
+0x60030200   EMMC.FIFO                 -            31:0
 
 0x600001B8   DMAC.SAR5                 -            31:0   DW AHB DMAC channel 5, the I2S feed (mod33 0x0308a8f6 -> 0x0305ff74)
 0x600001BC   DMAC.SAR5_HI              -            31:0

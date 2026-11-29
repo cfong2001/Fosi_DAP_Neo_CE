@@ -1,13 +1,19 @@
 [package]
 name = "neo-hal"
-description = "Core-0 drivers for the Fosi DAP Neo: GPIO, clocks, power hold, panel, backlight, keys and wheel"
+description = "Core-0 drivers for the Fosi DAP Neo: GPIO, clocks, power hold, panel, backlight, keys and wheel, audio, storage"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Block writes to the microSD card. Untested on hardware; the internal
+# eMMC has no write path either way.
+sd-write = []
+
 [dependencies]
+neo-fs = { path = "../fs" }
 neo-hal-regs = { path = "../hal-regs" }
 
 [dev-dependencies]
