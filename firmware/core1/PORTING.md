@@ -19,11 +19,12 @@ shared file. `codecs/wav/` and `programs/wav/` are the worked example.
 - `codecs/<name>/gen_vectors.py`, only when ffmpeg alone cannot make its
   vectors.
 - `programs/<name>/program.c` and `programs/<name>/<name>.ld.S`, the program
-  image and its memory budget. A codec that joins an existing program (ALAC
-  in the AAC program, say) has no `programs/` directory of its own.
+  image and its memory budget. A codec that joins an existing program has
+  no `programs/` directory of its own. A codec that shares a demuxer with
+  another but needs a different split gets its own program: ALAC shares
+  `codecs/mp4demux` with AAC, and each has a program.
 
-The one shared line a port may need is a codec id (step 1 below). WMA and
-DSD have none yet.
+The one shared line a port may need is a codec id (step 1 below).
 
 ## Check the licence first
 
@@ -41,13 +42,15 @@ These verdicts apply to the libraries the port plan names.
 | FFmpeg parts | LGPL-2.1-or-later | Use file by file. Record each file's licence. Most are LGPL-2.1-or-later, and some optional parts are GPL-2.0-or-later. |
 | Monkey's Audio (APE) | changed between releases | Read the licence in the exact release you pin before you copy anything, and record it in `UPSTREAM`. |
 | libFLAC | BSD-3-Clause | Use the library. The `flac` command-line tools are GPL and are not needed. |
+| Rockbox libwma | LGPL-2.0-or-later (wmadeci.c), LGPL-2.1-or-later, GPL-2.0-or-later, Xiph BSD-3-Clause | Use. Each "or later" licence reaches GPL-3.0. |
 
 Code that is GPL-2.0-only cannot be combined with GPL-3.0. The RKNanoD SDK
 is "All rights reserved". Read it for facts, but never copy from it.
 
-`tools/check_upstream.py` runs in `make check` and in CI. It fails when a
-codec has an `upstream/` directory but no `UPSTREAM` file, or when the pin
-or licence is incomplete or not on its compatible list.
+`tools/check_upstream.py` runs in `make check` and in CI, after its own test
+(`tools/test_check_upstream.py`). It fails when a codec has an `upstream/`
+directory but no `UPSTREAM` file, or when the pin or licence is incomplete
+or not on its compatible list.
 
 ## Pin the source
 

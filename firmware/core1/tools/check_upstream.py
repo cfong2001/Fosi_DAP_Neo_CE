@@ -16,11 +16,13 @@ from pathlib import Path
 
 REQUIRED = ("name", "url", "commit", "sha256", "licence", "licence_file")
 COMPATIBLE = {
-    "GPL-2.0-or-later", "GPL-3.0-or-later", "GPL-3.0-only", "LGPL-2.1-or-later", "LGPL-3.0-or-later",
+    "GPL-2.0-or-later", "GPL-3.0-or-later", "GPL-3.0-only", "LGPL-2.0-or-later", "LGPL-2.1-or-later",
+    "LGPL-3.0-or-later",
     "BSD-2-Clause", "BSD-3-Clause", "MIT", "ISC", "Zlib", "Apache-2.0",
 }
 REFUSED = {
     "GPL-2.0-only": "GPL-2.0-only code cannot be combined with GPL-3.0",
+    "LGPL-2.0-only": "LGPL-2.0-only code cannot be combined with GPL-3.0",
     "RPSL-1.0": "the Helix RPSL is not GPL-compatible",
     "LicenseRef-RCSL": "the Helix RCSL is not GPL-compatible",
 }

@@ -126,6 +126,7 @@ check-emu: check-host
 	$(PYTHON) harness/check.py emu --build $(BUILD)
 
 check-upstream:
+	$(PYTHON) tools/test_check_upstream.py
 	$(PYTHON) tools/check_upstream.py
 
 check: check-upstream check-host check-emu

@@ -49,8 +49,9 @@ out_ring_bytes)` in the header holds:
 
 | Program | `ram_bytes` | Input ring | PCM ring |
 |---|---|---|---|
-| ape, dsd, flac, mp3, opus, vorbis, wav | 120 KiB | 64 KiB | 64 KiB |
-| mp4 (HE-AAC) | 200 KiB | 16 KiB | 32 KiB |
+| alac, ape, dsd, flac, mp3, opus, vorbis, wav | 120 KiB | 64 KiB | 64 KiB |
+| mp4 (AAC, HE-AAC) | 200 KiB | 16 KiB | 32 KiB |
+| wma | 208 KiB | 8 KiB | 32 KiB |
 
 With 64 KiB rings every address is that of version 1.
 
@@ -103,6 +104,15 @@ An image is the raw `objcopy` output of a program, linked to run at
 
 Core 0 picks a program by `codec_mask` before it loads anything, and takes
 the ring addresses and sizes from the header of the program it loads.
+
+An `.m4a` or `.mp4` file holds AAC (program `mp4`) or ALAC (program `alac`),
+and only its sample entry says which. Before it loads a program, core 0
+reads the first sound track's sample entry type: the four bytes after the
+entry's size in `moov/trak/mdia/minf/stbl/stsd`, the 8-byte `stsd` header
+skipped. `mp4a` loads `mp4` and opens with `CE_CODEC_AAC`; `alac` loads
+`alac` and opens with `CE_CODEC_ALAC`. Core 0's tag reader walks the same
+boxes for the metadata, so it can return the type with the tags. A track
+whose handler (`hdlr`) is not `soun` is skipped, as the demuxer skips it.
 
 ## Load and start
 

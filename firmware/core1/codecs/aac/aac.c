@@ -34,6 +34,14 @@
 #define WINDOW 512       /* packets per table read, 12 s at 44.1 kHz */
 #define SBR_PREROLL 10   /* packets an SBR seek decodes first: fdk-aac's SBR and PS header period */
 
+/* The stream pool: an AAC-LC stream takes about 34 KiB in stereo, HE-AAC
+ * v1 in stereo 125936 bytes and HE-AAC v2 144328 on core 1. FAAD2's
+ * structures hold pointers, which are 8 bytes on the host: it gets
+ * POOL_HOST_EXTRA more. */
+#define POOL_HOST_EXTRA (sizeof(void *) > 4 ? 8 * 1024 : 0)
+#define POOL_BYTES (144 * 1024 + POOL_HOST_EXTRA)
+static _Alignas(8) uint8_t pool[POOL_BYTES];
+
 static struct {
 	mp4_track track;
 	NeAACDecHandle decoder;
@@ -237,7 +245,7 @@ static ce_status aac_open(ce_format *format)
 	aac.decoder = NULL;
 	aac.pcm_held = 0;
 	aac.unwound = 0;
-	ce_status status = mp4_open(&aac.track, MP4_FORMAT_MP4A, WINDOW);
+	ce_status status = mp4_open(&aac.track, MP4_FORMAT_MP4A, WINDOW, pool, sizeof pool);
 	if (status == CE_OK)
 		status = FAAD_TRY(out_of_pool) ? open_decoder(format) : CE_ERR_UNSUPPORTED;
 	if (status != CE_OK)

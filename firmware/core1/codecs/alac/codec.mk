@@ -11,5 +11,5 @@ alac := $(codec_dir)/upstream/codec
 codec_src := $(codec_dir)/alac.c $(addprefix $(alac)/,ALACBitUtilities.c ag_dec.c dp_dec.c matrix_dec.c)
 codec_includes := codecs/mp4demux $(alac)
 codec_cflags.$(alac) := -fwrapv -Wno-undef -Wno-shadow -Wno-unused-parameter -Wno-multichar -Wno-sign-compare
-codec_programs := mp4
+codec_programs := alac
 codec_vector_deps := codecs/mp4demux/mp4edit.py
