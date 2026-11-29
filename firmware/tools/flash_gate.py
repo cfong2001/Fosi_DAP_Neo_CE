@@ -3,18 +3,25 @@
 
 The reference is stock DP3_V137.img. It is the template every image here is
 packed from, and it has been flashed and booted on hardware. The gate checks
-three things.
+four things.
 
 1. Package integrity, with the same audit CE runs before any flash
    (tools/prepare_flash.py) and the layout-generalized validator.
-2. Every byte outside module 0 equals the template. That keeps the boot
-   validator (module 1), the installer (module 8), every other module and
-   every resource exactly as flashed before. The only bytes allowed to
-   differ are module 0's code and data regions, its 32-byte record, the
-   header date, their copies in the header mirror, and the trailer CRC.
+2. Every byte outside modules 0 and 71..80 equals the template. That keeps
+   the boot validator (module 1), the installer (module 8), every other
+   module and every resource exactly as flashed before. The only bytes
+   allowed to differ are module 0's code and data regions, its 32-byte
+   record, the header date, their copies in the header mirror, the trailer
+   CRC, and, under rule 4, stock's core-1 decoder run and its ten records.
 3. Module 0 keeps the boot contract: code at 0x03050000 within the stock
    length, an 8-byte entry vector at 0x03004000 whose SP is 0x03004000 and
    whose reset address lies in the code, and .bss inside system RAM.
+4. Modules 71..80, stock's core-1 decoders, are either stock, or each one's
+   record describes a valid CE core-1 image (header magic, ABI version,
+   length and CRC-32, core1/ABI.md) at CE_CODE_LOAD with no data or .bss,
+   stored inside stock's decoder run, with no overlap and zeros between
+   them (tools/core1_programs.py). Core 0 checks the same header again
+   before it loads a program.
 
 It says nothing about whether the firmware works once it runs. That is
 tests/test_boot.py's job, and then hardware's.
@@ -34,6 +41,8 @@ from prepare_flash import audit, image_date  # noqa: E402
 from rknano_image import Image, rk_crc32  # noqa: E402,F401  (rk_crc32 for tests)
 from validate_grown import validate_grown  # noqa: E402
 
+import core1_programs  # noqa: E402
+
 TEMPLATE = REPO / 'DP3_V137.img'
 TEMPLATE_SHA256 = 'fcc1cd3e35b46f1f8dbcb8da39fcc5eb3f1d469cdfade5e9c6ea3bd71ac6deef'
 RECORD0 = (0x208, 0x228)
@@ -49,8 +58,9 @@ class Refused(Exception):
     pass
 
 
-def allowed_spans(template, candidate):
-    """Byte ranges that replacing module 0 may change, as (start, end)."""
+def allowed_spans(template, candidate, decoders=False):
+    """Byte ranges that replacing module 0, and with `decoders` modules
+    71..80, may change, as (start, end)."""
     t = Image(template)
     c = Image(candidate)
     mirror = t.u32(0x1F4)
@@ -64,6 +74,8 @@ def allowed_spans(template, candidate):
             raise Refused(f'module 0 {kind} moved or grew: file {c_off:#x}+{c_len:#x}, '
                           f'stock {t_off:#x}+{t_len:#x}')
         spans.append((t_off, t_off + t_len))
+    if decoders:
+        spans += [core1_programs.stock_region(t), core1_programs.RECORDS]
     return sorted(spans)
 
 
@@ -123,18 +135,24 @@ def gate(candidate, template):
         validate_grown(candidate)
     except ValueError as e:
         raise Refused(f'package check: {e}') from e
-    spans = allowed_spans(template, candidate)
+    t, c = Image(template), Image(candidate)
+    try:
+        decoders = core1_programs.check_packed(t, c)
+    except core1_programs.Bad as e:
+        raise Refused(f'core-1 modules: {e}') from e
+    spans = allowed_spans(template, candidate, decoders != 'stock')
     at = first_foreign_difference(template, candidate, spans)
     if at is not None:
         raise Refused(f'byte {at:#x} ({owner(template, at)}) differs from the flashed template')
-    t, c = Image(template), Image(candidate)
     for index, name in STOCK_MODULES.items():
         if t.modules[index] != c.modules[index]:
             raise Refused(f'module {index} ({name}) record differs from stock')
     report = {'candidate_sha256': pkg['sha256'],
               'header_date': pkg['header_date'],
               'template_header_date': image_date(template).isoformat(),
-              'package': 'passed', 'outside_module0': 'identical to stock V137',
+              'package': 'passed', 'outside_modules_0_and_71_80': 'identical to stock V137',
+              'core1_modules': decoders if decoders == 'stock' else
+              {str(i): entry for i, entry in decoders.items()},
               'stock_modules_unchanged': sorted(STOCK_MODULES.values()),
               'module0': check_module0(candidate),
               'scope': 'flash and boot-path acceptance only; runtime behaviour is not checked'}

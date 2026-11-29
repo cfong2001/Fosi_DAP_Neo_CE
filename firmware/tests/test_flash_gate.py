@@ -36,7 +36,8 @@ def test_built_image_passes(images):
     candidate, template = images
     report = fg.gate(candidate, template)
     assert report['package'] == 'passed'
-    assert report['outside_module0'] == 'identical to stock V137'
+    assert report['outside_modules_0_and_71_80'] == 'identical to stock V137'
+    assert sorted(report['core1_modules']) == [str(i) for i in range(71, 81)]
 
 
 @pytest.mark.parametrize('what', ['module 8 code', 'module 1 code', 'images resources'])
@@ -80,9 +81,122 @@ def test_reset_outside_code_is_refused(images):
         fg.gate(refix(bytes(raw)), template)
 
 
+def with_stock_decoders(raw, template):
+    out = bytearray(raw)
+    start, end = fg.core1_programs.stock_region(fg.Image(template))
+    lo, hi = fg.core1_programs.RECORDS
+    out[start:end], out[lo:hi] = template[start:end], template[lo:hi]
+    return refix(bytes(out))
+
+
 def test_patched_stock_image_is_refused():
-    # CE's minimal image patches module 1 (the wheel timer); this gate is for
-    # images that keep every module except 0 stock.
-    minimal = fg.REPO / 'release' / 'DP3_V137_CE_minimal.img'
+    # CE's minimal image patches stock's decoders and module 1 (the wheel
+    # timer); this gate is for images that keep every other module stock.
+    minimal = (fg.REPO / 'release' / 'DP3_V137_CE_minimal.img').read_bytes()
+    template = fg.TEMPLATE.read_bytes()
+    with pytest.raises(fg.Refused, match='core-1 modules: module 71 record'):
+        fg.gate(minimal, template)
     with pytest.raises(fg.Refused, match='module 1'):
-        fg.gate(minimal.read_bytes(), fg.TEMPLATE.read_bytes())
+        fg.gate(with_stock_decoders(minimal, template), template)
+
+
+# Rule 4: modules 71..80 hold CE's core-1 programs.
+
+RECORD = fg.core1_programs.RECORD_TABLE
+HEADER = fg.core1_programs.ABI['CE_IMAGE_HEADER_OFFSET']
+
+
+def restamp(raw, off, length):
+    """Recompute a stored core-1 image's CRC so only the intended damage remains."""
+    import zlib
+    crc_at = off + HEADER + fg.core1_programs.ABI['CE_IMG_OFS_IMAGE_CRC32']
+    struct.pack_into('<I', raw, crc_at, 0)
+    struct.pack_into('<I', raw, crc_at, zlib.crc32(bytes(raw[off:off + length])))
+
+
+def test_stock_decoders_still_pass(images):
+    # pack.py without programs keeps stock's decoders; the gate accepts both.
+    candidate, template = images
+    report = fg.gate(with_stock_decoders(candidate, template), template)
+    assert report['core1_modules'] == 'stock'
+
+
+def damaged(candidate, module, change):
+    raw = bytearray(candidate)
+    off, length = region(candidate, module, 'code')
+    change(raw, off, length)
+    return refix(bytes(raw))
+
+
+@pytest.mark.parametrize('what, change', [
+    ('CRC-32', lambda raw, off, n: raw.__setitem__(off + n - 1, raw[off + n - 1] ^ 1)),
+    ('magic', lambda raw, off, n: (struct.pack_into('<I', raw, off + HEADER, 0x49314544),
+                                   restamp(raw, off, n))),
+    ('ABI version', lambda raw, off, n: (struct.pack_into('<I', raw, off + HEADER + 4, 1),
+                                         restamp(raw, off, n))),
+    ('image_bytes', lambda raw, off, n: (struct.pack_into('<I', raw, off + HEADER + 8, n - 4),
+                                         restamp(raw, off, n))),
+])
+def test_invalid_core1_image_is_refused(images, what, change):
+    candidate, template = images
+    with pytest.raises(fg.Refused, match=f'core-1 modules: module 76: .*{what}'):
+        fg.gate(damaged(candidate, 76, change), template)
+
+
+def set_record(candidate, module, **fields):
+    raw = bytearray(candidate)
+    names = ('code_load', 'code_exec', 'code_len', 'data_load', 'data_exec', 'data_len',
+             'bss_exec', 'bss_len')
+    values = list(struct.unpack_from('<8I', raw, RECORD + 32 * module))
+    for name, value in fields.items():
+        values[names.index(name)] = value
+    struct.pack_into('<8I', raw, RECORD + 32 * module, *values)
+    return refix(bytes(raw))
+
+
+def test_program_outside_stock_range_is_refused(images):
+    candidate, template = images
+    load = fg.Image(candidate).modules[80]['code_load']
+    moved = set_record(candidate, 80, code_load=load + 0x40000)
+    with pytest.raises(fg.Refused, match='leaves the stock decoder range'):
+        fg.gate(moved, template)
+
+
+def test_overlapping_programs_are_refused(images):
+    candidate, template = images
+    image = fg.Image(candidate)
+    # Module 79 claims module 78's bytes as well as its own: still a valid
+    # image only if it is the same one, so point both records at 78's.
+    m78 = image.modules[78]
+    twin = set_record(candidate, 79, code_load=m78['code_load'], code_len=m78['code_len'])
+    with pytest.raises(fg.Refused, match='overlap'):
+        fg.gate(twin, template)
+
+
+def test_bytes_between_programs_must_be_zero(images):
+    candidate, template = images
+    raw = bytearray(candidate)
+    start, end = fg.core1_programs.stock_region(fg.Image(template))
+    raw[end - 1] = 0x5A
+    with pytest.raises(fg.Refused, match='not zero'):
+        fg.gate(refix(bytes(raw)), template)
+
+
+@pytest.mark.parametrize('field, value, reason', [
+    ('code_exec', 0x01020000, 'no data or .bss'),
+    ('data_len', 4, 'segments overlap'),
+    ('bss_len', 0x100, 'no data or .bss'),
+])
+def test_core1_record_shape_is_refused(images, field, value, reason):
+    candidate, template = images
+    with pytest.raises(fg.Refused, match=reason):
+        fg.gate(set_record(candidate, 73, **{field: value}), template)
+
+
+def test_byte_after_decoder_records_is_refused(images):
+    # Module 81 is stock code that follows the decoder run's records.
+    candidate, template = images
+    raw = bytearray(candidate)
+    raw[RECORD + 32 * 81] ^= 0x01
+    with pytest.raises(fg.Refused):
+        fg.gate(refix(bytes(raw)), template)
