@@ -121,6 +121,37 @@ fn same_name(a: &[u8], b: &str) -> bool {
         .eq(b.chars().flat_map(char::to_uppercase))
 }
 
+/// Heapsort over `order`, a total order. One routine behind a `dyn`
+/// comparator for every sort here: `sort_unstable_by` would build a
+/// quicksort per call site (4.8 KB each on the device).
+#[inline(never)]
+fn sort_words(words: &mut [u32], order: &mut dyn FnMut(u32, u32) -> Ordering) {
+    let mut sift = |words: &mut [u32], mut root: usize, end: usize| {
+        loop {
+            let mut child = 2 * root + 1;
+            if child >= end {
+                return;
+            }
+            if child + 1 < end && order(words[child], words[child + 1]) == Ordering::Less {
+                child += 1;
+            }
+            if order(words[root], words[child]) != Ordering::Less {
+                return;
+            }
+            words.swap(root, child);
+            root = child;
+        }
+    };
+    let n = words.len();
+    for root in (0..n / 2).rev() {
+        sift(words, root, n);
+    }
+    for end in (1..n).rev() {
+        words.swap(0, end);
+        sift(words, 0, end);
+    }
+}
+
 fn natural(a: &[u8], b: &[u8]) -> Ordering {
     let (mut ua, mut ub) = ([0; UNITS], [0; UNITS]);
     sort::compare(units(a, &mut ua), units(b, &mut ub))
@@ -521,7 +552,7 @@ impl<'a> Index<'a> {
                 order: 0,
                 built: Built::default(),
             };
-            rest[..count].sort_unstable_by(|&a, &b| index.compare_folders(a, b));
+            sort_words(&mut rest[..count], &mut |a, b| index.compare_folders(a, b));
             for (rank, &folder) in rest[..count].iter().enumerate() {
                 records[folder as usize + 3] = rank as u32;
             }
@@ -538,7 +569,7 @@ impl<'a> Index<'a> {
         };
         // The table runs from the end down: reverse it so that index 0,
         // the last word, is the first track.
-        table.sort_unstable_by(|&a, &b| index.compare_tracks(a, b).reverse());
+        sort_words(table, &mut |a, b| index.compare_tracks(a, b).reverse());
         for (i, &track) in table.iter().enumerate() {
             records[track as usize + 9] = (tracks - 1 - i) as u32;
         }
@@ -625,7 +656,7 @@ impl<'a> Index<'a> {
                     built: Built::default(),
                 };
                 let track_at = |n: u32| table[tracks - 1 - n as usize];
-                order_words[..order].sort_unstable_by(|&a, &b| {
+                sort_words(&mut order_words[..order], &mut |a, b| {
                     let (ta, tb) = (track_at(a), track_at(b));
                     index.numbers(ta).cmp(&index.numbers(tb)).then(a.cmp(&b))
                 });
