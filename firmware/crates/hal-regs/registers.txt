@@ -19,6 +19,7 @@
 0x50010050   GRF.GPIO2_PULL[4]         -            31:0
 0x500100BC   GRF.IOMUX_CON             -            31:0   pin groups, write-enable in the high half: I2C0 bits 1:0 (0x030527d2), I2S1 bit 13 (0x03052934)
 0x500100C4   GRF.INTER_CON0            -            31:0   stock board init clears bit 0 (0x030529de)
+0x500100CC   GRF.SARADC_CON            -            31:0   stock ADC init and stop write bit 0 with its write-enable (0x03052a0e); meaning not traced
 
 0x40160000   GPIO0.DR                  -            31:0   output level; stock 0x030560d2
 0x40160004   GPIO0.DDR                 -            31:0   1 = output; stock 0x03056098
@@ -88,6 +89,14 @@
 0x60070000   VOP.CON                   -            31:0   stock panel controller; this firmware drives the bus on GPIO0
 0x60070028   VOP.CMD                   -            31:0   stock panel command write (0x0306d2ec)
 0x6007002C   VOP.DATA                  -            31:0   stock panel data write (0x0306d2da)
+
+# The SARADC (stock driver 0x0305fd2c..0x0305ff2e, analysis/ui_controls.md 1.1).
+0x400D0000   SARADC.DATA               -            31:0   the last conversion, 10 bits; stock ISR 0x0305fe92
+0x400D0008   SARADC.CTRL               -            31:0
+0x400D0008   SARADC.CTRL               CHANNEL      2:0
+0x400D0008   SARADC.CTRL               POWER        3
+0x400D0008   SARADC.CTRL               START        4
+0x400D0008   SARADC.CTRL               DONE         6      conversion done; stock's ISR clears it
 
 # The mailbox between the cores (analysis/core1_loader_protocol.md section 4;
 # core1/ABI.md, Mailbox). Unit 0 of stock's driver (0x0306cf28..0x0306d110),

@@ -9,6 +9,7 @@
 
 pub use neo_hal_regs::{Bus, Reg, SharedMemory};
 
+pub mod adc;
 pub mod backlight;
 pub mod board;
 pub mod card;
