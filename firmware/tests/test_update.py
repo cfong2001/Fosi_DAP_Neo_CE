@@ -222,7 +222,7 @@ def main():
     assert 'Installed. Restarting.' in shown, shown
     print(f'this image: the same {len(order)} block writes in stock\'s order and data ({seconds:.0f} s); '
           f'fw1 and fw2 (sector {FW2:#x}) hold the file\'s {TRANSFER >> 20} MiB; watchdog started '
-          f'with TORR 0; screen: {shown[-1]!r}')
+          f'with TORR 0; screen: {shown[-1]!r}; stack {board.stack_used()} of 16384 bytes used')
 
     board, watchdog, _ = boot(fw1, files[:1])
     assert not board.emmc.card.written and not watchdog, 'wrote without an update file'
