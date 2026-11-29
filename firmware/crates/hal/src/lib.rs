@@ -22,6 +22,7 @@ pub mod i2s;
 pub mod jack;
 pub mod keys;
 pub mod mmc;
+pub mod package;
 pub mod panel;
 pub mod test_card;
 pub mod tone;
