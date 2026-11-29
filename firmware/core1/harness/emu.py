@@ -4,19 +4,20 @@
     emu.py [--seed N] [--seek AT:TO] [--io-error-at OFFSET] [--codec NAME]
            PROGRAM.elf PROGRAM.bin OUT.raw IN [IN ...]
 
-Core 0 checks the image header and CRC, copies the image to CE_CODE_LOAD,
-releases core 1 at its reset vector and waits for the READY doorbell. It
-then plays the inputs back to back exactly as harness/host/ce_host.c does:
-it serves input requests from the files, drains the PCM ring into OUT.raw
-and posts OPEN, SEEK and CLOSE. Core 0 runs whenever core 1 enters
-ce_port_wait and every few thousand blocks.
+Core 0 checks the image header, its CRC and its split of HIGHRAM1, copies
+the image to CE_CODE_LOAD, releases core 1 at its reset vector and waits
+for the READY doorbell. It then plays the inputs back to back exactly as
+harness/host/ce_host.c does: it serves input requests from the files,
+drains the PCM ring into OUT.raw and posts OPEN, SEEK and CLOSE. Core 0
+runs whenever core 1 enters ce_port_wait and every few thousand blocks.
+Core 1 is stuck only when it waits twice with nothing new from core 0 in
+between: a slice can end after it found nothing to do and before it waits.
 
-Only the regions the ABI and the program's linker script declare are
-mapped, each with the access core 1 may make: the core-0 block and the
-input ring are read-only, the code is read and execute, the gap between
-the arena and the stack is unmapped. Any other access, a write to the
-mailbox other than B2A channel 0, or entry to the fault handler stops the
-run with an error.
+Only the regions the ABI and the program declare are mapped, each with the
+access core 1 may make: the core-0 block and the input ring are read-only,
+the code is read and execute, the gap between the arena and the stack is
+unmapped. Any other access, a write to the mailbox other than B2A channel
+0, or entry to the fault handler stops the run with an error.
 
 Prints the same JSON as ce_host plus instruction counts, which are
 emulated, not measured: Unicorn counts instructions, not cycles.
@@ -38,7 +39,8 @@ from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
 from unicorn import (UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_MEM_INVALID, UC_MODE_MCLASS, UC_MODE_THUMB,
                      UC_PROT_EXEC, UC_PROT_NONE, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError)
 from unicorn import unicorn_const
-from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_SP
+from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+                               UC_ARM_REG_SP)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from abi import ABI, STATUS_NAMES  # noqa: E402
@@ -77,10 +79,22 @@ def symbols(elf):
     return table, funcs
 
 
+def ring_ok(size):
+    return A["CE_RING_MIN"] <= size <= A["CE_RING_MAX"] and size & (size - 1) == 0
+
+
+def split_ok(ram, in_ring, out_ring):
+    """CE_SPLIT_OK from ce_core1_abi.h."""
+    space = A["CE_PROGRAM_SPACE"]
+    return (ram % A["CE_PAGE_SIZE"] == 0 and A["CE_PROGRAM_RAM_MIN"] <= ram <= space and ring_ok(in_ring)
+            and ring_ok(out_ring) and in_ring + out_ring <= space - ram)
+
+
 def check_image(image):
-    """Core 0's checks before it loads an image. Returns the header fields."""
+    """Core 0's checks before it loads an image. Returns the header fields
+    and the addresses of the rings."""
     base = A["CE_IMAGE_HEADER_OFFSET"]
-    magic, version, size, crc, mask = struct.unpack_from("<5I", image, base)
+    magic, version, size, crc, mask, ram, in_ring, out_ring = struct.unpack_from("<8I", image, base)
     name = image[base + A["CE_IMG_OFS_NAME"]:base + A["CE_IMG_OFS_NAME"] + A["CE_IMG_NAME_BYTES"]]
     zeroed = bytearray(image)
     struct.pack_into("<I", zeroed, base + A["CE_IMG_OFS_IMAGE_CRC32"], 0)
@@ -88,15 +102,22 @@ def check_image(image):
         raise Failure("not an ABI image")
     if size != len(image) or size > A["CE_CODE_SIZE"] or crc != zlib.crc32(zeroed):
         raise Failure("image size or CRC does not match its header")
-    return {"codec_mask": mask, "name": name.rstrip(b"\0").decode()}
+    if not split_ok(ram, in_ring, out_ring):
+        raise Failure(f"image splits program space as {ram:#x} RAM, rings {in_ring:#x} and {out_ring:#x}")
+    in_at = A["CE_PROGRAM_RAM"] + ram
+    return {"codec_mask": mask, "name": name.rstrip(b"\0").decode(), "ram_bytes": ram,
+            "in_ring": in_at, "in_ring_bytes": in_ring, "out_ring": in_at + in_ring, "out_ring_bytes": out_ring}
 
 
 class Core1:
     """Core 1 under Unicorn: the program's memory map, mailbox and counters."""
 
-    def __init__(self, elf, image):
-        self.header = check_image(image)
+    def __init__(self, elf, image, slice_blocks=CORE0_EVERY_BLOCKS):
+        self.header = h = check_image(image)
         self.sym, funcs = symbols(elf)
+        if (self.sym["__ce_stack_top"], self.sym["__ce_out_ring"]) != (h["in_ring"], h["out_ring"]):
+            raise Failure("the image header and the linked program disagree on the split")
+        self.slice_blocks = slice_blocks
         self.func_starts = [f[0] for f in funcs]
         self.funcs = funcs
         self.wait = self.sym["ce_port_wait"]
@@ -125,8 +146,8 @@ class Core1:
             if end > start:
                 u.mem_map(start, end - start, RW)
                 u.mem_write(start, bytes([UNKNOWN_RAM_FILL]) * (end - start))
-        u.mem_map(A["CE_IN_RING"], A["CE_IN_RING_SIZE"], UC_PROT_READ)
-        u.mem_map(A["CE_OUT_RING"], A["CE_OUT_RING_SIZE"], RW)
+        u.mem_map(h["in_ring"], h["in_ring_bytes"], UC_PROT_READ)
+        u.mem_map(h["out_ring"], h["out_ring_bytes"], RW)
         u.mmio_map(A["CE_MB_BASE"], PAGE, self._mb_read, None, self._mb_write, None)
         u.mmio_map(SCB_VTOR & ~(PAGE - 1), PAGE, self._scb_read, None, self._scb_write, None)
         u.hook_add(UC_HOOK_MEM_INVALID, self._invalid)
@@ -174,7 +195,7 @@ class Core1:
     def _block(self, uc, address, size, data):
         if address == self.skip_at:
             self.skip_at = None
-        elif address == self.wait or self.blocks_since_stop >= CORE0_EVERY_BLOCKS:
+        elif address == self.wait or self.blocks_since_stop >= self.slice_blocks:
             uc.emu_stop()
             return
         if address in self.faults:
@@ -234,6 +255,9 @@ class Core0:
         u = core1.u
         self.host = Block(u, A["CE_HOST_BLOCK"], "CE_HOST_OFS_")
         self.dsp = Block(u, A["CE_DSP_BLOCK"], "CE_DSP_OFS_")
+        h = core1.header
+        self.in_ring, self.in_size = h["in_ring"], h["in_ring_bytes"]
+        self.out_ring, self.out_size = h["out_ring"], h["out_ring_bytes"]
         self.codec, self.paths, self.out = codec, paths, out
         self.rng = random.Random(seed)
         self.seek = seek
@@ -293,9 +317,9 @@ class Core0:
             return progress
         head = host.in_head
         used = (head - dsp.in_tail) & 0xFFFFFFFF
-        if used > A["CE_IN_RING_SIZE"]:
+        if used > self.in_size:
             raise Failure(f"input ring holds {used} bytes")
-        n = self.chunk(min(A["CE_IN_RING_SIZE"] - used, len(self.file) - self.file_pos))
+        n = self.chunk(min(self.in_size - used, len(self.file) - self.file_pos))
         if self.io_error_at is not None and 0 <= self.io_error_at - self.file_pos < n:
             n = self.io_error_at - self.file_pos
         if n == 0:
@@ -303,11 +327,11 @@ class Core0:
                 return progress
             host.set("in_status", A["CE_ERR_IO"])
             return True
-        at = head & (A["CE_IN_RING_SIZE"] - 1)
-        first = min(n, A["CE_IN_RING_SIZE"] - at)
+        at = head & (self.in_size - 1)
+        first = min(n, self.in_size - at)
         data = self.file[self.file_pos:self.file_pos + n]
-        self.c1.u.mem_write(A["CE_IN_RING"] + at, data[:first])
-        self.c1.u.mem_write(A["CE_IN_RING"], data[first:])
+        self.c1.u.mem_write(self.in_ring + at, data[:first])
+        self.c1.u.mem_write(self.in_ring, data[first:])
         host.set("in_head", head + n)
         self.file_pos += n
         return True
@@ -319,7 +343,7 @@ class Core0:
     def drain_output(self):
         tail, head = self.host.out_tail, self.dsp.out_head
         held = (head - tail) & 0xFFFFFFFF
-        if held > A["CE_OUT_RING_SIZE"]:
+        if held > self.out_size:
             raise Failure(f"PCM ring holds {held} bytes")
         if self.pending:
             room = 0 if self.pending == "CE_CMD_SEEK" else (self.end_pos - tail) & 0xFFFFFFFF
@@ -332,10 +356,10 @@ class Core0:
         n = self.chunk(room)
         if n == 0:
             return False
-        at = tail & (A["CE_OUT_RING_SIZE"] - 1)
-        first = min(n, A["CE_OUT_RING_SIZE"] - at)
-        self.out.write(bytes(self.c1.u.mem_read(A["CE_OUT_RING"] + at, first)))
-        self.out.write(bytes(self.c1.u.mem_read(A["CE_OUT_RING"], n - first)))
+        at = tail & (self.out_size - 1)
+        first = min(n, self.out_size - at)
+        self.out.write(bytes(self.c1.u.mem_read(self.out_ring + at, first)))
+        self.out.write(bytes(self.c1.u.mem_read(self.out_ring, n - first)))
         self.out_bytes += n
         self.host.set("out_tail", tail + n)
         return True
@@ -378,7 +402,9 @@ class Core0:
         if not self.streaming:
             return False
         if self.seek and self.current == 0:
-            if self.bytes_before_seek() != 0:
+            # A stream that ends before the seek point plays whole, then seeks.
+            ended = self.dsp.seg_status != A["CE_OK"] and self.host.out_tail == self.dsp.out_head
+            if self.bytes_before_seek() != 0 and not ended:
                 return False
             self.host.set("seek_frame", self.seek[1])
             self.post("CE_CMD_SEEK")
@@ -402,9 +428,9 @@ class Core0:
         return progress or self.done
 
 
-def boot(elf, image):
+def boot(elf, image, slice_blocks=CORE0_EVERY_BLOCKS):
     """Release core 1 and run it to its first wait, which follows READY."""
-    core1 = Core1(elf, image)
+    core1 = Core1(elf, image, slice_blocks)
     while core1.pc != core1.wait:
         core1.run()
     dsp = Block(core1.u, A["CE_DSP_BLOCK"], "CE_DSP_OFS_")
@@ -418,16 +444,22 @@ def boot(elf, image):
     return core1
 
 
-def play(elf, image, codec, paths, out_path, seed=1, seek=None, io_error_at=None):
+def play(elf, image, codec, paths, out_path, seed=1, seek=None, io_error_at=None,
+         slice_blocks=CORE0_EVERY_BLOCKS):
     """Boot the program and play the inputs. Returns the report dict."""
-    core1 = boot(elf, image)
+    core1 = boot(elf, image, slice_blocks)
     boot_instructions = core1.instructions
     with open(out_path, "wb") as out:
         core0 = Core0(core1, codec, paths, out, seed, seek, io_error_at)
+        idle_waits = 0
         while not core0.done:
             at_wait = core1.pc == core1.wait
-            if not core0.step() and at_wait:
-                raise Failure("core 1 waits and core 0 has nothing to do")
+            if core0.step():
+                idle_waits = 0
+            elif at_wait:
+                idle_waits += 1
+                if idle_waits == 2:
+                    raise Failure("core 1 waits and core 0 has nothing to do")
             if not core0.done:
                 core1.run()
     used, size = core1.stack_used()
@@ -437,13 +469,13 @@ def play(elf, image, codec, paths, out_path, seed=1, seek=None, io_error_at=None
             "stack_used": used, "stack_size": size, "top_functions": top}
 
 
-def fence_cases(sym):
+def fence_cases(sym, header):
     """(name, Thumb code, literal) that must each stop the run. The code runs in
     place of ce_port_wait: ldr r1, [pc, #4]; <op>; bx lr; nop; .word literal."""
     store, load = 0x6008, 0x6808  # str r0, [r1] / ldr r0, [r1]
     return [
         ("write to the core-0 block", store, A["CE_HOST_BLOCK"]),
-        ("write to the input ring", store, A["CE_IN_RING"] + 0x100),
+        ("write to the input ring", store, header["in_ring"] + 0x100),
         ("write to the code", store, A["CE_CODE_EXEC"] + 0x100),
         ("read of the core-0 view of the code", load, A["CE_CODE_LOAD"]),
         ("read below the stack", load, sym["__ce_stack_bottom"] - 4),
@@ -454,10 +486,84 @@ def fence_cases(sym):
     ]
 
 
+LIBC_LENGTHS = list(range(41)) + [100, 1000]
+LIBC_MAX_PER_BYTE = {"memset": 0.5, "memcpy": 1.0}  # instructions per byte of a 4 KiB call
+
+
+def call(core1, function, *args):
+    """Run one function of the booted program with args in r0 to r2 until it
+    returns to ce_port_wait. Returns the instructions it took."""
+    for reg, value in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2), args):
+        core1.u.reg_write(reg, value)
+    core1.u.reg_write(UC_ARM_REG_LR, core1.wait | 1)
+    core1.pc = core1.sym[function]
+    before = core1.instructions
+    while core1.pc != core1.wait:
+        core1.run()
+    return core1.instructions - before
+
+
+def libc_test(elf, image):
+    """memset and memcpy at every alignment and short length, against Python,
+    and their cost per byte on 4 KiB. Returns the problems found."""
+    core1 = boot(elf, image, slice_blocks=1 << 30)
+    u, base = core1.u, core1.header["out_ring"]
+    src_base, guard = base + 0x1000, bytes([0x11]) * 0x800
+    pattern = bytes((i * 37 + 5) & 0xFF for i in range(0x1100))
+    problems = []
+    for n in LIBC_LENGTHS:
+        for d in range(4):
+            u.mem_write(base, guard)
+            call(core1, "memset", base + 16 + d, 0x35A, n)
+            want = guard[:16 + d] + bytes([0x5A]) * n + guard[16 + d + n:]
+            if bytes(u.mem_read(base, len(guard))) != want:
+                problems.append(f"memset of {n} bytes at offset {d}")
+            for si in range(4):
+                u.mem_write(base, guard)
+                u.mem_write(src_base, pattern)
+                call(core1, "memcpy", base + 16 + d, src_base + si, n)
+                want = guard[:16 + d] + pattern[si:si + n] + guard[16 + d + n:]
+                if bytes(u.mem_read(base, len(guard))) != want:
+                    problems.append(f"memcpy of {n} bytes to offset {d} from offset {si}")
+    costs = {"memset": call(core1, "memset", base, 0, 4096) / 4096,
+             "memcpy": max(call(core1, "memcpy", base, src_base + si, 4096) / 4096 for si in (0, 1))}
+    problems += [f"{name} takes {cost:.2f} instructions a byte, more than {LIBC_MAX_PER_BYTE[name]}"
+                 for name, cost in costs.items() if cost > LIBC_MAX_PER_BYTE[name]]
+    return problems, costs
+
+
+SLICE_TEST_BLOCKS = range(1, 25)
+SLICE_TEST_SEEDS = range(1, 9)
+
+
+def slice_test(elf, image, work):
+    """Play a short WAV with core 0 running every 1 to 24 blocks, so that slices
+    end between every check core 1 makes and its wait. Returns failed runs."""
+    import wave
+    path, out = work / "slices.wav", work / "slices.raw"
+    pcm = bytes((i * 7) & 0xFF for i in range(4 * 3000))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(44100)
+        w.writeframes(pcm)
+    failed = []
+    for blocks in SLICE_TEST_BLOCKS:
+        for seed in SLICE_TEST_SEEDS:
+            try:
+                play(elf, image, A["CE_CODEC_WAV"], [str(path)], out, seed=seed, slice_blocks=blocks)
+                if out.read_bytes() != pcm:
+                    failed.append(f"{blocks} blocks, seed {seed}: PCM differs")
+            except Failure as error:
+                failed.append(f"{blocks} blocks, seed {seed}: {error}")
+    return failed
+
+
 def self_test(elf, image):
-    """Prove the fences bite: each patched access must raise Failure."""
+    """Prove the fences bite: each patched access must raise Failure. Then
+    prove that short slices do not look like a stuck core 1."""
     results = []
-    for name, op, literal in fence_cases(symbols(elf)[0]):
+    for name, op, literal in fence_cases(symbols(elf)[0], check_image(image)):
         core1 = boot(elf, image)
         wait = core1.wait
         assert wait % 4 == 0, "ce_port_wait must be word aligned for the patch"
@@ -475,6 +581,13 @@ def self_test(elf, image):
         results.append(("unpatched control run", True, "no failure"))
     except Failure as error:
         results.append(("unpatched control run", False, str(error)))
+    problems, costs = libc_test(elf, image)
+    results.append(("memset and memcpy", not problems, "; ".join(problems[:3]) or
+                    ", ".join(f"{name} {cost:.2f} instructions a byte" for name, cost in costs.items())))
+    failed = slice_test(elf, image, elf.parent)
+    runs = len(SLICE_TEST_BLOCKS) * len(SLICE_TEST_SEEDS)
+    results.append((f"slices of 1 to 24 blocks, {runs} runs", not failed,
+                    f"{len(failed)} failed, first {failed[0]}" if failed else "all play the WAV exactly"))
     return results
 
 

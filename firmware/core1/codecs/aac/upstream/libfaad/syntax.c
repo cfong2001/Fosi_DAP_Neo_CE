@@ -360,6 +360,8 @@ static void decode_sce_lfe(NeAACDecStruct *hDecoder,
 
     /* decode the element */
     hInfo->error = single_lfe_channel_element(hDecoder, ld, channels, &tag);
+    if (hInfo->error == 0)
+        hInfo->error = reconstruct_single_channel_sbr(hDecoder, channels);
 
     /* map output channels position to internal data channels */
     if (hDecoder->element_output_channels[hDecoder->fr_ch_ele] == 2)
@@ -431,6 +433,10 @@ static void decode_cpe(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo, bitfi
 
     /* decode the element */
     hInfo->error = channel_pair_element(hDecoder, ld, channels, &tag);
+#ifdef SBR_DEC
+    if (hInfo->error == 0)
+        hInfo->error = reconstruct_channel_pair_sbr(hDecoder, channels);
+#endif
 
     /* map output channel position to internal data channels */
     if (hDecoder->pce_set)

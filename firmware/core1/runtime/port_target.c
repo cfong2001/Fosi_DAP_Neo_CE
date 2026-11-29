@@ -7,6 +7,9 @@
 #include "mailbox.h"
 
 extern const ce_codec *const ce_program_codecs[];
+extern const ce_image_header ce_program_header;
+extern uint8_t __ce_in_ring[];
+extern uint8_t __ce_out_ring[];
 extern uint8_t __ce_arena_start[];
 extern uint8_t __ce_arena_end[];
 
@@ -27,9 +30,11 @@ void ce_main(void)
 	const ce_shared shared = {
 		.host = (const volatile ce_host_block *)CE_HOST_BLOCK,
 		.dsp = (volatile ce_dsp_block *)CE_DSP_BLOCK,
-		.in_ring = (const uint8_t *)CE_IN_RING,
-		.out_ring = (uint8_t *)CE_OUT_RING,
+		.in_ring = __ce_in_ring,
+		.out_ring = __ce_out_ring,
 		.arena = __ce_arena_start,
+		.in_ring_bytes = ce_program_header.in_ring_bytes,
+		.out_ring_bytes = ce_program_header.out_ring_bytes,
 		.arena_bytes = (uint32_t)(__ce_arena_end - __ce_arena_start),
 	};
 	ce_rt_init(&shared, ce_program_codecs);

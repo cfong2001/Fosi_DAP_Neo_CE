@@ -148,20 +148,24 @@ its allocator from the arena.
 	void free(void *block) { (void)block; }
 
 `ce_arena_alloc` returns 8-byte aligned blocks and `NULL` when the arena is
-full. Every OPEN empties the arena, so `free` can do nothing. A library that
+full. Every OPEN empties the arena, so `free` can do nothing. The host
+harness gives the codec an arena of the size its program declares, so an
+arena that is too small fails on the host too. A library that
 reallocates as it decodes needs a bounded wrapper. Prefer the library's
 static-buffer options where it has them.
 
 ## Add the program
 
-1. Write `programs/<name>/program.c` with the image header. Copy
-   `programs/wav/program.c` and change the name and the `codec_mask`. The
-   mask must list every codec whose `codec_programs` names the program:
-   the emulated run fails at boot when the table the runtime reports
-   differs from the header.
+1. Write `programs/<name>/program.c` with the image header, one
+   `CE_PROGRAM` line. Copy `programs/wav/program.c` and change the name and
+   the `codec_mask`. The mask must list every codec whose `codec_programs`
+   names the program: the emulated run fails at boot when the table the
+   runtime reports differs from the header.
 2. Write `programs/<name>/<name>.ld.S` with the budget, then include the
    shared script.
 
+		#define CE_IN_RING_BYTES 0x10000
+		#define CE_OUT_RING_BYTES 0x10000
 		#define CE_STACK_SIZE 0x3000
 		#define CE_ARENA_SIZE 0
 		#include "core1.ld.S"
@@ -170,9 +174,11 @@ A directory `programs/<name>/` with a `program.c` is a program, and
 `make` builds `build/<name>.bin` from it.
 
 The link fails when the program breaks the budget. The image (code,
-read-only data and the `.data` image) must fit 128 KiB. `.data`, `.bss`, the
-arena and the stack together must fit 120 KiB. Stack and arena sizes are
-multiples of 4 KiB. NeoPod found that libmad's `III_decode` keeps about
+read-only data and the `.data` image) must fit 128 KiB. The rings are powers
+of two from 4 to 128 KiB, and program RAM gets the rest of 248 KiB: 120 KiB
+with two 64 KiB rings. `.data`, `.bss`, the arena and the stack together
+must fit it. Stack and arena sizes are multiples of 4 KiB. A decoder that
+needs more RAM takes smaller rings: ABI.md lists each program's split. NeoPod found that libmad's `III_decode` keeps about
 7 KiB on the stack and gives its MP3 program 12 KiB of stack.
 
 `arm-none-eabi-size build/<name>.elf` and `build/<name>.map` show where the

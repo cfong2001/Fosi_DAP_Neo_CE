@@ -1,26 +1,37 @@
 /*
  * core1.ld.S: the layout every core-1 program shares.
  *
- * A program's own linker script defines CE_STACK_SIZE and CE_ARENA_SIZE and
- * includes this file. The Makefile runs it through the C preprocessor so the
- * addresses come from ce_core1_abi.h.
+ * A program's own linker script defines its budget and includes this file:
+ *   CE_IN_RING_BYTES, CE_OUT_RING_BYTES   the two rings
+ *   CE_STACK_SIZE, CE_ARENA_SIZE          parts of program RAM
+ * The Makefile runs it through the C preprocessor so the addresses come from
+ * ce_core1_abi.h.
  *
  * Budget per program (from ce_core1_abi.h):
  *   code  CE_CODE_SIZE (128 KiB): vectors, header, .text, .rodata, .data image
- *   RAM   CE_PROGRAM_RAM..CE_PROGRAM_RAM_END (120 KiB): .data, .bss, arena, stack
- * Region starts are 4 KiB aligned so an emulator can map each one.
+ *   RAM   CE_PROGRAM_SPACE (248 KiB) less the rings: .data, .bss, arena, stack
+ * The image header (CE_PROGRAM in ce_runtime.h) declares the split from the
+ * symbols below. Region starts are 4 KiB aligned so an emulator can map each.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "ce_core1_abi.h"
+
+#define CE_RAM_BYTES (CE_PROGRAM_SPACE - CE_IN_RING_BYTES - CE_OUT_RING_BYTES)
 
 ENTRY(ce_reset)
 
 MEMORY
 {
 	CODE (rx) : ORIGIN = CE_CODE_EXEC, LENGTH = CE_CODE_SIZE
-	RAM (rw) : ORIGIN = CE_PROGRAM_RAM, LENGTH = CE_PROGRAM_RAM_END - CE_PROGRAM_RAM
+	RAM (rw) : ORIGIN = CE_PROGRAM_RAM, LENGTH = CE_RAM_BYTES
 }
+
+__ce_ram_bytes = CE_RAM_BYTES;
+__ce_in_ring = CE_PROGRAM_RAM + CE_RAM_BYTES;
+__ce_in_ring_bytes = CE_IN_RING_BYTES;
+__ce_out_ring = __ce_in_ring + CE_IN_RING_BYTES;
+__ce_out_ring_bytes = CE_OUT_RING_BYTES;
 
 SECTIONS
 {
@@ -64,8 +75,8 @@ SECTIONS
 		__ce_arena_end = .;
 	} > RAM
 
-	__ce_stack_bottom = CE_PROGRAM_RAM_END - CE_STACK_SIZE;
-	__ce_stack_top = CE_PROGRAM_RAM_END;
+	__ce_stack_top = CE_PROGRAM_RAM + CE_RAM_BYTES;
+	__ce_stack_bottom = __ce_stack_top - CE_STACK_SIZE;
 
 	.ARM.attributes 0 : { KEEP(*(.ARM.attributes)) }
 	.comment 0 : { *(.comment) }
@@ -78,4 +89,6 @@ ASSERT(__ce_image_end <= CE_CODE_EXEC + CE_CODE_SIZE, "image is larger than the 
 ASSERT(__ce_data_start == CE_PROGRAM_RAM, ".data must start program RAM")
 ASSERT(CE_STACK_SIZE % 4096 == 0 && CE_STACK_SIZE >= 4096, "CE_STACK_SIZE must be a nonzero multiple of 4 KiB")
 ASSERT(CE_ARENA_SIZE % 4096 == 0, "CE_ARENA_SIZE must be a multiple of 4 KiB")
-ASSERT(__ce_arena_end <= __ce_stack_bottom, ".data + .bss + arena + stack exceed the 120 KiB program RAM")
+ASSERT(CE_SPLIT_OK(CE_RAM_BYTES, CE_IN_RING_BYTES, CE_OUT_RING_BYTES), "the rings are not powers of two from 4 to 128 KiB, or leave no program RAM")
+ASSERT(__ce_out_ring + CE_OUT_RING_BYTES == CE_RAM_BASE + CE_RAM_SIZE, "the PCM ring must end HIGHRAM1")
+ASSERT(__ce_arena_end <= __ce_stack_bottom, ".data + .bss + arena + stack exceed the program RAM the rings leave")

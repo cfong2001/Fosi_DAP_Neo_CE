@@ -13,24 +13,31 @@
 #ifndef CE_CORE1_ABI_H
 #define CE_CORE1_ABI_H
 
-#define CE_ABI_VERSION 1
+#define CE_ABI_VERSION 2
 
 /* Memory map. Addresses are the same in both cores' views, except that core 1
- * executes its image at CE_CODE_EXEC while core 0 writes it at CE_CODE_LOAD. */
+ * executes its image at CE_CODE_EXEC while core 0 writes it at CE_CODE_LOAD.
+ *
+ * After the two control blocks, each program splits CE_PROGRAM_SPACE three
+ * ways and declares the split in its image header: ram_bytes of program RAM
+ * from CE_PROGRAM_RAM, then the input ring of in_ring_bytes, then the PCM
+ * ring of out_ring_bytes. ram_bytes is a multiple of CE_PAGE_SIZE and at
+ * least CE_PROGRAM_RAM_MIN; each ring is a power of two from CE_RING_MIN to
+ * CE_RING_MAX; the three fit CE_PROGRAM_SPACE. */
 #define CE_CODE_LOAD 0x01000000           /* HIGHRAM0, core 0 copies the image here */
 #define CE_CODE_EXEC 0x00000000           /* the same RAM in core 1's low alias */
 #define CE_CODE_SIZE 0x00020000           /* 128 KiB: image limit */
 #define CE_RAM_BASE 0x01020000            /* HIGHRAM1 */
 #define CE_RAM_SIZE 0x00040000            /* 256 KiB */
-#define CE_BLOCK_SIZE 0x00001000          /* each control block owns one 4 KiB page */
+#define CE_PAGE_SIZE 0x00001000           /* every region starts on a 4 KiB page */
+#define CE_BLOCK_SIZE 0x00001000          /* each control block owns one page */
 #define CE_HOST_BLOCK 0x01020000          /* written only by core 0 */
 #define CE_DSP_BLOCK 0x01021000           /* written only by core 1 */
-#define CE_PROGRAM_RAM 0x01022000         /* the program's .data, .bss, arena and stack */
-#define CE_PROGRAM_RAM_END 0x01040000     /* 120 KiB; the stack top */
-#define CE_IN_RING 0x01040000             /* input bytes, written only by core 0 */
-#define CE_IN_RING_SIZE 0x00010000        /* 64 KiB, a power of two */
-#define CE_OUT_RING 0x01050000            /* PCM, written only by core 1 */
-#define CE_OUT_RING_SIZE 0x00010000       /* 64 KiB, a power of two */
+#define CE_PROGRAM_RAM 0x01022000         /* the program's .data, .bss, arena and stack, then the rings */
+#define CE_PROGRAM_SPACE 0x0003E000       /* 248 KiB, to the end of HIGHRAM1 */
+#define CE_PROGRAM_RAM_MIN 0x00001000     /* the smallest stack */
+#define CE_RING_MIN 0x00001000            /* 4 KiB */
+#define CE_RING_MAX 0x00020000            /* 128 KiB */
 #define CE_IMAGE_HEADER_OFFSET 0x00000040 /* after the 16-entry boot vector table */
 
 /* Image header magic "CE1I" and booted-program magic "CE1D", little-endian. */
@@ -141,9 +148,21 @@
 #define CE_IMG_OFS_IMAGE_BYTES 0x08
 #define CE_IMG_OFS_IMAGE_CRC32 0x0C
 #define CE_IMG_OFS_CODEC_MASK 0x10
-#define CE_IMG_OFS_NAME 0x14
+#define CE_IMG_OFS_RAM_BYTES 0x14
+#define CE_IMG_OFS_IN_RING_BYTES 0x18
+#define CE_IMG_OFS_OUT_RING_BYTES 0x1C
+#define CE_IMG_OFS_NAME 0x20
 #define CE_IMG_NAME_BYTES 12
-#define CE_IMG_BYTES 0x20
+#define CE_IMG_BYTES 0x2C
+
+/* A program's split is valid when CE_SPLIT_OK(ram, in, out) is 1. Core 0
+ * checks the image header with it and the linker the program's budget, so it
+ * uses only operators both C and linker scripts have, and cannot overflow. */
+#define CE_POW2(x) (((x) & ((x) - 1)) == 0)
+#define CE_RING_OK(x) ((x) >= CE_RING_MIN && (x) <= CE_RING_MAX && CE_POW2(x))
+#define CE_SPLIT_OK(ram, in, out) \
+	((ram) % CE_PAGE_SIZE == 0 && (ram) >= CE_PROGRAM_RAM_MIN && (ram) <= CE_PROGRAM_SPACE && \
+	 CE_RING_OK(in) && CE_RING_OK(out) && (in) + (out) <= CE_PROGRAM_SPACE - (ram))
 
 #ifndef __ASSEMBLER__
 #include <stddef.h>
@@ -197,6 +216,9 @@ typedef struct ce_image_header {
 	uint32_t image_bytes;            /* bytes to copy to CE_CODE_LOAD, stamped after link */
 	uint32_t image_crc32;            /* CRC-32 (zlib) of the image with this field zero */
 	uint32_t codec_mask;             /* codecs in this program */
+	uint32_t ram_bytes;              /* program RAM from CE_PROGRAM_RAM */
+	uint32_t in_ring_bytes;          /* input ring, right after program RAM */
+	uint32_t out_ring_bytes;         /* PCM ring, right after the input ring */
 	char name[CE_IMG_NAME_BYTES];    /* program name, NUL-padded */
 } ce_image_header;
 
@@ -239,19 +261,25 @@ CE_CHECK_OFS(ce_image_header, abi_version, CE_IMG_OFS_ABI_VERSION);
 CE_CHECK_OFS(ce_image_header, image_bytes, CE_IMG_OFS_IMAGE_BYTES);
 CE_CHECK_OFS(ce_image_header, image_crc32, CE_IMG_OFS_IMAGE_CRC32);
 CE_CHECK_OFS(ce_image_header, codec_mask, CE_IMG_OFS_CODEC_MASK);
+CE_CHECK_OFS(ce_image_header, ram_bytes, CE_IMG_OFS_RAM_BYTES);
+CE_CHECK_OFS(ce_image_header, in_ring_bytes, CE_IMG_OFS_IN_RING_BYTES);
+CE_CHECK_OFS(ce_image_header, out_ring_bytes, CE_IMG_OFS_OUT_RING_BYTES);
 CE_CHECK_OFS(ce_image_header, name, CE_IMG_OFS_NAME);
 _Static_assert(sizeof(ce_image_header) == CE_IMG_BYTES, "ce_image_header size");
 #undef CE_CHECK_OFS
 
 _Static_assert(CE_DSP_BLOCK == CE_HOST_BLOCK + CE_BLOCK_SIZE, "blocks are adjacent pages");
 _Static_assert(CE_PROGRAM_RAM == CE_DSP_BLOCK + CE_BLOCK_SIZE, "program RAM follows the blocks");
-_Static_assert(CE_IN_RING == CE_PROGRAM_RAM_END, "input ring follows program RAM");
-_Static_assert(CE_OUT_RING == CE_IN_RING + CE_IN_RING_SIZE, "PCM ring follows the input ring");
-_Static_assert(CE_OUT_RING + CE_OUT_RING_SIZE == CE_RAM_BASE + CE_RAM_SIZE, "layout fills HIGHRAM1");
+_Static_assert(CE_PROGRAM_RAM + CE_PROGRAM_SPACE == CE_RAM_BASE + CE_RAM_SIZE, "program space fills HIGHRAM1");
 _Static_assert(CE_HOST_BLOCK == CE_RAM_BASE, "layout starts at HIGHRAM1");
 _Static_assert(CE_CODE_LOAD + CE_CODE_SIZE == CE_RAM_BASE, "HIGHRAM0 ends where HIGHRAM1 starts");
-_Static_assert((CE_IN_RING_SIZE & (CE_IN_RING_SIZE - 1)) == 0, "input ring size is a power of two");
-_Static_assert((CE_OUT_RING_SIZE & (CE_OUT_RING_SIZE - 1)) == 0, "PCM ring size is a power of two");
+_Static_assert(CE_BLOCK_SIZE == CE_PAGE_SIZE && CE_PROGRAM_SPACE % CE_PAGE_SIZE == 0, "regions are whole pages");
+_Static_assert(CE_RING_MIN % CE_PAGE_SIZE == 0 && CE_PROGRAM_RAM_MIN % CE_PAGE_SIZE == 0, "minimums are whole pages");
+_Static_assert(CE_POW2(CE_RING_MIN) && CE_POW2(CE_RING_MAX) && CE_RING_MIN <= CE_RING_MAX, "ring bounds");
+_Static_assert(CE_SPLIT_OK(CE_PROGRAM_SPACE - 2 * CE_RING_MIN, CE_RING_MIN, CE_RING_MIN), "smallest rings fit");
+_Static_assert(CE_SPLIT_OK(CE_PROGRAM_SPACE - CE_RING_MAX - CE_RING_MAX / 2, CE_RING_MAX, CE_RING_MAX / 2),
+	       "the largest rings leave program RAM");
+_Static_assert(!CE_SPLIT_OK(CE_PROGRAM_SPACE, CE_RING_MIN, CE_RING_MIN), "a split must fit the space");
 _Static_assert(CE_HOST_BYTES <= CE_BLOCK_SIZE && CE_DSP_BYTES <= CE_BLOCK_SIZE, "blocks fit a page");
 _Static_assert(CE_CODEC_COUNT <= 32, "codec_mask has 32 bits");
 #endif /* __ASSEMBLER__ */

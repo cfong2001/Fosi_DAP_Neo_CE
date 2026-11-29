@@ -940,7 +940,11 @@ uint8_t reconstruct_single_channel(NeAACDecStruct *hDecoder, ic_stream *ics,
 #if ( (defined(DRM) && defined(DRM_PS)) )
     output_channels = 2;
 #elif defined(PS_DEC)
-    if (hDecoder->ps_used[hDecoder->fr_ch_ele])
+    /* PS can turn up in any frame of a channel with SBR: take both output
+       channels from the first one, as ffmpeg does, unless the config rules
+       PS out. Turning to two channels later would allocate them again. */
+    if (hDecoder->ps_used[hDecoder->fr_ch_ele] ||
+        (hDecoder->sbr_present_flag == 1 && hDecoder->ps_present_flag != 0))
         output_channels = 2;
     else
         output_channels = 1;
@@ -1088,11 +1092,30 @@ uint8_t reconstruct_single_channel(NeAACDecStruct *hDecoder, ic_stream *ics,
 #endif
 
 #ifdef SBR_DEC
+    if (sce->ics1.window_sequence == EIGHT_SHORT_SEQUENCE)
+        hDecoder->sbr_aac_lines = 8*min(sce->ics1.swb_offset[max(sce->ics1.max_sfb-1, 0)], sce->ics1.swb_offset_max);
+    else
+        hDecoder->sbr_aac_lines = min(sce->ics1.swb_offset[max(sce->ics1.max_sfb-1, 0)], sce->ics1.swb_offset_max);
+#endif
+
+    return 0;
+}
+
+/* The SBR and PS part of reconstruct_single_channel, which the caller runs
+   once the element and its spectral data are off the stack: SBR and PS
+   keep about 45 KiB of their own on it. */
+uint8_t reconstruct_single_channel_sbr(NeAACDecStruct *hDecoder, uint8_t channel)
+{
+#ifdef SBR_DEC
+    uint8_t retval;
+#endif
+
+#ifdef SBR_DEC
     if (((hDecoder->sbr_present_flag == 1) || (hDecoder->forceUpSampling == 1))
         && hDecoder->sbr_alloced[hDecoder->fr_ch_ele])
     {
         int ele = hDecoder->fr_ch_ele;
-        int ch = sce->channel;
+        int ch = channel;
 
         /* following case can happen when forceUpSampling == 1 */
         if (hDecoder->sbr[ele] == NULL)
@@ -1108,10 +1131,7 @@ uint8_t reconstruct_single_channel(NeAACDecStruct *hDecoder, ic_stream *ics,
         if (!hDecoder->sbr[ele])
             return 19;
 
-        if (sce->ics1.window_sequence == EIGHT_SHORT_SEQUENCE)
-            hDecoder->sbr[ele]->maxAACLine = 8*min(sce->ics1.swb_offset[max(sce->ics1.max_sfb-1, 0)], sce->ics1.swb_offset_max);
-        else
-            hDecoder->sbr[ele]->maxAACLine = min(sce->ics1.swb_offset[max(sce->ics1.max_sfb-1, 0)], sce->ics1.swb_offset_max);
+        hDecoder->sbr[ele]->maxAACLine = hDecoder->sbr_aac_lines;
 
         /* check if any of the PS tools is used */
 #if (defined(PS_DEC) || defined(DRM_PS))
@@ -1142,7 +1162,7 @@ uint8_t reconstruct_single_channel(NeAACDecStruct *hDecoder, ic_stream *ics,
         (hDecoder->element_output_channels[hDecoder->fr_ch_ele] == 2))
     {
         int ele = hDecoder->fr_ch_ele;
-        int ch = sce->channel;
+        int ch = channel;
         int frame_size = 1;
 #ifdef SBR_DEC
         if (hDecoder->sbr_alloced[ele])
@@ -1358,12 +1378,27 @@ uint8_t reconstruct_channel_pair(NeAACDecStruct *hDecoder, ic_stream *ics1, ic_s
 #endif
 
 #ifdef SBR_DEC
+    if (cpe->ics1.window_sequence == EIGHT_SHORT_SEQUENCE)
+        hDecoder->sbr_aac_lines = 8*min(cpe->ics1.swb_offset[max(cpe->ics1.max_sfb-1, 0)], cpe->ics1.swb_offset_max);
+    else
+        hDecoder->sbr_aac_lines = min(cpe->ics1.swb_offset[max(cpe->ics1.max_sfb-1, 0)], cpe->ics1.swb_offset_max);
+#endif
+
+    return 0;
+}
+
+#ifdef SBR_DEC
+/* The SBR part of reconstruct_channel_pair, run the same way. */
+uint8_t reconstruct_channel_pair_sbr(NeAACDecStruct *hDecoder, uint8_t channel)
+{
+    uint8_t retval;
+
     if (((hDecoder->sbr_present_flag == 1) || (hDecoder->forceUpSampling == 1))
         && hDecoder->sbr_alloced[hDecoder->fr_ch_ele])
     {
         int ele = hDecoder->fr_ch_ele;
-        int ch0 = cpe->channel;
-        int ch1 = cpe->paired_channel;
+        int ch0 = channel;
+        int ch1 = channel + 1;
 
         /* following case can happen when forceUpSampling == 1 */
         if (hDecoder->sbr[ele] == NULL)
@@ -1379,10 +1414,7 @@ uint8_t reconstruct_channel_pair(NeAACDecStruct *hDecoder, ic_stream *ics1, ic_s
         if (!hDecoder->sbr[ele])
             return 19;
 
-        if (cpe->ics1.window_sequence == EIGHT_SHORT_SEQUENCE)
-            hDecoder->sbr[ele]->maxAACLine = 8*min(cpe->ics1.swb_offset[max(cpe->ics1.max_sfb-1, 0)], cpe->ics1.swb_offset_max);
-        else
-            hDecoder->sbr[ele]->maxAACLine = min(cpe->ics1.swb_offset[max(cpe->ics1.max_sfb-1, 0)], cpe->ics1.swb_offset_max);
+        hDecoder->sbr[ele]->maxAACLine = hDecoder->sbr_aac_lines;
 
         retval = sbrDecodeCoupleFrame(hDecoder->sbr[ele],
             hDecoder->time_out[ch0], hDecoder->time_out[ch1],
@@ -1394,7 +1426,7 @@ uint8_t reconstruct_channel_pair(NeAACDecStruct *hDecoder, ic_stream *ics1, ic_s
     {
         return 23;
     }
-#endif
 
     return 0;
 }
+#endif

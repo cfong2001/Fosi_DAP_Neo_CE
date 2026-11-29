@@ -39,10 +39,10 @@ int main(void)
 {
 	static ce_host_block host;
 	static ce_dsp_block dsp;
-	static uint8_t in_ring[CE_IN_RING_SIZE];
-	static uint8_t out_ring[CE_OUT_RING_SIZE];
+	static uint8_t in_ring[CE_RING_MIN];
+	static uint8_t out_ring[CE_RING_MIN];
 	static _Alignas(8) uint8_t arena[ARENA_BYTES];
-	const ce_shared shared = {&host, &dsp, in_ring, out_ring, arena, ARENA_BYTES};
+	const ce_shared shared = {&host, &dsp, in_ring, out_ring, arena, CE_RING_MIN, CE_RING_MIN, ARENA_BYTES};
 	ce_rt_init(&shared, ce_host_codecs());
 
 	uint8_t *a = ce_arena_alloc(5);

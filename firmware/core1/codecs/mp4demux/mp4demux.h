@@ -24,8 +24,11 @@
 #include "ce_codec.h"
 
 /* Bytes in the shared stream pool. An ALAC stream takes 61008 (alac.c checks
- * it fits), an AAC stream about 34 KiB in stereo and at most 50 KiB. */
-#define MP4_POOL_BYTES (60 * 1024)
+ * it fits), an AAC-LC stream about 34 KiB in stereo, HE-AAC v1 in stereo
+ * 125936 and HE-AAC v2 144328 on core 1. FAAD2's structures hold pointers,
+ * which are 8 bytes on the host: it gets MP4_POOL_HOST_EXTRA more. */
+#define MP4_POOL_HOST_EXTRA (sizeof(void *) > 4 ? 8 * 1024 : 0)
+#define MP4_POOL_BYTES (144 * 1024 + MP4_POOL_HOST_EXTRA)
 
 #define MP4_FOURCC(a, b, c, d) ((uint32_t)(a) << 24 | (uint32_t)(b) << 16 | (uint32_t)(c) << 8 | (uint32_t)(d))
 #define MP4_FORMAT_MP4A MP4_FOURCC('m', 'p', '4', 'a')
@@ -94,7 +97,9 @@ ce_status mp4_open(mp4_track *t, uint32_t format, uint32_t window);
 /* Lay out the timeline for packets of `packet_frames` samples at `rate` Hz.
  * CE_ERR_UNSUPPORTED when the track's timescale is not the rate or its
  * packets do not all last packet_frames. A packet's output depends on the
- * `preroll` packets before it. Positions the cursor at frame 0. */
+ * `preroll` packets before it. Positions the cursor at frame 0, preroll
+ * packets early or at the first packet. A codec may change t->preroll
+ * afterwards for the seeks that follow. */
 ce_status mp4_start(mp4_track *t, uint32_t packet_frames, uint32_t rate, uint32_t preroll);
 
 /* Frames between trim_start and trim_end. */
@@ -117,5 +122,9 @@ int mp4_done(const mp4_track *t);
 
 /* An 8-byte aligned block from the stream pool, NULL when it is full. */
 void *mp4_alloc(uint32_t bytes);
+
+/* The pool's fill level, and a return to it that frees what came after. */
+uint32_t mp4_pool_mark(void);
+void mp4_pool_release(uint32_t mark);
 
 #endif /* MP4DEMUX_H */

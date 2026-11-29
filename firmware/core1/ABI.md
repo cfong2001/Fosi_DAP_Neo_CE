@@ -1,4 +1,4 @@
-# Core-1 ABI, version 1
+# Core-1 ABI, version 2
 
 This is the contract between core 0 (the Rust system firmware) and a core-1
 decoder program. `include/ce_core1_abi.h` is the only source of truth: every
@@ -29,24 +29,45 @@ image from its low alias at `0x00000000` while core 0 writes it at
 | Code | `0x01000000` (core 1: `0x00000000`) | 128 KiB | core 0, before reset release | image: vectors, header, code, read-only data, `.data` image |
 | Core-0 block | `0x01020000` | 4 KiB page | core 0 | commands, input producer counters, PCM consumer counter |
 | Core-1 block | `0x01021000` | 4 KiB page | core 1 | identity, state, results, stream format, input requests, PCM producer counter |
-| Program RAM | `0x01022000` | 120 KiB | core 1 | `.data`, `.bss`, arena, stack (top at `0x01040000`) |
-| Input ring | `0x01040000` | 64 KiB | core 0 | stream bytes |
-| PCM ring | `0x01050000` | 64 KiB | core 1 | interleaved PCM |
+| Program RAM | `0x01022000` | `ram_bytes` | core 1 | `.data`, `.bss`, arena, stack (top at the input ring) |
+| Input ring | `0x01022000 + ram_bytes` | `in_ring_bytes` | core 0 | stream bytes |
+| PCM ring | input ring + `in_ring_bytes` | `out_ring_bytes` | core 1 | interleaved PCM |
 
 Code is HIGHRAM0 (`0x01000000` to `0x0101FFFF`). Everything else fills
 HIGHRAM1 (`0x01020000` to `0x0105FFFF`). Each control block has its own page
 so that an emulator can map the core-0 block read-only for core 1.
 
+The 248 KiB after the control blocks (`CE_PROGRAM_SPACE`) belong to the
+program, which splits them three ways and declares the split in its image
+header. A light decoder takes big rings; a heavy one trades ring space for
+RAM. A split is valid when `CE_SPLIT_OK(ram_bytes, in_ring_bytes,
+out_ring_bytes)` in the header holds:
+
+- `ram_bytes` is a multiple of 4 KiB and at least 4 KiB (`CE_PROGRAM_RAM_MIN`),
+- each ring is a power of two from 4 KiB (`CE_RING_MIN`) to 128 KiB (`CE_RING_MAX`),
+- the three fit in 248 KiB.
+
+| Program | `ram_bytes` | Input ring | PCM ring |
+|---|---|---|---|
+| ape, dsd, flac, mp3, opus, vorbis, wav | 120 KiB | 64 KiB | 64 KiB |
+| mp4 (HE-AAC) | 200 KiB | 16 KiB | 32 KiB |
+
+With 64 KiB rings every address is that of version 1.
+
 ### Program budget
 
 Each program has a linker script, `programs/<name>/<name>.ld.S`, that sets
-`CE_STACK_SIZE` and `CE_ARENA_SIZE` and includes `ld/core1.ld.S`. The shared
-script fails the link when a program breaks its budget.
+`CE_IN_RING_BYTES`, `CE_OUT_RING_BYTES`, `CE_STACK_SIZE` and `CE_ARENA_SIZE`
+and includes `ld/core1.ld.S`. That script gives program RAM everything the
+rings leave, defines the symbols the image header is built from
+(`CE_PROGRAM` in `runtime/ce_runtime.h`), and fails the link when a program
+breaks its budget.
 
 | Limit | Value | Linker check |
 |---|---|---|
 | Image (vectors, header, `.text`, `.rodata`, `.data` image) | 128 KiB | `__ce_image_end <= CE_CODE_SIZE` |
-| `.data` + `.bss` + arena + stack | 120 KiB | `__ce_arena_end <= __ce_stack_bottom` |
+| Split | as above | `CE_SPLIT_OK(ram, in, out)` |
+| `.data` + `.bss` + arena + stack | `ram_bytes` | `__ce_arena_end <= __ce_stack_bottom` |
 | Stack | at least 4 KiB, a multiple of 4 KiB | `CE_STACK_SIZE % 4096 == 0` |
 | Arena | a multiple of 4 KiB, 0 for no heap | `CE_ARENA_SIZE % 4096 == 0` |
 
@@ -63,8 +84,8 @@ An image is the raw `objcopy` output of a program, linked to run at
 | Offset | Contents |
 |---|---|
 | `0x00` | Boot vector table, 16 words: initial SP, reset, then the fault handler for every exception |
-| `0x40` | `ce_image_header`, 32 bytes |
-| `0x60` | Code, read-only data, then the `.data` image |
+| `0x40` | `ce_image_header`, 44 bytes |
+| `0x6C` | Code, read-only data, then the `.data` image |
 
 `ce_image_header` fields:
 
@@ -75,16 +96,20 @@ An image is the raw `objcopy` output of a program, linked to run at
 | `0x08` | `image_bytes` | length of the image, stamped after link by `tools/stamp_image.py` |
 | `0x0C` | `image_crc32` | zlib CRC-32 of the image with this field zero, stamped after link |
 | `0x10` | `codec_mask` | bit `1 << id` for every codec in the program |
-| `0x14` | `name` | 12 bytes, NUL-padded |
+| `0x14` | `ram_bytes` | program RAM from `0x01022000` |
+| `0x18` | `in_ring_bytes` | input ring, right after program RAM |
+| `0x1C` | `out_ring_bytes` | PCM ring, right after the input ring |
+| `0x20` | `name` | 12 bytes, NUL-padded |
 
-Core 0 picks a program by `codec_mask` before it loads anything.
+Core 0 picks a program by `codec_mask` before it loads anything, and takes
+the ring addresses and sizes from the header of the program it loads.
 
 ## Load and start
 
 Core 0 does these steps in order.
 
 1. Read the image. Check `magic`, `abi_version`, that `image_bytes` equals the
-   file length and is at most 128 KiB, and the CRC.
+   file length and is at most 128 KiB, the CRC, and that the split is valid.
 2. Hold core 1 in reset. Power and clock it. NeoPod's `core1_power_up` and
    `core1_hold` show the register writes that work on this SoC.
 3. Copy the image to `0x01000000`.
@@ -142,7 +167,7 @@ space.
 ## Input ring
 
 Core 0 reads storage. Core 1 never does. Core 1 asks for bytes by file offset,
-and core 0 streams them into a 64 KiB ring.
+and core 0 streams them into the input ring.
 
 An epoch is one request. Core 1 starts one by writing `in_want_offset`, a
 barrier, then `in_want_epoch + 1` to `in_want_epoch`. OPEN starts an epoch at
@@ -155,8 +180,8 @@ Core 0 serves an epoch like this.
 3. Write `in_epoch_pos = in_head` and `in_status = CE_OK`. Barrier. Write
    `in_epoch = in_want_epoch` (the value read in step 1).
 4. From then on, append file bytes at `in_head` while
-   `in_head - in_tail < 64 KiB`, publishing `in_head` after each copy with a
-   barrier before it. Stop at the end of the file.
+   `in_head - in_tail < in_ring_bytes`, publishing `in_head` after each copy
+   with a barrier before it. Stop at the end of the file.
 5. If storage fails, stop writing and set `in_status = CE_ERR_IO`. Core 1
    reports `CE_ERR_IO` once it has read every byte before the failure.
 
@@ -169,8 +194,9 @@ in_epoch_pos` and then reads. The byte at ring position `p` is file offset
 `in_want_offset + (p - in_epoch_pos)`. A seek forward within the bytes already
 in the ring only advances `in_tail` and starts no epoch.
 
-The ring offset of a position is `position & (64 KiB - 1)`. A copy that
-crosses the end of the ring is split in two.
+The ring offset of a position is `position & (in_ring_bytes - 1)`, and in
+the PCM ring `position & (out_ring_bytes - 1)`. A copy that crosses the end
+of a ring is split in two.
 
 ## PCM ring
 
@@ -187,7 +213,8 @@ valid in the core-1 block after OPEN returns `CE_OK`. Core 0 duplicates mono
 and reformats for I2S when it copies PCM out.
 
 Core 1 publishes `out_head` only at frame boundaries. It never lets
-`out_head - out_tail` exceed 64 KiB. A frame may cross the end of the ring.
+`out_head - out_tail` exceed `out_ring_bytes`. A frame may cross the end of
+the ring.
 
 ### Segments and end of stream
 
@@ -252,6 +279,13 @@ different addresses. Each side puts a `dmb` between writing data and
 publishing the counter that covers it, and between reading a counter and
 reading the data it covers. All control-block fields are aligned 32-bit
 words, so single reads and writes of them are atomic.
+
+## Versions
+
+- 2: each program declares its split of HIGHRAM1 in the image header, which
+  grows from 32 to 44 bytes. Version 1 fixed 120 KiB of program RAM and two
+  64 KiB rings, too little RAM for HE-AAC and WMA.
+- 1: the first ABI.
 
 ## Open questions
 

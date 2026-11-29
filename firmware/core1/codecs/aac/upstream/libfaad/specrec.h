@@ -42,6 +42,10 @@ uint8_t reconstruct_channel_pair(NeAACDecStruct *hDecoder, ic_stream *ics1, ic_s
                                  element *cpe, int16_t *spec_data1, int16_t *spec_data2);
 uint8_t reconstruct_single_channel(NeAACDecStruct *hDecoder, ic_stream *ics, element *sce,
                                 int16_t *spec_data);
+uint8_t reconstruct_single_channel_sbr(NeAACDecStruct *hDecoder, uint8_t channel);
+#ifdef SBR_DEC
+uint8_t reconstruct_channel_pair_sbr(NeAACDecStruct *hDecoder, uint8_t channel);
+#endif
 
 #ifdef __cplusplus
 }

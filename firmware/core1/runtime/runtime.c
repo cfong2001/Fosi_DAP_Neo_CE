@@ -131,8 +131,8 @@ uint32_t ce_in_read(void *dst, uint32_t n)
 			continue;
 		}
 		uint32_t chunk = smaller(avail, n - done);
-		uint32_t at = rt.in_tail & (CE_IN_RING_SIZE - 1);
-		uint32_t first = smaller(chunk, CE_IN_RING_SIZE - at);
+		uint32_t at = rt.in_tail & (rt.sh.in_ring_bytes - 1);
+		uint32_t first = smaller(chunk, rt.sh.in_ring_bytes - at);
 		memcpy(out + done, rt.sh.in_ring + at, first);
 		memcpy(out + done + first, rt.sh.in_ring, chunk - first);
 		in_release(chunk);
@@ -160,7 +160,7 @@ ce_status ce_out_write(const void *pcm, uint32_t bytes)
 	if (rt.frame_bytes == 0 || bytes % rt.frame_bytes != 0)
 		return CE_ERR_INTERNAL;
 	while (bytes > 0) {
-		uint32_t space = CE_OUT_RING_SIZE - (rt.out_head - rt.sh.host->out_tail);
+		uint32_t space = rt.sh.out_ring_bytes - (rt.out_head - rt.sh.host->out_tail);
 		space -= space % rt.frame_bytes;
 		if (space == 0) {
 			if (interrupted())
@@ -170,8 +170,8 @@ ce_status ce_out_write(const void *pcm, uint32_t bytes)
 		}
 		barrier();
 		uint32_t chunk = smaller(space, bytes);
-		uint32_t at = rt.out_head & (CE_OUT_RING_SIZE - 1);
-		uint32_t first = smaller(chunk, CE_OUT_RING_SIZE - at);
+		uint32_t at = rt.out_head & (rt.sh.out_ring_bytes - 1);
+		uint32_t first = smaller(chunk, rt.sh.out_ring_bytes - at);
 		memcpy(rt.sh.out_ring + at, src, first);
 		memcpy(rt.sh.out_ring, src + first, chunk - first);
 		barrier();
