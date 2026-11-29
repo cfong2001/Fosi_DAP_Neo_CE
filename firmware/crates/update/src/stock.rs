@@ -385,16 +385,16 @@ mod shims {
 
     pub fn address(import: Import) -> u32 {
         let f: usize = match import {
-            Import::Memset => memset as usize,
-            Import::Memcmp => memcmp as usize,
-            Import::Open => open as usize,
-            Import::Read => read as usize,
-            Import::Seek => seek as usize,
-            Import::Close => close as usize,
-            Import::Log | Import::Kick => nothing as usize,
-            Import::DeviceRead => device_read as usize,
-            Import::DeviceWrite => device_write as usize,
-            Import::Medium => medium as usize,
+            Import::Memset => memset as *const () as usize,
+            Import::Memcmp => memcmp as *const () as usize,
+            Import::Open => open as *const () as usize,
+            Import::Read => read as *const () as usize,
+            Import::Seek => seek as *const () as usize,
+            Import::Close => close as *const () as usize,
+            Import::Log | Import::Kick => nothing as *const () as usize,
+            Import::DeviceRead => device_read as *const () as usize,
+            Import::DeviceWrite => device_write as *const () as usize,
+            Import::Medium => medium as *const () as usize,
         };
         f as u32
     }

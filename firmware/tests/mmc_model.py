@@ -173,12 +173,14 @@ class SdCard(Card):
 
 
 class Emmc(Card):
-    """An eMMC 4.41 device in sector mode with an 8-bit bus."""
+    """An eMMC 4.41 device in sector mode with an 8-bit bus. A write is an
+    assertion failure unless the device is made `writable`."""
 
     CID = 0x150100_4D4D433136_10_12345678_A1 << 8 | 0x01
 
-    def __init__(self, blocks, total, events):
+    def __init__(self, blocks, total, events, writable=False):
         super().__init__(blocks, total, events)
+        self.writable = writable
         self.ext_csd = bytearray(512)
         self.ext_csd[192] = 5                         # EXT_CSD_REV 1.5, eMMC 4.41
         self.ext_csd[196] = 0x03                      # CARD_TYPE: high speed at 26 and 52 MHz
@@ -236,10 +238,14 @@ class Emmc(Card):
             return [self.r1()], ('blocks', argument), 0
         if index == 12:
             return [self.r1()], None, 0
+        if index in (24, 25):
+            return [self.r1()], None, ('blocks', argument)
         return None, None, 0
 
     def write_blocks(self, lba, data):
-        raise AssertionError(f'a write reached the internal storage at block {lba}')
+        if not self.writable:
+            raise AssertionError(f'a write reached the internal storage at block {lba}')
+        super().write_blocks(lba, data)
 
     def receive(self, kind, lba, data):
         if kind == 'test':

@@ -76,6 +76,7 @@ dependencies = [
  "neo-link",
  "neo-playback",
  "neo-tags",
+ "neo-update",
 ]
 
 [[package]]

@@ -76,7 +76,8 @@ def test_reset_outside_code_is_refused(images):
     candidate, template = images
     raw = bytearray(candidate)
     off, _ = region(candidate, 0, 'data')
-    struct.pack_into('<I', raw, off + 4, 0x03070001)
+    _, code_len = region(candidate, 0, 'code')
+    struct.pack_into('<I', raw, off + 4, (0x03050000 + code_len) | 1)
     with pytest.raises(fg.Refused, match='reset'):
         fg.gate(refix(bytes(raw)), template)
 

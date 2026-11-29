@@ -194,7 +194,9 @@ identical-headers path in the validator.
 Traced instruction by instruction in DP3_V137, then driven under
 Unicorn: stock modules 0, 1 and 8 on `firmware/tests/mmc_model.py`'s
 eMMC ran device-3 init, the DAP Sys mount, module 1's detection and the
-installer, which wrote RKNANOFW.IMG into both slots.
+installer, which wrote RKNANOFW.IMG into both slots
+(`firmware/tests/test_update.py`, which also checks that the Rust
+firmware's hand-off makes the same writes in the same order).
 
 1. Module 0's reset `0x030556b0` zeroes its whole .bss
    `0x030059ac..0x030247c0` (`0x0305fca0`): SAVEINFO, the event flags

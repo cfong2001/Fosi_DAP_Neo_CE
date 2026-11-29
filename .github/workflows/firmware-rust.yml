@@ -2,7 +2,8 @@ name: Rust firmware
 
 # Lints and tests the Rust firmware in firmware/, rebuilds its image and
 # checks the hash against firmware/PINS.txt, then boots it under Unicorn,
-# and plays a card of music on both cores in emulation.
+# plays a card of music on both cores in emulation, and installs an update
+# file from DAP Sys with stock module 8.
 
 on:
   pull_request:
@@ -139,3 +140,30 @@ jobs:
 
       - name: SD writes touch only the index and settings sectors
         run: python tests/test_settings_write.py
+
+  update:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    name: Install an update file from DAP Sys as stock does, in emulation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install the emulator and arm-none-eabi-gcc 13.2.1
+        run: |
+          python -m pip install unicorn==2.1.4 capstone==5.0.7
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
+          rustup toolchain install
+
+      - name: Build the image
+        run: ./build.sh --check
+
+      - name: Stock module 8 writes both slots, as stock's own run does
+        run: python tests/test_update.py
