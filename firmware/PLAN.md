@@ -72,6 +72,35 @@ rebuild and rewrites the settings file, both in place.
 - **Update path.** Stock module 0 launches the update applet (module 21), so with this firmware in place a file copied to DAP Sys is never installed. The firmware must find `RKNANOFW.IMG` or `DP3_Vnnn.IMG` on DAP Sys at boot and run the stock installer (module 8, kept byte-identical) the way module 21 does. Until then, hardware tests restore through Rockusb only.
 - **Module 0 code space.** Module 0 holds at most 171,028 bytes of code. Playback reached 128,288 bytes before the interface (about 71 KB more) was wired in.
 
+## Wave 3.5: responsiveness
+
+Stock's interface felt slow and its audio path favoured large buffers. This
+firmware owns the whole system, so it can set its own latency and frame rate.
+Every target is measured: in emulation first (cycles counted on both cores),
+then on hardware with the image hash recorded.
+
+| Unit | Work | Target and check |
+|---|---|---|
+| 3e display | Trace stock's VOP (the RKNanoD display controller that stock drives the 8080 panel through) and replace the GPIO bit-bang with VOP transfers fed by DMA. Dirty rectangles from crates/ui go straight to the controller. Frame pacing to the panel's tearing signal if it is wired. Bus timing raised only within the panel controller's datasheet limits, with a safe default. | full-screen frame time and per-rectangle time in emulated bus cycles; 60 frames per second for scroll and focus animations; pixels equal the simulator goldens |
+| 3f latency | Interrupt-driven audio: DMA half-block interrupts at the highest priority refill I2S from the PCM ring, UI and storage run below them, and long main-loop work is split into bounded slices. Smaller output and core-1 rings with a dropout guard. Volume, pause and skip ramp over a few milliseconds instead of jumping. | button to audible change under 20 ms, skip to first sample of the next track under 50 ms, zero underruns with the worst-case UI and storage load, in dual-core emulation |
+
+## Features this firmware makes possible
+
+Stock's code space, overlays and fixed buffers ruled these out. Each is a
+candidate for wave 4 or later, in rough order of value for effort.
+
+- Sample-exact gapless for every format (done) and optional crossfade, since core 0 now mixes PCM.
+- ReplayGain (done) and a true-peak limiter instead of clipping.
+- Instant resume: last track, position and queue restored at power-on.
+- Queue editing: add next, add to end, reorder, save as M3U.
+- Search and fast-scroll by letter over the library index.
+- Smooth scrolling lists, Cover Flow and animated transitions, once 3e lands.
+- Synchronised LRC lyrics on Now Playing.
+- Battery time estimate from measured discharge curves.
+- Per-headphone EQ profiles switched by jack or Bluetooth device.
+- A spectrum or level meter from the PCM already on core 0.
+- Higher USB DAC rates, if the USB FIFOs allow (measured).
+
 ## Wave 4: the rest of stock
 
 USB mass storage and USB audio, the Bluetooth module, e-books, LRC lyrics,
