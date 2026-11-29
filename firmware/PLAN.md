@@ -67,6 +67,11 @@ headphones come out. An index image in `/NEOCE.IDX` loads when the
 card's folders still match it; the `sd-write` build writes it after a
 rebuild and rewrites the settings file, both in place.
 
+## Release blockers
+
+- **Update path.** Stock module 0 launches the update applet (module 21), so with this firmware in place a file copied to DAP Sys is never installed. The firmware must find `RKNANOFW.IMG` or `DP3_Vnnn.IMG` on DAP Sys at boot and run the stock installer (module 8, kept byte-identical) the way module 21 does. Until then, hardware tests restore through Rockusb only.
+- **Module 0 code space.** Module 0 holds at most 171,028 bytes of code. Playback reached 128,288 bytes before the interface (about 71 KB more) was wired in.
+
 ## Wave 4: the rest of stock
 
 USB mass storage and USB audio, the Bluetooth module, e-books, LRC lyrics,
