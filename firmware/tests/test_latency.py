@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""How fast the controls answer, under the worst load, on both emulated cores.
+
+PLAN.md unit 3f's targets: a key changes what is heard within 20 ms, a
+skip plays the next track's first sample within 50 ms, and nothing runs
+dry while the interface and the card are busy. tests/machine.py runs the
+image on core 0 at machine.CORE0_HZ instructions a second (an assumed
+200 MHz at one instruction per cycle) and the decoders on core 1, and the
+DMA takes words at each stream's rate as that time passes, so a long pass
+of the thread takes its time while the output keeps reading.
+
+Each card's /NEOCE.CFG repeats the current track (so a track plays until
+a skip), with the EQ on all 31 bands or off, and the track a skip lands on
+carries a large baseline JPEG cover, decoded in one go in the thread when
+the track starts. While the cards play, the test opens and leaves Now Playing (full
+redraws of the cover and the theater ground) and presses keys:
+
+- a Vol+ tap and a wheel detent: from the key's release (or the phase
+  change that completes the detent) to the DAC's volume write on I2C;
+- OK on Now Playing: from the release to silence (the 2 ms fade-out
+  ends there, so what is heard starts changing up to 2 ms earlier), and
+  again from the release to the first sound;
+- holding Vol+ for the interface's long press: from the moment the hold
+  counts as long to the next track's first frame played, found by its
+  words after the fade-in (emu.py's PCM, through test_play's EQ model when
+  the EQ is on): to a track the same program decodes, to one at the same
+  rate that needs another program, and to one at another rate, where the
+  DAC's 80 ms settle and, with the EQ on, the new rate's design come
+  first. Only the first is held to the target: loading another program
+  from the eMMC takes longer (reported);
+- a re-index: the card out and back in, its walk running in the thread,
+  with Vol+ tapped through it.
+
+Times are emulated milliseconds, to the millisecond. It also reports the
+longest wait of each interrupt (pending to taken), the thread's longest
+pass, the DSP's share of core 0, and both stacks' peaks.
+
+Needs: ./build.sh (out/neo.img, target/core1), the core-1 vectors and PIL.
+
+Usage: python3 firmware/tests/test_latency.py [image]
+"""
+import io
+import random
+import struct
+import sys
+import time
+from pathlib import Path
+
+FIRMWARE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(FIRMWARE / 'tests'))
+sys.path.insert(0, str(FIRMWARE / 'core1' / 'harness'))
+import machine  # noqa: E402
+import test_boot  # noqa: E402
+import test_play as tp  # noqa: E402
+import test_ui  # noqa: E402
+from machine import CORE0_HZ, NO_KEY, OK_KEY, WHEEL_A, WHEEL_B  # noqa: E402
+
+KEY_MS, SKIP_MS = 20, 50
+LONG_PRESS_MS = 700
+VOL_UP = 20                         # the ladder's reading for Vol+
+# A pass of the thread that decodes a large cover runs long; the handlers
+# run inside it and count too.
+LAP_LIMIT = 2_000_000_000
+DMAC, ENGINE, SYSTICK = 16 + 6, 16 + 9, 15
+
+
+def jpeg(side, seed):
+    """A baseline JPEG, 4:2:0, of a gradient under noise: large and busy."""
+    from PIL import Image
+    rng = random.Random(seed)
+    img = Image.new('RGB', (side, side))
+    img.putdata([((x * 255 // side + rng.randrange(64)) & 255,
+                  (y * 255 // side + rng.randrange(64)) & 255,
+                  rng.randrange(256)) for y in range(side) for x in range(side)])
+    out = io.BytesIO()
+    img.save(out, 'JPEG', quality=90, progressive=False, subsampling=2)
+    return out.getvalue()
+
+
+def flac(vector, title, cover):
+    """The vector's FLAC, tagged with `title`, and a PICTURE block holding
+    `cover` if there is one."""
+    data = (tp.VECTORS / test_ui.vector_info(vector)['file']).read_bytes()
+    at, info = 4, None
+    while True:
+        head, length = data[at], int.from_bytes(data[at + 1:at + 4], 'big')
+        if head & 0x7F == 0:
+            info = data[at + 4:at + 4 + length]
+        at += 4 + length
+        if head & 0x80:
+            break
+    comment = f'TITLE={title}'.encode()
+    body = struct.pack('<II', 0, 1) + struct.pack('<I', len(comment)) + comment
+    mime = b'image/jpeg'
+    pic = struct.pack('>II', 3, len(mime)) + mime
+    pic += struct.pack('>IIIIII', 0, 0, 0, 0, 0, len(cover or b''))
+    blocks = [(0, info), (4, body)] + ([(6, pic + cover)] if cover else [])
+    out = bytearray(b'fLaC')
+    for i, (kind, payload) in enumerate(blocks):
+        out.append(kind | (0x80 if i == len(blocks) - 1 else 0))
+        out += len(payload).to_bytes(3, 'big') + payload
+    return bytes(out + data[at:])
+
+
+def card(cfg, tracks, filler=0):
+    """A FAT32 card: /NEOCE.CFG, then `tracks` (vector, cover) as 0N*.FLA
+    (MP3 and AAC vectors as .MP3 and .M4A), and `filler` short FLACs in a
+    folder."""
+    entries = [('NEOCE   CFG', cfg)]
+    for n, (vector, cover) in enumerate(tracks):
+        if not vector.startswith('flac'):
+            data = (tp.VECTORS / test_ui.vector_info(vector)['file']).read_bytes()
+            ext = 'MP3' if vector.startswith('l3_') else 'M4A'
+            entries.append((f'0{n}TRACK {ext}', data))
+        else:
+            entries.append((f'0{n}TRACK FLA', flac(vector, f'Track {n}', cover)))
+    if filler:
+        short = (tp.VECTORS / test_ui.vector_info('flac_44k1_s16_2ch_left')['file']).read_bytes()
+        entries.append(('MORE       ', [(f'F{n:03d}    FLA', short) for n in range(filler)]))
+    return tp.fat32(entries)
+
+
+def start_words(vector, cfg, eq, frames=1500):
+    """The I2S words a track starts with after a skip, from a fresh DSP
+    state: emu.py's PCM, through test_play's model of the EQ chain when
+    `eq`, with the bands and gain the host build designs for `cfg`."""
+    info, _, pcm = tp.reference(vector)
+    head = pcm[:frames * info['bits'] // 8 * info['channels']]
+    if eq:
+        gain, bands = tp.dsp_params(cfg, info['rate'])
+        head = tp.dsp(head, info['bits'], info['channels'], bands, gain, {})
+    return info, tp.i2s_words(head, info['bits'], info['channels'])
+
+
+def report(board):
+    bss = bytes(board.uc.mem_read(board.bss[0], board.bss[1] - board.bss[0]))
+    at = bss.find(b'NEOPLAY1')
+    return struct.unpack_from('<13I', bss, at + 8)
+
+
+class Player:
+    """The emulated player on a card, driven a millisecond at a time."""
+
+    def __init__(self, raw, volume, what, watch=(0, 0)):
+        self.what = what
+        test_boot.BOOT_LIMIT = test_ui.BOOT_LIMIT
+        self.board, _, _ = test_boot.boot(raw, card=volume, core1=True, watch=watch)
+        self.board.pins[machine.POWER_KEY] = 0     # let go of the key that switched it on
+        self.thread_pass = 0
+        self.lap()
+        # From here on: the boot (the walk, with interrupts masked at first) is not counted.
+        self.board.waits.clear()
+        self.thread_pass = 0
+
+    def lap(self):
+        before = self.board.thread_total
+        self.board.tick()
+        self.board.lap(LAP_LIMIT)
+        self.thread_pass = max(self.thread_pass, self.board.thread_total - before)
+
+    def settle(self, ms=3000):
+        """Runs until a pass of the thread is short: it has caught up."""
+        end = self.board.ms + ms
+        while self.board.ms < end:
+            before = self.board.thread_total
+            self.lap()
+            if self.board.thread_total - before < 200_000:
+                return
+        raise AssertionError(f'{self.what}: the thread is still busy after {ms} ms')
+
+    def run(self, ms):
+        end = self.board.ms + ms
+        while self.board.ms < end:
+            self.lap()
+
+    def until(self, done, ms, what):
+        end = self.board.ms + ms
+        while not done():
+            assert self.board.ms < end, f'{self.what}: {what} not within {ms} ms'
+            self.lap()
+
+    def sound_after(self, word):
+        """The millisecond of the first nonzero word from index `word`."""
+        return next((ms for w, ms in self.board.played[word:] if w), None)
+
+    def silence_after(self, word):
+        """The millisecond from which the words from `word` stay zero."""
+        played = self.board.played[word:]
+        last = max((i for i, (w, _) in enumerate(played) if w), default=-1)
+        return played[last + 1][1] if last + 1 < len(played) else None
+
+    def tap(self, key):
+        """Presses OK or Vol+ for 60 ms; returns the millisecond it came up."""
+        b = self.board
+        if key == OK_KEY:
+            b.pins[OK_KEY] = 0
+        else:
+            b.ladder = VOL_UP
+        self.run(60)
+        if key == OK_KEY:
+            b.pins[OK_KEY] = 1
+        else:
+            b.ladder = NO_KEY
+        self.lap()
+        return b.ms
+
+    def hold_vol_up(self):
+        """Holds Vol+ into a long press; returns the millisecond it became long."""
+        b = self.board
+        b.ladder = VOL_UP
+        self.lap()
+        down = b.ms
+        self.run(LONG_PRESS_MS + 20)
+        b.ladder = NO_KEY
+        self.lap()
+        return down + LONG_PRESS_MS
+
+    def first_sample(self, mark, info, words, after_gap=False):
+        """The millisecond the DMA played the track that starts with `words`
+        from its first frame, found from index `mark` by the frames after
+        its fade-in, which play as given. With `after_gap`, the search
+        starts at the flush's silent frame, for a track that follows itself."""
+        wpf = 1 if info['bits'] == 16 else 2
+        if after_gap:
+            played = self.board.played
+            mark = next(i for i in range(mark - mark % wpf, len(played) - wpf, wpf)
+                        if not any(w for w, _ in played[i:i + wpf]))
+        ramp_frames, _ = tp.ramp(info['rate'])
+        lead = next(i for i, w in enumerate(words) if w) // wpf
+        probe = words[(lead + ramp_frames) * wpf:(lead + ramp_frames + 300) * wpf]
+        played = [w for w, _ in self.board.played[mark:]]
+        for i in range(len(played) - len(probe) + 1):
+            if played[i] == probe[0] and played[i:i + len(probe)] == probe:
+                first = i - (lead + ramp_frames) * wpf
+                return self.board.played[mark + max(first, 0)][1]
+        raise AssertionError(f'{self.what}: the next track never played as given')
+
+    def volume_write_after(self, ms):
+        b = self.board
+        return next((at for line, at in zip(b.i2c, b.i2c_ms)
+                     if at >= ms and line.startswith('i2c w 0x66 09000')), None)
+
+    def wheel_turn(self):
+        """Turns the wheel phase by phase until the DAC's volume changes;
+        returns the ms from the phase change that made the detent to the
+        DAC write."""
+        b = self.board
+        sent, changes = len(b.i2c), []
+        for _ in range(16):
+            a, bb = b.pins[WHEEL_A], b.pins[WHEEL_B]
+            phase = {(1, 0): 0, (1, 1): 1, (0, 1): 2, (0, 0): 3}[(bb, a)]
+            a, bb = test_ui.LEVELS[(phase + 1) % 4]
+            b.pins.update({WHEEL_A: a, WHEEL_B: bb})
+            self.lap()
+            changes.append(b.ms)
+            self.run(2)
+            writes = [at for line, at in zip(b.i2c[sent:], b.i2c_ms[sent:])
+                      if line.startswith('i2c w 0x66 09000')]
+            if writes:
+                return writes[0] - max(c for c in changes if c <= writes[0])
+        raise AssertionError(f'{self.what}: the wheel did not change the volume')
+
+    def redraws(self):
+        """Leaves Now Playing (holding OK) and opens it again (OK): two full
+        frames, the cover and its theater ground included."""
+        b = self.board
+        b.pins[OK_KEY] = 0
+        self.run(LONG_PRESS_MS + 20)
+        b.pins[OK_KEY] = 1
+        self.run(40)
+        self.tap(OK_KEY)
+
+    def underruns(self):
+        return report(self.board)[2]
+
+    def stacks(self):
+        r = report(self.board)
+        return self.board.stack_used(), self.board.painted_used(r[11], r[12]), r[12]
+
+
+def us(instructions):
+    return instructions * 1_000_000 // CORE0_HZ
+
+
+def summary(p):
+    w = p.board.waits
+    return (f'longest waits: DMAC {us(w.get(DMAC, 0))} us, engine {us(w.get(ENGINE, 0))} us, '
+            f'SysTick {us(w.get(SYSTICK, 0))} us; longest thread pass {p.thread_pass} instructions '
+            f'({p.thread_pass * 1000 // CORE0_HZ} ms)')
+
+
+def eq_cfg(on):
+    keys = dict(eq='on', eq_gains=' '.join(map(str, tp.EQ_GAINS)), eq_preamp='auto') if on else {}
+    return tp.settings(jack_pause='off', focus='off', repeat='one', **keys)
+
+
+def heavy_96k(raw, cover):
+    """31 bands at 96 kHz, 24 bits: what it costs and whether it keeps up."""
+    tracks = [('flac_96k_s24_2ch_noise', None), ('flac_96k_s24_2ch_noise', cover)]
+    p = Player(raw, card(eq_cfg(True), tracks), '31 bands at 96 kHz', watch=tp.dsp_symbol())
+    p.until(lambda: any(w for w, _ in p.board.played), 4000, 'the first sound')
+    b = p.board
+    start_ms, dsp_from, thread_from, played_from = b.ms, b.watched, b.thread_total, len(b.played)
+    b.run_for(1500)
+    ms = b.ms - start_ms
+    budget = ms * CORE0_HZ / 1000
+    zeros = sum(1 for w, _ in b.played[played_from:] if not w)
+    print(f'31 bands at 96 kHz, 24 bits, {ms} ms: the EQ took {100 * (b.watched - dsp_from) / budget:.0f}% '
+          f'of core 0 and the thread got {100 * (b.thread_total - thread_from) / budget:.1f}% (it '
+          f'needs 31 x 2 x 96000 x 32 = {31 * 2 * 96_000 * 32 / CORE0_HZ * 100:.0f}% at the '
+          f'measured 32 instructions per sample and band); the DMA played '
+          f'{100 * zeros / max(1, len(b.played) - played_from):.0f}% silence; {summary(p)}')
+    return zeros
+
+
+def worst_44k(raw, cover):
+    """31 bands at 44.1 kHz with covers, redraws and every key; the keys
+    again while the thread decodes a cover and draws a new track."""
+    tracks = [('flac_44k1_s16_2ch', None), ('flac_44k1_s16_2ch_left', cover),
+              ('aac_square_44k1_2ch', None), ('l3_gap_1', None)]
+    cfg = eq_cfg(True)
+    p = Player(raw, card(cfg, tracks), '31 bands at 44.1 kHz')
+    results = {}
+
+    def pause_resume(when):
+        mark = len(p.board.played)
+        up = p.tap(OK_KEY)
+        p.run(30)
+        results[f'OK (pause) to silence, {when}'] = p.silence_after(mark) - up
+        mark = len(p.board.played)
+        up = p.tap(OK_KEY)
+        p.run(30)
+        results[f'OK (resume) to sound, {when}'] = p.sound_after(mark) - up
+        assert report(p.board)[0] == 1 or when != 'idle', 'OK did not resume'
+
+    def vol_up(when):
+        up = p.tap(VOL_UP)
+        results[f'Vol+ tap to the DAC, {when}'] = p.volume_write_after(up) - up
+
+    def skip(what, vector):
+        """Holds Vol+ into a skip to `vector`: from the long press to its
+        first frame played."""
+        mark = len(p.board.played)
+        long_at = p.hold_vol_up()
+        p.run(600)
+        info, words = start_words(vector, cfg, True)
+        results[f'long Vol+ to the first sample of {what}'] = p.first_sample(mark, info, words) - long_at
+
+    p.until(lambda: any(w for w, _ in p.board.played), 4000, 'the first sound')
+    p.tap(OK_KEY)                       # Home: Now Playing, a full frame
+    p.settle()
+    vol_up('idle')
+    results['wheel detent to the DAC, idle'] = p.wheel_turn()
+    pause_resume('idle')
+    # The next FLAC is already open: the same program; its cover decodes,
+    # and the new track is drawn, in the thread, while the keys go on.
+    track = report(p.board)[1]
+    skip('the next FLAC (its cover decoding)', tracks[1][0])
+    busy = p.board.thread_total
+    vol_up('during the cover decode')
+    pause_resume('during the cover decode')
+    assert p.board.thread_total - busy > 2_000_000, 'the thread was not busy meanwhile'
+    p.settle()
+    # The report is the thread's: it shows the skip once the decode is done.
+    assert report(p.board)[1] == track + 1, 'the hold did not skip'
+    p.redraws()
+    p.settle()
+    skip('the AAC (another program, loaded first)', tracks[2][0])
+    p.settle()
+    skip('the MP3 (another program and rate: the DAC restarts, the EQ is designed for 48 kHz)',
+         tracks[3][0])
+    p.settle()
+    assert report(p.board)[1] == track + 3, 'the holds did not skip to the MP3'
+    p.run(500)
+    under = p.underruns()
+    print(f'31 bands at 44.1 kHz, covers {len(cover) // 1024} KiB, redraws, keys: {under} underruns; '
+          f'{summary(p)}')
+    for name, ms in results.items():
+        print(f'  {name}: {ms} ms')
+    thread_stack, handler_stack, handler_size = p.stacks()
+    print(f'  stacks: thread {thread_stack} of 16384 bytes, handlers {handler_stack} of '
+          f'{handler_size}')
+    return p, results, under
+
+
+def plain_96k(raw, cover):
+    """96 kHz, 24 bits, EQ off, a cover and redraws."""
+    tracks = [('flac_96k_s24_2ch_noise', None), ('flac_96k_s24_2ch_noise', cover)]
+    p = Player(raw, card(eq_cfg(False), tracks), '96 kHz, EQ off')
+    p.until(lambda: any(w for w, _ in p.board.played), 4000, 'the first sound')
+    p.tap(OK_KEY)
+    p.settle()
+    p.redraws()
+    p.settle()
+    mark = len(p.board.played)
+    long_at = p.hold_vol_up()
+    p.run(1000)
+    info, words = start_words(tracks[1][0], None, False)
+    # The same file follows itself (repeat one): search past the flush.
+    after = next(i for i in range(mark, len(p.board.played)) if p.board.played[i][1] >= long_at)
+    first = p.first_sample(after, info, words, True)
+    under = p.underruns()
+    print(f'96 kHz, 24 bits, EQ off, a cover, redraws: {under} underruns; long Vol+ to the next '
+          f'track\'s first sample {first - long_at} ms; {summary(p)}')
+    return under, first - long_at
+
+
+def reindex(raw, cover):
+    """Vol+ through a walk of the card the thread makes after it goes back in."""
+    p = Player(raw, card(eq_cfg(False), [('flac_44k1_s16_2ch', None)], filler=120), 're-index')
+    p.until(lambda: any(w for w, _ in p.board.played), 4000, 'the first sound')
+    p.board.card_in = False
+    p.run(400)
+    p.board.card_in = True
+    inserted = p.board.ms
+    taps, walk_end = [], None
+    while p.board.ms - inserted < 4000:
+        up = p.tap(VOL_UP)
+        p.run(20)
+        state = test_boot.listing(p.board)[0]
+        taps.append((up, p.volume_write_after(up)))
+        if state == 1:
+            walk_end = p.board.ms
+            break
+    during = [(at - up) for up, at in taps if at is not None]
+    assert walk_end and during, 're-index did not end or no tap was answered'
+    print(f're-index: the walk ended {walk_end - inserted} ms after the card went in; '
+          f'{len(during)} Vol+ taps meanwhile reached the DAC in at most {max(during)} ms; '
+          f'longest thread pass {p.thread_pass} instructions '
+          f'({p.thread_pass * 1000 // CORE0_HZ} ms)')
+    return max(during)
+
+
+def main():
+    path = Path(sys.argv[1]) if len(sys.argv) > 1 else FIRMWARE / 'out' / 'neo.img'
+    raw = path.read_bytes()
+    started = time.monotonic()
+    cover = jpeg(1200, 3)
+    print(f'core 0 at {CORE0_HZ // 1_000_000} MHz, one instruction per cycle (assumed); cover a '
+          f'{len(cover) // 1024} KiB 1200 x 1200 baseline JPEG')
+    _, results, under = worst_44k(raw, cover)
+    plain_under, plain_skip = plain_96k(raw, cover)
+    walk_key = reindex(raw, cover)
+    heavy = heavy_96k(raw, cover)
+    keys = {k: v for k, v in results.items() if 'long Vol+' not in k}
+    skips = {k: v for k, v in results.items() if 'long Vol+' in k and 'program' not in k}
+    reloads = {k: v for k, v in results.items() if 'program' in k}
+    assert under == 0 and plain_under == 0, 'underruns under the interface and card load'
+    assert max(keys.values()) < KEY_MS and walk_key < KEY_MS, f'a key took {keys}, {walk_key}'
+    assert max(skips.values()) < SKIP_MS and plain_skip < SKIP_MS, f'a skip took {skips}'
+    print(f'test_latency: keys within {max(max(keys.values()), walk_key)} ms (target {KEY_MS}), '
+          f'skips within {max(max(skips.values()), plain_skip)} ms (target {SKIP_MS}) when the '
+          f'program stays, {", ".join(f"{v} ms" for v in reloads.values())} when it is reloaded '
+          f'(not held to the target), no underrun; '
+          f'31 bands at 96 kHz do not fit core 0 ({heavy} silent words); '
+          f'{time.monotonic() - started:.0f} s')
+
+
+if __name__ == '__main__':
+    main()

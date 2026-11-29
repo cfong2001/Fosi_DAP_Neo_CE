@@ -92,6 +92,27 @@ then on hardware with the image hash recorded.
 | 3e display | Trace stock's VOP (the RKNanoD display controller that stock drives the 8080 panel through) and replace the GPIO bit-bang with VOP transfers fed by DMA. Dirty rectangles from crates/ui go straight to the controller. Frame pacing to the panel's tearing signal if it is wired. Bus timing raised only within the panel controller's datasheet limits, with a safe default. | full-screen frame time and per-rectangle time in emulated bus cycles; 60 frames per second for scroll and focus animations; pixels equal the simulator goldens |
 | 3f latency | Interrupt-driven audio: DMA half-block interrupts at the highest priority refill I2S from the PCM ring, UI and storage run below them, and long main-loop work is split into bounded slices. Smaller output and core-1 rings with a dropout guard. Volume, pause and skip ramp over a few milliseconds instead of jumping. | button to audible change under 20 ms, skip to first sample of the next track under 50 ms, zero underruns with the worst-case UI and storage load, in dual-core emulation |
 
+Unit 3f status (2026-11-29): done in emulation, with two misses. Audio runs
+from the DMAC's block interrupt (stock's line and priority) refilling a
+two-half ring of about 2.9 ms per half from a 20 ms staging queue; the
+player runs in its own context on the core-1 mailbox's line, the keys in
+SysTick's, and the interface, covers, the card walk and the EQ designs in
+the thread, which reaches the player only through a lock. Preemption, not
+slicing, bounds what the thread's long work costs the sound and the keys:
+the longest wait of SysTick behind the engine is 5.3 ms, and the engine
+bounds its own runs (one copy through the EQ, 16 KiB of a program, 4 KiB
+of input each). `tests/test_latency.py`, core 0 at an assumed 200 MHz,
+31 bands at 44.1 kHz, a 977 KiB cover and full redraws: volume reaches the
+DAC within 1 ms, pause is silent within 8 ms and resume sounds within
+6 ms, a skip within one decoder plays its first sample in 21 ms, no
+underrun; the same at 96 kHz with the EQ off. Misses: a skip that reloads
+the decoder takes 93 ms (the eMMC load of the program on core 0, then core
+1's boot), one that changes the rate 241 ms (the DAC's 80 ms settle, the
+new rate's EQ design); and 31 bands at 96 kHz need 95% of core 0, so the
+output goes silent 11% of the time and the interface stops. Next: the EQ
+on core 1, which has the headroom (7% busy decoding), and storage DMA for
+the program load.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
