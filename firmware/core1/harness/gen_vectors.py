@@ -52,7 +52,9 @@ def bits_of(item):
 
 
 def channels_of(item):
-    return item["expr"].count("|") + 1
+    """The decoded channels: the signal's, unless the entry names them (a mono
+    HE-AAC signal decodes to stereo)."""
+    return item.get("channels", item["expr"].count("|") + 1)
 
 
 def sha256(data):

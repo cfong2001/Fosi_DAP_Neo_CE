@@ -416,6 +416,7 @@ typedef struct
     int8_t downSampledSBR;
     /* determines whether SBR data is allocated for the gives element */
     uint8_t sbr_alloced[MAX_SYNTAX_ELEMENTS];
+    uint16_t sbr_aac_lines; /* maxAACLine of the element reconstructed last */
 #endif
 
 #if (defined(PS_DEC) || defined(DRM_PS))

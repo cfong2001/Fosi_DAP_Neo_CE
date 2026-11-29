@@ -15,7 +15,8 @@ ABI allows, and keeps the first seed's output. The emulated run uses that
 seed and must match it byte for byte, with the same stream report.
 
 Lossless codecs must match ffmpeg exactly. A vector with "min_snr_db" in
-vectors.json passes against ffmpeg at that SNR or better. The emulated run
+vectors.json passes against ffmpeg at that SNR or better, and so do the
+scenarios that start with it unless a seek names its own "min_snr_db". The emulated run
 must always match the host harness exactly.
 
 SPDX-License-Identifier: GPL-3.0-or-later
@@ -35,8 +36,8 @@ MIN_LOAD_SECONDS = 0.2
 
 
 def scenarios(vectors, vectors_dir, specs):
-    """Return [(name, inputs, options, expected PCM, expected streams)]. The
-    decoder and SNR floor come from the first input."""
+    """Return [(name, inputs, options, expected PCM, expected streams, SNR
+    floor)]. The decoder and SNR floor come from the first input."""
     refs = {}
 
     def ref(name):
@@ -54,20 +55,25 @@ def scenarios(vectors, vectors_dir, specs):
     def frame(name):
         return vectors[name]["channels"] * vectors[name]["bits"] // 8
 
-    out = [(name, [name], [], ref(name), [stream(name)]) for name in vectors]
+    def floor(name):
+        return vectors[name].get("min_snr_db")
+
+    out = [(name, [name], [], ref(name), [stream(name)], floor(name)) for name in vectors]
     for _, spec in specs:
         for seek in spec.get("seeks", []):
             name, at, to = seek["vector"], seek["at"], seek["to"]
             f = frame(name)
             expect = ref(name)[:at * f] + ref(name)[to * f:]
-            out.append((f"seek_{name}_{at}_{to}", [name], ["--seek", f"{at}:{to}"], expect, [stream(name)]))
+            out.append((f"seek_{name}_{at}_{to}", [name], ["--seek", f"{at}:{to}"], expect, [stream(name)],
+                        seek.get("min_snr_db", floor(name))))
         for gapless in spec.get("gapless", []):
             names = gapless["vectors"]
-            out.append((gapless["name"], names, [], b"".join(ref(n) for n in names), [stream(n) for n in names]))
+            out.append((gapless["name"], names, [], b"".join(ref(n) for n in names), [stream(n) for n in names],
+                        floor(names[0])))
         for error in spec.get("io_errors", []):
             name = error["vector"]
             out.append((error["name"], [name], ["--io-error-at", str(error["at"])],
-                        ref(name)[:error["frames"] * frame(name)], [stream(name, end="IO")]))
+                        ref(name)[:error["frames"] * frame(name)], [stream(name, end="IO")], floor(name)))
     names = [scenario[0] for scenario in out]
     if len(set(names)) != len(names):
         raise SystemExit(f"scenario names repeat: {sorted({n for n in names if names.count(n) > 1})}")
@@ -118,10 +124,9 @@ def host_split(build, decoder, splits={}):
 def run_host(build, vectors, vectors_dir, scenario_list, out_dir):
     from abi import ABI
     failures = exact_runs = 0
-    for name, inputs, options, expect, streams in scenario_list:
+    for name, inputs, options, expect, streams, min_snr in scenario_list:
         paths = [str(vectors_dir / vectors[n]["file"]) for n in inputs]
         decoder = decoder_of(vectors, inputs)
-        min_snr = vectors[inputs[0]].get("min_snr_db")
         in_ring, out_ring, arena = host_split(build, decoder)
         problems = []
         for seed in HOST_SEEDS:
@@ -179,7 +184,7 @@ def run_emu(build, vectors, vectors_dir, scenario_list, host_dir, out_dir):
     from abi import ABI
     failures = 0
     loads = []
-    for name, inputs, options, _, streams in scenario_list:
+    for name, inputs, options, _, streams, _ in scenario_list:
         decoder = decoder_of(vectors, inputs)
         elf, image = program_for(build, decoder)
         host_raw = host_dir / f"{name}.raw"

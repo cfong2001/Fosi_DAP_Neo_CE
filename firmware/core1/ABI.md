@@ -49,7 +49,8 @@ out_ring_bytes)` in the header holds:
 
 | Program | `ram_bytes` | Input ring | PCM ring |
 |---|---|---|---|
-| ape, dsd, flac, mp3, mp4, opus, vorbis, wav | 120 KiB | 64 KiB | 64 KiB |
+| ape, dsd, flac, mp3, opus, vorbis, wav | 120 KiB | 64 KiB | 64 KiB |
+| mp4 (HE-AAC) | 200 KiB | 16 KiB | 32 KiB |
 
 With 64 KiB rings every address is that of version 1.
 

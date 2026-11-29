@@ -379,3 +379,65 @@ def esds_config(data):
     at += 13
     length = descriptor(5)
     return at, length
+
+
+def set_config(data, config):
+    """Replace the AudioSpecificConfig in the esds with `config`, of any
+    length, and fix every size that holds it. moov must follow mdat."""
+    top = parse(data)
+    if [b[0] for b in top].index(b"moov") < [b[0] for b in top].index(b"mdat"):
+        raise SystemExit("set_config: moov before mdat")
+    stsd = find(top, STBL + b"/stsd")
+    body = bytearray(stsd[1])
+    esds = body.index(b"esds")
+    at, lengths = esds + 8, []
+
+    def descriptor(tag):
+        nonlocal at
+        if body[at] != tag:
+            raise SystemExit(f"esds: no descriptor {tag}")
+        start, length = at + 1, 0
+        at += 1
+        while True:
+            at += 1
+            length = length << 7 | body[at - 1] & 0x7F
+            if not body[at - 1] & 0x80:
+                lengths.append((start, at - start, length))
+                return length
+
+    descriptor(3)
+    at += 3
+    descriptor(4)
+    at += 13
+    old = descriptor(5)
+    delta = len(config) - old
+    for start, count, length in lengths:
+        value = length + delta
+        if value >= 1 << (7 * count):
+            raise SystemExit("set_config: descriptor length does not fit")
+        for i in range(count):
+            body[start + i] = (value >> (7 * (count - 1 - i))) & 0x7F | (0x80 if i < count - 1 else 0)
+    body[at:at + old] = config
+    for box_at in (esds - 4, 8):  # the esds box, then the sample entry that holds it
+        struct.pack_into(">I", body, box_at, struct.unpack_from(">I", body, box_at)[0] + delta)
+    stsd[1] = bytes(body)
+    return build(top)
+
+
+def replace_packets(data, packets):
+    """The file with its packets replaced, in one chunk; moov at the end."""
+    top = parse(data)
+    moov = next(b for b in top if b[0] == b"moov")
+    head = build([b for b in top if b[0] == b"ftyp"])
+    stbl = children(find([moov], STBL))
+    set_table(stbl, b"stsz", full(0) + struct.pack(f">II{len(packets)}I", 0, len(packets),
+                                                     *(len(p) for p in packets)))
+    set_table(stbl, b"stsc", full(0) + struct.pack(">IIII", 1, 1, len(packets), 1))
+    set_table(stbl, *chunk_table([len(head) + 8]))
+    return head + build([[b"mdat", b"".join(packets)], moov])
+
+
+def packets(data):
+    """Every packet of the first trak, in order."""
+    sizes, offsets, _, _ = tables(parse(data))
+    return [data[o:o + s] for o, s in zip(offsets, sizes)]

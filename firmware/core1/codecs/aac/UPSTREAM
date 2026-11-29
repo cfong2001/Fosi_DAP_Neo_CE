@@ -1,6 +1,9 @@
 # FAAD2 2.11.4, the AAC decoder. upstream/ holds the files of upstream's
-# libfaad/ and include/ that the fixed-point AAC-LC build (aac/codec.mk)
-# compiles or includes, at the same paths, and COPYING. FAAD2 asks that the
+# libfaad/ and include/ that the fixed-point build with SBR and PS
+# (aac/codec.mk) compiles or includes, at the same paths, and COPYING.
+# Patch 0005 restores the sign of the PS mixing angle beta for negative
+# IID, which upstream commit 52a46b6 dropped (HE-AAC v2 played its right
+# channel wrong); 0006 to 0008 fit SBR and PS into core 1's RAM. FAAD2 asks that the
 # notice "Code from FAAD2 is copyright (c) Nero AG, www.nero.com" stay with
 # the code; it is in every vendored file.
 name: faad2
@@ -9,4 +12,4 @@ commit: e8e76f0a44db45aed773a3f62fe35a63c867a738
 sha256: 5f1c72cc3ce804e881dbd8976f41b7e63e73b9b77c54aaa3f77627ae57eb89c8
 licence: GPL-2.0-or-later
 licence_file: COPYING
-patches: patches/0001-portable-fixed-point-multiplies.patch patches/0002-configurable-channel-limits.patch patches/0003-restart-noise-after-seek.patch
+patches: patches/0001-portable-fixed-point-multiplies.patch patches/0002-configurable-channel-limits.patch patches/0003-restart-noise-after-seek.patch patches/0004-quiet-ps-warnings.patch patches/0005-ps-negative-iid-beta.patch patches/0006-ps-right-channel-in-sbr-info.patch patches/0007-sbr-after-the-element.patch patches/0008-sbr-mono-plays-stereo.patch

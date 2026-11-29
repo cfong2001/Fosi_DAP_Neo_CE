@@ -48,6 +48,17 @@ typedef struct trak {
 	int unsupported_table;
 } trak;
 
+uint32_t mp4_pool_mark(void)
+{
+	return pool_used;
+}
+
+void mp4_pool_release(uint32_t mark)
+{
+	if (mark <= pool_used)
+		pool_used = mark;
+}
+
 void *mp4_alloc(uint32_t bytes)
 {
 	uint32_t rounded = (bytes + 7u) & ~7u;
