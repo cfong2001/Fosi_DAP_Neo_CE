@@ -29,6 +29,7 @@ pub mod panel;
 pub mod test_card;
 pub mod text;
 pub mod tone;
+pub mod watchdog;
 
 #[cfg(test)]
 extern crate std;

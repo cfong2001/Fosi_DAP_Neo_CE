@@ -124,8 +124,15 @@ pub struct Volume<D> {
 }
 
 impl<D: BlockDevice> Volume<D> {
-    pub fn mount(mut dev: D) -> Result<Self, Error<D::Error>> {
-        let g = part::find(&mut dev, |block, base| {
+    pub fn mount(dev: D) -> Result<Self, Error<D::Error>> {
+        Self::mount_at(dev, 0)
+    }
+
+    /// Mounts the disk that starts at block `first` of `dev`: its block 0
+    /// is a boot sector or an MBR or GPT whose entries count from there.
+    /// Block numbers elsewhere stay the device's.
+    pub fn mount_at(mut dev: D, first: u64) -> Result<Self, Error<D::Error>> {
+        let g = part::find(&mut dev, first, |block, base| {
             parse_fat(block, base).or_else(|| parse_exfat(block, base))
         })
         .map_err(Error::Device)?

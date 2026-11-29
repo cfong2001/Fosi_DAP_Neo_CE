@@ -34,12 +34,18 @@ fn read_all(vol: &mut Volume<Sparse>, entry: &DirEntry, chunk: usize) -> Vec<u8>
     out
 }
 
+/// Where `mount_at` finds each volume a second time: DAP Sys on the
+/// measured player (crates/update).
+const FIRST: u64 = 0x3_2000;
+
 #[test]
 fn trees_match_the_host() {
     let mut totals = (0, 0, 0u64);
-    for (name, sparse, text) in VOLUMES {
+    let placed = VOLUMES.iter().flat_map(|v| [(v, 0), (v, FIRST)]);
+    for (&(name, sparse, text), first) in placed {
         let plan = manifest(text);
-        let mut vol = Volume::mount(Sparse::new(sparse)).unwrap();
+        let mut vol = Volume::mount_at(Sparse::new(sparse).shifted(first), first).unwrap();
+        assert!(vol.start_block() >= first, "{name} at {first:#x}");
         assert_eq!(format!("{:?}", vol.kind()), plan.kind, "{name}");
         let root = vol.stat("/").unwrap();
         let mut seen = Vec::new();
