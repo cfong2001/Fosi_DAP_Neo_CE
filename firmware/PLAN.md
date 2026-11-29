@@ -76,7 +76,9 @@ simulator's goldens for the same card and keys pixel for pixel
 ## Release blockers
 
 - **Update path.** Done (unit 3c). At boot the firmware looks for `RKNANOFW.IMG` or the highest `DP3_Vnnn.IMG` on DAP Sys, as stock module 1 does, and runs stock's installer (module 8, byte-identical, its calls relinked). In emulation it makes the same 53,280 eMMC writes as stock's own run, in the same order with the same data. It refuses a damaged file before any write, and it leaves a file that is already installed alone. Stock reinstalls such a file at every boot. Not yet run on hardware.
-- **Module 0 code space.** Done (unit 3d). With the interface wired in, module 0 holds 147,236 of 171,028 bytes (131,806 code, 15,242 read-only data; 155,920 with `sd-write`). The fonts and icons (37 KB) are a blob in stock module 61, read at boot; other scripts come from stock's Font B, read from the package; one heapsort replaced three quicksorts (16.6 KB); the gain stage lost its soft float; the release profile builds for size (`opt-level = "z"`, 15.5 KB, and the DSP got faster: 32.1 instructions per sample and band).
+- **Module 0 code space.** Solved (unit 3d). With the interface, module 0 holds 147,236 of 171,028 bytes. Fonts and icons sit in stock module 61, the voice-recorder overlay, which neither the boot validator nor the installer loads (flash gate rule 5). Font B is read from the package on demand.
+
+Unit 3d status (2026-11-29): done. Every simulator screen runs on the device; 11 of them equal ui-sim's goldens pixel for pixel in dual-core emulation (tests/test_ui.py). Baseline JPEG covers decode on core 0. PNG and progressive JPEG covers show the no-art tile, because a 32 KiB inflate window does not fit. Stack peaks at 14,848 of 16,384 bytes. Not yet run on hardware.
 
 ## Wave 3.5: responsiveness
 
@@ -152,6 +154,8 @@ reset. Check: battery current measured against patched CE.
 | 2026-11-29 | Library index in one lent arena, tracks found again by directory ordinals | no track cap and no file handle per track; neo-fs stays read only |
 | 2026-11-29 | Updates run stock's module 8, not a Rust installer | its writes are the reference; test_update.py compares ours with stock's under emulation |
 | 2026-11-29 | Skip an update whose transfer fw1 already holds | stock reinstalls on every boot while the file stays; the check only reads |
+| 2026-11-29 | Interface assets in stock module 61 | module 0 had no room; module 1 loads only modules 2 and 4, module 8 none |
+| 2026-11-29 | Release builds at opt-level z | 15.5 KB smaller; drawing costs about 40% more instructions, which 3e's DMA path should recover |
 | 2026-11-29 | Settings as a text file rewritten in place, never resized | neo-fs cannot allocate; one or two sector writes touch no FAT or directory |
 | 2026-11-29 | Interface fonts and icons in stock module 61, one gate rule for it | the voice recorder overlay; module 1 loads only modules 2 and 4, module 8 none; 37 KB out of module 0 |
 | 2026-11-29 | Non-Latin text from stock's Font B in the package, 33 bytes a glyph on demand | 2.1 MB stays stock in the resources; a 64-glyph cache in RAM |
