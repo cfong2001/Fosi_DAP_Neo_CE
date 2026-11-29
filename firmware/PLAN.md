@@ -69,8 +69,8 @@ rebuild and rewrites the settings file, both in place.
 
 ## Release blockers
 
-- **Update path.** Stock module 0 launches the update applet (module 21), so with this firmware in place a file copied to DAP Sys is never installed. The firmware must find `RKNANOFW.IMG` or `DP3_Vnnn.IMG` on DAP Sys at boot and run the stock installer (module 8, kept byte-identical) the way module 21 does. Until then, hardware tests restore through Rockusb only.
-- **Module 0 code space.** Module 0 holds at most 171,028 bytes of code. Playback reached 128,288 bytes before the interface (about 71 KB more) was wired in.
+- **Update path.** Done (unit 3c). At boot the firmware looks for `RKNANOFW.IMG` or the highest `DP3_Vnnn.IMG` on DAP Sys, as stock module 1 does, and runs stock's installer (module 8, byte-identical, its calls relinked). In emulation it makes the same 53,280 eMMC writes as stock's own run, in the same order with the same data. It refuses a damaged file before any write, and it leaves a file that is already installed alone. Stock reinstalls such a file at every boot. Not yet run on hardware.
+- **Module 0 code space.** Module 0 holds at most 171,028 bytes of code. It holds 134,284 bytes with playback and the update path, before the interface (about 71 KB more) is wired in.
 
 ## Wave 3.5: responsiveness
 
@@ -144,4 +144,6 @@ reset. Check: battery current measured against patched CE.
 | 2026-11-29 | One copyable register handle in the device crate | the link reaches the mailbox, card and eMMC from inside `poll`; one core, no interrupts |
 | 2026-11-29 | EQ and ReplayGain on core 0, in the player before the sink | core 1 runs the decoders and their ABI stays as is; 35 instructions per sample and band under emulation, core 1 9% busy on the test card |
 | 2026-11-29 | Library index in one lent arena, tracks found again by directory ordinals | no track cap and no file handle per track; neo-fs stays read only |
+| 2026-11-29 | Updates run stock's module 8, not a Rust installer | its writes are the reference; test_update.py compares ours with stock's under emulation |
+| 2026-11-29 | Skip an update whose transfer fw1 already holds | stock reinstalls on every boot while the file stays; the check only reads |
 | 2026-11-29 | Settings as a text file rewritten in place, never resized | neo-fs cannot allocate; one or two sector writes touch no FAT or directory |
