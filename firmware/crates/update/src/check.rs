@@ -12,7 +12,10 @@
 //!   first and fails on the first empty read, leaving fw2 blank.
 //! - fw2 must end inside the firmware area, so no write reaches DAP Sys.
 
+use neo_fs::{BlockDevice, DirEntry, Error, Volume};
+
 use crate::layout::Layout;
+use crate::stock::Slots;
 use crate::{SECTOR, le32};
 
 const MAGIC: &[u8; 8] = b"RKnanoFW";
@@ -81,6 +84,40 @@ pub fn check(
         return Err(Reject::TooLarge);
     }
     Ok(Install { len, fw2 })
+}
+
+/// Bytes compared at a time by [`installed`].
+const CHUNK: usize = 2 * SECTOR;
+
+/// Whether fw1 already holds what module 8 would write: the file's first
+/// `install.len` bytes from device-3 sector 0. Stock has no such test and
+/// installs the same file again at every boot while it stays on DAP Sys
+/// (analysis/boot_slots.md); this reads both and writes nothing. The file's
+/// trailing CRC is not used: it follows the transfer, so no slot holds it,
+/// and a grown image (DP3_V137_CE.img) is longer than its transfer.
+/// A read error counts as not installed.
+pub fn installed<D: BlockDevice, W: Slots>(
+    volume: &mut Volume<D>,
+    entry: &DirEntry,
+    slots: &mut W,
+    install: &Install,
+) -> Result<bool, Error<D::Error>> {
+    let mut file = volume.open_file(entry)?;
+    let (mut theirs, mut ours) = ([0u8; CHUNK], [0u8; CHUNK]);
+    for at in (0..install.len).step_by(CHUNK) {
+        let n = CHUNK.min((install.len - at) as usize);
+        let mut done = 0;
+        while done < n {
+            match volume.read(&mut file, &mut theirs[done..n])? {
+                0 => return Ok(false),
+                read => done += read,
+            }
+        }
+        if !slots.read(at / SECTOR as u32, &mut ours[..n]) || theirs[..n] != ours[..n] {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

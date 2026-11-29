@@ -30,6 +30,12 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// DAP Sys's first block on the raw eMMC: device 3's subdevice 2, right
+    /// after the firmware area (0x0305e020 with subdevice 1 empty).
+    pub fn dap_sys(&self) -> u64 {
+        u64::from(DEVICE3) + u64::from(self.firmware)
+    }
+
     /// Reads the ID block from the raw eMMC of `blocks` blocks. `None`
     /// when no copy is found or the firmware area does not fit, where
     /// stock's init fails and nothing is mounted.

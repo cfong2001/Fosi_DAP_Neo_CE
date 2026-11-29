@@ -19,6 +19,13 @@ disk with its FAT32 volume 64 sectors in.
 3. No update file: no write, and boot reaches the main loop.
 4. A file with a bad magic (DP3_V137.IMG) and one whose mirror differs
    (RKNANOFW.IMG): no write, the reason on the screen, then the main loop.
+5. The next boot with the file still on DAP Sys. Stock, on the eMMC its
+   install left, with module 0's RAM reset, SAVEINFO as its settings save
+   kept it and module 21's own Service handler 0x0307d2c4 run: it detects
+   the file and installs it again, every block once more. This image, on
+   the same eMMC with itself in the 0x7800 slot (a Rockusb-flashed unit
+   whose newer header date wins the validator): fw1 already holds the
+   file, so it writes nothing and says to remove the file.
 
 Needs: ./build.sh (out/neo.img). Takes a few minutes: each install moves
 26 MiB through the emulated controller.
@@ -31,6 +38,7 @@ import sys
 import time
 from pathlib import Path
 
+from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP
 
 FIRMWARE = Path(__file__).resolve().parents[1]
@@ -136,7 +144,44 @@ def stock_install(fw1, files):
     for offset, value in ((0x29, b'\x02'), (0x3E, b'\x01\x00'), (0x0F, b'\x02'), (0x0E, b'\x02')):
         stock.uc.mem_write(stock_oracle.SAVEINFO + offset, value)
     result, events = storage.run(0x0307E64C)
-    return result, version, writes(events, storage.card)
+    return result, version, writes(events, storage.card), storage
+
+
+def stock_reboot(storage):
+    """Stock's next boot on the eMMC its install left, the file still there:
+    module 0's reset (data reloaded, .bss 0x030059ac..0x030247c0 zeroed),
+    SAVEINFO as the settings save 0x0306ca10 at 0x0307d43c kept it, module
+    1's detection, then module 21's Service. Returns whether it entered the
+    installer, the installer's result and the blocks written."""
+    image, stock = Image(STOCK.read_bytes()), storage.stock
+    saveinfo = bytes(stock.uc.mem_read(stock_oracle.SAVEINFO, 0x300))
+
+    def load(index, kinds=('code', 'data')):
+        for kind in kinds:
+            off, length = image.module_region(index, kind)
+            stock.uc.mem_write(image.modules[index][f'{kind}_exec'], image.raw[off:off + length])
+    load(0, ('data',))
+    stock.uc.mem_write(0x030059AC, bytes(0x1EE14))
+    stock.uc.mem_write(stock_oracle.SAVEINFO, saveinfo)
+    load(1)
+    assert storage.run(0x0305EBE4)[0] == 0 and storage.run(0x0305791A, 2)[0] == 0
+    storage.run(0x0307D5CC)
+    assert stock.word(0x03023CF8 + 4 * (0x18C >> 5)) >> (0x18C & 31) & 1, 'no update posted'
+    load(21)
+    load(8, ('code',))
+    stock.uc.mem_write(0x030249D0, bytes(0x4000))
+    # Drawing, the time getters, the settings read and save, audio stop
+    # and the loader (module 8 is in place) are leaves; the success path's
+    # `b .` at 0x0307d444 ends the run.
+    for address in (0x0306316E, 0x0306314A, 0x03063700, 0x03063242, 0x0306448A, 0x0306CA8C,
+                    0x0306CA10, 0x030570A4, 0x03067870):
+        stock.stubs[address] = None
+    stock.stubs[0x0307D444] = lambda: stock.jump(stock_oracle.SENTINEL)
+    entered = []
+    stock.uc.hook_add(UC_HOOK_CODE, lambda uc, address, size, _: entered.append(uc.reg_read(UC_ARM_REG_R0)),
+                      begin=0x0307D388, end=0x0307D388)
+    _, events = storage.run(0x0307D2C4)
+    return entered, sum(e.startswith('block w ') for e in events)
 
 
 def glyphs():
@@ -202,7 +247,7 @@ def main():
     files = [('README  TXT', b'DAP Sys\n'), ('RKNANOFWIMG', update)]
 
     started = time.time()
-    result, version, (stock_order, stock_blocks) = stock_install(fw1, files)
+    result, version, (stock_order, stock_blocks), storage = stock_install(fw1, files)
     assert result == 0 and version == 0xFFFF, f'stock install returned {result:#x}, version {version:#x}'
     print(f'stock: modules 0, 1 and 8 chose RKNANOFW.IMG and wrote {len(stock_order)} blocks '
           f'in {time.time() - started:.0f} s')
@@ -240,6 +285,33 @@ def main():
         assert 'Not installed:' in shown and reason in shown, shown
         print(f'{name[:8].rstrip()}.{name[8:]} ({reason}): no write, the reason shown, then the '
               f'main loop at {board.stop_at:#010x}')
+    started = time.time()
+    entered, rewritten = stock_reboot(storage)
+    assert entered == [0] and rewritten == len(stock_order), (entered, rewritten)
+    installed = storage.card.written
+    for start in (0, FW2):
+        assert all(installed[DEVICE3 + start + n] == update[n * 512:n * 512 + 512]
+                   for n in range(TRANSFER // 512))
+    print(f'stock, next boot with the file still there: module 21 installed it again, all {rewritten} '
+          f'blocks rewritten ({time.time() - started:.0f} s)')
+
+    left = dict(installed)
+    base = emmc(fw1, files)
+    shadow = 0x7800 * 512
+
+    def reboot(lba):
+        at = (lba - DEVICE3) * 512 - shadow
+        if 0 <= at < len(fw1):
+            return fw1[at:at + 512].ljust(512, b'\0')
+        return left.get(lba) or base(lba)
+    started = time.time()
+    board = Board(fw1, emmc=reboot, overlay=MODULE8_CODE, emmc_blocks_total=EMMC_BLOCKS)
+    board.start(limit=INSTALL_LIMIT)
+    assert not board.emmc.card.written, 'reinstalled a file fw1 already holds'
+    shown = lines(board.panel)
+    assert 'Update already installed.' in shown and 'Remove the file from DAP Sys.' in shown, shown
+    print(f'this image, next boot (itself in slot 0x7800, fw1 = the file): no write, \'Update already '
+          f'installed.\' shown, main loop at {board.stop_at:#010x} ({time.time() - started:.0f} s)')
     print('test_update: passed')
 
 

@@ -11,7 +11,8 @@
 //!    firmware area; the file is chosen by module 1's rules (0x0307d5cc).
 //! 3. [`check`]: the header and mirror tests module 8 makes before its
 //!    first write, plus three it lacks, so a file is refused before any
-//!    write rather than after one.
+//!    write rather than after one; and a file fw1 already holds is left
+//!    alone, where stock installs it again at every boot.
 //! 4. [`stock`]: module 8 itself, read from the booted package, linked to
 //!    this firmware's versions of the eleven module 0 routines it calls,
 //!    and run with the RAM state module 21 leaves for it.

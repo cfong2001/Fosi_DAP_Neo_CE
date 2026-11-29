@@ -235,3 +235,36 @@ fn imports_answer_as_stock_module_0_does() {
     drop(imports);
     assert_eq!(written, [2]);
 }
+
+#[test]
+fn installed_needs_fw1_to_hold_the_whole_transfer() {
+    use crate::check::{Install, installed};
+    let file = bytes(5000, 4);
+    let mut volume = fat16(&[(b"RKNANOFWIMG", 0x20, file.clone())]);
+    let entry = dap_sys::lookup(&mut volume, b"RKNANOFWIMG")
+        .unwrap()
+        .unwrap();
+    let install = Install {
+        len: 4096,
+        fw2: 0x18000,
+    };
+    let mut fw1 = Memory::default();
+    assert!(!installed(&mut volume, &entry, &mut fw1, &install).unwrap());
+    fw1.write(0, &file[..4096]);
+    assert!(installed(&mut volume, &entry, &mut fw1, &install).unwrap());
+    // Bytes past the transfer, like the trailing CRC, are not compared.
+    fw1.write(8, &[0xAA; SECTOR]);
+    assert!(installed(&mut volume, &entry, &mut fw1, &install).unwrap());
+    let mut tail = file[3584..4096].to_vec();
+    tail[511] ^= 1;
+    fw1.write(7, &tail);
+    assert!(!installed(&mut volume, &entry, &mut fw1, &install).unwrap());
+    let longer = Install {
+        len: 8192,
+        ..install
+    };
+    assert!(
+        !installed(&mut volume, &entry, &mut fw1, &longer).unwrap(),
+        "past the file's end"
+    );
+}

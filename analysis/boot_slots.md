@@ -230,7 +230,9 @@ firmware's hand-off makes the same writes in the same order).
    clock gate 0x8f, soft reset 0x1f pulsed for 1 ms, CR 0x16, TORR
    0xD, restart 0x76, CR |= 1) and the window manager brings up
    module 21.
-5. Module 21's Service `0x0307d2c4` test-and-clears 0x18c, draws
+5. Module 21's Service `0x0307d2c4`, unless SAVEINFO +0x2E2 is 0x55
+   (`0x0307d2d0`; only module 32's settings code writes it, at
+   `0x0307d8f6` and `0x0307e5d4`), test-and-clears 0x18c, draws
    images 0x93 and 0x94, and if +0x29 != 2 sets +0x29 = 2, +0x3E
    (halfword) = 1, +0x0F = 2, +0x0E = 2 and mounts volume 2 again;
    then `0x0306ca8c`, 200 ms delay, `0x03067870(8, 7)` (load module 8)
@@ -254,6 +256,40 @@ candidates 0x6800 to 0xF800 only, so it never sees that copy; it still
 finds the 0x7800 slot and boots it instead of fw1 when its header date
 is newer. An update to an image dated older than the one at 0x7800 is
 therefore shadowed on such a unit (inferred, not measured).
+
+## The next boot with the file still on DAP Sys (proven under emulation)
+
+Nothing in stock stops a second install of the same file:
+
+- Module 1's detection tests only that the file exists and overwrites
+  +0x2DB each boot.
+- Module 21 gates the install block on flag 0x18c and the +0x2E2
+  sentinel alone; the update path leaves +0x2E2 as it was, so it gates
+  the first install exactly as the second.
+- +0x29 == 2, which module 21 sets and the settings save `0x0306ca10`
+  at `0x0307d43c` keeps, only skips the field writes and the second
+  mount (`0x0307d35a`). +0x3E is read after the install block
+  (`0x0307d3b4`). +0x2D9 (module 8's copy of the version, reloaded by
+  module 1's settings load at `0x0307ddca`) is read by nothing on this
+  path.
+- Module 8 never compares the file with either slot.
+
+`firmware/tests/test_update.py` runs it: on the eMMC the first install
+left, with module 0's RAM reset and SAVEINFO kept, detection posts
+0x18c again and module 21's Service installs the file again, rewriting
+all 53,280 blocks with the same data. Fosi's instruction to delete the
+file afterwards is the only guard.
+
+This firmware adds a read-only one (`crates/update` `check::installed`):
+when fw1 already holds the file's transfer, compared byte for byte from
+device-3 sector 0, it skips the install, writes nothing and says to
+remove the file. The file's trailing CRC is not used, because it
+follows the transfer and no slot holds it, and DP3_V137_CE.img is 8 KiB
+longer than its transfer. The same guard stops the loop on a unit whose
+0x7800 slot holds this firmware with a newer header date: the
+validator boots that slot over the freshly installed fw1, this firmware
+finds the file again, sees fw1 already holds it and boots on (inferred,
+not measured: the validator's choice is not yet observed on hardware).
 
 ## What this means for running two different firmwares
 

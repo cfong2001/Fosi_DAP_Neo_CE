@@ -1,59 +1,22 @@
-//! DAP Sys and the update file on it.
+//! The update file on DAP Sys.
 //!
 //! Module 1's detection (0x0307d5cc) mounts volume 2, device 3's subdevice
 //! 2 (0x0305791a: selector 0x00030002), which starts right after the
-//! firmware area because subdevice 1 is empty. In its root it opens
-//! `RKNANOFWIMG` first; only without it does it try `DP3_Vnnn IMG` for
-//! nnn = 000..598, keeping the last hit, so the highest version wins.
-//! Names are compared as the raw 11 bytes of the 8.3 entry (0x0305822e).
+//! firmware area because subdevice 1 is empty ([`Layout::dap_sys`]). In
+//! its root it opens `RKNANOFWIMG` first; only without it does it try
+//! `DP3_Vnnn IMG` for nnn = 000..598, keeping the last hit, so the highest
+//! version wins. Names are compared as the raw 11 bytes of the 8.3 entry
+//! (0x0305822e).
+//!
+//! [`Layout::dap_sys`]: crate::layout::Layout::dap_sys
 
 use neo_fs::{BlockDevice, DirEntry, Error, Volume};
-
-use crate::SECTOR;
-use crate::layout::{DEVICE3, Layout};
 
 pub const GENERIC: &[u8; 11] = b"RKNANOFWIMG";
 /// SAVEINFO +0x2DB for the generic name.
 pub const GENERIC_VERSION: u16 = 0xFFFF;
 /// Module 1 tries versions below this (loop bound 0x257).
 pub const VERSIONS: u16 = 599;
-
-/// DAP Sys: device-3 sectors from the end of the firmware area to the end
-/// of device 3, on the raw eMMC.
-#[derive(Clone, Debug)]
-pub struct DapSys<D> {
-    emmc: D,
-    start: u64,
-    blocks: u64,
-}
-
-impl<D> DapSys<D> {
-    pub fn new(emmc: D, layout: &Layout) -> Self {
-        Self {
-            emmc,
-            start: u64::from(DEVICE3) + u64::from(layout.firmware),
-            blocks: u64::from(layout.sectors - layout.firmware),
-        }
-    }
-}
-
-/// A read past the end of DAP Sys.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fault<E> {
-    Device(E),
-    Range,
-}
-
-impl<D: BlockDevice> BlockDevice for DapSys<D> {
-    type Error = Fault<D::Error>;
-
-    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Self::Error> {
-        if lba + (buf.len() / SECTOR) as u64 > self.blocks {
-            return Err(Fault::Range);
-        }
-        self.emmc.read(self.start + lba, buf).map_err(Fault::Device)
-    }
-}
 
 /// The update file module 1 would pick.
 #[derive(Clone, Debug)]
