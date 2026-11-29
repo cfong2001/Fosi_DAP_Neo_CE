@@ -41,13 +41,15 @@ These verdicts apply to the libraries the port plan names.
 | FFmpeg parts | LGPL-2.1-or-later | Use file by file. Record each file's licence. Most are LGPL-2.1-or-later, and some optional parts are GPL-2.0-or-later. |
 | Monkey's Audio (APE) | changed between releases | Read the licence in the exact release you pin before you copy anything, and record it in `UPSTREAM`. |
 | libFLAC | BSD-3-Clause | Use the library. The `flac` command-line tools are GPL and are not needed. |
+| Rockbox libwma | LGPL-2.0-or-later (wmadeci.c), LGPL-2.1-or-later, GPL-2.0-or-later, Xiph BSD-3-Clause | Use. Each "or later" licence reaches GPL-3.0. |
 
 Code that is GPL-2.0-only cannot be combined with GPL-3.0. The RKNanoD SDK
 is "All rights reserved". Read it for facts, but never copy from it.
 
-`tools/check_upstream.py` runs in `make check` and in CI. It fails when a
-codec has an `upstream/` directory but no `UPSTREAM` file, or when the pin
-or licence is incomplete or not on its compatible list.
+`tools/check_upstream.py` runs in `make check` and in CI, after its own test
+(`tools/test_check_upstream.py`). It fails when a codec has an `upstream/`
+directory but no `UPSTREAM` file, or when the pin or licence is incomplete
+or not on its compatible list.
 
 ## Pin the source
 
