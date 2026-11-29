@@ -131,12 +131,13 @@ Entry points are called by module 21 (at its `0x0307d384` /
    FAT directory entry (`0x03058294`–`0x030582a8`). The SDK
    `Common/FileSys/file.c:FileOpenA` likewise passes the 11-byte name to
    `FindFDTInfo`. Digits at template
-   offsets 5-7 are overwritten with a 3-digit version derived from
-   the halfword at SAVEINFO +0x2DB (the running firmware's version;
-   +0x2D9 holds a related copy the installer updates). The installer
-   searches for the versioned name first, then the generic
-   `RKNANOFWIMG` (file-search fn `0x03058cc6`). No file → return −1,
-   nothing written.
+   offsets 5-7 are overwritten with a 3-digit version taken from
+   the halfword at SAVEINFO +0x2DB, which module 1's boot-time
+   detection sets (see "The update path at boot" below). The installer
+   opens one name only: `RKNANOFWIMG` (template + 0xC) when +0x2DB is
+   0xFFFF, otherwise `DP3_Vnnn IMG` with nnn = +0x2DB (file open
+   `0x03058cc6("\\", name, "R")`). The search order lives in module 1,
+   not here. No file → return −1, nothing written.
 2. Validate the header. Read 512 bytes (`0x03058fa8`), require
    `RKnanoFW` at +0x1F8, compute the rounded total
    `len = (u32 @ +0x1F4 + 0x104000) & ~0xFFFFF` (0xD00000 for V137).
@@ -146,22 +147,28 @@ Entry points are called by module 21 (at its `0x0307d384` /
    above reads the mirror by sector (`len >> 9`), so an image whose
    mirror is not 512-byte aligned passes here and fails at boot. The
    CE build pads grown images to keep it aligned.
-3. Write to the fw2 area first. Fill the 16 KiB scratch
-   (module 8 BSS at `0x030249d0`) with 0xFF and write one 16-sector
-   chunk at `[0x03024340]` (chunk writer `0x0307e53c`: write via
-   `0x03067912`, read back via `0x030678ca`, memcmp; the medium-type
-   word is forced to `NAND` for the duration via `0x03067ad2`). This
+3. Write to the fw2 area first. Fill the first 8 KiB of the 16 KiB
+   scratch (module 8 BSS at `0x030249d0`; the second half is the
+   read-back buffer) with 0xFF and write one 16-sector chunk at
+   `[0x03024340]` (chunk writer `0x0307e53c`: write via `0x03067912`,
+   read back via `0x030678ca`, memcmp; the medium-type word is forced
+   to `NAND` for the duration via `0x03067ad2`, which is what lets
+   device 3 write below `[0x0302433c]` at all, `0x0305fc46`). This
    erases fw2's header chunk first, so a half-written fw2 can never
-   validate. Then stream the file in 0x2000-byte reads, writing
-   16-sector chunks starting at fw2 base + 0x10. The header chunk
-   is written last, at the fw2 base itself.
+   validate. Only then, if `len` exceeds the fw2 base in bytes, fw2
+   moves up to sector `len >> 9` (the global is not updated). Then
+   seek to 0x2000 and stream the file in 0x2000-byte reads, writing
+   16-sector chunks from fw2 + 0x10; a read of 0 bytes fails the
+   install. The header chunk (file offset 0) is written last, at
+   fw2 itself.
 4. Copy fw2 → fw1. Call the image copy `0x0307e880`(dest 0,
    src fw2 base, total bytes): 16-sector chunks with the same
    write-verify writer, header chunk copied last again. After this
    step both slots hold the new image.
-5. Bookkeeping. Update the stored version halfword and rebuild
-   the filename template (same code as the slot sync's tail).
-   Returns 0 on success, −1 on any failure before completion.
+5. Close the file, then bookkeeping on every path that opened it:
+   SAVEINFO +0x2D9 = +0x2DB and the template digits rewritten (same
+   code as the slot sync's tail). Returns 0 on success, −1 on any
+   failure.
 
 The chunk writer forces the device-3 medium-type word to `NAND`
 (0x444E414E) around its writes (the geometry branch inside the
@@ -182,18 +189,69 @@ effect: after a sync, both slots are byte-identical (at least
 over the first fw2-base bytes), and the next boot takes the
 identical-headers path in the validator.
 
-## The update applet flow (module 21, partial)
+## The update path at boot (proven)
 
-From its calls (full characterisation in `modules_round2.md`):
-module 21 draws a UI, sets SAVEINFO fields (+0x0E, +0x0F, +0x29,
-+0x3E), calls the installer. Installer returns 0 → branch to
-`0x0307d434` (success path, not yet decoded). Installer returns
-nonzero → module 21 waits on OS event flag 0x18B (`0x03067258`),
-calls a local helper `0x0307d2ec`, reloads module 8, runs the slot
-sync, and resets through `0x030536a6`(0, 0), the same final
-handoff as the shutdown path. What launches module 21, and whether
-the sync-then-reset branch also runs after a *successful* install on
-some path, are open (see below).
+Traced instruction by instruction in DP3_V137, then driven under
+Unicorn: stock modules 0, 1 and 8 on `firmware/tests/mmc_model.py`'s
+eMMC ran device-3 init, the DAP Sys mount, module 1's detection and the
+installer, which wrote RKNANOFW.IMG into both slots.
+
+1. Module 0's reset `0x030556b0` zeroes its whole .bss
+   `0x030059ac..0x030247c0` (`0x0305fca0`): SAVEINFO, the event flags
+   at `0x03023cf8` and the partition globals start at 0 on every boot.
+   Whatever module 1's validator left in `[0x03024340]` and
+   `[0x03024354]` is gone.
+2. The boot thread `0x03061f8a` calls module 1's code, still in the
+   overlay window: `0x0307d550` → `0x0307e4d4` runs each device's
+   init. Device-3 init `0x0305ebe4` reads two sectors at raw eMMC
+   LBA `(i << 10) + 0x40`, i = 0..4, and takes the first holding
+   `0xFCDC8C3B` at +0 and `NANO` at +0x20A: firmware-area size
+   `[0x0302433c]` = u16 +0x202 << 11, fw2 base `[0x03024340]` = that
+   >> 1, subdevice 1 and 3 sizes 0 (their only writer). The validator
+   `0x0307e26c` is never called from this path (no call or pointer
+   to it in any module), so at install time fw2 base is half the
+   firmware area and `[0x03024354]` is 0.
+3. At `0x03061fba` the boot thread calls module 1 `0x0307d5cc`, the
+   detection: SAVEINFO +0x0E = 2; mount volume 2 (`0x0305791a(2)` →
+   device 3 selector `0x00030002`, subdevice 2, which starts at
+   device-3 sector `[0x0302433c]`: DAP Sys, with or without an MBR);
+   open `\RKNANOFWIMG` (module 1's template copy at `0x0302482a`):
+   found → +0x2DB = 0xFFFF, close, post flag 0x18c. Only when 0x18c
+   is still clear, open `DP3_Vnnn IMG` for nnn = 000..598 (loop bound
+   0x257, template `0x03024836`); each hit sets +0x2DB = nnn and posts
+   0x18c, and the loop does not stop, so the highest nnn wins. Then
+   the volume label `DAP Sys` (`0x0305ceec`) and flag 0x186.
+   RKNANOFW.IMG therefore wins over any DP3_Vnnn.IMG. These are the
+   only posts of 0x18c in the image (all 82 modules scanned); the
+   earlier "no poster" result in modules_round2.md §2.5 missed them.
+4. The boot thread starts the watchdog at `0x030621e8` (`0x030612a4`:
+   clock gate 0x8f, soft reset 0x1f pulsed for 1 ms, CR 0x16, TORR
+   0xD, restart 0x76, CR |= 1) and the window manager brings up
+   module 21.
+5. Module 21's Service `0x0307d2c4` test-and-clears 0x18c, draws
+   images 0x93 and 0x94, and if +0x29 != 2 sets +0x29 = 2, +0x3E
+   (halfword) = 1, +0x0F = 2, +0x0E = 2 and mounts volume 2 again;
+   then `0x0306ca8c`, 200 ms delay, `0x03067870(8, 7)` (load module 8)
+   and the installer `0x0307e64c`. Module 8 reads only +0x2DB.
+6. Installer returns 0 → `0x0307d434`: audio stop `0x030570a4`,
+   settings save `0x0306ca10(0)`, WDT TORR (`0x40120004`) = 0 and
+   `b .`. The running watchdog times out, its interrupt handler
+   `0x03061296` logs and spins, and the second timeout resets the
+   chip. There is no slot sync on this path: the installer's own
+   fw2 → fw1 copy already left both slots equal.
+7. Installer returns nonzero → +0x3E = 1 and the Service carries on
+   running the player. The slot sync `0x0307e5b0` and the reset
+   `0x030536a6(0, 0)` run only under flag 0x18b, which nothing in the
+   image posts.
+
+On the measured unit (release/FIRST_DEVICE_QUALIFICATION.md) DAP Sys
+starts at device-3 sector 0x30000, so the ID block field is 96 and a
+stock file update writes fw2 at 0x18000 (48 MiB), not at the 0x7800
+slot Rockusb wrote (inferred from step 2). The validator scans
+candidates 0x6800 to 0xF800 only, so it never sees that copy; it still
+finds the 0x7800 slot and boots it instead of fw1 when its header date
+is newer. An update to an image dated older than the one at 0x7800 is
+therefore shadowed on such a unit (inferred, not measured).
 
 ## What this means for running two different firmwares
 
@@ -229,8 +287,6 @@ headers).
   `[0x0302327c]` for the boot package itself are set up before the
   traced code; module 1's boot function computes the pointer from
   the FWUP block, but who loads module 1 to run it is unresolved).
-- What launches module 21 (menu, update-file detection at boot, or
-  both) and its success branch at `0x0307d434`.
 - The loader argument "7" semantics (load mask hypothesis).
 - `[0x03024350]` / `[0x03024352]` (two halfwords from the NANO block):
   consumers unknown.
