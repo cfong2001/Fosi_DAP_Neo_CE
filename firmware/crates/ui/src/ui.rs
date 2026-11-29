@@ -263,6 +263,9 @@ impl Ui {
             Input::Press(Button::Prev) => return Some(Command::Prev),
             Input::Long(Button::Next) => return Some(Command::Seek(10)),
             Input::Long(Button::Prev) => return Some(Command::Seek(-10)),
+            // The Neo's hold-to-skip, as NeoPod has it.
+            Input::Long(Button::VolUp) => return Some(Command::Next),
+            Input::Long(Button::VolDown) => return Some(Command::Prev),
             Input::Press(Button::VolUp) => return Some(Command::Volume(1)),
             Input::Press(Button::VolDown) => return Some(Command::Volume(-1)),
             _ => {}
@@ -270,21 +273,18 @@ impl Ui {
         match self.screen() {
             Screen::NowPlaying => match input {
                 Input::Wheel(steps) => Some(Command::Volume(steps)),
-                Input::Press(Button::Ok) => {
-                    self.push(Screen::TrackInfo, now);
-                    None
-                }
-                Input::Long(Button::Ok) => {
-                    Some(Command::SetPlayMode(next_mode(state.settings.play_mode)))
-                }
-                Input::Press(Button::Back) => {
+                Input::Press(Button::Ok) => Some(Command::TogglePause),
+                Input::Press(Button::Back) | Input::Long(Button::Ok) => {
                     self.pop(now);
                     None
                 }
                 _ => None,
             },
             Screen::TrackInfo => {
-                if matches!(input, Input::Press(Button::Ok | Button::Back)) {
+                if matches!(
+                    input,
+                    Input::Press(Button::Ok | Button::Back) | Input::Long(Button::Ok)
+                ) {
                     self.pop(now);
                 }
                 None
@@ -315,6 +315,18 @@ impl Ui {
                 None
             }
             Input::Press(Button::Ok) => self.activate(state, now),
+            // On Home's Now Playing row, holding OK opens the track's info.
+            Input::Long(Button::Ok)
+                if screen == Screen::Home
+                    && HOME[usize::from(self.level().cursor)] == HomeItem::NowPlaying =>
+            {
+                if state.playing.is_some() {
+                    self.push(Screen::TrackInfo, now);
+                }
+                None
+            }
+            // The Neo has no Back key: holding OK goes back.
+            Input::Long(Button::Ok) => self.list_input(Input::Press(Button::Back), now, state),
             _ => None,
         }
     }
@@ -344,7 +356,7 @@ impl Ui {
                 }
             },
             Screen::Browse => {
-                let entry = state.library.entries.get(cursor)?;
+                let entry = state.library.entry(cursor)?;
                 if entry.kind == EntryKind::Track {
                     self.push(Screen::NowPlaying, now);
                 } else {
@@ -458,7 +470,7 @@ pub fn visible_rows(screen: Screen) -> u16 {
 pub fn list_len(screen: Screen, state: &AppState) -> usize {
     match screen {
         Screen::Home => HOME.len(),
-        Screen::Browse => state.library.entries.len(),
+        Screen::Browse => state.library.len,
         Screen::Playlists => state.playlists.len(),
         Screen::Settings => SETTINGS.len(),
         Screen::Eq => state.eq_presets.len(),

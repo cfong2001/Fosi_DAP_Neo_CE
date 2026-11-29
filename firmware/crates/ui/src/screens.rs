@@ -8,8 +8,7 @@ use neo_ui_assets as icons;
 use crate::gfx::{Rect, WIDTH};
 use crate::scene::{Align, Buf, Label, Overflow, Paint, Scene, dim};
 use crate::state::{
-    AppState, BtAutoOff, Cover, DacFilter, EntryKind, EqSource, NowPlaying, PlayMode, PowerProfile,
-    Theme,
+    AppState, BtAutoOff, DacFilter, EntryKind, EqSource, NowPlaying, PlayMode, PowerProfile, Theme,
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
@@ -65,35 +64,11 @@ pub fn palette(theme: Theme) -> &'static Palette {
 pub fn player_ground(state: &AppState) -> u16 {
     let p = palette(state.theme);
     match state.playing.and_then(|n| n.cover) {
-        Some(cover) if state.settings.theater => {
-            theater_ground(&cover, state.theme).unwrap_or(p.ground)
-        }
+        Some(cover) if state.settings.theater => cover
+            .top
+            .map_or(p.ground, |avg| neo_theater::ground(avg, state.theme)),
         _ => p.ground,
     }
-}
-
-/// Averages the cover's top third with `neo_theater::TopAverage`, as the
-/// decoder's row sampler does on the device. Covers wider than 1,024 px
-/// have no ground (the device decodes to the box size).
-pub fn theater_ground(cover: &Cover, theme: Theme) -> Option<u16> {
-    let mut avg = neo_theater::TopAverage::new(
-        u32::from(cover.width),
-        u32::from(cover.height),
-        neo_theater::ByteOrder::Little,
-    )?;
-    let w = usize::from(cover.width);
-    if w > 1024 {
-        return None;
-    }
-    let mut row = [0u8; 2048];
-    for y in 0..avg.rows_needed() as usize {
-        let src = cover.pixels.get(y * w..(y + 1) * w)?;
-        for (out, p) in row.chunks_exact_mut(2).zip(src) {
-            out.copy_from_slice(&p.to_le_bytes());
-        }
-        avg.push_row(&row[..w * 2]);
-    }
-    Some(neo_theater::ground(avg.finish()?, theme))
 }
 
 pub const HEADER: i16 = 40;
@@ -149,16 +124,19 @@ fn clock(state: &AppState) -> Option<Buf> {
 /// Battery, Bluetooth and headphones from the right edge; returns the
 /// leftmost x used.
 fn status_icons(scene: &mut Scene, state: &AppState, y: i16, ink: u16, ground: u16) -> i16 {
-    let mut x = WIDTH - 12 - 27;
-    scene.push(
-        Rect::new(x, y + 3, 27, 13),
-        Paint::Battery {
-            percent: state.battery.percent,
-            charging: state.battery.charging,
-            ink,
-            ground,
-        },
-    );
+    let mut x = WIDTH - 12;
+    if let Some(battery) = state.battery {
+        x -= 27;
+        scene.push(
+            Rect::new(x, y + 3, 27, 13),
+            Paint::Battery {
+                percent: battery.percent,
+                charging: battery.charging,
+                ink,
+                ground,
+            },
+        );
+    }
     if state.bluetooth {
         x -= 18;
         scene.push(
@@ -480,11 +458,13 @@ fn lists<'a>(
                     Overflow::Clip,
                 );
             } else {
-                list(scene, &ctx, p, |i| {
-                    let e = state.library.entries[i];
-                    let mut r = Row::new(Label::Str(e.label()));
-                    r.chevron = e.kind != EntryKind::Track;
-                    r
+                list(scene, &ctx, p, |i| match state.library.entry(i) {
+                    Some(e) => {
+                        let mut r = Row::new(Label::Str(e.label()));
+                        r.chevron = e.kind != EntryKind::Track;
+                        r
+                    }
+                    None => Row::new(Label::Str("")),
                 });
             }
         }

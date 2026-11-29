@@ -38,12 +38,12 @@ pub struct FolderData {
 pub struct Sim {
     pub theme: Theme,
     pub clock: Option<(u8, u8)>,
-    pub battery: Battery,
+    pub battery: Option<Battery>,
     pub headphones: bool,
     pub bluetooth: bool,
     pub settings: Settings,
     pub tracks: Vec<Track>,
-    pub covers: Vec<(u16, u16, Vec<u16>)>,
+    pub covers: Vec<Cover<'static>>,
     pub folders: Vec<FolderData>,
     pub path: Vec<usize>,
     pub playing: Option<usize>,
@@ -317,10 +317,10 @@ impl Sim {
         let mut sim = Sim {
             theme: Theme::Dark,
             clock: Some((9, 41)),
-            battery: Battery {
+            battery: Some(Battery {
                 percent: 72,
                 charging: false,
-            },
+            }),
             headphones: true,
             bluetooth: false,
             settings: Settings {
@@ -333,7 +333,11 @@ impl Sim {
                 bt_auto_off: BtAutoOff::Min10,
             },
             tracks,
-            covers: crate::covers::all(),
+            covers: crate::covers::all()
+                .into_iter()
+                .enumerate()
+                .map(|(i, (w, h, px))| Cover::new(w, h, px.leak(), i as u32))
+                .collect(),
             folders,
             path: vec![0],
             playing: None,
@@ -382,14 +386,7 @@ impl Sim {
                 elapsed_ms: self.elapsed_ms,
                 duration_ms: t.duration_ms,
                 playing: !self.paused,
-                cover: t.cover.filter(|_| !self.no_art).map(|c| {
-                    let (width, height, ref pixels) = self.covers[c];
-                    Cover {
-                        width,
-                        height,
-                        pixels,
-                    }
-                }),
+                cover: t.cover.filter(|_| !self.no_art).map(|c| self.covers[c]),
             }
         });
         AppState {
@@ -398,11 +395,11 @@ impl Sim {
             battery: self.battery,
             headphones: self.headphones,
             bluetooth: self.bluetooth,
-            library: Folder {
-                title: self.folders[*self.path.last().unwrap()].title,
-                depth: (self.path.len() - 1) as u8,
-                entries: &self.entries,
-            },
+            library: Folder::whole(
+                self.folders[*self.path.last().unwrap()].title,
+                (self.path.len() - 1) as u8,
+                &self.entries,
+            ),
             playing,
             settings: self.settings,
             eq_presets: &self.eq,

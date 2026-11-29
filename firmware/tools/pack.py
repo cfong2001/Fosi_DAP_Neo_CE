@@ -5,8 +5,10 @@ built from stock DP3_V137.img.
 Module 0's code and data replace the stock bytes in place, zero-padded to the
 stock regions, and its module record is rewritten to describe the new code,
 data and .bss. The ten core-1 programs replace stock's decoders in modules 71
-to 80 (tools/core1_programs.py). The header mirror stays at the stock offset
-and the trailer CRC is recomputed. Every other byte is the template's.
+to 80 (tools/core1_programs.py), and the interface's asset blob replaces
+stock module 61's code bytes (tools/ui_assets.py). The header mirror stays
+at the stock offset and the trailer CRC is recomputed. Every other byte is
+the template's.
 """
 import argparse
 import hashlib
@@ -21,6 +23,7 @@ from rknano_image import Image, rk_crc32  # noqa: E402
 from validate_grown import validate_grown  # noqa: E402
 
 import core1_programs  # noqa: E402
+import ui_assets  # noqa: E402
 
 TEMPLATE = REPO / 'DP3_V137.img'
 TEMPLATE_SHA256 = 'fcc1cd3e35b46f1f8dbcb8da39fcc5eb3f1d469cdfade5e9c6ea3bd71ac6deef'
@@ -97,9 +100,10 @@ def module_from_elf(raw, code_capacity):
     return code, data, bss_addr, bss_len
 
 
-def pack(template, elf, programs=None):
+def pack(template, elf, programs=None, assets=None):
     """The packed image and what went where. `programs` maps each core-1
-    program name to its image; None keeps stock's decoders (tests only)."""
+    program name to its image; None keeps stock's decoders (tests only).
+    `assets` is the interface's blob; None keeps stock's module 61."""
     if hashlib.sha256(template).hexdigest() != TEMPLATE_SHA256:
         raise Refused('template is not stock DP3_V137.img (SHA-256 mismatch)')
     stock = Image(template)
@@ -119,6 +123,11 @@ def pack(template, elf, programs=None):
             placed = core1_programs.pack_into(out, stock, programs)
         except core1_programs.Bad as err:
             raise Refused(str(err)) from None
+    if assets is not None:
+        try:
+            ui_assets.pack_into(out, stock, assets)
+        except ui_assets.Bad as err:
+            raise Refused(str(err)) from None
     mirror = stock.u32(MIRROR_POINTER)
     out[mirror:mirror + HEADER_LEN] = out[:HEADER_LEN]
     struct.pack_into('<I', out, len(out) - 4, rk_crc32(out[:-4]))
@@ -128,17 +137,21 @@ def pack(template, elf, programs=None):
                (len(out) - 4, len(out))]
     if programs is not None:
         allowed += [core1_programs.stock_region(stock), core1_programs.RECORDS]
+    if assets is not None:
+        allowed.append(ui_assets.region(stock))
     masked = bytearray(out)
     for start, end in allowed:
         masked[start:end] = template[start:end]
     if masked != template:
-        raise AssertionError('packed image differs from the template outside module 0 and 71..80')
+        raise AssertionError('packed image differs from the template outside modules 0, 61 and 71..80')
     image = bytes(out)
     summary = validate_grown(image).summary()
     if not (summary['crc_valid'] and summary['header_mirror_valid']):
         raise AssertionError('rknano_image rejects the packed image')
     if programs is not None:
         core1_programs.check_packed(stock, Image(image))
+    if assets is not None:
+        ui_assets.check_packed(stock, Image(image))
     return image, len(code), bss_addr, bss_len, placed
 
 
@@ -148,18 +161,24 @@ def main():
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--core1', type=Path, required=True,
                     help='directory holding the ten core-1 program images, <name>.bin')
+    ap.add_argument('--assets', type=Path, default=ui_assets.BLOB,
+                    help='the interface asset blob (crates/ui-assets/data/ui.blob)')
     ap.add_argument('--template', type=Path, default=TEMPLATE)
     args = ap.parse_args()
     try:
         programs = core1_programs.load_programs(args.core1)
         image, code_len, bss_addr, bss_len, placed = pack(args.template.read_bytes(),
-                                                          args.elf.read_bytes(), programs)
+                                                          args.elf.read_bytes(), programs,
+                                                          args.assets.read_bytes())
     except Refused as err:
         sys.exit(f'pack.py: refused: {err}')
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(image)
     print(f'module 0: code {code_len:#x} bytes at {CODE_EXEC:#x}, entry vector at {DATA_EXEC:#x}, '
           f'.bss {bss_len:#x} bytes at {bss_addr:#x}')
+    start, _ = ui_assets.region(Image(image))
+    print(f'module {ui_assets.MODULE}: interface assets, {args.assets.stat().st_size} bytes at file '
+          f'offset {start:#x}')
     for index, name, offset, length in placed:
         print(f'module {index}: core-1 program {name}, {length} bytes at file offset {offset:#x}')
     print(f'{args.out}: {len(image)} bytes, validate_grown passed, CRC and header mirror valid')

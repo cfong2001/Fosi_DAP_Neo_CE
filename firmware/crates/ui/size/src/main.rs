@@ -27,17 +27,13 @@ pub extern "C" fn _start() -> ! {
     let state = AppState {
         theme: black_box(Theme::Dark),
         clock: black_box(Some((9, 41))),
-        battery: Battery {
+        battery: Some(Battery {
             percent: 50,
             charging: false,
-        },
+        }),
         headphones: black_box(true),
         bluetooth: black_box(true),
-        library: Folder {
-            title: "Music",
-            depth: 0,
-            entries: black_box(&ENTRIES),
-        },
+        library: Folder::whole("Music", 0, black_box(&ENTRIES)),
         playing: black_box(Some(NowPlaying {
             track: 1,
             file_name: "a.flac",
@@ -68,7 +64,11 @@ pub extern "C" fn _start() -> ! {
     };
     let table: &[u8] = black_box(&[]);
     let stock = StockFont { table };
+    // The blob comes from flash at run time on the device.
+    let blob: &[u8] = black_box(&[]);
+    let assets = neo_ui::text::Assets::parse(blob).ok();
     let fonts = Fonts {
+        assets: assets.as_ref(),
         fallback: Some(&stock),
     };
     let mut ui = Ui::new(0);

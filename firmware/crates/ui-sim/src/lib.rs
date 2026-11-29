@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! theme dark|light          theater on|off       focus on|off
-//! clock 9:41 | clock off    battery 72 [charging]
+//! clock 9:41 | clock off    battery 72 [charging] | battery off
 //! bluetooth on|off          headphones on|off    mode once|all|one|shuffle
 //! play <track> [paused]     stop                 elapsed <seconds>
 //! noart on|off              power <brightness> <screen s> <off min>
@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use neo_ui::gfx::Damage;
 use neo_ui::input::{Button, Raw};
 use neo_ui::scene::{Retained, Scene, render};
-use neo_ui::state::{BtAutoOff, DacFilter, PlayMode, PowerValues, Theme};
+use neo_ui::state::{Battery, BtAutoOff, DacFilter, PlayMode, PowerValues, Theme};
 use neo_ui::text::{Fonts, StockFont};
 use neo_ui::{Band, Ui};
 
@@ -204,8 +204,13 @@ impl<'f> Run<'f> {
                 }
             }
             "battery" => {
-                s.battery.percent = num(arg)?;
-                s.battery.charging = words.next() == Some("charging");
+                s.battery = match arg {
+                    Some("off") => None,
+                    _ => Some(Battery {
+                        percent: num(arg)?,
+                        charging: words.next() == Some("charging"),
+                    }),
+                }
             }
             "mode" => {
                 s.settings.play_mode = match arg {
@@ -354,7 +359,10 @@ pub fn scenarios() -> Result<Vec<PathBuf>, String> {
 pub fn render_scripts(scripts: &[PathBuf]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let table = stock_font_table()?;
     let stock = StockFont { table: &table };
+    let assets =
+        neo_ui_assets::Assets::parse(neo_ui_assets::BLOB).map_err(|e| format!("ui.blob: {e:?}"))?;
     let fonts = Fonts {
+        assets: Some(&assets),
         fallback: Some(&stock),
     };
     let mut out: Vec<(String, Vec<u8>)> = Vec::new();

@@ -36,7 +36,7 @@ def test_built_image_passes(images):
     candidate, template = images
     report = fg.gate(candidate, template)
     assert report['package'] == 'passed'
-    assert report['outside_modules_0_and_71_80'] == 'identical to stock V137'
+    assert report['outside_modules_0_61_and_71_80'] == 'identical to stock V137'
     assert sorted(report['core1_modules']) == [str(i) for i in range(71, 81)]
 
 
@@ -199,4 +199,70 @@ def test_byte_after_decoder_records_is_refused(images):
     raw = bytearray(candidate)
     raw[RECORD + 32 * 81] ^= 0x01
     with pytest.raises(fg.Refused):
+        fg.gate(refix(bytes(raw)), template)
+
+
+# Rule 5: the interface's asset blob in module 61.
+
+def test_built_image_carries_the_asset_blob(images):
+    candidate, template = images
+    report = fg.gate(candidate, template)
+    blob = fg.ui_assets.BLOB.read_bytes()
+    assert report['ui_assets']['bytes'] == len(blob)
+    start, end = fg.ui_assets.region(fg.Image(template))
+    assert candidate[start:start + len(blob)] == blob and not any(candidate[start + len(blob):end])
+
+
+def test_stock_module_61_still_passes(images):
+    candidate, template = images
+    raw = bytearray(candidate)
+    start, end = fg.ui_assets.region(fg.Image(template))
+    raw[start:end] = template[start:end]
+    assert fg.gate(refix(bytes(raw)), template)['ui_assets'] == 'stock'
+
+
+def test_nothing_on_the_boot_or_update_path_loads_module_61():
+    stock = fg.Image(fg.TEMPLATE.read_bytes())
+    assert fg.ui_assets.overlays_loaded(stock, 1) == {2, 4}
+    assert fg.ui_assets.overlays_loaded(stock, 8) == set()
+
+
+def blob_damage(candidate, change):
+    raw = bytearray(candidate)
+    start, _ = fg.ui_assets.region(fg.Image(candidate))
+    change(raw, start)
+    return refix(bytes(raw))
+
+
+def restamp_blob(raw, start):
+    import zlib
+    length = struct.unpack_from('<I', raw, start + 12)[0]
+    struct.pack_into('<I', raw, start + 16, 0)
+    struct.pack_into('<I', raw, start + 16, zlib.crc32(bytes(raw[start:start + length])))
+
+
+@pytest.mark.parametrize('what, change', [
+    ('CRC-32', lambda raw, at: raw.__setitem__(at + 100, raw[at + 100] ^ 1)),
+    ('magic', lambda raw, at: (raw.__setitem__(at, 0x4F), restamp_blob(raw, at))),
+    ('version', lambda raw, at: (struct.pack_into('<I', raw, at + 8, 2), restamp_blob(raw, at))),
+    ('leaves module 61', lambda raw, at: struct.pack_into('<I', raw, at + 12, 0x20000)),
+    ('not zero', lambda raw, at: raw.__setitem__(
+        at + struct.unpack_from('<I', raw, at + 12)[0] + 3, 0x5A)),
+])
+def test_invalid_asset_blob_is_refused(images, what, change):
+    candidate, template = images
+    with pytest.raises(fg.Refused, match=f'interface assets: .*{what}'):
+        fg.gate(blob_damage(candidate, change), template)
+
+
+@pytest.mark.parametrize('what, reason', [('record', 'header or padding'),
+                                          ('data', 'module 61 data')])
+def test_module_61_record_and_data_stay_stock(images, what, reason):
+    candidate, template = images
+    raw = bytearray(candidate)
+    if what == 'record':
+        raw[RECORD + 32 * 61 + 28] ^= 0x01  # its .bss length
+    else:
+        raw[region(candidate, 61, 'data')[0]] ^= 0x01
+    with pytest.raises(fg.Refused, match=reason):
         fg.gate(refix(bytes(raw)), template)

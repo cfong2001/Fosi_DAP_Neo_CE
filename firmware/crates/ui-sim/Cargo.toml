@@ -12,3 +12,4 @@ miniz_oxide = "0.8"
 neo-eq = { path = "../eq" }
 neo-playlist = { path = "../playlist" }
 neo-ui = { path = "../ui" }
+neo-ui-assets = { path = "../ui-assets" }

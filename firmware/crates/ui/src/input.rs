@@ -1,5 +1,12 @@
 //! Keys and the wheel, turned into presses and long presses.
 //!
+//! The Neo has OK, Power, Vol+ and Vol− and the wheel; `Back`, `Play`,
+//! `Prev` and `Next` are for the simulator and any later device. So every
+//! screen works with the Neo's keys alone (`crate::ui`): holding OK goes
+//! back (and on Home's Now Playing row opens the track info), OK on Now
+//! Playing pauses and resumes, holding Vol+ or Vol− skips, a tap steps the
+//! volume, and Power locks (held, it switches Bluetooth).
+//!
 //! A button reports a short press when it is released before
 //! [`LONG_PRESS_MS`], or a long press the moment it has been held that
 //! long (its release is then silent). Wheel steps pass straight through.

@@ -12,7 +12,8 @@ pub struct AppState<'a> {
     pub theme: Theme,
     /// Wall clock, when it is set.
     pub clock: Option<(u8, u8)>,
-    pub battery: Battery,
+    /// `None` until the device reads its battery.
+    pub battery: Option<Battery>,
     pub headphones: bool,
     pub bluetooth: bool,
     pub library: Folder<'a>,
@@ -28,14 +29,36 @@ pub struct Battery {
     pub charging: bool,
 }
 
-/// The folder (or album, or playlist) being browsed, its entries already
-/// ordered by [`sort_entries`].
+/// The folder (or album, or playlist) being browsed, in display order
+/// (the simulator orders it with [`sort_entries`]). It holds `len`
+/// entries; `entries` are entries `first..` of them, at least the rows on
+/// screen, so a device only materialises what it shows.
 #[derive(Clone, Copy, Debug)]
 pub struct Folder<'a> {
     pub title: &'a str,
     /// 0 at the music root.
     pub depth: u8,
+    pub len: usize,
+    pub first: usize,
     pub entries: &'a [Entry<'a>],
+}
+
+impl<'a> Folder<'a> {
+    /// Every entry at once, as the simulator holds them.
+    pub fn whole(title: &'a str, depth: u8, entries: &'a [Entry<'a>]) -> Self {
+        Self {
+            title,
+            depth,
+            len: entries.len(),
+            first: 0,
+            entries,
+        }
+    }
+
+    /// Entry `i` of the folder, if it is in the window.
+    pub fn entry(&self, i: usize) -> Option<&Entry<'a>> {
+        self.entries.get(i.checked_sub(self.first)?)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -94,12 +117,55 @@ pub fn natural(a: &str, b: &str) -> Ordering {
     neo_core::sort::compare(&ua[..na], &ub[..nb])
 }
 
-/// A decoded cover: native RGB565, row-major.
+/// A decoded cover: native RGB565, row-major, with the average of its
+/// top third that theater mode grounds the player in, sampled once when
+/// the cover is made ([`Cover::new`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Cover<'a> {
     pub width: u16,
     pub height: u16,
     pub pixels: &'a [u16],
+    /// `neo_theater::TopAverage` of the pixels; `None` for a cover wider
+    /// than 1,024 px.
+    pub top: Option<[u8; 3]>,
+    /// Changes whenever the pixels do, so a buffer reused for the next
+    /// cover is repainted.
+    pub serial: u32,
+}
+
+impl<'a> Cover<'a> {
+    pub fn new(width: u16, height: u16, pixels: &'a [u16], serial: u32) -> Self {
+        Self {
+            width,
+            height,
+            pixels,
+            top: top_average(width, height, pixels),
+            serial,
+        }
+    }
+}
+
+/// Averages the cover's top third with `neo_theater::TopAverage`, as the
+/// device's row sampler would.
+fn top_average(width: u16, height: u16, pixels: &[u16]) -> Option<[u8; 3]> {
+    let mut avg = neo_theater::TopAverage::new(
+        u32::from(width),
+        u32::from(height),
+        neo_theater::ByteOrder::Little,
+    )?;
+    let w = usize::from(width);
+    if w > 1024 {
+        return None;
+    }
+    let mut row = [0u8; 2048];
+    for y in 0..avg.rows_needed() as usize {
+        let src = pixels.get(y * w..(y + 1) * w)?;
+        for (out, p) in row.chunks_exact_mut(2).zip(src) {
+            out.copy_from_slice(&p.to_le_bytes());
+        }
+        avg.push_row(&row[..w * 2]);
+    }
+    avg.finish()
 }
 
 #[derive(Clone, Copy, Debug)]

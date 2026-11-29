@@ -151,6 +151,7 @@ dependencies = [
  "neo-eq",
  "neo-playlist",
  "neo-ui",
+ "neo-ui-assets",
 ]
 
 [[package]]
