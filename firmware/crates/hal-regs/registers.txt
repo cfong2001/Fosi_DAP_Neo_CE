@@ -17,6 +17,7 @@
 0x50010030   GRF.GPIO1_PULL[4]         -            31:0
 0x50010040   GRF.GPIO2_IOMUX[4]        -            31:0
 0x50010050   GRF.GPIO2_PULL[4]         -            31:0
+0x500100BC   GRF.IOMUX_CON             -            31:0   pin groups, write-enable in the high half: I2C0 bits 1:0 (0x030527d2), I2S1 bit 13 (0x03052934)
 0x500100C4   GRF.INTER_CON0            -            31:0   stock board init clears bit 0 (0x030529de)
 
 0x40160000   GPIO0.DR                  -            31:0   output level; stock 0x030560d2
@@ -42,8 +43,38 @@
 0x40180014   CRU.CLKSEL0               CORE_DIV     2:0
 0x40180018   CRU.CLKSEL1               -            31:0
 0x40180018   CRU.CLKSEL1               PCLK_SHIFT   9:8
+0x40180020   CRU.CLKSEL3               -            31:0   I2S1 clock, write-enable in the high half; stock 0x03052078, 0x0305204c
 0x40180080   CRU.CLKGATE[10]           -            31:0   1 = clock off, write-enable in the high half; stock 0x030525ac
 0x401800C0   CRU.SOFTRST[4]            -            31:0   1 = held in reset, write-enable in the high half; stock 0x0305261c
+
+0x40030000   I2S1.TXCR                 -            31:0   transmit format: 0x000F 16-bit packed pairs, 0x401F 32-bit words; stock 0x03050aa4
+0x40030004   I2S1.RXCR                 -            31:0
+0x40030008   I2S1.CKR                  -            31:0
+0x40030008   I2S1.CKR                  TSD          7:0    bit clocks per transmit frame - 1
+0x40030008   I2S1.CKR                  RSD          15:8
+0x40030008   I2S1.CKR                  MDIV         23:16  MCLK / BCLK - 1
+0x4003000C   I2S1.FIFOLR               -            31:0
+0x40030010   I2S1.DMACR                -            31:0   stock 0x0305094e sets 0x110: TX DMA on, watermark 16
+0x40030014   I2S1.INTCR                -            31:0
+0x40030018   I2S1.INTSR                -            31:0
+0x4003001C   I2S1.XFER                 -            31:0   bit 0 starts transmit
+0x40030020   I2S1.CLR                  -            31:0   bit 0 clears the FIFOs; reads 0 when done
+0x40030024   I2S1.TXDR                 -            31:0   transmit FIFO, the DMA destination (mod33 0x0308a8e4)
+
+0x40040000   I2C0.CON                  -            31:0   the DAC's control bus (analysis/dac_audio_path.md)
+0x40040004   I2C0.CLKDIV               -            31:0   SCL = PCLK / (8 x (CLKDIVL + 1 + CLKDIVH + 1))
+0x40040008   I2C0.MRXADDR              -            31:0
+0x4004000C   I2C0.MRXRADDR             -            31:0
+0x40040010   I2C0.MTXCNT               -            31:0   writing the byte count starts a transmit
+0x40040014   I2C0.MRXCNT               -            31:0   writing the byte count starts a receive
+0x40040018   I2C0.IEN                  -            31:0
+0x4004001C   I2C0.IPD                  -            31:0   pending events, write 1 to clear
+0x40040100   I2C0.TXDATA[8]            -            31:0   bytes little-endian, the first is the address byte
+0x40040200   I2C0.RXDATA[8]            -            31:0
+
+0x40090200   ACODEC.PLLCFG[6]          -            31:0   the audio PLL that makes MCLK; stock 0x03050aa4, SDK rockcodec.h names
+
+0x4012000C   WDT.CRR                   -            31:0   stock writes 0x76 to restart the watchdog (0x030611e0); this firmware never starts it
 
 0x400F0000   PWM0.CNT                  -            31:0   channel 0 drives the backlight on GPIO2.4; stock 0x03061144
 0x400F0004   PWM0.PERIOD               -            31:0
@@ -56,6 +87,27 @@
 0x60070000   VOP.CON                   -            31:0   stock panel controller; this firmware drives the bus on GPIO0
 0x60070028   VOP.CMD                   -            31:0   stock panel command write (0x0306d2ec)
 0x6007002C   VOP.DATA                  -            31:0   stock panel data write (0x0306d2da)
+
+0x600001B8   DMAC.SAR5                 -            31:0   DW AHB DMAC channel 5, the I2S feed (mod33 0x0308a8f6 -> 0x0305ff74)
+0x600001BC   DMAC.SAR5_HI              -            31:0
+0x600001C0   DMAC.DAR5                 -            31:0
+0x600001C4   DMAC.DAR5_HI              -            31:0
+0x600001C8   DMAC.LLP5                 -            31:0   next descriptor address; 0 ends the chain
+0x600001CC   DMAC.LLP5_HI              -            31:0
+0x600001D0   DMAC.CTL5                 -            31:0
+0x600001D4   DMAC.CTL5_HI              -            31:0   block size in transfers
+0x600001F8   DMAC.CFG5                 -            31:0
+0x600001F8   DMAC.CFG5                 SUSPEND      8
+0x600001F8   DMAC.CFG5                 FIFO_EMPTY   9
+0x600001FC   DMAC.CFG5_HI              -            31:0
+0x60000310   DMAC.MASK_TFR             -            31:0
+0x60000314   DMAC.MASK_TFR_HI          -            31:0
+0x60000338   DMAC.CLEAR_TFR            -            31:0
+0x6000033C   DMAC.CLEAR_TFR_HI         -            31:0
+0x60000398   DMAC.DMA_CFG              -            31:0
+0x6000039C   DMAC.DMA_CFG_HI           -            31:0
+0x600003A0   DMAC.CH_EN                -            31:0   bit n enables channel n, bit n + 8 write-enables it
+0x600003A4   DMAC.CH_EN_HI             -            31:0
 
 0xE000E010   SYST.CSR                  -            31:0
 0xE000E010   SYST.CSR                  ENABLE       0

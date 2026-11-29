@@ -21,6 +21,7 @@ Routines:
   backlight_off  module 0 0x0306499e  PWM backlight stop
   key_scan       module 0 0x030617a0  power and OK key mask
   wheel          module 0 0x03061936  wheel quadrature decoder counters
+  dac_*, i2c_select, i2s, dma         the audio output path; see stock_audio.py
 
 Usage: stock_oracle.py [--check]   (--check fails if a fixture is stale)
 """
@@ -31,12 +32,15 @@ from pathlib import Path
 from unicorn import (UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE,
                      UC_MEM_WRITE, UC_MODE_MCLASS, UC_MODE_THUMB, Uc)
 from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1,
-                               UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M3)
+                               UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M3)
 
 FIRMWARE = Path(__file__).resolve().parents[1]
 REPO = FIRMWARE.parent
 sys.path.insert(0, str(REPO / 'tools'))
 from rknano_image import Image  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stock_audio  # noqa: E402
 
 FIXTURES = FIRMWARE / 'crates' / 'hal' / 'tests' / 'stock'
 REGISTERS = FIRMWARE / 'crates' / 'hal-regs' / 'registers.txt'
@@ -72,15 +76,15 @@ def register_names():
 
 
 class Stock:
-    """Stock modules 0, 1 and 4 loaded at their execution addresses."""
+    """Stock modules (0, 1 and 4 by default) loaded at their execution addresses."""
 
-    def __init__(self, image):
+    def __init__(self, image, modules=(0, 1, 4)):
         self.uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         self.uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M3)
         self.uc.mem_map(0x03000000, 0x000A0000)
         for start, end in MMIO:
             self.uc.mem_map(start, end - start)
-        for index in (0, 1, 4):
+        for index in modules:
             record = image.modules[index]
             for kind in ('code', 'data'):
                 off, length = image.module_region(index, kind)
@@ -126,10 +130,13 @@ class Stock:
         else:
             self.events.append(f'r {address:#010x} {self.word(address):#010x}')
 
-    def call(self, function, *args):
-        for reg, arg in zip((UC_ARM_REG_R0, UC_ARM_REG_R1), args):
+    def call(self, function, *args, stack=()):
+        for reg, arg in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), args):
             self.uc.reg_write(reg, arg)
-        self.uc.reg_write(UC_ARM_REG_SP, 0x03004000)
+        sp = 0x03004000 - 4 * len(stack)
+        for index, arg in enumerate(stack):
+            self.word(sp + 4 * index, arg)
+        self.uc.reg_write(UC_ARM_REG_SP, sp)
         self.uc.reg_write(UC_ARM_REG_LR, SENTINEL | 1)
         self.uc.emu_start(function | 1, SENTINEL, count=2_000_000)
         assert self.uc.reg_read(UC_ARM_REG_PC) == SENTINEL, f'{function:#x} did not return'
@@ -211,6 +218,8 @@ def record():
         fixtures[name] = sequence(Stock(image), function)
     fixtures['key_scan'] = key_scan(Stock(image))
     fixtures['wheel'] = wheel(Stock(image))
+    fixtures.update({name: initial_state() + lines
+                     for name, lines in stock_audio.record(Stock, image).items()})
     names = register_names()
     out = {}
     for name, lines in fixtures.items():
