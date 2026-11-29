@@ -51,9 +51,9 @@ import sys
 from pathlib import Path
 
 from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
-from unicorn import (UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_INTR, UC_HOOK_MEM_INVALID, UC_HOOK_MEM_READ,
-                     UC_HOOK_MEM_WRITE, UC_MEM_WRITE, UC_MODE_MCLASS, UC_MODE_THUMB, UC_PROT_EXEC,
-                     UC_PROT_READ, UC_PROT_WRITE, Uc, UcError)
+from unicorn import (UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_INTR, UC_HOOK_MEM_INVALID,
+                     UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE, UC_MODE_MCLASS, UC_MODE_THUMB,
+                     UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError)
 from unicorn.arm_const import (UC_ARM_REG_BASEPRI, UC_ARM_REG_CONTROL, UC_ARM_REG_LR, UC_ARM_REG_MSP,
                                UC_ARM_REG_PC, UC_ARM_REG_PRIMASK, UC_ARM_REG_PSP, UC_ARM_REG_R0,
                                UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R12, UC_ARM_REG_SP,
@@ -97,7 +97,8 @@ SAR5, LLP5, CTL5, CFG5, CH_EN = (DMAC + o for o in (0x1B8, 0x1C8, 0x1D0, 0x1F8, 
 STATUS_BLOCK, MASK_BLOCK, CLEAR_BLOCK, DMA_CFG = (DMAC + o for o in (0x2F0, 0x318, 0x340, 0x398))
 INT_EN = 1
 DMAC_IRQ = 6
-NVIC_ISER, NVIC_ICER, NVIC_ISPR, NVIC_ICPR, NVIC_IPR = 0xE000E100, 0xE000E180, 0xE000E200, 0xE000E280, 0xE000E400
+NVIC_ISER, NVIC_ICER, NVIC_ISPR, NVIC_ICPR = 0xE000E100, 0xE000E180, 0xE000E200, 0xE000E280
+NVIC_IPR = 0xE000E400
 SCB_ICSR, SCB_AIRCR, SCB_SHPR3 = 0xE000ED04, 0xE000ED0C, 0xE000ED20
 PENDSTSET, PENDSTCLR = 1 << 26, 1 << 25
 SYSTICK = 15
@@ -122,6 +123,10 @@ CORE1_HZ = 100_000_000
 CORE0_HZ = 200_000_000
 CORE0_PER_MS = CORE0_HZ // 1000
 CORE1_BUILD = FIRMWARE / 'target' / 'core1'
+
+
+class NoWfi(AssertionError):
+    """Core 0 ran its budget without reaching a wfi."""
 
 
 def page_up(n):
@@ -360,10 +365,16 @@ class Board:
         self.exception_exit = False
         self.resume_at = None       # where a wfi that an interrupt cut short resumes
         self.check_after = 0
+        self.budget = 0
+        self.out_of_budget = False
         self.status_block = 0
         self.mask_block = 0
         self.taken = {}             # exceptions taken, by vector
-        self.longest_masked = 0     # most instructions run with BASEPRI or PRIMASK raised and an interrupt waiting
+        self.total = 0              # core-0 instructions since power-on
+        self.thread_total = 0       # of those, in thread mode
+        self.raised = {}            # vector -> `total` when it became pending
+        self.waits = {}             # vector -> most instructions it waited, pending, to be taken
+        self.i2c_ms = []            # the millisecond of each line of `i2c`
         self.played = []            # (word, ms) per word the DMA moved to the FIFO
         self.dma_credit = 0.0
         self.core1_events = []
@@ -387,6 +398,10 @@ class Board:
     # Core 0's execution.
 
     def _on_block(self, uc, address, size, _):
+        if self.steps >= self.budget:
+            self.out_of_budget = True
+            uc.emu_stop()
+            return
         if self.pending or self.systick_pending:
             if self.check_after > 0:
                 self.check_after -= 1
@@ -404,6 +419,9 @@ class Board:
             count = len(list(self.cs.disasm(bytes(uc.mem_read(address, size)), address)))
             self.block_sizes[key] = count
         self.steps += count
+        self.total += count
+        if not self.active:
+            self.thread_total += count
         if self.watch[0] <= address < self.watch[1]:
             self.watched += count
         self.cycles += count
@@ -471,11 +489,16 @@ class Board:
         words = [uc.reg_read(r) for r in FRAME_REGS] + [pc, xpsr]
         uc.mem_write(frame, struct.pack('<8I', *words))
         uc.reg_write(sp_reg, frame)
+        # The handler starts outside any IT block, as on hardware; the IT
+        # state, stacked in xPSR, comes back on return.
+        uc.reg_write(UC_ARM_REG_XPSR, 1 << 24)
         if on_psp:
             uc.reg_write(UC_ARM_REG_CONTROL, control & ~2)
         exc_return = 0xFFFFFFF1 if self.active else 0xFFFFFFFD if on_psp else 0xFFFFFFF9
         uc.reg_write(UC_ARM_REG_LR, exc_return)
         self.active.append((vector, exc_return, control))
+        waited = self.total - self.raised.pop(vector, self.total)
+        self.waits[vector] = max(self.waits.get(vector, 0), waited)
         if vector == SYSTICK:
             self.systick_pending = False
         else:
@@ -512,13 +535,15 @@ class Board:
 
     def run_to_wfi(self, start, limit):
         """Execute from start until the next wfi in thread mode, taking
-        interrupts on the way; return the instructions run before it."""
-        self.steps, self.stop_at = 0, None
+        interrupts on the way; return the instructions run before it. Stops
+        only at the start of a block, so it can resume from where it stopped."""
+        self.steps, self.stop_at, self.budget = 0, None, limit
         pc = start
         while True:
             self.irq_due, self.exception_exit, self.resume_at = None, False, None
+            self.out_of_budget = False
             try:
-                self.uc.emu_start(pc | 1, 0, count=max(1, limit - self.steps))
+                self.uc.emu_start(pc | 1, 0)
             except UcError as err:
                 raise AssertionError(f'{err} at pc {self.uc.reg_read(UC_ARM_REG_PC):#010x}') from None
             if self.faults:
@@ -532,11 +557,25 @@ class Board:
                 raise AssertionError(f'wfi at {self.stop_at:#x} inside exception {self.active[-1][0]}')
             else:
                 break
-            if self.steps >= limit:
-                break
         if self.stop_at is None:
-            raise AssertionError(f'no wfi within {limit} instructions')
+            raise NoWfi(f'no wfi within {limit} instructions')
         return self.steps
+
+    def run_for(self, ms):
+        """Runs core 0 for `ms` of emulated time, whether or not the thread
+        reaches its wfi (an overloaded core may never let it)."""
+        end = self.ms + ms
+        while self.ms < end:
+            if self.stop_at is not None:
+                if self._deliverable() is None:
+                    self.tick()
+                pc = self.stop_at + 2
+            else:
+                pc = self.uc.reg_read(UC_ARM_REG_PC)
+            try:
+                self.run_to_wfi(pc, CORE0_PER_MS)
+            except NoWfi:
+                pass
 
     def lap(self, limit=400):
         """One wake from wfi: sleep until an interrupt is due (the next
@@ -560,6 +599,8 @@ class Board:
         self.advance(1, self.ms)
         self.countflag = True
         if self.word(SYST_CSR) & 3 == 3:
+            if not self.systick_pending:
+                self.raised[SYSTICK] = self.total
             self.systick_pending = True
         self.check_after = 0    # time moved: look at what is pending at once
 
@@ -637,6 +678,9 @@ class Board:
             elif address == NVIC_ICER:
                 self.enabled &= ~value
             elif address == NVIC_ISPR:
+                for irq in range(32):
+                    if value >> irq & 1 and not self.pending >> irq & 1:
+                        self.raised[16 + irq] = self.total
                 self.pending |= value
                 self.check_after = 0
             else:
@@ -692,6 +736,7 @@ class Board:
             if len(frame) == 5:
                 self.dac[frame[:3]] = frame[4]
                 self.i2c.append(f'i2c w {data[0]:#04x} {frame.hex()}')
+                self.i2c_ms.append(self.ms)
             else:
                 self.address_phase = frame
             self.ipd |= 1 << 2
@@ -700,6 +745,7 @@ class Board:
             byte = self.dac.get(frame[:3], 0)
             self.poke(I2C_RXDATA, byte)
             self.i2c.append(f'i2c r {self.word(I2C_MRXADDR) & 0xFE:#04x} {frame.hex()} {byte:#04x}')
+            self.i2c_ms.append(self.ms)
             self.ipd |= 1 << 3
 
     # The DMA and I2S, in emulated time.
@@ -739,6 +785,8 @@ class Board:
             if dma[1] == 0 and dma[3] & INT_EN:
                 self.status_block |= CHANNEL5
                 if self.mask_block & CHANNEL5 and self.word(DMA_CFG) & 1:
+                    if not self.pending >> DMAC_IRQ & 1:
+                        self.raised[16 + DMAC_IRQ] = self.total
                     self.pending |= 1 << DMAC_IRQ
         self.regs[SAR5] = dma[0] if dma[1] else self._item(dma[2])[0]
 
@@ -756,6 +804,12 @@ class Board:
             self.regs[address] = value
         else:
             self.uc.mem_write(address, struct.pack('<I', value))
+
+    def painted_used(self, base, size, paint=0x5AA55AA5):
+        """Bytes of a stack the image painted with `paint` that were ever
+        written: below them the paint is intact."""
+        words = struct.unpack(f'<{size // 4}I', self.uc.mem_read(base, size))
+        return size - 4 * next((i for i, w in enumerate(words) if w != paint), len(words))
 
     def stack_used(self):
         """Bytes of the stack ever written: below them it is still stale."""

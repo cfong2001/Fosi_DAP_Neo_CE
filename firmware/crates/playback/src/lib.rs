@@ -24,7 +24,12 @@
 //! core 1 down is reported and skipped.
 //!
 //! On the way to the sink the PCM goes through [`dsp`]: the EQ and the
-//! track's ReplayGain, both off by default. [`Repeat`] decides what
+//! track's ReplayGain, both off by default. Designing 31 bands takes about
+//! 20 million instructions, so with [`Player::defer_designs`] the player
+//! only asks for a design ([`Player::wanted_design`]), as soon as it knows
+//! a stream's rate, and another context hands it over
+//! ([`Player::install_design`]); a stream of a new rate waits for its
+//! design, so its first sample is filtered as the ones after. [`Repeat`] decides what
 //! follows the last track, or whether a track follows itself.
 
 #![no_std]
@@ -243,6 +248,16 @@ pub struct Player<C: Core1, S, Q, K> {
     repeat: Repeat,
     /// The EQ's preamp factor for the sink's rate.
     preamp: Factor,
+    /// Designs come from [`Player::install_design`], not from here.
+    defer: bool,
+    /// The most copies into the sink one poll makes.
+    drain_chunks: usize,
+    /// What the bands in `dsp` were designed for.
+    designed: Option<(EqSettings, u32)>,
+    /// A design handed over for a rate still to come.
+    ready: Option<((EqSettings, u32), Design)>,
+    /// The design asked for.
+    wanted: Option<(EqSettings, u32)>,
     dsp: Dsp,
     notices: Fifo<Notice, 32>,
     /// The frame counts of the last two streams opened (the playing one
@@ -281,6 +296,11 @@ where
             rg: RgSettings::OFF,
             repeat: Repeat::Off,
             preamp: ONE,
+            defer: false,
+            drain_chunks: 16,
+            designed: None,
+            ready: None,
+            wanted: None,
             dsp: Dsp::new(),
             notices: Fifo::new(),
             lengths: [(LAP, 0); 2],
@@ -460,13 +480,73 @@ where
         &self.dsp
     }
 
+    /// At most `chunks` copies of [`COPY_BYTES`] into the sink per poll
+    /// while the EQ or a gain runs (16 by default), so one poll's DSP work
+    /// stays short.
+    pub fn set_drain_chunks(&mut self, chunks: usize) {
+        self.drain_chunks = chunks.max(1);
+    }
+
+    /// Leaves EQ designs to [`Player::install_design`].
+    pub fn defer_designs(&mut self) {
+        self.defer = true;
+    }
+
+    /// The EQ design the player waits for, settings and rate.
+    pub fn wanted_design(&self) -> Option<(EqSettings, u32)> {
+        self.wanted
+    }
+
+    /// Hands over the design asked for: used now if it is for the sink's
+    /// rate, else kept for the stream it was asked for.
+    pub fn install_design(&mut self, eq: EqSettings, rate: u32, design: &Design) {
+        let key = (eq, rate);
+        if self.wanted == Some(key) {
+            self.wanted = None;
+        }
+        if self.sink_format.map(|f| (self.eq, f.rate)) == Some(key) {
+            self.install(key, design);
+        } else {
+            self.ready = Some((key, *design));
+        }
+    }
+
     fn apply_eq(&mut self) {
-        let Some(format) = self.sink_format else {
+        if let Some(format) = self.sink_format {
+            self.use_design((self.eq, format.rate));
+        }
+    }
+
+    /// Puts the design for `key` in the DSP: one handed over, one made
+    /// here (a flat EQ costs nothing), or, deferred, one asked for.
+    fn use_design(&mut self, key: (EqSettings, u32)) {
+        if self.designed == Some(key) {
             return;
-        };
-        let design = Design::new(&self.eq, format.rate);
-        self.dsp.set_bands(&design);
+        }
+        match self.ready.take() {
+            Some((k, design)) if k == key => return self.install(key, &design),
+            other => self.ready = other,
+        }
+        if self.defer && key.0.enabled {
+            self.wanted = Some(key);
+        } else {
+            self.install(key, &Design::new(&key.0, key.1));
+        }
+    }
+
+    /// Asks ahead for the design a stream at `rate` will need.
+    fn prefetch(&mut self, rate: u32) {
+        let key = (self.eq, rate);
+        let held = self.ready.as_ref().map(|(k, _)| *k);
+        if self.defer && self.eq.enabled && self.designed != Some(key) && held != Some(key) {
+            self.wanted = Some(key);
+        }
+    }
+
+    fn install(&mut self, key: (EqSettings, u32), design: &Design) {
+        self.dsp.set_bands(design);
         self.preamp = design.preamp;
+        self.designed = Some(key);
         self.apply_gain();
     }
 
@@ -648,9 +728,12 @@ where
                 }
             }
             Event::Opened {
-                tag, total_frames, ..
+                tag,
+                format,
+                total_frames,
             } => {
                 self.lengths = [(tag, total_frames.unwrap_or(0)), self.lengths[0]];
+                self.prefetch(format.rate);
                 let Stage::Opening(track, _) = stage else {
                     return;
                 };
@@ -735,9 +818,16 @@ where
         self.notices.push(Notice::QueueEnded);
     }
 
-    /// Moves PCM from the ring into the sink, stream by stream.
+    /// Moves PCM from the ring into the sink, stream by stream: with the
+    /// EQ or a gain on, at most [`Player::set_drain_chunks`] copies per
+    /// poll; a plain copy costs little, so then up to 16.
     fn drain(&mut self) {
-        for _ in 0..16 {
+        let chunks = if self.dsp.is_identity() {
+            16
+        } else {
+            self.drain_chunks
+        };
+        for _ in 0..chunks {
             let Some((tag, format)) = self.core1.front() else {
                 return;
             };
@@ -750,6 +840,10 @@ where
                 self.sink_format = Some(format);
                 self.dsp.reset();
                 self.apply_eq();
+            }
+            if self.designed != Some((self.eq, format.rate)) {
+                // Deferred: the new rate's design is still to come.
+                return;
             }
             if self.audible.is_none_or(|a| a.tag != tag) {
                 let base = self.seek_base.take().filter(|&(t, _)| t == track);
@@ -784,10 +878,26 @@ where
     }
 }
 
-/// The real [`Core1`]: the link and the program images.
-pub struct Engine<P, R, I> {
+/// The program bytes one [`Engine`] poll copies to core 1 while it loads.
+pub const LOAD_PER_POLL: usize = 16 * 1024;
+
+/// The real [`Core1`]: the link and the program images. A program loads
+/// [`LOAD_PER_POLL`] at a time, one part per poll, so no poll runs long.
+pub struct Engine<P, R, I: Images> {
     pub link: Link<P, R>,
     pub images: I,
+    /// The image being loaded.
+    loading: Option<I::Image>,
+}
+
+impl<P: Port, R: Reader, I: Images> Engine<P, R, I> {
+    pub fn new(link: Link<P, R>, images: I) -> Self {
+        Engine {
+            link,
+            images,
+            loading: None,
+        }
+    }
 }
 
 impl<P: Port, R: Reader, I: Images> Core1 for Engine<P, R, I> {
@@ -805,10 +915,12 @@ impl<P: Port, R: Reader, I: Images> Core1 for Engine<P, R, I> {
         self.link.busy()
     }
 
-    fn load(&mut self, codec: Codec, now: Micros) -> Result<(), Error> {
+    fn load(&mut self, codec: Codec, _: Micros) -> Result<(), Error> {
+        self.loading = None;
         let mut image = self.images.image(codec).ok_or(Error::NoProgram(codec))?;
-        let program = self.link.load(&mut image, now).map_err(Error::Link)?;
+        let program = self.link.begin_load(&mut image).map_err(Error::Link)?;
         if program.carries(codec) {
+            self.loading = Some(image);
             Ok(())
         } else {
             self.link.stop();
@@ -829,6 +941,13 @@ impl<P: Port, R: Reader, I: Images> Core1 for Engine<P, R, I> {
     }
 
     fn poll(&mut self, now: Micros) -> Result<(), LinkError> {
+        if let Some(image) = &mut self.loading {
+            let done = self.link.load_some(image, LOAD_PER_POLL, now);
+            if !matches!(done, Ok(false)) {
+                self.loading = None;
+            }
+            done?;
+        }
         self.link.poll(now)
     }
 
@@ -849,6 +968,7 @@ impl<P: Port, R: Reader, I: Images> Core1 for Engine<P, R, I> {
     }
 
     fn stop(&mut self) {
+        self.loading = None;
         self.link.stop();
     }
 }

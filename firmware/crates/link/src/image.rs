@@ -104,7 +104,7 @@ pub const CRC_FIELD: usize = (CE_IMAGE_HEADER_OFFSET + CE_IMG_OFS_IMAGE_CRC32) a
 
 /// zlib's CRC-32 (reflected 0xEDB88320), fed in pieces.
 #[derive(Clone, Copy, Debug)]
-pub struct Crc32(u32);
+pub struct Crc32(pub(crate) u32);
 
 const CRC_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];

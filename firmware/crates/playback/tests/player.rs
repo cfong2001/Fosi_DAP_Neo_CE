@@ -658,3 +658,44 @@ fn repeat_all_wraps_gapless_and_repeat_one_plays_the_track_again() {
     let notices = run(&mut p);
     assert_eq!(notices.last(), Some(&Notice::QueueEnded));
 }
+
+/// Deferred designs: the player asks for each rate's design as the stream
+/// opens and waits for it at a change of rate, so what reaches the sink
+/// is what an immediate design gives, word for word.
+#[test]
+fn deferred_designs_are_asked_for_and_waited_for() {
+    let ts = [
+        track(1, Codec::Wav, F44, 1500),
+        track(2, Codec::Mp3, F8K, 900),
+    ];
+    let mut gains = [0; 31];
+    gains[3] = 45;
+    gains[20] = -60;
+    let eq = EqSettings {
+        enabled: true,
+        gains,
+        preamp: Preamp::Auto,
+    };
+    let mut now = player(ts.iter().copied().map(Some).collect());
+    now.set_eq(eq);
+    run(&mut now);
+    let mut p = player(ts.iter().copied().map(Some).collect());
+    p.defer_designs();
+    p.set_eq(eq);
+    let mut notices = Vec::new();
+    let mut asked = Vec::new();
+    p.play();
+    while notices.last() != Some(&Notice::QueueEnded) {
+        step(&mut p, &mut notices);
+        if let Some((e, rate)) = p.wanted_design() {
+            asked.push(rate);
+            // Handed over a few polls late, as from another context.
+            if asked.len() % 3 == 0 {
+                p.install_design(e, rate, &Design::new(&e, rate));
+            }
+        }
+    }
+    assert_eq!(p.sink().played, now.sink().played);
+    asked.dedup();
+    assert_eq!(asked, [F44.rate, F8K.rate]);
+}

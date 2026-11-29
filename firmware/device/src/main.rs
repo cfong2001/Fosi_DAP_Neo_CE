@@ -131,7 +131,7 @@ static VECTOR_TABLE: VectorTable = VectorTable {
 
 /// The handlers' own stack (MSP); the thread keeps the 16 KiB below the
 /// data segment (PSP). Painted with [`PAINT`] at boot, so its peak shows.
-const HANDLER_STACK_BYTES: usize = 6 * 1024;
+const HANDLER_STACK_BYTES: usize = 8 * 1024;
 const PAINT: u32 = 0x5AA5_5AA5;
 
 #[repr(C, align(8))]
@@ -350,7 +350,15 @@ fn run(mut bus: Board) -> ! {
     make_player(bus, store, clocks.pclk_hz, source);
     KEYBOARD.put_with(|| Keyboard::new(bus, wheel, jack));
     // SAFETY: the handlers have not run yet.
-    unsafe { PLAYER.get() }.sink_mut().power_up();
+    let player = unsafe { PLAYER.get() };
+    player.sink_mut().power_up();
+    // The thread designs the EQ (`design_eq`): 31 bands are 20 million
+    // instructions, too long for the engine.
+    player.defer_designs();
+    // One copy of 1 KiB per run (every millisecond): 5.8 ms of 44.1 kHz
+    // stereo and 1.8 ms of 96 kHz at 24 bits, more than the run's own
+    // millisecond, so the output keeps up while a run's EQ stays short.
+    player.set_drain_chunks(1);
     mmio::enable_interrupts();
     library::get_mut().mount();
     start_card(view);
@@ -409,6 +417,7 @@ fn run(mut bus: Board) -> ! {
             }
             view.urgent = true;
         }
+        design_eq();
         view.follow();
         let snap = Snap::take();
         let transport = match snap.transport {
@@ -463,6 +472,15 @@ fn run(mut bus: Board) -> ! {
     }
 }
 
+/// Designs the EQ the player asks for, outside the engine lock.
+#[inline(never)]
+fn design_eq() {
+    if let Some((eq, rate)) = with_player(|p| p.wanted_design()) {
+        let design = neo_playback::dsp::Design::new(&eq, rate);
+        with_player(|p| p.install_design(eq, rate, &design));
+    }
+}
+
 /// The millisecond a setting last changed, at least 1; 0 once saved (so
 /// the static starts at zero, in .bss).
 static UNSAVED_SINCE: AtomicU32 = AtomicU32::new(0);
@@ -494,10 +512,11 @@ fn make_view(store: &Store) -> &'static mut View {
 fn make_player(bus: Board, store: Store, pclk_hz: u32, source: Source) {
     Library::start(bus, source);
     let Some(ram) = Highram::take() else { halt() };
-    let engine = Engine {
-        link: Link::new(Core1::new(bus, ram)),
-        images: store,
-    };
+    let mut link = Link::new(Core1::new(bus, ram));
+    // 4 KiB of input per engine run: far above any stream's rate, and a
+    // run's card reads stay well under a millisecond.
+    link.set_input_per_poll(4 * 1024);
+    let engine = Engine::new(link, store);
     let output = Output::new(bus, pclk_hz);
     PLAYER.put_with(|| Player::new(engine, output, Tracks, Clock));
 }

@@ -49,8 +49,6 @@ const STAGING_WORDS: usize = 16 * 1024;
 const HALF_MAX: usize = 1024;
 /// What the engine keeps staged.
 pub const TARGET_MS: u32 = 20;
-/// Below this the refill runs the engine at once, not at the next tick.
-const LOW_MS: u32 = 8;
 /// A start with less than the target staged waits this long for more.
 const SHORT_START_MS: u32 = 20;
 /// Stock's wait between starting the DMA and the bit clock (mod33 0x03088fe8).
@@ -65,8 +63,6 @@ static HOLD: AtomicBool = AtomicBool::new(false);
 static IN_RING: AtomicU32 = AtomicU32::new(0);
 /// A refill ran out while a stream played.
 static SHORT: AtomicBool = AtomicBool::new(false);
-/// Words below which the refill runs the engine.
-static LOW_WORDS: AtomicU32 = AtomicU32::new(0);
 /// The channel runs and the ring is the interrupt's.
 static LIVE: AtomicBool = AtomicBool::new(false);
 
@@ -127,9 +123,6 @@ pub fn refill() {
     IN_RING.store(ring.real[0] + ring.real[1], Ordering::Release);
     if filled.short {
         SHORT.store(true, Ordering::Release);
-    }
-    if (STAGED.len() as u32) < LOW_WORDS.load(Ordering::Relaxed) {
-        nvic::pend(&mut bus, nvic::MAILBOX);
     }
 }
 
@@ -362,7 +355,6 @@ impl Sink for Output {
             let wpf = width.words_per_frame();
             let per_ms = format.rate as usize * wpf / 1000;
             self.target_words = per_ms * TARGET_MS as usize;
-            LOW_WORDS.store((per_ms * LOW_MS as usize) as u32, Ordering::Relaxed);
             // SAFETY: halted above, so the ring is the engine's.
             let ring = unsafe { ring() };
             ring.half = half_frames(format.rate) * wpf;
