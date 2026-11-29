@@ -76,7 +76,7 @@ simulator's goldens for the same card and keys pixel for pixel
 ## Release blockers
 
 - **Update path.** Done (unit 3c). At boot the firmware looks for `RKNANOFW.IMG` or the highest `DP3_Vnnn.IMG` on DAP Sys, as stock module 1 does, and runs stock's installer (module 8, byte-identical, its calls relinked). In emulation it makes the same 53,280 eMMC writes as stock's own run, in the same order with the same data. It refuses a damaged file before any write, and it leaves a file that is already installed alone. Stock reinstalls such a file at every boot. Not yet run on hardware.
-- **Module 0 code space.** Solved (unit 3d). With the interface, the interrupt-driven audio (3f) and the display's DMA path with neo-ui at opt-level "s" (3e), module 0 holds 153,732 of 171,028 bytes. Fonts and icons sit in stock module 61, the voice-recorder overlay, which neither the boot validator nor the installer loads (flash gate rule 5). Font B is read from the package on demand.
+- **Module 0 code space.** Solved (unit 3d). With the interface, the interrupt-driven audio (3f), the display's DMA path with neo-ui at opt-level "s" (3e) and the EQ on core 1 with the cached cover (3g), module 0 holds 156,316 of 171,028 bytes. Fonts and icons sit in stock module 61, the voice-recorder overlay, which neither the boot validator nor the installer loads (flash gate rule 5). Font B is read from the package on demand.
 
 Unit 3d status (2026-11-29): done. Every simulator screen runs on the device; 11 of them equal ui-sim's goldens pixel for pixel in dual-core emulation (tests/test_ui.py). Baseline JPEG covers decode on core 0. PNG and progressive JPEG covers show the no-art tile, because a 32 KiB inflate window does not fit. Stack peaks at 14,848 of 16,384 bytes. Not yet run on hardware.
 
@@ -131,6 +131,20 @@ within 6 ms (8 before), skips within 20 ms (21), no underrun, the DMAC
 interrupt never kept waiting; SysTick's longest wait behind the engine
 is 5.9 ms (5.3 before; a guess, not yet traced: the engine's runs fall
 differently against 16 ms frames). Trace and numbers: `analysis/vop_display.md`.
+
+Unit 3g status (2026-11-29): done in emulation. The EQ filters on core 1
+(core1 eq_band.S, 14.2 instructions per sample and band), so 31 bands at
+96 kHz play with no silent word; core 1 is then 91% busy. Core 0 keeps the
+EQ design and publishes the next rate's coefficients ahead of a skip. The
+cover is fitted once at decode and kept, and each dirty pixel is drawn
+once: a full-screen frame takes 12.6 ms (13.3 longest), so every frame in
+`tests/test_frame.py` reaches 60 fps. `tests/test_latency.py`: keys within
+7 ms, a skip within one decoder 18 ms, a reload 78 ms (was 85), a rate
+change 150 ms (was 241), no underrun. SysTick's longest wait fell from
+5.9 to 2.7 ms: the old peak was an EQ copy and a FAT read in one engine
+run. Stock has no live storage DMA path (the helper at 0x0305e824 is never
+called and the controller's DMA enable bit is never set), so the program
+load stays on the CPU.
 
 ## Features this firmware makes possible
 
