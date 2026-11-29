@@ -1,9 +1,11 @@
 //! The player's state machine against a fake core 1 whose tracks are
 //! synthetic: each frame's bytes name its track and frame number.
 
-use neo_eq::{BANDS, Biquad, design};
 use neo_link::{Chunk, Codec, Event, Flush, Format, LinkError, Micros, Status, Tag};
-use neo_playback::{Clock, Core1, Error, Notice, Player, Queue, Sink, Stage, Transport};
+use neo_playback::dsp::{
+    Design, Dsp, EqSettings, Preamp, ReplayGain, RgMode, RgSettings, replay_gain, to_q28,
+};
+use neo_playback::{Clock, Core1, Error, Notice, Player, Queue, Repeat, Sink, Stage, Transport};
 use std::collections::VecDeque;
 
 const F44: Format = Format {
@@ -249,7 +251,6 @@ struct TestSink {
     paused: bool,
     formats: Vec<Format>,
     volume: u8,
-    eq: Vec<[Biquad; 31]>,
 }
 
 impl Sink for TestSink {
@@ -275,12 +276,10 @@ impl Sink for TestSink {
     fn set_volume(&mut self, volume: u8) {
         self.volume = volume;
     }
-    fn set_eq(&mut self, bands: &[Biquad; 31]) {
-        self.eq.push(*bands);
-    }
 }
 
-struct Tracks(Vec<Option<Track>>);
+/// The tracks, and the ReplayGain tags of the first few.
+struct Tracks(Vec<Option<Track>>, Vec<ReplayGain>);
 
 impl Queue for Tracks {
     type Input = Track;
@@ -289,6 +288,9 @@ impl Queue for Tracks {
     }
     fn open(&mut self, i: usize) -> Option<(Codec, Track)> {
         self.0[i].map(|t| (t.codec, t))
+    }
+    fn replay_gain(&self, i: usize) -> ReplayGain {
+        self.1.get(i).copied().unwrap_or_default()
     }
 }
 
@@ -306,7 +308,7 @@ fn player(tracks: Vec<Option<Track>>) -> P {
     Player::new(
         Fake::default(),
         TestSink::default(),
-        Tracks(tracks),
+        Tracks(tracks, Vec::new()),
         NoClock,
     )
 }
@@ -381,13 +383,10 @@ fn another_program_or_format_waits_for_the_ring_and_the_sink() {
         track(3, Codec::Mp3, F8K, 900),
     ];
     let mut p = player(ts.iter().copied().map(Some).collect());
-    p.set_eq([25; 31]);
     run(&mut p);
     let want: Vec<u8> = ts.iter().flat_map(|t| pcm(t, 0..t.frames)).collect();
     assert_eq!(p.sink().played, want);
     assert_eq!(p.sink().formats, [F44, F8K]);
-    let design_for = |rate| BANDS.map(|b| design(&b, 25, rate));
-    assert_eq!(p.sink().eq, [design_for(44100), design_for(8000)]);
     assert_eq!(p.core1_mut().loads, [Codec::Wav, Codec::Mp3]);
     assert_eq!(p.transport(), Transport::Stopped);
 }
@@ -535,4 +534,105 @@ fn volume_reaches_the_sink() {
     let mut p = player(vec![Some(track(1, Codec::Wav, F44, 10))]);
     p.set_volume(77);
     assert_eq!(p.sink().volume, 77);
+}
+
+#[test]
+fn eq_and_replay_gain_change_at_the_exact_track_boundary() {
+    let ts = [
+        track(1, Codec::Wav, F44, 1500),
+        track(2, Codec::Wav, F44, 700),
+        track(3, Codec::Mp3, F8K, 900),
+    ];
+    let mut p = player(ts.iter().copied().map(Some).collect());
+    let gain = |mdb| ReplayGain {
+        track_gain: Some(mdb),
+        ..ReplayGain::default()
+    };
+    p.queue_mut().1 = vec![gain(-3000), gain(2500)];
+    let mut gains = [0; 31];
+    gains[4] = 60;
+    gains[25] = -45;
+    let eq = EqSettings {
+        enabled: true,
+        gains,
+        preamp: Preamp::Fixed(-30),
+    };
+    let rg = RgSettings {
+        mode: RgMode::Track,
+        preamp: 0,
+        clip_protect: true,
+    };
+    p.set_eq(eq);
+    p.set_replay_gain(rg);
+    run(&mut p);
+    // The same chain by hand: state runs on across the gapless join and
+    // starts afresh at the format change; each track has its own gain.
+    let mut want = Vec::new();
+    let mut dsp = Dsp::new();
+    let mut last = None;
+    for (i, t) in ts.iter().enumerate() {
+        let design = Design::new(&eq, t.format.rate);
+        if last != Some(t.format) {
+            dsp.reset();
+            dsp.set_bands(&design);
+            last = Some(t.format);
+        }
+        let tags = p.queue().1.get(i).copied().unwrap_or_default();
+        dsp.set_gain(to_q28(design.preamp * replay_gain(rg, tags)));
+        let mut pcm = pcm(t, 0..t.frames);
+        dsp.process(&mut pcm, t.format);
+        want.extend(pcm);
+    }
+    assert_eq!(p.sink().played.len(), want.len());
+    assert!(p.sink().played == want, "the PCM is not the chain's");
+    assert_ne!(
+        want,
+        ts.iter()
+            .flat_map(|t| pcm(t, 0..t.frames))
+            .collect::<Vec<_>>()
+    );
+}
+
+fn started(notices: &[Notice]) -> Vec<usize> {
+    notices
+        .iter()
+        .filter_map(|n| match n {
+            Notice::TrackStarted(t) => Some(*t),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn repeat_all_wraps_gapless_and_repeat_one_plays_the_track_again() {
+    let a = track(1, Codec::Wav, F8K, 300);
+    let b = track(2, Codec::Wav, F8K, 200);
+    let mut p = player(vec![Some(a), Some(b)]);
+    p.set_repeat(Repeat::All);
+    let mut notices = Vec::new();
+    p.play();
+    run_until(&mut p, &mut notices, |p| p.sink().played.len() >= 4 * 1500);
+    assert_eq!(started(&notices)[..4], [0, 1, 0, 1]);
+    let one_lap = [pcm(&a, 0..300), pcm(&b, 0..200)].concat();
+    assert_eq!(p.sink().played[..2 * one_lap.len()], one_lap.repeat(2));
+    // Every join was gapless: OPENs after the first kept the ring.
+    assert!(p.core1_mut().opens[1..].iter().all(|o| o.1 == Flush::Keep));
+
+    let mut p = player(vec![Some(a), Some(b)]);
+    p.set_repeat(Repeat::One);
+    let mut notices = Vec::new();
+    p.play();
+    run_until(&mut p, &mut notices, |p| p.sink().played.len() >= 3 * 1200);
+    assert_eq!(started(&notices)[..3], [0, 0, 0]);
+    assert_eq!(p.sink().played[..3 * 1200], pcm(&a, 0..300).repeat(3));
+    assert!(
+        p.position().1 <= 300,
+        "the position starts again with the track"
+    );
+    // A skip still moves on; stopping ends the repeats.
+    p.next();
+    run_until(&mut p, &mut notices, |p| p.position().0 == 1);
+    p.set_repeat(Repeat::Off);
+    let notices = run(&mut p);
+    assert_eq!(notices.last(), Some(&Notice::QueueEnded));
 }

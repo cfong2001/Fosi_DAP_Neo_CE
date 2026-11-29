@@ -6,9 +6,9 @@
 
 use neo_core1_emu::scenarios::File;
 use neo_core1_emu::{Build, Emu, build_dir};
-use neo_eq::Biquad;
 use neo_link::probe::probe;
 use neo_link::{Codec, Format, Link, Micros};
+use neo_playback::dsp::EqSettings;
 use neo_playback::{Clock, Engine, Error, Images, Notice, Player, Queue, Sink, Transport};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -36,7 +36,6 @@ struct TimedSink {
     capacity: usize,
     state: RefCell<Played>,
     log: Vec<Op>,
-    eq_rates: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -55,7 +54,6 @@ impl TimedSink {
             capacity,
             state: RefCell::default(),
             log: Vec::new(),
-            eq_rates: Vec::new(),
         }
     }
 
@@ -123,10 +121,6 @@ impl Sink for TimedSink {
         self.log.push(Op::Flush);
     }
     fn set_volume(&mut self, _: u8) {}
-    fn set_eq(&mut self, bands: &[Biquad; 31]) {
-        assert_eq!(bands.len(), 31);
-        self.eq_rates.push(self.state.borrow().format.unwrap().rate);
-    }
 }
 
 struct Files(Vec<PathBuf>);
@@ -229,7 +223,11 @@ fn a_mixed_queue_plays_with_exact_joins() {
     ];
     let names: Vec<&str> = queue.iter().map(|q| q.0).collect();
     let (mut p, time) = player(&names, 32 * 1024);
-    p.set_eq([10; 31]);
+    // A flat EQ is on: the PCM must still equal the decoders' bit for bit.
+    p.set_eq(EqSettings {
+        enabled: true,
+        ..EqSettings::FLAT
+    });
     p.play();
     let mut notices = Vec::new();
     run(&mut p, &time, &mut notices, |_| false);
@@ -276,7 +274,7 @@ fn a_mixed_queue_plays_with_exact_joins() {
             f(96000, 2, 24)
         ]
     );
-    assert_eq!(sink.eq_rates, [44100, 48000, 44100, 88200, 48000, 96000]);
+    assert!(p.dsp().is_identity());
 
     let started: Vec<usize> = notices
         .iter()
