@@ -23,6 +23,7 @@ Routines:
   wheel          module 0 0x03061936  wheel quadrature decoder counters
   dac_*, i2c_select, i2s, dma         the audio output path; see stock_audio.py
   sd_*, emmc_init                     the DW-MMC storage driver; see stock_storage.py
+  core1_start, core1_mailbox          core 1's reset, start and mailbox; see stock_core1.py
 
 Usage: stock_oracle.py [--check]   (--check fails if a fixture is stale)
 """
@@ -42,6 +43,7 @@ from rknano_image import Image  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stock_audio  # noqa: E402
+import stock_core1  # noqa: E402
 import stock_storage  # noqa: E402
 
 FIXTURES = FIRMWARE / 'crates' / 'hal' / 'tests' / 'stock'
@@ -253,7 +255,7 @@ def record():
         fixtures[name] = sequence(Stock(image), function)
     fixtures['key_scan'] = key_scan(Stock(image))
     fixtures['wheel'] = wheel(Stock(image))
-    for recorder in (stock_audio, stock_storage):
+    for recorder in (stock_audio, stock_storage, stock_core1):
         fixtures.update({name: initial_state() + lines
                          for name, lines in recorder.record(Stock, image).items()})
     names = register_names()

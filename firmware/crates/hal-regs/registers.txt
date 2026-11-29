@@ -89,6 +89,19 @@
 0x60070028   VOP.CMD                   -            31:0   stock panel command write (0x0306d2ec)
 0x6007002C   VOP.DATA                  -            31:0   stock panel data write (0x0306d2da)
 
+# The mailbox between the cores (analysis/core1_loader_protocol.md section 4;
+# core1/ABI.md, Mailbox). Unit 0 of stock's driver (0x0306cf28..0x0306d110),
+# channel 0 only: A2B is core 0 to core 1, B2A core 1 to core 0. The sender
+# writes CMD then DAT; the receiver writes 1 << channel to STATUS to clear it.
+0x40110000   MBOX.A2B_INTEN            -            31:0   stock sets and clears bits (0x0306cf68, 0x0306cf28)
+0x40110004   MBOX.A2B_STATUS           -            31:0   stock 0x0306cf80
+0x40110008   MBOX.A2B_CMD0             -            31:0   stock send 0x0306d0d8
+0x4011000C   MBOX.A2B_DAT0             -            31:0   stock send 0x0306d0ac
+0x40110028   MBOX.B2A_INTEN            -            31:0   stock 0x0306cf3e, 0x0306cf54
+0x4011002C   MBOX.B2A_STATUS           -            31:0   stock ack 0x0306cf90
+0x40110030   MBOX.B2A_CMD0             -            31:0   stock receive 0x0306cfa0
+0x40110034   MBOX.B2A_DAT0             -            31:0   stock receive 0x0306cfcc
+
 # Synopsys DesignWare MMC host controllers: SDMMC is drive 0, the card slot;
 # EMMC is drive 1, the internal storage (analysis/storage_stack.md). Both
 # have the same map; mmc.rs addresses EMMC through the SDMMC offsets.
