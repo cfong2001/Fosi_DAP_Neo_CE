@@ -1,0 +1,42 @@
+# Now Playing: theater grounds from four covers, the no-art tile, the
+# format badge, the inverse progress bar, the transport row, title scroll.
+focus off
+play 0
+press ok                    # Home: Now Playing
+shot np_ember
+play 1
+shot np_tide
+play 2
+shot np_prism
+theme light
+play 1
+shot np_tide_light
+theme dark
+play 3
+shot np_noart
+theme light
+shot np_noart_light
+theme dark
+play 0
+theater off
+shot np_theater_off
+theater on
+play 0 paused
+shot np_paused
+play 4
+elapsed 30
+wait 1000
+shot np_title_dwell
+wait 2500
+shot np_title_scrolling
+wait 20000
+shot np_title_end
+play 6
+shot np_cjk
+play 0
+press ok
+shot track_info
+press back
+play 3
+press ok
+shot track_info_untagged

@@ -637,10 +637,10 @@ fn player<'a>(
     scene.push(Rect::SCREEN, Paint::Fill(ground));
     if !hidden {
         let mode = match state.settings.play_mode {
-            PlayMode::Once => icons::MODE_ONCE,
-            PlayMode::All => icons::MODE_ALL,
-            PlayMode::One => icons::MODE_ONE,
-            PlayMode::Shuffle => icons::MODE_SHUFFLE,
+            PlayMode::Once => icons::REPEAT,
+            PlayMode::All => icons::REPEAT_ARROWS,
+            PlayMode::One => icons::REPEAT_ONE,
+            PlayMode::Shuffle => icons::SHUFFLE,
         };
         scene.push(
             Rect::new(10, 8, 22, 20),

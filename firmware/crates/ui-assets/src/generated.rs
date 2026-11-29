@@ -711,13 +711,13 @@ pub const PLAY: Icon = Icon { width: 13, height: 20, offset: 624 };
 /// Resource 168 (CE), 13x20.
 pub const PAUSE: Icon = Icon { width: 13, height: 20, offset: 764 };
 /// Resource 286 (stock), 16x14.
-pub const MODE_ONCE: Icon = Icon { width: 16, height: 14, offset: 904 };
+pub const REPEAT: Icon = Icon { width: 16, height: 14, offset: 904 };
 /// Resource 287 (stock), 18x14.
-pub const MODE_ALL: Icon = Icon { width: 18, height: 14, offset: 1016 };
+pub const REPEAT_ARROWS: Icon = Icon { width: 18, height: 14, offset: 1016 };
 /// Resource 288 (stock), 16x14.
-pub const MODE_ONE: Icon = Icon { width: 16, height: 14, offset: 1142 };
+pub const REPEAT_ONE: Icon = Icon { width: 16, height: 14, offset: 1142 };
 /// Resource 289 (stock), 17x14.
-pub const MODE_SHUFFLE: Icon = Icon { width: 17, height: 14, offset: 1254 };
+pub const SHUFFLE: Icon = Icon { width: 17, height: 14, offset: 1254 };
 /// Resource 39 (CE), 11x15.
 pub const HOLD: Icon = Icon { width: 11, height: 15, offset: 1380 };
 /// Resource 262 (CE), 17x14.

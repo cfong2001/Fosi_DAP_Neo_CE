@@ -1,0 +1,35 @@
+# Settings, EQ with AutoEQ, DAC filter, Power Profile, Bluetooth hold.
+play 0
+wheel 3
+press ok
+shot settings
+press ok                    # Equalizer
+shot eq_flat
+wheel 3
+shot eq_autoeq_preview
+press ok
+shot eq_autoeq_set
+press back
+wheel 1
+press ok                    # DAC filter
+shot dac_filter
+wheel 3
+press ok
+shot dac_filter_set
+press back
+wheel 1
+press ok                    # Power Profile
+shot power_profile
+power 80 30 10
+shot power_custom
+press back
+down power
+wait 400
+shot bt_hold
+wait 400
+shot bt_toast_on
+up power
+wait 1500
+shot settings_bt_on
+theme light
+shot settings_light

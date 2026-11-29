@@ -1,0 +1,396 @@
+//! Runs scripts of states and inputs through `neo-ui` and renders PNGs.
+//!
+//! A script is one command per line (`#` starts a comment):
+//!
+//! ```text
+//! theme dark|light          theater on|off       focus on|off
+//! clock 9:41 | clock off    battery 72 [charging]
+//! bluetooth on|off          headphones on|off    mode once|all|one|shuffle
+//! play <track> [paused]     stop                 elapsed <seconds>
+//! noart on|off              power <brightness> <screen s> <off min>
+//! eq <preset>               dac <filter>
+//! at <ms>                   wait <ms>            (advance the clock, then tick)
+//! press <button>            hold <button> <ms>   down <button>   up <button>
+//! wheel <steps>             shot <name>
+//! ```
+//!
+//! Buttons: ok back play prev next power volup voldown. Each `shot` renders
+//! the frame three ways (repainting only the retained model's damage, in
+//! full, and in eight 40-row bands) and fails unless all three agree.
+
+pub mod covers;
+pub mod demo;
+
+use std::path::{Path, PathBuf};
+
+use neo_ui::gfx::Damage;
+use neo_ui::input::{Button, Raw};
+use neo_ui::scene::{Retained, Scene, render};
+use neo_ui::state::{BtAutoOff, DacFilter, PlayMode, PowerValues, Theme};
+use neo_ui::text::{Fonts, StockFont};
+use neo_ui::{Band, Ui};
+
+pub const PIXELS: usize = 240 * 320;
+
+pub fn crate_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Stock's Font B table, the fallback for scripts Barlow lacks.
+pub fn stock_font_table() -> Result<Vec<u8>, String> {
+    let path = crate_dir().join("../../../DP3_V137.img");
+    let raw = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let start = StockFont::STOCK_OFFSET;
+    let table = raw
+        .get(start..start + StockFont::LEN)
+        .ok_or("DP3_V137.img too short")?;
+    // U+6771's first rows, as the stock image holds them.
+    let probe = &table[0x6771 * StockFont::RECORD..][..6];
+    if probe != [0x01, 0x00, 0x01, 0x00, 0xFF, 0xFE] {
+        return Err("DP3_V137.img: Font B not where expected".into());
+    }
+    Ok(table.to_vec())
+}
+
+fn button(name: &str) -> Result<Button, String> {
+    Ok(match name {
+        "ok" => Button::Ok,
+        "back" => Button::Back,
+        "play" => Button::Play,
+        "prev" => Button::Prev,
+        "next" => Button::Next,
+        "power" => Button::Power,
+        "volup" => Button::VolUp,
+        "voldown" => Button::VolDown,
+        _ => return Err(format!("unknown button {name}")),
+    })
+}
+
+fn on(word: &str) -> Result<bool, String> {
+    match word {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(format!("expected on or off, got {word}")),
+    }
+}
+
+fn num<T: std::str::FromStr>(word: Option<&str>) -> Result<T, String> {
+    let w = word.ok_or("missing number")?;
+    w.parse().map_err(|_| format!("bad number {w}"))
+}
+
+/// One script's run: the simulated firmware, the interface and the frame.
+pub struct Run<'f> {
+    pub sim: demo::Sim,
+    pub ui: Ui,
+    pub now: u32,
+    retained: Retained,
+    frame: Vec<u16>,
+    fonts: Fonts<'f>,
+}
+
+impl<'f> Run<'f> {
+    pub fn new(fonts: Fonts<'f>) -> Self {
+        Self {
+            sim: demo::Sim::new(),
+            ui: Ui::new(0),
+            now: 0,
+            retained: Retained::default(),
+            frame: vec![0; PIXELS],
+            fonts,
+        }
+    }
+
+    fn feed(&mut self, raw: Raw) {
+        let cmd = {
+            let state = self.sim.state();
+            self.ui.raw(raw, self.now, &state)
+        };
+        if let Some(cmd) = cmd {
+            self.sim.apply(cmd);
+        }
+    }
+
+    fn advance(&mut self, to: u32) {
+        // Tick every 10 ms, as the device's frame loop would.
+        while self.now < to {
+            self.now = (self.now + 10).min(to);
+            let cmd = {
+                let state = self.sim.state();
+                self.ui.tick(self.now, &state)
+            };
+            if let Some(cmd) = cmd {
+                self.sim.apply(cmd);
+            }
+        }
+    }
+
+    /// Renders the current frame, checked three ways.
+    pub fn shot(&mut self) -> Result<Vec<u16>, String> {
+        let state = self.sim.state();
+        let mut scene = Scene::default();
+        neo_ui::screens::build(&self.ui, &state, self.now, &self.fonts, &mut scene);
+        let damage = self.retained.update(&scene);
+        render(
+            &scene,
+            &damage,
+            &mut Band {
+                top: 0,
+                pixels: &mut self.frame,
+            },
+            &self.fonts,
+        );
+        let mut full = vec![0u16; PIXELS];
+        render(
+            &scene,
+            &Damage::full(),
+            &mut Band {
+                top: 0,
+                pixels: &mut full,
+            },
+            &self.fonts,
+        );
+        if full != self.frame {
+            return Err("repainting the damage differs from a full render".into());
+        }
+        let mut banded = vec![0u16; PIXELS];
+        for (i, band) in banded.chunks_mut(240 * 40).enumerate() {
+            render(
+                &scene,
+                &Damage::full(),
+                &mut Band {
+                    top: i as i16 * 40,
+                    pixels: band,
+                },
+                &self.fonts,
+            );
+        }
+        if full != banded {
+            return Err("rendering in bands differs from a full render".into());
+        }
+        Ok(full)
+    }
+
+    /// Runs one script line; a `shot` returns its name and frame.
+    pub fn line(&mut self, line: &str) -> Result<Option<(String, Vec<u16>)>, String> {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let mut words = line.split_whitespace();
+        let Some(cmd) = words.next() else {
+            return Ok(None);
+        };
+        let arg = words.next();
+        let s = &mut self.sim;
+        match cmd {
+            "theme" => {
+                s.theme = if arg == Some("light") {
+                    Theme::Light
+                } else {
+                    Theme::Dark
+                }
+            }
+            "theater" => s.settings.theater = on(arg.unwrap_or(""))?,
+            "focus" => s.settings.focus = on(arg.unwrap_or(""))?,
+            "bluetooth" => s.bluetooth = on(arg.unwrap_or(""))?,
+            "headphones" => s.headphones = on(arg.unwrap_or(""))?,
+            "noart" => s.no_art = on(arg.unwrap_or(""))?,
+            "clock" => {
+                s.clock = match arg {
+                    Some("off") => None,
+                    Some(t) => {
+                        let (h, m) = t.split_once(':').ok_or("clock H:MM")?;
+                        Some((num(Some(h))?, num(Some(m))?))
+                    }
+                    None => return Err("clock needs a time".into()),
+                }
+            }
+            "battery" => {
+                s.battery.percent = num(arg)?;
+                s.battery.charging = words.next() == Some("charging");
+            }
+            "mode" => {
+                s.settings.play_mode = match arg {
+                    Some("once") => PlayMode::Once,
+                    Some("all") => PlayMode::All,
+                    Some("one") => PlayMode::One,
+                    Some("shuffle") => PlayMode::Shuffle,
+                    _ => return Err("mode once|all|one|shuffle".into()),
+                }
+            }
+            "autooff" => {
+                s.settings.bt_auto_off = match arg {
+                    Some("5") => BtAutoOff::Min5,
+                    Some("10") => BtAutoOff::Min10,
+                    _ => BtAutoOff::Never,
+                }
+            }
+            "play" => {
+                let t: usize = num(arg)?;
+                if t >= s.tracks.len() {
+                    return Err(format!("no track {t}"));
+                }
+                s.playing = Some(t);
+                s.paused = words.next() == Some("paused");
+            }
+            "stop" => s.playing = None,
+            "elapsed" => s.elapsed_ms = num::<u32>(arg)? * 1000,
+            "power" => {
+                s.settings.power = PowerValues {
+                    brightness_percent: num(arg)?,
+                    screen_off_s: num(words.next())?,
+                    power_off_min: num(words.next())?,
+                }
+            }
+            "eq" => s.settings.eq = num(arg)?,
+            "dac" => {
+                s.settings.dac_filter = *DacFilter::ALL.get(num::<usize>(arg)?).ok_or("dac 0..4")?
+            }
+            "at" => self.advance(num(arg)?),
+            "wait" => self.advance(self.now + num::<u32>(arg)?),
+            "press" => {
+                let b = button(arg.unwrap_or(""))?;
+                self.feed(Raw::Down(b));
+                self.feed(Raw::Up(b));
+            }
+            "hold" => {
+                let b = button(arg.unwrap_or(""))?;
+                let ms: u32 = num(words.next())?;
+                self.feed(Raw::Down(b));
+                self.advance(self.now + ms);
+                self.feed(Raw::Up(b));
+            }
+            "down" => self.feed(Raw::Down(button(arg.unwrap_or(""))?)),
+            "up" => self.feed(Raw::Up(button(arg.unwrap_or(""))?)),
+            "wheel" => self.feed(Raw::Wheel(num(arg)?)),
+            "shot" => {
+                let name = arg.ok_or("shot needs a name")?.to_string();
+                return Ok(Some((name, self.shot()?)));
+            }
+            _ => return Err(format!("unknown command {cmd}")),
+        }
+        Ok(None)
+    }
+}
+
+/// Runs a script; returns its shots in order.
+pub fn run_script(script: &str, fonts: Fonts) -> Result<Vec<(String, Vec<u16>)>, String> {
+    let mut run = Run::new(fonts);
+    let mut shots = Vec::new();
+    for (n, line) in script.lines().enumerate() {
+        if let Some(shot) = run.line(line).map_err(|e| format!("line {}: {e}", n + 1))? {
+            shots.push(shot);
+        }
+    }
+    Ok(shots)
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// An RGB565 frame as an 8-bit RGB PNG (channels expanded as CE's tools
+/// do, `v * 255 / max`), every row Sub-filtered, zlib level 9.
+pub fn png(pixels: &[u16], width: usize, height: usize) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(height * (1 + width * 3));
+    for row in pixels.chunks(width).take(height) {
+        raw.push(1);
+        let mut prev = [0u8; 3];
+        for &p in row {
+            let rgb = [
+                ((p >> 11) as u32 * 255 / 31) as u8,
+                (((p >> 5) & 63) as u32 * 255 / 63) as u8,
+                ((p & 31) as u32 * 255 / 31) as u8,
+            ];
+            for i in 0..3 {
+                raw.push(rgb[i].wrapping_sub(prev[i]));
+            }
+            prev = rgb;
+        }
+    }
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8], data: &[u8]| {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc32(&body).to_be_bytes());
+    };
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&(width as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(height as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(b"IHDR", &ihdr);
+    chunk(
+        b"IDAT",
+        &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 9),
+    );
+    chunk(b"IEND", &[]);
+    out
+}
+
+/// Every script in `scenarios/`, by file name.
+pub fn scenarios() -> Result<Vec<PathBuf>, String> {
+    let dir = crate_dir().join("scenarios");
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "txt"))
+        .collect();
+    paths.sort();
+    Ok(paths)
+}
+
+/// Renders `scripts` to PNG bytes by shot name; names must be unique.
+pub fn render_scripts(scripts: &[PathBuf]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let table = stock_font_table()?;
+    let stock = StockFont { table: &table };
+    let fonts = Fonts {
+        fallback: Some(&stock),
+    };
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    for path in scripts {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        for (name, frame) in
+            run_script(&text, fonts).map_err(|e| format!("{}: {e}", path.display()))?
+        {
+            if out.iter().any(|(n, _)| *n == name) {
+                return Err(format!("{}: shot {name} named twice", path.display()));
+            }
+            out.push((name, png(&frame, 240, 320)));
+        }
+    }
+    Ok(out)
+}
+
+/// The goldens that differ from a fresh render, or are missing or extra.
+pub fn check(dir: &Path, shots: &[(String, Vec<u8>)]) -> Vec<String> {
+    let mut bad: Vec<String> = shots
+        .iter()
+        .filter(|(name, png)| {
+            std::fs::read(dir.join(format!("{name}.png"))).ok().as_ref() != Some(png)
+        })
+        .map(|(name, _)| format!("{name}.png differs or is missing"))
+        .collect();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let file = e.file_name().to_string_lossy().into_owned();
+            if let Some(name) = file.strip_suffix(".png")
+                && !shots.iter().any(|(n, _)| n == name)
+            {
+                bad.push(format!("{file} has no shot"));
+            }
+        }
+    }
+    bad.sort();
+    bad
+}

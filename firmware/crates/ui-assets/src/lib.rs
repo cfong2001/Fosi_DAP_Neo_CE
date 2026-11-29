@@ -89,16 +89,7 @@ mod tests {
     #[test]
     fn icons_inside_the_data() {
         for icon in [
-            CHEV_LEFT,
-            PREV,
-            PLAY,
-            PAUSE,
-            NEXT,
-            CHEV_RIGHT,
-            HOLD,
-            BLUETOOTH,
-            CHEVRON,
-            MODE_SHUFFLE,
+            CHEV_LEFT, PREV, PLAY, PAUSE, NEXT, CHEV_RIGHT, HOLD, BLUETOOTH, CHEVRON, SHUFFLE,
         ] {
             assert!(icon.data().iter().any(|&b| b != 0));
         }
