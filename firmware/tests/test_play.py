@@ -23,6 +23,19 @@ Then OK pauses and resumes a replay without losing a sample, holding Vol+
 skips, the wheel sets the DAC volume, and the long press stops playback
 with stock's mute and power-down bytes before switching off.
 
+A second card nests its tracks in folders whose directory order is not
+their natural order, and carries /NEOCE.CFG: the EQ on, ReplayGain by
+track, the jack's pause off. The image must play the tracks in library
+order, and each word must equal this script's own model of the fixed-point
+chain (tests below, `dsp`), run on emu.py's PCM with the bands and gain
+that neo-playback's host build designs for the same settings
+(examples/dsp_ref.rs): bit for bit, with the filter state running on
+across the gapless join and the ReplayGain gain, clip protected, changing
+at its first sample. The instructions core 0 spends inside the DSP are
+counted per sample and band. A third boot of that card plays its M3U,
+pulls the headphones out (playback pauses) and resumes with OK, with every
+word equal to emu.py.
+
 Emulated time: SysTick ticks, one per main-loop pass and one per delay
 poll, each run at once so a wait inside a pass takes its time; core 1 runs
 core1-emu's nominal 100 MHz. Core 0's own execution time inside a pass is
@@ -56,7 +69,7 @@ FILES = [
     ('04WMA   WMA', 'wma2_short_44k1_2ch_128k'),
     ('05OPUS  OPU', 'opus_voice_12k_1ch'),
 ]
-LAP_LIMIT = 20_000_000
+LAP_LIMIT = 40_000_000
 PLAY_LIMIT_MS = 6000
 MUTE = ['i2c w 0x66 09000101ff', 'i2c w 0x66 09000201ff']
 
@@ -71,22 +84,42 @@ EOC = 0x0FFFFFFF
 
 def fat32(entries):
     """(block source, block count) for a volume whose root holds `entries`,
-    (11-byte name, bytes or None for a directory), in that order."""
+    in that order: (11-byte name, bytes for a file, None for an empty
+    directory or a list of entries for one)."""
     blocks = {}
     fat = {0: 0x0FFFFFF8, 1: EOC, 2: EOC}
-    root = bytearray()
-    cluster = 3
-    for name, data in entries:
-        size = len(data) if data is not None else 0
-        payload = data if data is not None else (
-            dirent(b'.          ', 0x10, cluster, 0) + dirent(b'..         ', 0x10, 0, 0))
+    next_cluster = [3]
+
+    def chain(payload):
+        first = next_cluster[0]
         count = max(1, (len(payload) + SECTOR - 1) // SECTOR)
         for i in range(count):
-            fat[cluster + i] = cluster + i + 1 if i + 1 < count else EOC
-            blocks[DATA + cluster - 2 + i] = payload[i * SECTOR:(i + 1) * SECTOR].ljust(SECTOR, b'\0')
-        root += dirent(name.encode(), 0x20 if data is not None else 0x10, cluster, size)
-        cluster += count
-    blocks[DATA] = bytes(root).ljust(SECTOR, b'\0')
+            fat[first + i] = first + i + 1 if i + 1 < count else EOC
+            blocks[DATA + first - 2 + i] = payload[i * SECTOR:(i + 1) * SECTOR].ljust(SECTOR, b'\0')
+        next_cluster[0] += count
+        return first
+
+    def directory(children, own, parent):
+        table = bytearray()
+        if own is not None:
+            table += dirent(b'.          ', 0x10, own, 0) + dirent(b'..         ', 0x10, parent, 0)
+        for name, data in children:
+            if isinstance(data, bytes):
+                table += dirent(name.encode(), 0x20, chain(data), len(data))
+            else:
+                # Reserve the directory's cluster first, then fill it.
+                count = (2 + len(data or [])) * 32 // SECTOR + 1
+                first = next_cluster[0]
+                next_cluster[0] += count
+                for i in range(count):
+                    fat[first + i] = first + i + 1 if i + 1 < count else EOC
+                body = directory(data or [], first, own or 0)
+                for i in range(count):
+                    blocks[DATA + first - 2 + i] = body[i * SECTOR:(i + 1) * SECTOR].ljust(SECTOR, b'\0')
+                table += dirent(name.encode(), 0x10, first, 0)
+        return bytes(table)
+
+    blocks[DATA] = directory(entries, None, 0).ljust(SECTOR, b'\0')
     boot = bytearray(SECTOR)
     boot[0:3] = b'\xEB\x58\x90'
     boot[3:11] = b'MSWIN4.1'
@@ -134,7 +167,7 @@ def reference(vector):
         emu.play(elf, image, ABI[f'CE_CODEC_{info["decoder"].upper()}'],
                  [str(VECTORS / info['file'])], out)
         pcm = out.read_bytes()
-    return info, i2s_words(pcm, info['bits'], info['channels'])
+    return info, i2s_words(pcm, info['bits'], info['channels']), pcm
 
 
 def i2s_words(pcm, bits, channels):
@@ -173,7 +206,7 @@ def report(board):
     bss = bytes(board.uc.mem_read(board.bss[0], board.bss[1] - board.bss[0]))
     at = bss.find(b'NEOPLAY1')
     assert at >= 0 and at % 4 == 0, 'no NEOPLAY1 report in .bss'
-    return struct.unpack_from('<5I', bss, at + 8)
+    return struct.unpack_from('<9I', bss, at + 8)
 
 
 class Clock:
@@ -219,11 +252,11 @@ def main():
         if vector is None:
             entries.append((name, b'Music for the Neo.\r\n'))
             continue
-        info, words = reference(vector)
-        refs[vector] = (info, words)
+        info, words, pcm = reference(vector)
+        refs[vector] = (info, words, pcm)
         entries.append((name, (VECTORS / info['file']).read_bytes()))
     entries.insert(3, ('ALBUM      ', None))
-    print(f'reference PCM: emu.py on {len(refs)} files, {sum(len(w) for _, w in refs.values())} I2S words')
+    print(f'reference PCM: emu.py on {len(refs)} files, {sum(len(r[1]) for r in refs.values())} I2S words')
 
     board, steps, _ = test_boot.boot(raw, card=fat32(entries), core1=True)
     clock = Clock(board)
@@ -234,7 +267,7 @@ def main():
     print(f'boot: {len(lines)} root entries listed; main loop after {steps} instructions')
 
     clock.until(lambda: report(board)[4], PLAY_LIMIT_MS, 'the end of the queue')
-    transport, track, underruns, failed, _ = report(board)
+    transport, track, underruns, failed = report(board)[:4]
     assert failed == 0, f'{failed} tracks failed'
     loads = [e for e in board.core1_events if e.startswith('release')]
     played = [w for w, _ in board.played]
@@ -243,7 +276,7 @@ def main():
     for name, vector in FILES:
         if vector is None:
             continue
-        info, words = refs[vector]
+        info, words, _ = refs[vector]
         begin, end, error = match(played, cursor, words)
         assert error is None, f'{vector}: {error} (from DMA word {begin})'
         print(f'  {vector}: {info["decoder"]} {info["rate"]} Hz {info["bits"]}-bit '
@@ -256,6 +289,8 @@ def main():
           f'instructions')
 
     check_controls(clock, refs)
+    print(f'stack: {board.stack_used()} of 16384 bytes used')
+    check_library(raw, refs)
     print(f'test_play: passed in {time.monotonic() - started:.0f} s')
 
 
@@ -324,6 +359,189 @@ def check_controls(clock, refs):
     print('controls: OK replays the queue; a pause and resume inside the first file loses no '
           'sample (equal to emu.py); holding Vol+ skips to the next file; the wheel sets the DAC '
           'volume; the long press mutes, powers the DAC down as stock and holds core 1')
+
+
+# The second card: folders, settings, ReplayGain tags and a playlist.
+
+# An AutoEQ-like curve: every band in use, in tenths of a dB.
+EQ_GAINS = [60, 55, 48, 40, 30, 20, 10, 5, -10, -15, -20, -18, -12, -5, 3, 5, 12, 20, 30, 25, 15,
+            8, -20, -35, -50, -30, 10, 40, 60, 80, -40]
+FLAC_RG = ('+4.00 dB', '0.800000')
+NESTED_ORDER = ['aac_square_44k1_2ch', 'flac_44k1_s16_2ch_left', 'opus_voice_12k_1ch']
+PLAYLIST_ORDER = ['opus_voice_12k_1ch', 'flac_44k1_s16_2ch_left']
+
+
+def settings(**keys):
+    text = 'neo-settings 1\n' + ''.join(f'{k.replace("_", "-")} {v}\n' for k, v in keys.items())
+    return text.encode().ljust(1024, b'\n')
+
+
+def eq_settings():
+    return settings(eq='on', eq_gains=' '.join(map(str, EQ_GAINS)), eq_preamp='auto',
+                    replaygain='track', clip_protect='on', jack_pause='off')
+
+
+def flac_with_comments(data, comments):
+    """The FLAC file with its VORBIS_COMMENT block replaced by `comments`."""
+    out, at = bytearray(data[:4]), 4
+    while True:
+        head, length = data[at], int.from_bytes(data[at + 1:at + 4], 'big')
+        block = data[at:at + 4 + length]
+        if head & 0x7F == 4:
+            body = struct.pack('<I', 0) + struct.pack('<I', len(comments))
+            for c in comments:
+                body += struct.pack('<I', len(c)) + c.encode()
+            block = bytes([head]) + len(body).to_bytes(3, 'big') + body
+        out += block
+        at += 4 + length
+        if head & 0x80:
+            return bytes(out + data[at:])
+
+
+def nested_card(refs, cfg, playlist):
+    file = lambda v: (VECTORS / refs[v][0]['file']).read_bytes()
+    flac = flac_with_comments(file('flac_44k1_s16_2ch_left'), [
+        'TITLE=Left', f'REPLAYGAIN_TRACK_GAIN={FLAC_RG[0]}', f'REPLAYGAIN_TRACK_PEAK={FLAC_RG[1]}'])
+    return fat32([
+        ('NEOCE   CFG', cfg),
+        ('DISC10     ', [('05OPUS  OPU', file('opus_voice_12k_1ch'))]),
+        ('NOTES   TXT', b'not audio\r\n'),
+        ('DISC2      ', [('B          ', [('01FLAC  FLA', flac)]),
+                         ('02AAC   M4A', file('aac_square_44k1_2ch'))]),
+        ('LIST    M3U', playlist),
+    ])
+
+
+def dsp_params(cfg, rate, gain=None):
+    """(gain, bands) neo-playback designs for the settings, from its host
+    build."""
+    import json
+    import subprocess
+    import tempfile
+    with tempfile.NamedTemporaryFile(suffix='.cfg') as f:
+        f.write(cfg)
+        f.flush()
+        args = [f.name, str(rate)] + (list(gain) if gain else [])
+        out = subprocess.run(['cargo', 'run', '-q', '--release', '-p', 'neo-playback', '--example',
+                              'dsp_ref', '--', *args], cwd=FIRMWARE, check=True,
+                             capture_output=True, text=True).stdout
+    params = json.loads(out)
+    return params['gain'], params['bands']
+
+
+def dsp(pcm, bits, channels, bands, gain, state):
+    """neo_playback::dsp::Dsp::process, restated: the gain stage in Q4.28,
+    then Direct Form I biquads in Q2.30 sharing histories, second-order
+    error feedback, saturation at 2^29, rounding to the stream's depth."""
+    unity, limit, mask = 1 << 28, 1 << 29, (1 << 30) - 1
+    if not bands and gain == unity:
+        return pcm
+    width = bits // 8
+    out = bytearray()
+    for at in range(0, len(pcm) - width * channels + 1, width * channels):
+        for ch in range(channels):
+            s = int.from_bytes(pcm[at + ch * width:at + (ch + 1) * width], 'little', signed=True)
+            x = s << 8 if width == 2 else s
+            if gain != unity:
+                x = max(-limit, min(limit - 1, (x * gain + (1 << 27)) >> 28))
+            h, e = state.setdefault(ch, ([0] * (2 + 2 * len(bands)), [[0, 0] for _ in bands]))
+            x1, x2 = h[0], h[1]
+            h[0], h[1] = x, x1
+            for k, (b0, b1, b2, a1, a2) in enumerate(bands):
+                y1, y2 = h[2 + 2 * k], h[3 + 2 * k]
+                acc = b0 * x + b1 * x1 + b2 * x2 + a1 * y1 + a2 * y2 + 2 * e[k][0] - e[k][1]
+                y = max(-limit, min(limit - 1, acc >> 30))
+                e[k] = [acc & mask, e[k][0]]
+                h[2 + 2 * k], h[3 + 2 * k] = y, y1
+                x, x1, x2 = y, y1, y2
+            if width == 2:
+                out += max(-32768, min(32767, (x + 128) >> 8)).to_bytes(2, 'little', signed=True)
+            else:
+                out += max(-(1 << 23), min((1 << 23) - 1, x)).to_bytes(3, 'little', signed=True)
+    return bytes(out)
+
+
+def play_card(raw, card, what):
+    board, steps, _ = test_boot.boot(raw, card=card, core1=True)
+    clock = Clock(board)
+    assert report(board)[6] > 0, f'{what}: nothing queued'
+    return board, clock, steps
+
+
+def check_words(board, expected, what):
+    played = [w for w, _ in board.played]
+    cursor = 0
+    for vector, words in expected:
+        begin, end, error = match(played, cursor, words)
+        assert error is None, f'{what}, {vector}: {error} (from DMA word {begin})'
+        cursor = end
+
+
+def dsp_symbol():
+    elf = FIRMWARE / 'target' / 'thumbv7m-none-eabi' / 'release' / 'neo-device'
+    _, funcs = __import__('emu').symbols(elf)
+    hits = [(a, a + n) for a, n, name in funcs if 'dsp' in name and 'process' in name]
+    assert len(hits) == 1, f'Dsp::process not found once in the ELF: {hits}'
+    return hits[0]
+
+
+def check_library(raw, refs):
+    cfg = eq_settings()
+    playlist = b'#EXTM3U\r\nDISC10\\05OPUS.OPU\r\nnot there.flac\r\n/disc2/b/01flac.fla\r\n'
+    board, clock, steps = play_card(raw, nested_card(refs, cfg, playlist), 'nested card')
+    board.watch = dsp_symbol()
+    core1_from, ms_from = board.core1.instructions, board.ms
+    # Headphones out: with jack-pause off the card keeps playing.
+    board.jack_in = 0
+    for _ in range(400):
+        clock.lap()
+    assert report(board)[0] == 1 and report(board)[5] == 0, 'paused with jack-pause off'
+    clock.until(lambda: report(board)[4], PLAY_LIMIT_MS, 'the end of the nested queue')
+    core1_busy = (board.core1.instructions - core1_from) / ((board.ms - ms_from) * machine.CORE1_HZ / 1000)
+    _, _, underruns, failed, _, _, queued, _, active = report(board)
+    assert (failed, underruns, queued) == (0, 0, 3), f'nested card: {report(board)}'
+    expected, state, last, samples = [], {}, None, 0
+    for vector in NESTED_ORDER:
+        info, _, pcm = refs[vector]
+        fmt = (info['rate'], info['bits'], info['channels'])
+        if fmt != last:
+            state, last = {}, fmt
+        tags = ['4000', '800000'] if vector.startswith('flac') else None
+        gain, bands = dsp_params(cfg, info['rate'], tags)
+        out = dsp(pcm, info['bits'], info['channels'], bands, gain, state)
+        assert out != pcm
+        expected.append((vector, i2s_words(out, info['bits'], info['channels'])))
+        samples += len(pcm) // (info['bits'] // 8)
+    assert active == len(bands), f'{active} EQ bands in use, the host designs {len(bands)}'
+    check_words(board, expected, 'nested card')
+    per = board.watched / (samples * len(bands))
+    print(f'nested card: {queued} tracks in library order {[v.split("_")[0] for v in NESTED_ORDER]} '
+          f'(directory order differs); {len(bands)} EQ bands and ReplayGain (FLAC +4 dB, clipped to '
+          f'its 0.8 peak) equal the model bit for bit; headphones out kept playing (jack-pause off); '
+          f'Dsp::process ran {board.watched} instructions, {per:.1f} per sample and band; core 1 '
+          f'was busy {100 * core1_busy:.0f}% of its {machine.CORE1_HZ // 1_000_000} MHz decoding them; '
+          f'longest core-0 pass {clock.busy} instructions (the walk, the EQ design)')
+
+    cfg = settings(scope='playlist', playlist='/LIST.M3U')
+    board, clock, _ = play_card(raw, nested_card(refs, cfg, playlist), 'playlist card')
+    assert report(board)[6] == 2, f'the playlist queued {report(board)[6]} tracks, not 2'
+    clock.until(lambda: len(board.played) > 4000 and any(w for w, _ in board.played[-100:]),
+                2000, 'the first playlist track')
+    board.jack_in = 0
+    clock.until(lambda: report(board)[0] == 2, 200, 'a pause on unplugging')
+    held = len(board.played)
+    for _ in range(200):
+        clock.lap()
+    assert len(board.played) == held, 'the DMA kept playing with the headphones out'
+    board.jack_in = 1
+    press(clock, OK_KEY)
+    assert report(board)[0] == 1, 'OK did not resume'
+    clock.until(lambda: report(board)[4], PLAY_LIMIT_MS, 'the end of the playlist')
+    assert report(board)[3] == 0, f'{report(board)[3]} playlist tracks failed'
+    check_words(board, [(v, refs[v][1]) for v in PLAYLIST_ORDER], 'playlist card')
+    print(f'playlist card: LIST.M3U played {[v.split("_")[0] for v in PLAYLIST_ORDER]} in its order, '
+          f'the missing entry skipped; headphones out paused at once, OK resumed, every word equal '
+          f'to emu.py')
 
 
 if __name__ == '__main__':

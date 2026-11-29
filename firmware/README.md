@@ -16,11 +16,15 @@ What it should do:
 - Bring up the panel and the backlight, at stock's middle brightness setting.
 - Read the internal eMMC (read only) and find its ten decoders in the firmware slot it booted from.
   The title row says `Neo CE   10 decoders`, or why it found none: `no eMMC`, `no firmware slot` or `eMMC read failed`.
-- List the microSD card's root directory, up to 17 entries, in directory order.
-  Directories end in `/`; they and files that are not audio are grey.
-- Start playing at boot: every audio file in the root, in that order, whatever its name.
-  It plays FLAC, WAV, ALAC, APE, DSD, MP3, AAC and HE-AAC, Ogg Vorbis, Opus and WMA, by content.
-  The current file is highlighted, the row below the list shows `> 2/5 name`, and the bottom row shows the volume and the stream's rate and depth.
+- Index the whole card at boot: every folder, every file it can play (by content, whatever its name) with its tags, and every `.m3u` or `.m3u8`.
+  The index is bounded by RAM (176 KiB, about 1,500 tracks at 110 bytes each with long names and titles), not by a track count, and is rebuilt at each insertion.
+- Start playing at boot: all tracks in library order (folders by path, then files by name, both in natural order: `Disc 2` before `Disc 10`), or what `/NEOCE.CFG` asks for.
+  It plays FLAC, WAV, ALAC, APE, DSD, MP3, AAC and HE-AAC, Ogg Vorbis, Opus and WMA.
+  The screen lists the play order around the current track (title, else file name), highlighted; the row below shows `> 2/5 name`, and the bottom row the volume, the stream's rate and depth, and `no hp` without headphones.
+- Read `/NEOCE.CFG`, a text file (format in `crates/playback/src/settings.rs`), for: the volume; the 31-band EQ in 0.1 dB, its preamp (`auto` or a level); ReplayGain (`off`, `track` or `album`, a preamp, clip protection); the scope (`all`, `folder` or `album` of the last track, or `playlist` with a path); shuffle; repeat (`off`, `all`, `one`); pausing when the headphones come out (`jack-pause`, on by default); the last track and frame, where playback resumes.
+  This image only reads it. Built with `--features sd-write`, it also rewrites it in place, 3 s after a change and at power off: the file must already exist and be at least 1 KiB, since the image never changes the FAT, a directory or a file's size (`tests/test_settings_write.py`). It never writes the internal storage.
+- Apply the EQ and ReplayGain on core 0 in fixed point, with 36 dB of headroom inside and the automatic preamp; a flat EQ with no gain is bit for bit the decoded PCM.
+- Pause when the headphones come out (the jack detect of unit 2a, 150 ms filter), unless `jack-pause off`.
 - Join files of one format with no gap, even when the next one needs another decoder.
   A change of rate or depth drains the output first, so there is a short silence.
 - Skip a file at a rate the DAC link cannot clock (anything but 44.1, 48, 88.2, 96, 176.4 and 192 kHz) without sound; the bottom row shows `no I2S rate`.
@@ -28,7 +32,7 @@ What it should do:
 - Press OK to pause and again to resume. Once the last file has played, OK starts again from the first.
 - Hold Vol+ for half a second to skip to the next file, Vol- for the previous one (or the start of this one after 3 s), as NeoPod does. A short press steps the volume, as in stock.
 - Switch off after the power key is held for 2 seconds: playback stops (muted, DAC powered down, core 1 held in reset), the screen goes dark and the player turns off when you release the key.
-- List a card put in later and play it from the first file; stop and clear the list when it comes out.
+- Index a card put in later and play it as its settings say; stop and clear the list when it comes out.
 
 The power-on press does not count: power-off is armed only after the key has been up once.
 On USB power the player cannot cut its own rail, so after a long press it stays dark until you unplug it.
@@ -39,6 +43,8 @@ What is proven, and how:
   The eMMC holds the image, and the card a FAT32 volume with FLAC, AAC, MP3, WMA and Opus files at 44.1 and 48 kHz, 16 and 24 bits, stereo and mono.
   Every word the DMA takes from the I2S ring equals `core1/harness/emu.py`'s reference PCM for its file: 81,506 words in 2.8 s of emulated time, no underruns, and FLAC to AAC joined without a gap across a decoder reload.
   A pause and resume inside a file loses no sample; holding Vol+ skips; the long press sends stock's mute and power-down bytes.
+  A second card nests its tracks in folders out of natural order and carries `/NEOCE.CFG` with all 31 EQ bands, the automatic preamp and track ReplayGain: the tracks play in library order and every word equals the script's own model of the fixed-point chain on emu.py's PCM, with the bands and gain neo-playback's host build designs, bit for bit (the FLAC's +4 dB clipped to its 0.8 peak, the filter running on across the gapless join). The DSP costs 35 instructions per sample and band there. A third boot plays the card's M3U in its order, pauses when the headphones come out and resumes on OK, equal to emu.py.
+- `crates/playback/tests/` check the DSP against an f64 model (6 LSB RMS at 24 bits over 28 bands), flat against bypass and saturation; the player's EQ, ReplayGain and repeat boundaries; and the library over every `crates/fs` fixture volume: order, reopening each file, lookup, folder and album scopes, shuffle, M3U import and the arena bound.
 - `tests/test_boot.py` boots the image alone: the boot contract, stock's panel init bytes, a full screen, the decoders found on the eMMC, core 1 held in reset, the card listed, removed and listed again, the wheel, and the long press.
 - `tests/stock_oracle.py` runs stock DP3_V137's own routines under Unicorn and records their register accesses; the Rust drivers replay each one on a recording fake (`crates/hal/tests/`).
   Board init, key init, the backlight, the key scan, the wheel decoder, the panel init bytes, the audio path (DAC, I2C, I2S, DMA), the storage driver (SD and eMMC), the SARADC key ladder and core 1's reset, start and mailbox (stock 0x0306cb2c) all match stock.
@@ -55,21 +61,21 @@ Deliberate differences from stock, each explained in its module:
 - Stock learns its firmware slot from module 1, which this image does not run, so it finds the slot that holds its own module 0 (`crates/hal/src/package.rs`).
 - Stock reads its SARADC in an interrupt; this image polls it once per millisecond (`crates/hal/src/adc.rs`).
 
-Known limits of this candidate: no EQ is applied yet (the output is the decoded PCM, bit for bit), the highlighted file runs ahead of what you hear by up to the output buffer (about 0.37 s at 44.1 kHz), only the root directory plays, and the jack detect and headphone square of the last candidate are gone.
+Known limits of this candidate: the highlighted track runs ahead of what you hear by up to the output buffer (about 0.37 s at 44.1 kHz); the index walk runs in one go at boot and insertion, so a large card holds the screen until it ends; there are no menus yet, so only `/NEOCE.CFG` sets the EQ and modes; and 31 active EQ bands need about 96 million core-0 instructions a second at 44.1 kHz stereo (35 per sample and band, measured in emulation), twice that at 96 kHz, which may be more than core 0 has: watch for `u` on the bottom row with the EQ on.
 
 ### Testing it on a player
 
 1. Prove recovery first, following [release/FLASH_REVIEW.md](../release/FLASH_REVIEW.md), "Establish recovery before first flash".
    Take the two-pass full Rockusb backup with `tools/backup_stock.py`, and have a stock or CE recovery image ready.
 2. Build the image with `./build.sh --check` and confirm its SHA-256 matches `PINS.txt`.
-3. Put a few audio files in the root of a FAT32 or exFAT microSD card: one per format you want to hear, at 44.1 or 48 kHz to start with, plus a folder and a text file.
+3. Put a few audio files on a FAT32 or exFAT microSD card, some in folders: one per format you want to hear, at 44.1 or 48 kHz to start with, plus a text file and an `.m3u`. To try the EQ, add a `NEOCE.CFG` starting with `neo-settings 1`, then for example `eq on` and `eq-gains` with 31 values.
 4. Flash `out/neo.img` with the qualified Rockusb procedure in the same document, "Repeating the qualified Rockusb procedure".
    Write both slots, read back every byte and compare.
    Do not use the stock updater: the image is named `neo.img` so the updater cannot pick it up.
 5. Unplug USB, put the card in, start with the physical reset button, then the power key. Turn the volume down first: the wheel lowers it.
 6. Record what you see and hear, with the image hash:
    - Does the player stay on after you release the power key?
-   - What does the title row say? Is the list the card's root, in the order a computer shows it unsorted?
+   - What does the title row say? Is the list every track, folders and names in natural order?
    - Which file plays first, and does each format sound clean, at the right speed and pitch, with no clicks or dropouts?
    - Is there a gap between two files of one format? Between formats?
    - Which way of turning raises the volume? Does OK pause and resume? Does holding Vol+ skip forward and Vol- back?
@@ -97,6 +103,7 @@ The stock updater installs files with those names.
 - `tests/machine.py`: the emulated player both boot tests run on.
 - `tests/test_boot.py`: boots the packed image under Unicorn and drives its inputs.
 - `tests/test_play.py`: plays a card on both cores in emulation and compares the output with `emu.py`.
+- `tests/test_settings_write.py`: builds the `sd-write` variant and checks in emulation that it rewrites `/NEOCE.CFG` in place, only that file's sectors, across a fragmented chain.
 - `tests/stock_oracle.py`: records stock's own hardware routines into `crates/hal/tests/stock/`, with the audio routines in `tests/stock_audio.py`.
 - `tests/test_pack.py`: checks that `pack.py` refuses bad inputs.
 - `PINS.txt`: the image hash a build must reproduce.
