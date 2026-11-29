@@ -136,3 +136,6 @@ jobs:
 
       - name: Play the card under emulation
         run: python tests/test_play.py
+
+      - name: SD writes touch only the index and settings sectors
+        run: python tests/test_settings_write.py
