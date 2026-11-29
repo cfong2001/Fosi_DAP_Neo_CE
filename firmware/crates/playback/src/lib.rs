@@ -1,0 +1,692 @@
+//! The playback engine: a [`Player`] plays a [`Queue`] through core 1
+//! ([`Core1`]) into an output [`Sink`], with time from a [`Clock`].
+//!
+//! The player is two state machines side by side. [`Transport`] is what
+//! the listener asked for: `Stopped`, `Playing` or `Paused`. [`Stage`] is
+//! where core 1 is on the way there:
+//!
+//! - `Idle`: no stream for playback.
+//! - `Booting(t)`: the program for track `t` is loading.
+//! - `Opening(t, flush)`: OPEN is posted for `t`, with `Keep` for a
+//!   gapless hand-off and `Discard` to start afresh.
+//! - `Decoding(t)`: core 1 decodes `t`. The next track's file is already
+//!   open and probed, so its OPEN follows `t`'s END at once.
+//! - `Seeking(t, frame)`: SEEK is posted.
+//! - `Reloading(t)`: `t` needs another program, so the PCM ring drains
+//!   into the sink before the load.
+//! - `Closing`: the queue ended and the last PCM drains.
+//!
+//! PCM reaches the sink in stream order. A format change waits until the
+//! sink has played what it holds, then reconfigures it and redesigns the
+//! EQ for the new rate. Between tracks of one format nothing is dropped
+//! or inserted, so the joins are exact to the sample, across a program
+//! reload too. A track that will not open, ends in an error, or takes
+//! core 1 down is reported and skipped.
+
+#![no_std]
+
+use neo_eq::{BANDS, Biquad, design};
+use neo_link::{
+    Chunk, Codec, Event, Fifo, Flush, Format, Link, LinkError, Micros, Port, Reader, Status, Tag,
+};
+
+/// Playing longer than this makes "previous" restart the track.
+pub const RESTART_THRESHOLD_US: u64 = 3_000_000;
+/// The most PCM bytes one copy into the sink moves.
+const COPY_BYTES: usize = 4096;
+
+pub trait Clock {
+    fn now(&self) -> Micros;
+}
+
+/// What the player needs from core 1: [`neo_link::Link`] plus loading a
+/// program by codec. [`Engine`] is the real one.
+pub trait Core1 {
+    type Input;
+    /// The loaded program, booted or booting, carries `codec`.
+    fn carries(&self, codec: Codec) -> bool;
+    fn is_ready(&self) -> bool;
+    fn busy(&self) -> bool;
+    /// Starts loading a program that carries `codec`.
+    fn load(&mut self, codec: Codec, now: Micros) -> Result<(), Error>;
+    fn open(
+        &mut self,
+        codec: Codec,
+        input: Self::Input,
+        tag: Tag,
+        flush: Flush,
+    ) -> Result<(), LinkError>;
+    fn seek(&mut self, frame: u32) -> Result<(), LinkError>;
+    fn close(&mut self, flush: Flush) -> Result<(), LinkError>;
+    fn poll(&mut self, now: Micros) -> Result<(), LinkError>;
+    fn event(&mut self) -> Option<Event>;
+    fn front(&mut self) -> Option<(Tag, Format)>;
+    fn read_pcm(&mut self, buf: &mut [u8]) -> Result<Option<Chunk>, LinkError>;
+    fn pcm_held(&mut self) -> u32;
+    /// Holds core 1 in reset.
+    fn stop(&mut self);
+}
+
+/// The audio output: I2S and the DAC on the device. It duplicates mono
+/// and widens samples for I2S itself.
+pub trait Sink {
+    /// Sets rate, width and channels. Called only when nothing is pending.
+    fn configure(&mut self, format: Format);
+    /// Bytes of PCM, in the ring's format, that `write` takes now.
+    fn space(&self) -> usize;
+    fn write(&mut self, pcm: &[u8]);
+    /// Bytes written and not yet played.
+    fn pending(&self) -> usize;
+    fn pause(&mut self, paused: bool);
+    /// Drops what is pending.
+    fn flush(&mut self);
+    fn set_volume(&mut self, volume: u8);
+    fn set_eq(&mut self, bands: &[Biquad; 31]);
+}
+
+/// The tracks to play, in order.
+pub trait Queue {
+    type Input;
+    fn tracks(&self) -> usize;
+    /// Opens `track` and picks its codec, or `None` if it cannot.
+    fn open(&mut self, track: usize) -> Option<(Codec, Self::Input)>;
+}
+
+/// The program images [`Engine`] loads from.
+pub trait Images {
+    type Image: Reader;
+    fn image(&mut self, codec: Codec) -> Option<Self::Image>;
+}
+
+/// Why a track was skipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The queue could not open the file or tell its format.
+    Unreadable,
+    /// No program image carries the codec.
+    NoProgram(Codec),
+    /// Core 1 refused the stream or ended it with this error.
+    Decode(Status),
+    /// The link failed while the track was in core 1.
+    Link(LinkError),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    Stopped,
+    Playing,
+    Paused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Idle,
+    Booting(usize),
+    Opening(usize, Flush),
+    Decoding(usize),
+    Seeking(usize, u32),
+    Reloading(usize),
+    Closing,
+}
+
+impl Stage {
+    /// The track core 1 is busy with.
+    fn track(self) -> Option<usize> {
+        match self {
+            Stage::Booting(t)
+            | Stage::Opening(t, _)
+            | Stage::Decoding(t)
+            | Stage::Seeking(t, _)
+            | Stage::Reloading(t) => Some(t),
+            Stage::Idle | Stage::Closing => None,
+        }
+    }
+}
+
+/// What the player reports, oldest first from [`Player::event`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The track's first PCM went to the sink.
+    TrackStarted(usize),
+    TrackFailed(usize, Error),
+    /// The last track played out, or every track failed.
+    QueueEnded,
+}
+
+/// A track opened by the queue and not yet handed to core 1.
+struct Prepared<I> {
+    track: usize,
+    codec: Codec,
+    input: I,
+}
+
+/// The track whose PCM goes to the sink, and the frame it has reached.
+#[derive(Clone, Copy, Debug)]
+struct Audible {
+    track: usize,
+    frame: u64,
+    rate: u32,
+}
+
+pub struct Player<C: Core1, S, Q, K> {
+    core1: C,
+    sink: S,
+    queue: Q,
+    clock: K,
+    transport: Transport,
+    stage: Stage,
+    /// The track playback stands at: playing, paused, or next to play.
+    cursor: usize,
+    audible: Option<Audible>,
+    /// The last track [`Notice::TrackStarted`] named since a start.
+    started: Option<usize>,
+    /// The next track's file, opened before the current one ends, or the
+    /// track a program loads for.
+    prepared: Option<Prepared<C::Input>>,
+    /// A start at (track, frame) that waits for core 1 to be free.
+    restart: Option<(usize, u32)>,
+    /// A frame to seek to once the opening track opens.
+    seek_after_open: Option<u32>,
+    /// The frame a seek landed on, for the position.
+    seek_base: Option<(usize, u64)>,
+    close_wanted: bool,
+    /// Failures since a track last opened, to stop when every track fails.
+    failures: usize,
+    sink_format: Option<Format>,
+    eq: [i16; 31],
+    notices: Fifo<Notice, 32>,
+    buf: [u8; COPY_BYTES],
+}
+
+impl<C, S, Q, K> Player<C, S, Q, K>
+where
+    C: Core1,
+    S: Sink,
+    Q: Queue<Input = C::Input>,
+    K: Clock,
+{
+    pub fn new(core1: C, sink: S, queue: Q, clock: K) -> Self {
+        Player {
+            core1,
+            sink,
+            queue,
+            clock,
+            transport: Transport::Stopped,
+            stage: Stage::Idle,
+            cursor: 0,
+            audible: None,
+            started: None,
+            prepared: None,
+            restart: None,
+            seek_after_open: None,
+            seek_base: None,
+            close_wanted: false,
+            failures: 0,
+            sink_format: None,
+            eq: [0; 31],
+            notices: Fifo::new(),
+            buf: [0; COPY_BYTES],
+        }
+    }
+
+    pub fn core1_mut(&mut self) -> &mut C {
+        &mut self.core1
+    }
+
+    pub fn sink(&self) -> &S {
+        &self.sink
+    }
+
+    pub fn sink_mut(&mut self) -> &mut S {
+        &mut self.sink
+    }
+
+    pub fn transport(&self) -> Transport {
+        self.transport
+    }
+
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    /// The track playback stands at, and the frame of it sent to the sink.
+    pub fn position(&self) -> (usize, u64) {
+        match self.audible {
+            Some(a) if a.track == self.cursor => (a.track, a.frame),
+            _ => (self.cursor, 0),
+        }
+    }
+
+    pub fn event(&mut self) -> Option<Notice> {
+        self.notices.pop()
+    }
+
+    pub fn play(&mut self) {
+        match self.transport {
+            Transport::Playing => {}
+            Transport::Paused => {
+                self.transport = Transport::Playing;
+                self.sink.pause(false);
+            }
+            Transport::Stopped => {
+                self.transport = Transport::Playing;
+                self.failures = 0;
+                self.restart = Some((self.cursor, 0));
+            }
+        }
+    }
+
+    /// Holds the sink; core 1 then waits for space in the PCM ring.
+    pub fn pause(&mut self) {
+        if self.transport == Transport::Playing {
+            self.transport = Transport::Paused;
+            self.sink.pause(true);
+        }
+    }
+
+    /// Stops and drops what was buffered. The cursor stays on its track.
+    pub fn stop(&mut self) {
+        self.transport = Transport::Stopped;
+        self.sink.flush();
+        self.sink.pause(false);
+        self.restart = None;
+        self.prepared = None;
+        self.seek_after_open = None;
+        self.audible = None;
+        self.close_wanted = !matches!(self.stage, Stage::Idle | Stage::Booting(_));
+        self.stage = Stage::Idle;
+    }
+
+    pub fn jump(&mut self, track: usize) {
+        if track >= self.queue.tracks() {
+            return;
+        }
+        self.cursor = track;
+        if self.transport != Transport::Stopped {
+            self.failures = 0;
+            self.restart = Some((track, 0));
+        }
+    }
+
+    pub fn next(&mut self) {
+        if self.cursor + 1 < self.queue.tracks() {
+            self.jump(self.cursor + 1);
+        } else if self.transport != Transport::Stopped {
+            self.stop();
+            self.notices.push(Notice::QueueEnded);
+        }
+    }
+
+    /// Back to the track's start, or to the track before when this one
+    /// has played for less than [`RESTART_THRESHOLD_US`].
+    pub fn previous(&mut self) {
+        let played_us = self
+            .audible
+            .filter(|a| a.track == self.cursor)
+            .map_or(0, |a| a.frame * 1_000_000 / u64::from(a.rate));
+        if played_us < RESTART_THRESHOLD_US {
+            self.jump(self.cursor.saturating_sub(1));
+        } else {
+            self.jump(self.cursor);
+        }
+    }
+
+    /// Moves the current track to `frame`: SEEK when core 1 still decodes
+    /// it, else a fresh OPEN and then SEEK.
+    pub fn seek(&mut self, frame: u32) {
+        if self.transport == Transport::Stopped {
+            return;
+        }
+        let track = self.cursor;
+        if self.stage == Stage::Decoding(track) && self.restart.is_none() && !self.core1.busy() {
+            match self.core1.seek(frame) {
+                Ok(()) => {
+                    self.sink.flush();
+                    self.stage = Stage::Seeking(track, frame);
+                }
+                Err(e) => self.recover(e),
+            }
+        } else {
+            self.restart = Some((track, frame));
+        }
+    }
+
+    pub fn set_volume(&mut self, volume: u8) {
+        self.sink.set_volume(volume);
+    }
+
+    /// Sets the 31 band gains in 0.1 dB, designed for the output's rate.
+    pub fn set_eq(&mut self, gains: [i16; 31]) {
+        self.eq = gains;
+        self.apply_eq();
+    }
+
+    fn apply_eq(&mut self) {
+        let Some(format) = self.sink_format else {
+            return;
+        };
+        let mut bands = [Biquad::IDENTITY; 31];
+        for ((out, band), &gain) in bands.iter_mut().zip(&BANDS).zip(&self.eq) {
+            *out = design(band, gain, format.rate);
+        }
+        self.sink.set_eq(&bands);
+    }
+
+    /// Runs the engine: core 1's events, waiting starts, and PCM into the
+    /// sink. Call it often.
+    pub fn poll(&mut self) {
+        if let Err(e) = self.core1.poll(self.clock.now()) {
+            self.recover(e);
+        }
+        while let Some(event) = self.core1.event() {
+            self.on_event(event);
+        }
+        if self.close_wanted && self.core1.is_ready() && !self.core1.busy() {
+            self.close_wanted = false;
+            if let Err(e) = self.core1.close(Flush::Discard) {
+                self.recover(e);
+            }
+        }
+        if let Some((track, frame)) = self.restart
+            && !self.core1.busy()
+        {
+            self.restart = None;
+            self.start(track, frame);
+        }
+        match self.stage {
+            Stage::Reloading(track) if self.core1.pcm_held() == 0 => self.boot(track),
+            Stage::Closing
+                if !self.core1.busy() && self.core1.pcm_held() == 0 && self.sink.pending() == 0 =>
+            {
+                self.end_queue();
+            }
+            _ => {}
+        }
+        if self.transport == Transport::Playing {
+            self.drain();
+        }
+    }
+
+    /// Starts `track` at `frame`, keeping nothing of the old stream.
+    fn start(&mut self, track: usize, frame: u32) {
+        self.sink.flush();
+        self.audible = None;
+        self.started = None;
+        self.close_wanted = false;
+        self.prepared = None;
+        self.seek_base = None;
+        let Some(p) = self.prepare(track) else {
+            return self.end_queue();
+        };
+        self.cursor = p.track;
+        self.seek_after_open = (frame != 0).then_some(frame);
+        if self.core1.carries(p.codec) && self.core1.is_ready() {
+            self.post_open(p, Flush::Discard);
+        } else {
+            let track = p.track;
+            self.prepared = Some(p);
+            self.boot(track);
+        }
+    }
+
+    /// Opens `track`, or the first track after it that opens.
+    fn prepare(&mut self, mut track: usize) -> Option<Prepared<C::Input>> {
+        while track < self.queue.tracks() {
+            if let Some((codec, input)) = self.queue.open(track) {
+                return Some(Prepared {
+                    track,
+                    codec,
+                    input,
+                });
+            }
+            self.notices
+                .push(Notice::TrackFailed(track, Error::Unreadable));
+            track += 1;
+        }
+        None
+    }
+
+    fn boot(&mut self, track: usize) {
+        let Some(codec) = self.prepared.as_ref().map(|p| p.codec) else {
+            return self.end_queue();
+        };
+        match self.core1.load(codec, self.clock.now()) {
+            Ok(()) => self.stage = Stage::Booting(track),
+            Err(e) => self.fail(track, e),
+        }
+    }
+
+    fn post_open(&mut self, p: Prepared<C::Input>, flush: Flush) {
+        let track = p.track;
+        match self.core1.open(p.codec, p.input, track as Tag, flush) {
+            Ok(()) => self.stage = Stage::Opening(track, flush),
+            Err(e) => self.recover(e),
+        }
+    }
+
+    /// After a stream ends: `track` follows it gapless if the program
+    /// carries it, else after a reload once the ring has drained.
+    fn hand_off(&mut self, track: usize) {
+        let next = match self.prepared.take() {
+            Some(p) if p.track >= track => Some(p),
+            _ => self.prepare(track),
+        };
+        match next {
+            Some(p) if self.core1.carries(p.codec) => self.post_open(p, Flush::Keep),
+            Some(p) => {
+                self.stage = Stage::Reloading(p.track);
+                self.prepared = Some(p);
+            }
+            None => match self.core1.close(Flush::Keep) {
+                Ok(()) => self.stage = Stage::Closing,
+                Err(e) => self.recover(e),
+            },
+        }
+    }
+
+    fn on_event(&mut self, event: Event) {
+        let stage = self.stage;
+        match event {
+            Event::Ready => {
+                if let Stage::Booting(track) = stage
+                    && let Some(p) = self.prepared.take()
+                {
+                    debug_assert_eq!(p.track, track);
+                    self.post_open(p, Flush::Discard);
+                }
+            }
+            Event::Opened { .. } => {
+                let Stage::Opening(track, _) = stage else {
+                    return;
+                };
+                self.failures = 0;
+                self.stage = Stage::Decoding(track);
+                if let Some(frame) = self.seek_after_open.take() {
+                    self.seek(frame);
+                }
+                // Open the next file now, so its OPEN can follow END at once.
+                if self.prepared.is_none() {
+                    self.prepared = self.prepare(track + 1);
+                }
+            }
+            Event::OpenFailed { status, .. } => {
+                let Stage::Opening(track, flush) = stage else {
+                    return;
+                };
+                self.notices
+                    .push(Notice::TrackFailed(track, Error::Decode(status)));
+                self.failures += 1;
+                match flush {
+                    Flush::Keep => self.hand_off(track + 1),
+                    Flush::Discard => self.restart = Some((track + 1, 0)),
+                }
+            }
+            Event::Seeked { tag, frame } => {
+                if stage == Stage::Seeking(tag as usize, frame) {
+                    self.stage = Stage::Decoding(tag as usize);
+                    self.audible = None;
+                    self.seek_base = Some((tag as usize, u64::from(frame)));
+                }
+            }
+            Event::SeekFailed { status, .. } => {
+                if let Stage::Seeking(track, _) = stage {
+                    self.notices
+                        .push(Notice::TrackFailed(track, Error::Decode(status)));
+                    self.restart = Some((track + 1, 0));
+                }
+            }
+            Event::Ended { tag, status } => {
+                if stage != Stage::Decoding(tag as usize) {
+                    return;
+                }
+                if status != Status::End {
+                    // The frames before the error are valid and still play.
+                    self.notices
+                        .push(Notice::TrackFailed(tag as usize, Error::Decode(status)));
+                }
+                self.hand_off(tag as usize + 1);
+            }
+            Event::Played { .. } | Event::Closed => {}
+        }
+    }
+
+    /// The link failed and core 1 is down: skip the track it had.
+    fn recover(&mut self, error: LinkError) {
+        self.core1.stop();
+        let bad = self.stage.track().unwrap_or(self.cursor);
+        self.fail(bad, Error::Link(error));
+    }
+
+    fn fail(&mut self, track: usize, error: Error) {
+        self.notices.push(Notice::TrackFailed(track, error));
+        self.failures += 1;
+        self.stage = Stage::Idle;
+        self.prepared = None;
+        if self.failures > self.queue.tracks() {
+            self.end_queue();
+        } else {
+            self.restart = Some((track + 1, 0));
+        }
+    }
+
+    fn end_queue(&mut self) {
+        self.stage = Stage::Idle;
+        self.transport = Transport::Stopped;
+        self.restart = None;
+        self.prepared = None;
+        self.audible = None;
+        self.notices.push(Notice::QueueEnded);
+    }
+
+    /// Moves PCM from the ring into the sink, stream by stream.
+    fn drain(&mut self) {
+        for _ in 0..16 {
+            let Some((tag, format)) = self.core1.front() else {
+                return;
+            };
+            let track = tag as usize;
+            if self.sink_format != Some(format) {
+                if self.sink.pending() > 0 {
+                    return;
+                }
+                self.sink.configure(format);
+                self.sink_format = Some(format);
+                self.apply_eq();
+            }
+            if self.audible.is_none_or(|a| a.track != track) {
+                let base = self.seek_base.take().filter(|&(t, _)| t == track);
+                let frame = base.map_or(0, |(_, f)| f);
+                self.audible = Some(Audible {
+                    track,
+                    frame,
+                    rate: format.rate,
+                });
+                self.cursor = track;
+                if self.started != Some(track) {
+                    self.started = Some(track);
+                    self.notices.push(Notice::TrackStarted(track));
+                }
+            }
+            let room = self.sink.space().min(COPY_BYTES);
+            match self.core1.read_pcm(&mut self.buf[..room]) {
+                Ok(Some(chunk)) => {
+                    self.sink.write(&self.buf[..chunk.bytes]);
+                    if let Some(a) = &mut self.audible {
+                        a.frame += (chunk.bytes / chunk.format.frame_bytes() as usize) as u64;
+                    }
+                }
+                Ok(None) => return,
+                Err(e) => return self.recover(e),
+            }
+        }
+    }
+}
+
+/// The real [`Core1`]: the link and the program images.
+pub struct Engine<P, R, I> {
+    pub link: Link<P, R>,
+    pub images: I,
+}
+
+impl<P: Port, R: Reader, I: Images> Core1 for Engine<P, R, I> {
+    type Input = R;
+
+    fn carries(&self, codec: Codec) -> bool {
+        self.link.program().is_some_and(|p| p.carries(codec))
+    }
+
+    fn is_ready(&self) -> bool {
+        self.link.is_ready()
+    }
+
+    fn busy(&self) -> bool {
+        self.link.busy()
+    }
+
+    fn load(&mut self, codec: Codec, now: Micros) -> Result<(), Error> {
+        let mut image = self.images.image(codec).ok_or(Error::NoProgram(codec))?;
+        let program = self.link.load(&mut image, now).map_err(Error::Link)?;
+        if program.carries(codec) {
+            Ok(())
+        } else {
+            self.link.stop();
+            Err(Error::NoProgram(codec))
+        }
+    }
+
+    fn open(&mut self, codec: Codec, input: R, tag: Tag, flush: Flush) -> Result<(), LinkError> {
+        self.link.open(codec, input, tag, flush)
+    }
+
+    fn seek(&mut self, frame: u32) -> Result<(), LinkError> {
+        self.link.seek(frame)
+    }
+
+    fn close(&mut self, flush: Flush) -> Result<(), LinkError> {
+        self.link.close(flush)
+    }
+
+    fn poll(&mut self, now: Micros) -> Result<(), LinkError> {
+        self.link.poll(now)
+    }
+
+    fn event(&mut self) -> Option<Event> {
+        self.link.event()
+    }
+
+    fn front(&mut self) -> Option<(Tag, Format)> {
+        self.link.front()
+    }
+
+    fn read_pcm(&mut self, buf: &mut [u8]) -> Result<Option<Chunk>, LinkError> {
+        self.link.read_pcm(buf)
+    }
+
+    fn pcm_held(&mut self) -> u32 {
+        self.link.pcm_held()
+    }
+
+    fn stop(&mut self) {
+        self.link.stop();
+    }
+}
