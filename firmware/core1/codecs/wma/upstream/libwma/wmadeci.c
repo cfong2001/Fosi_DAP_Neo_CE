@@ -424,9 +424,10 @@ int wma_decode_init(WMADecodeContext* s, asf_waveformatex_t *wfx)
             s->coefs_end[k] = (s->frame_len - ((s->frame_len * 9) / 100)) >> k;
             /* high freq computation */
 
-            fixed32 tmp1 = high_freq*2;            /* high_freq is a fixed32!*/
-            fixed32 tmp2=itofix32(s->sample_rate>>1);
-            s->high_band_start[k] = fixtoi32( fixdiv32(tmp1, tmp2) * (block_len>>1) +0x8000);
+            /* high_freq is a fixed32, and high_freq * 2 overflows it from
+               44.1 kHz up: compute in 64 bits, rounded as ffmpeg does */
+            s->high_band_start[k] = (int)((((int64_t)high_freq * 2 * block_len) /
+                                           s->sample_rate + 0x8000) >> 16);
 
             /*
             s->high_band_start[k] = (int)((block_len * 2 * high_freq) /
@@ -489,28 +490,19 @@ int wma_decode_init(WMADecodeContext* s, asf_waveformatex_t *wfx)
 
     if (s->use_noise_coding) /* init the noise generator */
     {
-        /* LSP values are simply 2x the EXP values */
+        /* LSP values are simply 2x the EXP values. The table stays
+           constant: its values are scaled where they are read. */
         if (s->use_exp_vlc)
         {
             s->noise_mult = 0x51f;
-            /*unlikely, but we may have previoiusly used this table for LSP,
-            so halve the values if needed*/
-            if(noisetable_exp[0] == 0x0a) {
-                for (i=0;i<NOISE_TAB_SIZE;++i)
-                    noisetable_exp[i] >>= 1;  
-            }
-            s->noise_table = noisetable_exp;
+            s->noise_scale = 1;
         }
         else
         {
             s->noise_mult = 0xa3d;
-            /*check that we haven't already doubled this table*/
-            if(noisetable_exp[0] == 0x5) { 
-                for (i=0;i<NOISE_TAB_SIZE;++i)
-                    noisetable_exp[i] <<= 1;
-            }
-            s->noise_table = noisetable_exp;
+            s->noise_scale = 2;
         }
+        s->noise_table = noisetable_exp;
 #if 0
 /*TODO:  Rockbox has a dither function.  Consider using it for noise coding*/
 
@@ -1123,7 +1115,13 @@ static int wma_decode_block(WMADecodeContext *s)
 
         if (s->version == 1)
         {
-             mdct_norm *= fixtoi32(fixsqrt32(itofix32(n4)));
+            /* 1/sqrt(n4) in 16.16, rounded: an integer sqrt(n4) made the
+               norm 3% too small for blocks of 256 and 1024 */
+            uint32_t x = 1u << (32 - (s->block_len_bits - 1));
+            uint32_t r = (uint32_t)fixsqrt32((fixed32)x) >> (PRECISION / 2);
+            if (r * r + r < x)
+                r++;
+            mdct_norm = (fixed32)r;
         }
     }
 
@@ -1138,7 +1136,8 @@ static int wma_decode_block(WMADecodeContext *s)
             fixed32 *coefs, atemp;
             fixed64 mult;
             fixed64 mult1;
-            fixed32 noise, temp1, temp2, mult2;
+            fixed32 noise, temp1, temp2, mult2, mult_m;
+            int mult_shift;
             int i, j, n, n1, last_high_band, esize;
             uint64_t exp_power[HIGH_BAND_MAX_SIZE];
 
@@ -1169,11 +1168,17 @@ static int wma_decode_block(WMADecodeContext *s)
                 mult = fixdiv64(pow_table[total_gain+20],Fixed32To64(s->max_exponent[ch]));
                 mult = mult* mdct_norm;
                 mult1 = mult;
+                /* mult with 31 significant bits: mult >> 18 alone keeps as
+                   few as 6, and the coded values lost up to 3% of their gain */
+                mult_shift = 0;
+                while ((mult >> mult_shift) > 0x7fffffff)
+                    mult_shift++;
+                mult_m = (fixed32)(mult >> mult_shift);
 
                 /* very low freqs : noise */
                 for(i = 0;i < s->coefs_start; ++i)
                 {
-                    *coefs++ = fixmul32( (fixmul32(s->noise_table[s->noise_index],
+                    *coefs++ = fixmul32( (fixmul32(s->noise_table[s->noise_index] * s->noise_scale,
                             exponents[i<<bsize>>esize])>>4),(fixed32)(mult1>>16)) >>2;
                     s->noise_index = (s->noise_index + 1) & (NOISE_TAB_SIZE - 1);
                 }
@@ -1230,7 +1235,7 @@ static int wma_decode_block(WMADecodeContext *s)
 
                         for(i = 0;i < n; ++i)
                         {
-                            noise = s->noise_table[s->noise_index];
+                            noise = s->noise_table[s->noise_index] * s->noise_scale;
                             s->noise_index = (s->noise_index + 1) & (NOISE_TAB_SIZE - 1);
                             *coefs++ = fixmul32((fixmul32(exponents[i<<bsize>>esize],noise)>>4),
                                     gain) >>2;
@@ -1243,12 +1248,13 @@ static int wma_decode_block(WMADecodeContext *s)
                         /* coded values + small noise */
                         for(i = 0;i < n; ++i)
                         {
-                            noise = s->noise_table[s->noise_index];
+                            noise = s->noise_table[s->noise_index] * s->noise_scale;
                             s->noise_index = (s->noise_index + 1) & (NOISE_TAB_SIZE - 1);
 
                            /*don't forget to renormalize the noise*/
                            temp1 = (((int32_t)*coefs1++)<<16) + (noise>>4);
-                           temp2 = fixmul32(exponents[i<<bsize>>esize], mult>>18);
+                           temp2 = (fixed32)(((int64_t)exponents[i<<bsize>>esize] * mult_m)
+                                             >> (16 + 18 - mult_shift));
                            *coefs++ = fixmul32(temp1, temp2);
                         }
                         exponents += n<<bsize>>esize;
@@ -1261,7 +1267,7 @@ static int wma_decode_block(WMADecodeContext *s)
                 for (i = 0; i < n; ++i)
                 {
                     /*renormalize the noise product and then reduce to 14.18 precison*/
-                    *coefs++ = fixmul32(s->noise_table[s->noise_index],mult2) >>6;
+                    *coefs++ = fixmul32(s->noise_table[s->noise_index] * s->noise_scale,mult2) >>6;
 
                     s->noise_index = (s->noise_index + 1) & (NOISE_TAB_SIZE - 1);
                 }

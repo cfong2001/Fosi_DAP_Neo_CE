@@ -51,6 +51,7 @@ out_ring_bytes)` in the header holds:
 |---|---|---|---|
 | alac, ape, dsd, flac, mp3, opus, vorbis, wav | 120 KiB | 64 KiB | 64 KiB |
 | mp4 (AAC, HE-AAC) | 200 KiB | 16 KiB | 32 KiB |
+| wma | 208 KiB | 8 KiB | 32 KiB |
 
 With 64 KiB rings every address is that of version 1.
 

@@ -1,0 +1,16 @@
+--- a/libwma/wmadeci.c
++++ b/libwma/wmadeci.c
+@@ -424,9 +424,10 @@
+             s->coefs_end[k] = (s->frame_len - ((s->frame_len * 9) / 100)) >> k;
+             /* high freq computation */
+ 
+-            fixed32 tmp1 = high_freq*2;            /* high_freq is a fixed32!*/
+-            fixed32 tmp2=itofix32(s->sample_rate>>1);
+-            s->high_band_start[k] = fixtoi32( fixdiv32(tmp1, tmp2) * (block_len>>1) +0x8000);
++            /* high_freq is a fixed32, and high_freq * 2 overflows it from
++               44.1 kHz up: compute in 64 bits, rounded as ffmpeg does */
++            s->high_band_start[k] = (int)((((int64_t)high_freq * 2 * block_len) /
++                                           s->sample_rate + 0x8000) >> 16);
+ 
+             /*
+             s->high_band_start[k] = (int)((block_len * 2 * high_freq) /

@@ -24,8 +24,7 @@ shared file. `codecs/wav/` and `programs/wav/` are the worked example.
   another but needs a different split gets its own program: ALAC shares
   `codecs/mp4demux` with AAC, and each has a program.
 
-The one shared line a port may need is a codec id (step 1 below). WMA and
-DSD have none yet.
+The one shared line a port may need is a codec id (step 1 below).
 
 ## Check the licence first
 

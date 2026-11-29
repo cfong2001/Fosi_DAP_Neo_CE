@@ -28,4 +28,4 @@ commit: cb8d42cf9ca222472bcf464a662899bf5f4eb12b
 sha256: 1492ab3def1e3940e810e3ff438bae869d1cee8a8a238b13144684434ccf68eb
 licence: LGPL-2.0-or-later AND LGPL-2.1-or-later AND GPL-2.0-or-later AND BSD-3-Clause
 licence_file: COPYING
-patches: none
+patches: patches/0001-constant-noise-table.patch patches/0002-high-band-start-in-64-bits.patch patches/0003-noise-coded-gain-precision.patch patches/0004-version-1-mdct-norm.patch
