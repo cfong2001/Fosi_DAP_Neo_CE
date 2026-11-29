@@ -4,7 +4,7 @@
 use neo_link::abi::*;
 use neo_link::image::{CRC_FIELD, Crc32};
 use neo_link::{
-    Codec, Event, Flush, ImageError, Link, LinkError, Port, READY_TIMEOUT, STALL_TIMEOUT,
+    Codec, Eq, Event, Flush, ImageError, Link, LinkError, Port, READY_TIMEOUT, STALL_TIMEOUT,
     Violation, Wait,
 };
 
@@ -139,7 +139,9 @@ fn ready_link() -> TestLink {
 fn load_places_the_image_zeroes_the_blocks_and_releases() {
     let mut fake = Fake::new(Boot::Silent);
     fake.set(CE_HOST_BLOCK + 0x100, 0xDEAD);
-    fake.set(CE_DSP_BLOCK + 0xFFC, 0xBEEF);
+    fake.set(CE_DSP_BLOCK + 0x800, 0xBEEF);
+    // The EQ's filter state runs on across a reload: left as it is.
+    fake.set(CE_EQ_STATE + CE_EQ_STATE_BYTES - 4, 0x5EED);
     let mut link: TestLink = Link::new(fake);
     let img = image(0x1234);
     let program = link.load(&mut img.as_slice(), 0).unwrap();
@@ -148,8 +150,22 @@ fn load_places_the_image_zeroes_the_blocks_and_releases() {
     assert_eq!(program.out_ring, program.in_ring + (64 << 10));
     let fake = link.port();
     assert_eq!(&fake.mem[..img.len()], &img[..]);
-    let blocks = (CE_HOST_BLOCK - BASE) as usize..(CE_DSP_BLOCK + CE_BLOCK_SIZE - BASE) as usize;
-    assert!(fake.mem[blocks].iter().all(|&b| b == 0));
+    let at = |addr: u32| (addr - BASE) as usize;
+    let state = at(CE_EQ_STATE)..at(CE_EQ_STATE + CE_EQ_STATE_BYTES);
+    assert!(
+        fake.mem[at(CE_HOST_BLOCK)..state.start]
+            .iter()
+            .all(|&b| b == 0)
+    );
+    assert!(
+        fake.mem[state.end..at(CE_DSP_BLOCK + CE_BLOCK_SIZE)]
+            .iter()
+            .all(|&b| b == 0)
+    );
+    assert_eq!(
+        &fake.mem[state.end - 4..state.end],
+        &0x5EEDu32.to_le_bytes()
+    );
     assert_eq!((fake.held, fake.releases), (false, 1));
 }
 
@@ -236,6 +252,58 @@ fn commands_wait_their_turn() {
     assert_eq!(host(fake, CE_HOST_OFS_CMD_SEQ), 1);
     assert_eq!(host(fake, CE_HOST_OFS_OPEN_SIZE), 64);
     assert_eq!(host(fake, CE_HOST_OFS_OPEN_CODEC), CE_CODEC_WAV);
+}
+
+#[test]
+fn the_eq_goes_to_the_segment_core_1_writes() {
+    let mut link = ready_link();
+    let eq = |reset| Eq {
+        reset,
+        gain: 0x0800_0000,
+        bands: &[[1, 2, 3, -2, 5], [6, 7, 8, -7, 10]],
+    };
+    assert!(!link.set_eq(&eq(true)), "no segment yet");
+    link.filter_streams(true);
+    link.open(Codec::Wav, &[0u8; 64][..], 3, Flush::Discard)
+        .unwrap();
+    let host = |link: &mut TestLink, ofs: u32| link.port_mut().read32(CE_HOST_BLOCK + ofs);
+    // Ahead of the acknowledgement: for the segment the OPEN starts.
+    assert!(link.set_eq(&eq(true)));
+    assert_eq!(host(&mut link, CE_HOST_OFS_EQ_SEG), 1);
+    assert_eq!(host(&mut link, CE_HOST_OFS_OPEN_FLAGS), CE_OPEN_EQ);
+    let fake = link.port_mut();
+    for (ofs, value) in [
+        (CE_DSP_OFS_SAMPLE_RATE, 44100),
+        (CE_DSP_OFS_CHANNELS, 2),
+        (CE_DSP_OFS_BITS, 16),
+        (CE_DSP_OFS_SEG_ID, 1),
+        (CE_DSP_OFS_CMD_ACK, 1),
+    ] {
+        fake.set(CE_DSP_BLOCK + ofs, value);
+    }
+    link.poll(2).unwrap();
+    assert!(matches!(link.event(), Some(Event::Opened { tag: 3, .. })));
+    assert!(link.set_eq(&eq(true)));
+    let fields = [
+        CE_HOST_OFS_EQ_SEQ,
+        CE_HOST_OFS_EQ_SEG,
+        CE_HOST_OFS_EQ_FLAGS,
+        CE_HOST_OFS_EQ_GAIN,
+        CE_HOST_OFS_EQ_BANDS,
+    ]
+    .map(|ofs| host(&mut link, ofs));
+    assert_eq!(fields, [4, 1, CE_EQ_RESET, 0x0800_0000, 2]);
+    let coefs: Vec<i32> = (0..10)
+        .map(|i| host(&mut link, CE_HOST_OFS_EQ_COEF + 4 * i) as i32)
+        .collect();
+    assert_eq!(coefs, [1, 2, 3, -2, 5, 6, 7, 8, -7, 10]);
+    // Again for the same segment: the sequence stays even between copies.
+    assert!(link.set_eq(&eq(false)));
+    assert_eq!(host(&mut link, CE_HOST_OFS_EQ_SEQ), 6);
+    assert_eq!(host(&mut link, CE_HOST_OFS_EQ_FLAGS), 0);
+    // A command posted after it ends the segment's claim.
+    link.close(Flush::Keep).unwrap();
+    assert!(!link.set_eq(&eq(false)));
 }
 
 #[test]

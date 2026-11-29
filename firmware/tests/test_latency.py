@@ -295,22 +295,35 @@ def eq_cfg(on):
 
 
 def heavy_96k(raw, cover):
-    """31 bands at 96 kHz, 24 bits: what it costs and whether it keeps up."""
+    """31 bands at 96 kHz, 24 bits: what it costs core 1, and whether the
+    output and the interface keep up."""
     tracks = [('flac_96k_s24_2ch_noise', None), ('flac_96k_s24_2ch_noise', cover)]
-    p = Player(raw, card(eq_cfg(True), tracks), '31 bands at 96 kHz', watch=tp.dsp_symbol())
+    p = Player(raw, card(eq_cfg(True), tracks), '31 bands at 96 kHz')
     p.until(lambda: any(w for w, _ in p.board.played), 4000, 'the first sound')
     b = p.board
-    start_ms, dsp_from, thread_from, played_from = b.ms, b.watched, b.thread_total, len(b.played)
+    played_from = len(b.played)
+    # Once core 1 has filled its PCM ring, it runs at the stream's pace.
+    b.run_for(500)
+    start_ms, thread_from = b.ms, b.thread_total
+    eq_from, core1_from, head_from = b.core1.eq, b.core1.instructions, out_head(b)
     b.run_for(1500)
     ms = b.ms - start_ms
-    budget = ms * CORE0_HZ / 1000
+    budget, budget1 = ms * CORE0_HZ / 1000, ms * machine.CORE1_HZ / 1000
     zeros = sum(1 for w, _ in b.played[played_from:] if not w)
-    print(f'31 bands at 96 kHz, 24 bits, {ms} ms: the EQ took {100 * (b.watched - dsp_from) / budget:.0f}% '
-          f'of core 0 and the thread got {100 * (b.thread_total - thread_from) / budget:.1f}% (it '
-          f'needs 31 x 2 x 96000 x 32 = {31 * 2 * 96_000 * 32 / CORE0_HZ * 100:.0f}% at the '
-          f'measured 32 instructions per sample and band); the DMA played '
-          f'{100 * zeros / max(1, len(b.played) - played_from):.0f}% silence; {summary(p)}')
+    sample_bands = 31 * ((out_head(b) - head_from) & 0xFFFFFFFF) // 3
+    print(f'31 bands at 96 kHz, 24 bits, {ms} ms: the EQ took '
+          f'{100 * (b.core1.eq - eq_from) / budget1:.0f}% of core 1 '
+          f'({(b.core1.eq - eq_from) / sample_bands:.2f} instructions per sample and band), core 1 '
+          f'was busy {100 * (b.core1.instructions - core1_from) / budget1:.0f}% of its '
+          f'{machine.CORE1_HZ // 1_000_000} MHz, and the thread got '
+          f'{100 * (b.thread_total - thread_from) / budget:.1f}% of core 0; the DMA played '
+          f'{zeros} silent words of {len(b.played) - played_from}; {summary(p)}')
     return zeros
+
+
+def out_head(board):
+    """The PCM bytes core 1 has written: its block's out_head."""
+    return struct.unpack('<I', board.highram.read(0x01021000 + 0x34, 4))[0]
 
 
 def worst_44k(raw, cover):
@@ -446,13 +459,14 @@ def main():
     skips = {k: v for k, v in results.items() if 'long Vol+' in k and 'program' not in k}
     reloads = {k: v for k, v in results.items() if 'program' in k}
     assert under == 0 and plain_under == 0, 'underruns under the interface and card load'
+    assert heavy == 0, f'31 bands at 96 kHz: {heavy} silent words'
     assert max(keys.values()) < KEY_MS and walk_key < KEY_MS, f'a key took {keys}, {walk_key}'
     assert max(skips.values()) < SKIP_MS and plain_skip < SKIP_MS, f'a skip took {skips}'
     print(f'test_latency: keys within {max(max(keys.values()), walk_key)} ms (target {KEY_MS}), '
           f'skips within {max(max(skips.values()), plain_skip)} ms (target {SKIP_MS}) when the '
           f'program stays, {", ".join(f"{v} ms" for v in reloads.values())} when it is reloaded '
           f'(not held to the target), no underrun; '
-          f'31 bands at 96 kHz do not fit core 0 ({heavy} silent words); '
+          f'31 bands at 96 kHz play with no silent word; '
           f'{time.monotonic() - started:.0f} s')
 
 

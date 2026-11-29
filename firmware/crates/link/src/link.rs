@@ -3,9 +3,10 @@
 
 use crate::abi::{
     CE_ABI_VERSION, CE_BLOCK_SIZE, CE_CMD_CLOSE, CE_CMD_OPEN, CE_CMD_SEEK, CE_CODE_LOAD,
-    CE_DSP_BLOCK, CE_DSP_MAGIC, CE_ERR_IO, CE_FRAMES_UNKNOWN, CE_HOST_BLOCK, CE_MB_A2B_CMD0,
-    CE_MB_A2B_DAT0, CE_MB_B2A_CMD0, CE_MB_B2A_DAT0, CE_MB_B2A_STATUS, CE_MB_BASE, CE_MB_CHANNEL0,
-    CE_MB_KICK, CE_MB_READY, CE_OK, CE_STATE_FAULT, CE_STATE_IDLE, Codec, Format, Status, dsp,
+    CE_DSP_BLOCK, CE_DSP_MAGIC, CE_EQ_BANDS_MAX, CE_EQ_COEFS, CE_EQ_RESET, CE_EQ_STATE,
+    CE_EQ_STATE_BYTES, CE_ERR_IO, CE_FRAMES_UNKNOWN, CE_HOST_BLOCK, CE_MB_A2B_CMD0, CE_MB_A2B_DAT0,
+    CE_MB_B2A_CMD0, CE_MB_B2A_DAT0, CE_MB_B2A_STATUS, CE_MB_BASE, CE_MB_CHANNEL0, CE_MB_KICK,
+    CE_MB_READY, CE_OK, CE_OPEN_EQ, CE_STATE_FAULT, CE_STATE_IDLE, Codec, Format, Status, dsp,
     host,
 };
 use crate::image::{CRC_FIELD, Crc32, HEADER_END, ImageError, Program};
@@ -122,6 +123,20 @@ pub enum LinkError {
     Protocol(Violation),
 }
 
+/// The EQ core 1 runs on a segment's PCM (ABI.md "EQ"): a gain stage in
+/// Q4.28, then biquads in Q2.30, `[b0, b1, b2, a1, a2]` each.
+#[derive(Clone, Copy, Debug)]
+pub struct Eq<'a> {
+    /// The segment starts from silence: core 1 clears the filter state
+    /// before its first frame.
+    pub reset: bool,
+    pub gain: i32,
+    pub bands: &'a [[i32; 5]],
+}
+
+/// Bands core 1 runs at most.
+pub const EQ_BANDS: usize = CE_EQ_BANDS_MAX as usize;
+
 /// PCM returned by [`Link::read_pcm`]: whole frames of one stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Chunk {
@@ -205,6 +220,10 @@ pub struct Link<P, R> {
     waiting: bool,
     /// The most input bytes one poll serves.
     input_per_poll: usize,
+    /// OPEN asks core 1 to filter the stream ([`Link::filter_streams`]).
+    filter: bool,
+    /// The last `eq_seq` written; even between publications.
+    eq_seq: u32,
 }
 
 impl<P: Port, R: Reader> Link<P, R> {
@@ -229,7 +248,51 @@ impl<P: Port, R: Reader> Link<P, R> {
             since: 0,
             waiting: false,
             input_per_poll: INPUT_PER_POLL,
+            filter: false,
+            eq_seq: 0,
         }
+    }
+
+    /// With `on`, every OPEN from now asks core 1 to put the stream through
+    /// the EQ, and each of its segments then waits for [`Link::set_eq`].
+    pub fn filter_streams(&mut self, on: bool) {
+        self.filter = on;
+    }
+
+    /// Publishes the EQ for the segment core 1 writes now: the OPEN or
+    /// SEEK acknowledged last, while it lasts and no command is posted
+    /// after it; or, while an OPEN or SEEK waits for its acknowledgement,
+    /// for the segment it starts, so core 1 need not wait for it. False,
+    /// and nothing written, when there is neither.
+    pub fn set_eq(&mut self, eq: &Eq<'_>) -> bool {
+        let seg = match self.pending {
+            Some(Command::Open { .. } | Command::Seek { .. }) => Some(self.cmd_seq),
+            Some(Command::Close { .. }) => None,
+            None => self.live,
+        };
+        let (Some(seg), Boot::Ready) = (seg, self.boot) else {
+            return false;
+        };
+        let bands = &eq.bands[..eq.bands.len().min(EQ_BANDS)];
+        let p = &mut self.port;
+        // Odd while the fields change: core 1 takes no half-written copy.
+        self.eq_seq = self.eq_seq.wrapping_add(1);
+        p.write32(host!(eq_seq), self.eq_seq);
+        p.barrier();
+        p.write32(host!(eq_seg), seg);
+        p.write32(host!(eq_flags), if eq.reset { CE_EQ_RESET } else { 0 });
+        p.write32(host!(eq_gain), eq.gain as u32);
+        p.write32(host!(eq_bands), bands.len() as u32);
+        for (k, band) in bands.iter().enumerate() {
+            for (i, &c) in band.iter().enumerate() {
+                let at = host!(eq_coef) + 4 * (k as u32 * CE_EQ_COEFS + i as u32);
+                p.write32(at, c as u32);
+            }
+        }
+        p.barrier();
+        self.eq_seq = self.eq_seq.wrapping_add(1);
+        p.write32(host!(eq_seq), self.eq_seq);
+        true
     }
 
     /// Serves at most `bytes` of input per [`Link::poll`] (by default
@@ -325,9 +388,12 @@ impl<P: Port, R: Reader> Link<P, R> {
         if crc.finish() != program.crc32 {
             return Err(self.fail_load(ImageError::Crc));
         }
+        // Both blocks, but not the EQ's state, which runs on across a reload.
         for block in [CE_HOST_BLOCK, CE_DSP_BLOCK] {
-            for at in (0..CE_BLOCK_SIZE).step_by(4) {
-                self.port.write32(block + at, 0);
+            for at in (block..block + CE_BLOCK_SIZE).step_by(4) {
+                if !(CE_EQ_STATE..CE_EQ_STATE + CE_EQ_STATE_BYTES).contains(&at) {
+                    self.port.write32(at, 0);
+                }
             }
         }
         self.port
@@ -367,6 +433,7 @@ impl<P: Port, R: Reader> Link<P, R> {
         self.events = Fifo::new();
         self.progress = Progress::default();
         self.waiting = false;
+        self.eq_seq = 0;
     }
 
     /// The next event, oldest first.
@@ -391,6 +458,8 @@ impl<P: Port, R: Reader> Link<P, R> {
         let size = u32::try_from(input.size()).map_err(|_| LinkError::TooLarge)?;
         self.port.write32(host!(open_codec), codec as u32);
         self.port.write32(host!(open_size), size);
+        let flags = if self.filter { CE_OPEN_EQ } else { 0 };
+        self.port.write32(host!(open_flags), flags);
         self.input = Some(Input {
             reader: input,
             size,

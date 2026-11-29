@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "ce_runtime.h"
+#include "eq.h"
 
 typedef struct runtime {
 	ce_shared sh;
@@ -24,6 +25,9 @@ typedef struct runtime {
 	int in_epoch_started;
 	uint32_t out_head;
 	uint32_t arena_used;
+	uint32_t bytes_per_sample;
+	uint32_t channels;
+	int eq; /* the stream was opened with CE_OPEN_EQ */
 } runtime;
 
 static runtime rt;
@@ -154,33 +158,80 @@ ce_status ce_in_seek(uint32_t offset)
 	return CE_OK;
 }
 
-ce_status ce_out_write(const void *pcm, uint32_t bytes)
+/* Room in the PCM ring for up to `bytes`, in whole frames; 0 when the ring
+ * is full. */
+static uint32_t out_space(uint32_t bytes)
 {
-	const uint8_t *src = pcm;
-	if (rt.frame_bytes == 0 || bytes % rt.frame_bytes != 0)
-		return CE_ERR_INTERNAL;
+	uint32_t space = rt.sh.out_ring_bytes - (rt.out_head - rt.sh.host->out_tail);
+	space -= space % rt.frame_bytes;
+	return smaller(space, bytes);
+}
+
+static void out_publish(uint32_t bytes)
+{
+	barrier();
+	rt.out_head += bytes;
+	rt.sh.dsp->out_head = rt.out_head;
+}
+
+static ce_status out_copy(const uint8_t *src, uint32_t bytes)
+{
 	while (bytes > 0) {
-		uint32_t space = rt.sh.out_ring_bytes - (rt.out_head - rt.sh.host->out_tail);
-		space -= space % rt.frame_bytes;
-		if (space == 0) {
+		uint32_t chunk = out_space(bytes);
+		if (chunk == 0) {
 			if (interrupted())
 				return CE_INTERRUPTED;
 			ce_port_wait();
 			continue;
 		}
 		barrier();
-		uint32_t chunk = smaller(space, bytes);
 		uint32_t at = rt.out_head & (rt.sh.out_ring_bytes - 1);
 		uint32_t first = smaller(chunk, rt.sh.out_ring_bytes - at);
 		memcpy(rt.sh.out_ring + at, src, first);
 		memcpy(rt.sh.out_ring, src + first, chunk - first);
-		barrier();
-		rt.out_head += chunk;
-		rt.sh.dsp->out_head = rt.out_head;
+		out_publish(chunk);
 		src += chunk;
 		bytes -= chunk;
 	}
 	return CE_OK;
+}
+
+/* Through the EQ, a block at a time, each block once the ring has room for
+ * all of it, so a command never interrupts a block half filtered. */
+static ce_status out_filtered(const uint8_t *src, uint32_t bytes)
+{
+	while (bytes > 0) {
+		uint32_t seg = rt.cmd_seq;
+		if (!ce_eq_take(seg)) {
+			if (interrupted())
+				return CE_INTERRUPTED;
+			ce_port_wait();
+			continue;
+		}
+		if (ce_eq_bypass())
+			return out_copy(src, bytes);
+		uint32_t chunk = smaller(bytes, CE_EQ_BLOCK * rt.frame_bytes);
+		if (out_space(chunk) < chunk) {
+			if (interrupted())
+				return CE_INTERRUPTED;
+			ce_port_wait();
+			continue;
+		}
+		barrier();
+		ce_eq_block(src, chunk / rt.frame_bytes, rt.bytes_per_sample, rt.channels, rt.sh.out_ring,
+			    rt.sh.out_ring_bytes - 1, rt.out_head & (rt.sh.out_ring_bytes - 1));
+		out_publish(chunk);
+		src += chunk;
+		bytes -= chunk;
+	}
+	return CE_OK;
+}
+
+ce_status ce_out_write(const void *pcm, uint32_t bytes)
+{
+	if (rt.frame_bytes == 0 || bytes % rt.frame_bytes != 0)
+		return CE_ERR_INTERNAL;
+	return rt.eq ? out_filtered(pcm, bytes) : out_copy(pcm, bytes);
 }
 
 void *ce_arena_alloc(uint32_t bytes)
@@ -234,6 +285,7 @@ static ce_status cmd_open(void)
 	if (codec == NULL)
 		return CE_ERR_UNSUPPORTED;
 	rt.file_size = host->open_size;
+	rt.eq = (host->open_flags & CE_OPEN_EQ) != 0;
 	rt.arena_used = 0;
 	in_request(0);
 	ce_format format = {0};
@@ -251,6 +303,8 @@ static ce_status cmd_open(void)
 	rt.codec = codec;
 	rt.total_frames = format.total_frames;
 	rt.frame_bytes = format.channels * format.bits / 8;
+	rt.bytes_per_sample = format.bits / 8;
+	rt.channels = format.channels;
 	start_segment(0, CE_OK);
 	set_state(CE_STATE_DECODING);
 	return CE_OK;
@@ -322,6 +376,7 @@ void ce_rt_init(const ce_shared *shared, const ce_codec *const *codecs)
 	memset(&rt, 0, sizeof rt);
 	rt.sh = *shared;
 	rt.codecs = codecs;
+	ce_eq_init(shared->host, shared->dsp);
 	for (const ce_codec *const *codec = codecs; *codec != NULL; codec++)
 		mask |= 1u << (*codec)->id;
 	for (uint32_t word = 0; word < CE_DSP_BYTES / 4; word++)

@@ -35,8 +35,8 @@ chain (tests below, `dsp`), run on emu.py's PCM with the bands and gain
 that neo-playback's host build designs for the same settings
 (examples/dsp_ref.rs): bit for bit, with the filter state running on
 across the gapless join and the ReplayGain gain, clip protected, changing
-at its first sample. The instructions core 0 spends inside the DSP are
-counted per sample and band. A third boot of that card plays its M3U,
+at its first sample. Core 1 runs the chain (core1/runtime/eq.c), and the
+instructions it spends there are counted per sample and band. A third boot of that card plays its M3U,
 pulls the headphones out (playback pauses) and resumes with OK, with every
 word equal to emu.py.
 
@@ -588,19 +588,18 @@ def check_words(board, expected, what):
         cursor = end
 
 
-def dsp_symbol():
+def core0_filters():
+    """Whether module 0 still holds a PCM filter (Dsp::process)."""
     elf = FIRMWARE / 'target' / 'thumbv7m-none-eabi' / 'release' / 'neo-device'
     _, funcs = __import__('emu').symbols(elf)
-    hits = [(a, a + n) for a, n, name in funcs if 'dsp' in name and 'process' in name]
-    assert len(hits) == 1, f'Dsp::process not found once in the ELF: {hits}'
-    return hits[0]
+    return any('dsp' in name and 'process' in name for _, _, name in funcs)
 
 
 def check_library(raw, refs):
     cfg = eq_settings()
     playlist = b'#EXTM3U\r\nDISC10\\05OPUS.OPU\r\nnot there.flac\r\n/disc2/b/01flac.fla\r\n'
-    board, clock, steps = play_card(raw, nested_card(refs, cfg, playlist), 'nested card',
-                                    watch=dsp_symbol())
+    assert not core0_filters(), 'module 0 still filters PCM: the EQ belongs to core 1'
+    board, clock, steps = play_card(raw, nested_card(refs, cfg, playlist), 'nested card')
     core1_from, ms_from = board.core1.instructions, board.ms
     # Headphones out: with jack-pause off the card keeps playing.
     board.jack_in = 0
@@ -625,12 +624,13 @@ def check_library(raw, refs):
         samples += len(pcm) // (info['bits'] // 8)
     assert active == len(bands), f'{active} EQ bands in use, the host designs {len(bands)}'
     check_words(board, expected, 'nested card')
-    per = board.watched / (samples * len(bands))
+    per = board.core1.eq / (samples * len(bands))
     print(f'nested card: {queued} tracks in library order {[v.split("_")[0] for v in NESTED_ORDER]} '
           f'(directory order differs); {len(bands)} EQ bands and ReplayGain (FLAC +4 dB, clipped to '
           f'its 0.8 peak) equal the model bit for bit; headphones out kept playing (jack-pause off); '
-          f'Dsp::process ran {board.watched} instructions, {per:.1f} per sample and band; core 1 '
-          f'was busy {100 * core1_busy:.0f}% of its {machine.CORE1_HZ // 1_000_000} MHz decoding them; '
+          f'core 1 ran the EQ in {board.core1.eq} instructions, {per:.1f} per sample and band, and '
+          f'was busy {100 * core1_busy:.0f}% of its {machine.CORE1_HZ // 1_000_000} MHz decoding and '
+          f'filtering them; '
           f'longest core-0 pass {clock.busy} instructions (the walk, the EQ design)')
 
     cfg = settings(scope='playlist', playlist='/LIST.M3U')

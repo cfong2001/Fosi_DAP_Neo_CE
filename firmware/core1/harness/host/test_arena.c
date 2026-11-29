@@ -38,11 +38,14 @@ void ce_port_notify(void)
 int main(void)
 {
 	static ce_host_block host;
-	static ce_dsp_block dsp;
+	static union {
+		ce_dsp_block block;
+		uint8_t page[CE_BLOCK_SIZE];
+	} dsp; /* the runtime keeps the EQ after the block, in its page */
 	static uint8_t in_ring[CE_RING_MIN];
 	static uint8_t out_ring[CE_RING_MIN];
 	static _Alignas(8) uint8_t arena[ARENA_BYTES];
-	const ce_shared shared = {&host, &dsp, in_ring, out_ring, arena, CE_RING_MIN, CE_RING_MIN, ARENA_BYTES};
+	const ce_shared shared = {&host, &dsp.block, in_ring, out_ring, arena, CE_RING_MIN, CE_RING_MIN, ARENA_BYTES};
 	ce_rt_init(&shared, ce_host_codecs());
 
 	uint8_t *a = ce_arena_alloc(5);
@@ -57,7 +60,7 @@ int main(void)
 	host.open_size = 0;
 	host.cmd_seq = 1;
 	ce_rt_poll();
-	expect(dsp.cmd_ack == 1 && dsp.cmd_status == CE_ERR_FORMAT, "OPEN of an empty input fails with FORMAT");
+	expect(dsp.block.cmd_ack == 1 && dsp.block.cmd_status == CE_ERR_FORMAT, "OPEN of an empty input fails with FORMAT");
 	expect(ce_arena_alloc(ARENA_BYTES) == arena, "OPEN empties the arena");
 
 	printf("arena: %d/%d checks pass\n", checks - failures, checks);

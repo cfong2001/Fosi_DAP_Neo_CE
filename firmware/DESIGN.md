@@ -30,7 +30,7 @@ The release keeps the patched image as the default until the new firmware boots,
 The RKNanoD has two Cortex-M3 cores ([platform_architecture.md](../analysis/platform_architecture.md)).
 
 - Core 0, the system core, runs this Rust firmware. It owns storage, the library, the UI, input, power and the audio output path.
-- Core 1, the decoder core, runs one decoder program at a time. These programs stay in C, because the decoders worth using (libFLAC, libmad, Tremor, libopus) are C libraries.
+- Core 1, the decoder core, runs one decoder program at a time. These programs stay in C, because the decoders worth using (libFLAC, libmad, Tremor, libopus) are C libraries. Every program also runs the EQ and the ReplayGain gain that core 0 designs, on the PCM it decodes (`core1/runtime/eq.c`, ABI.md "EQ"), so core 0 only copies PCM to the output.
 - Core 0 loads a decoder program into core 1's RAM, resets core 1 and exchanges frames with it through the mailbox and shared-RAM contract in [core1_loader_protocol.md](../analysis/core1_loader_protocol.md). That contract is the only boundary between the two languages.
 
 ## Crates

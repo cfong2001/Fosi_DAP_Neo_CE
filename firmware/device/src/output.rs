@@ -26,9 +26,9 @@
 //! 88.2, 96, 176.4 and 192 kHz) is consumed without output and shown on
 //! the screen.
 //!
-//! Volume is the DAC's: a step reaches it at once, over I2C. The player
+//! Volume is the DAC's: a step reaches it at once, over I2C. Core 1
 //! applies the EQ and ReplayGain before the PCM gets here
-//! (`neo_playback::dsp`).
+//! (`neo_playback::dsp`, `core1/runtime/eq.c`).
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
@@ -49,7 +49,9 @@ const STAGING_WORDS: usize = 16 * 1024;
 const HALF_MAX: usize = 1024;
 /// What the engine keeps staged.
 pub const TARGET_MS: u32 = 20;
-/// A start with less than the target staged waits this long for more.
+/// A start with less than both halves staged waits this long for more.
+/// Both halves are enough: the 80 ms before the bit clock
+/// (`DMA_SETTLE_MS`) stage the rest of the target.
 const SHORT_START_MS: u32 = 20;
 /// Stock's wait between starting the DMA and the bit clock (mod33 0x03088fe8).
 const DMA_SETTLE_MS: u32 = 80;
@@ -168,6 +170,8 @@ pub struct Output {
     dry: bool,
     waited_ms: u32,
     target_words: usize,
+    /// What a start needs staged: both halves of the ring.
+    start_words: usize,
     /// Offer the whole queue ([`Sink::reserve`]).
     deep: bool,
     volume: Volume,
@@ -199,6 +203,7 @@ impl Output {
             dry: false,
             waited_ms: 0,
             target_words: 0,
+            start_words: 0,
             deep: false,
             volume: Volume::DEFAULT,
             filter: Filter::FastLowLatency,
@@ -272,7 +277,7 @@ impl Output {
                     return;
                 }
                 self.waited_ms += 1;
-                if held >= self.target_words || self.waited_ms >= SHORT_START_MS {
+                if held >= self.start_words || self.waited_ms >= SHORT_START_MS {
                     self.start();
                 }
             }
@@ -358,6 +363,7 @@ impl Sink for Output {
             // SAFETY: halted above, so the ring is the engine's.
             let ring = unsafe { ring() };
             ring.half = half_frames(format.rate) * wpf;
+            self.start_words = (2 * ring.half).min(self.target_words);
             ring.feed = Some(Feed::new(width, format.rate, &STAGED));
             ring.real = [0; 2];
         }

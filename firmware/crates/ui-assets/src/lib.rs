@@ -98,9 +98,11 @@ impl<'a> Font<'a> {
         let (mut lo, mut hi) = (0, self.glyphs());
         while lo < hi {
             let mid = (lo + hi) / 2;
-            let g = self.record(mid);
-            match g.code.cmp(&code) {
-                core::cmp::Ordering::Equal => return Some(g),
+            // The code only: the whole record once it is found.
+            let at = mid * GLYPH;
+            let code_at = u16::from_le_bytes([self.table[at], self.table[at + 1]]);
+            match code_at.cmp(&code) {
+                core::cmp::Ordering::Equal => return Some(self.record(mid)),
                 core::cmp::Ordering::Less => lo = mid + 1,
                 core::cmp::Ordering::Greater => hi = mid,
             }

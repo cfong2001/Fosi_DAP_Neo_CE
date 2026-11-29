@@ -495,7 +495,16 @@ impl Port for Emu {
     fn barrier(&mut self) {}
 
     fn hold_core1(&mut self) {
-        self.core1 = None;
+        // RAM keeps what core 1 wrote to its own page across a reset; the
+        // EQ's state there runs on into the next program (ABI.md "EQ").
+        if let Some(core1) = self.core1.take() {
+            let at = (CE_DSP_BLOCK - STAGE_BASE) as usize;
+            let page = &mut self.stage[at..at + CE_BLOCK_SIZE as usize];
+            core1
+                .uc
+                .mem_read(u64::from(CE_DSP_BLOCK), page)
+                .expect("core 1's page");
+        }
     }
 
     fn release_core1(&mut self) {

@@ -102,6 +102,31 @@ Command engine `0x0305e390(channel, descriptor, arg, resp_ptr)`:
 - Register use matches the Synopsys DesignWare MMC (DW-MMC / MSHC) map: BLKSIZ at +0x1C, BYTCNT at +0x20, CMDARG at +0x28, CMD at +0x2C (written with start bit 0x80000000), STATUS at +0x48 polled for bit 0x200 (data busy) with timeout counter 0x004c4b40 and 1-unit delays via `0x0305e7b0`.
 - Controller power `0x0305e318(channel, on)` writes `[base+0x04] = on` (DW-MMC PWREN) and calls reset helper `0x0305e954`.
 
+## DMA: a helper nothing calls (proven by scan)
+
+Every transfer stock makes moves the FIFO (`0x60020200`, `0x60030200`) by
+CPU: the interrupt routine and the transfer methods read and write it word
+by word. Module 0 also holds a DMA helper for the two hosts, but no code
+path reaches it (unit 3g of `firmware/PLAN.md` looked for one to feed the
+core-1 program load):
+
+- `0x0305e824` (the drive, two addresses and a length in r0 to r3, a
+  direction flag and a completion callback on the stack) picks a channel
+  with DmaGetChannel `0x0305ff48` and starts it with DmaStart `0x0305ff74`,
+  from a table at `0x0306e364`, 16 bytes a drive and direction: writes
+  `0x02112124`/`0x800`/`0x6007` (drive 0) and `0x6807` (drive 1), memory
+  to peripheral; reads `0x00a12424`/`0x400`/`0x0607` (drive 0) and
+  `0x0687` (drive 1), peripheral to memory. So stock's numbering puts the
+  SDMMC host on DMAC request line 12 and the eMMC host on 13. It keeps the
+  channel in a table at `0x0300567c`, which `0x0305e8b0(drive)` polls
+  until the channel is idle and frees.
+- No BL or B.W in any of the 82 modules targets either function, and no
+  module holds their addresses as a literal.
+- Stock writes the hosts' CTRL with 0x7 (resets) and 0x10 (interrupt
+  enable) only, never bit 5 (DMA enable), though FIFOTH's DMA burst field
+  is set (`0x300f0010`). The controller side of a DMA transfer therefore
+  never runs in stock and cannot be recorded.
+
 ## Conclusions
 
 - The updater's logical device 3 resolves, through two dispatch layers and a partition-offset stage, to drive 1 → DW-MMC controller at 0x60030000, speaking the standard SD/MMC command set. Drive 0 maps to the same controller family at 0x60020000.

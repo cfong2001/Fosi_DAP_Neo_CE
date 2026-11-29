@@ -19,6 +19,13 @@ pub struct HostBlock {
     pub in_epoch_pos: u32,
     pub in_status: u32,
     pub out_tail: u32,
+    pub open_flags: u32,
+    pub eq_seq: u32,
+    pub eq_seg: u32,
+    pub eq_flags: u32,
+    pub eq_gain: i32,
+    pub eq_bands: u32,
+    pub eq_coef: [i32; (CE_EQ_BANDS_MAX * CE_EQ_COEFS) as usize],
 }
 
 /// Written only by core 1.

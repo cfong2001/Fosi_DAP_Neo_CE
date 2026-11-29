@@ -109,6 +109,24 @@
 #define CE_PCM_CHANNELS_MAX 2
 #define CE_FRAMES_UNKNOWN 0xFFFFFFFF
 
+/* The EQ on core 1 (ABI.md "EQ"). An OPEN with CE_OPEN_EQ in open_flags
+ * puts its stream's PCM through a gain stage and up to CE_EQ_BANDS_MAX
+ * biquads before it enters the PCM ring, and every segment of the stream
+ * waits for the parameters core 0 publishes for it (eq_seg). Gains are
+ * Q4.28, coefficients Q2.30, and every stage saturates at CE_EQ_LIMIT. The
+ * filter state lives in the core-1 page at CE_EQ_STATE: core 1 clears it
+ * only for parameters with CE_EQ_RESET, and core 0 leaves it alone when it
+ * zeroes the core-1 block, so it runs on across a program reload. */
+#define CE_OPEN_EQ 0x1                /* open_flags: filter this stream */
+#define CE_EQ_RESET 0x1               /* eq_flags: the segment starts from silence */
+#define CE_EQ_BANDS_MAX 31
+#define CE_EQ_COEFS 5                 /* b0, b1, b2, a1, a2 per band */
+#define CE_EQ_COEF_SHIFT 30
+#define CE_EQ_GAIN_SHIFT 28
+#define CE_EQ_LIMIT 0x20000000
+#define CE_EQ_STATE 0x01021C00        /* in the core-1 page: x1 x2, then y1 y2 e1 e2 per band, per channel */
+#define CE_EQ_STATE_BYTES 0x00000400
+
 /* Field offsets. The structs below are checked against these. */
 #define CE_HOST_OFS_CMD_SEQ 0x00
 #define CE_HOST_OFS_CMD 0x04
@@ -120,7 +138,14 @@
 #define CE_HOST_OFS_IN_EPOCH_POS 0x1C
 #define CE_HOST_OFS_IN_STATUS 0x20
 #define CE_HOST_OFS_OUT_TAIL 0x24
-#define CE_HOST_BYTES 0x28
+#define CE_HOST_OFS_OPEN_FLAGS 0x28
+#define CE_HOST_OFS_EQ_SEQ 0x2C
+#define CE_HOST_OFS_EQ_SEG 0x30
+#define CE_HOST_OFS_EQ_FLAGS 0x34
+#define CE_HOST_OFS_EQ_GAIN 0x38
+#define CE_HOST_OFS_EQ_BANDS 0x3C
+#define CE_HOST_OFS_EQ_COEF 0x40
+#define CE_HOST_BYTES 0x2AC
 
 #define CE_DSP_OFS_MAGIC 0x00
 #define CE_DSP_OFS_ABI_VERSION 0x04
@@ -184,6 +209,13 @@ typedef struct ce_host_block {
 	uint32_t in_epoch_pos; /* in_head at which the bytes for in_want_offset start */
 	uint32_t in_status;    /* CE_OK, or CE_ERR_IO: no more bytes will come this epoch */
 	uint32_t out_tail;     /* bytes consumed from the PCM ring */
+	uint32_t open_flags;   /* OPEN: CE_OPEN_EQ */
+	uint32_t eq_seq;       /* odd while core 0 writes the EQ fields below, even after */
+	uint32_t eq_seg;       /* seg_id of the segment the EQ fields are for */
+	uint32_t eq_flags;     /* CE_EQ_RESET */
+	int32_t eq_gain;       /* Q4.28, applied before the bands */
+	uint32_t eq_bands;     /* bands in use, 0 to CE_EQ_BANDS_MAX */
+	int32_t eq_coef[CE_EQ_BANDS_MAX * CE_EQ_COEFS]; /* b0 b1 b2 a1 a2 per band, Q2.30 */
 } ce_host_block;
 
 /* Written only by core 1, except that core 0 zeroes it while core 1 is in reset. */
@@ -233,6 +265,13 @@ CE_CHECK_OFS(ce_host_block, in_epoch, CE_HOST_OFS_IN_EPOCH);
 CE_CHECK_OFS(ce_host_block, in_epoch_pos, CE_HOST_OFS_IN_EPOCH_POS);
 CE_CHECK_OFS(ce_host_block, in_status, CE_HOST_OFS_IN_STATUS);
 CE_CHECK_OFS(ce_host_block, out_tail, CE_HOST_OFS_OUT_TAIL);
+CE_CHECK_OFS(ce_host_block, open_flags, CE_HOST_OFS_OPEN_FLAGS);
+CE_CHECK_OFS(ce_host_block, eq_seq, CE_HOST_OFS_EQ_SEQ);
+CE_CHECK_OFS(ce_host_block, eq_seg, CE_HOST_OFS_EQ_SEG);
+CE_CHECK_OFS(ce_host_block, eq_flags, CE_HOST_OFS_EQ_FLAGS);
+CE_CHECK_OFS(ce_host_block, eq_gain, CE_HOST_OFS_EQ_GAIN);
+CE_CHECK_OFS(ce_host_block, eq_bands, CE_HOST_OFS_EQ_BANDS);
+CE_CHECK_OFS(ce_host_block, eq_coef, CE_HOST_OFS_EQ_COEF);
 _Static_assert(sizeof(ce_host_block) == CE_HOST_BYTES, "ce_host_block size");
 
 CE_CHECK_OFS(ce_dsp_block, magic, CE_DSP_OFS_MAGIC);
@@ -282,5 +321,8 @@ _Static_assert(CE_SPLIT_OK(CE_PROGRAM_SPACE - CE_RING_MAX - CE_RING_MAX / 2, CE_
 _Static_assert(!CE_SPLIT_OK(CE_PROGRAM_SPACE, CE_RING_MIN, CE_RING_MIN), "a split must fit the space");
 _Static_assert(CE_HOST_BYTES <= CE_BLOCK_SIZE && CE_DSP_BYTES <= CE_BLOCK_SIZE, "blocks fit a page");
 _Static_assert(CE_CODEC_COUNT <= 32, "codec_mask has 32 bits");
+_Static_assert(CE_EQ_STATE >= CE_DSP_BLOCK + CE_DSP_BYTES && CE_EQ_STATE + CE_EQ_STATE_BYTES <= CE_DSP_BLOCK + CE_BLOCK_SIZE,
+	       "the EQ state sits in the core-1 page, after the core-1 block");
+_Static_assert(CE_EQ_STATE_BYTES >= 2 * 4 * (2 + 4 * CE_EQ_BANDS_MAX), "the EQ state holds two channels");
 #endif /* __ASSEMBLER__ */
 #endif /* CE_CORE1_ABI_H */

@@ -21,7 +21,7 @@ pub use abi::{Codec, Format, Status};
 pub use fifo::Fifo;
 pub use image::{ImageError, Program};
 pub use link::{
-    Chunk, Event, Flush, INPUT_PER_POLL, Link, LinkError, MAX_STREAMS, READY_TIMEOUT,
+    Chunk, EQ_BANDS, Eq, Event, Flush, INPUT_PER_POLL, Link, LinkError, MAX_STREAMS, READY_TIMEOUT,
     STALL_TIMEOUT, Tag, Violation, Wait,
 };
 

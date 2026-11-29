@@ -27,8 +27,10 @@ HOST_CFLAGS := -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recove
 	-fno-omit-frame-pointer $(WARN) -Iinclude -Iruntime
 DEPFLAGS := -MMD -MP
 
-RUNTIME_SRC := runtime/runtime.c
+RUNTIME_SRC := runtime/runtime.c runtime/eq.c
 TARGET_SRC := runtime/startup.c runtime/mailbox.c runtime/port_target.c runtime/libc.c $(RUNTIME_SRC)
+# Assembly for core 1 only; the host builds eq.c's C kernel instead.
+TARGET_ASM := runtime/eq_band.S
 HOST_SRC := harness/host/registry.c $(RUNTIME_SRC)
 
 # A program is a directory programs/<name>/ with program.c and <name>.ld.S.
@@ -83,6 +85,10 @@ $(BUILD)/target/%.o: %.c
 	@mkdir -p $(@D)
 	$(CC) $(TARGET_CFLAGS) $(SRC_CFLAGS.$<) $(if $(filter runtime/libc.c,$<),-fno-tree-loop-distribute-patterns) $(DEPFLAGS) -c $< -o $@
 
+$(BUILD)/target/%.o: %.S
+	@mkdir -p $(@D)
+	$(CC) -mcpu=cortex-m3 -mthumb -g $(DEPFLAGS) -c $< -o $@
+
 $(BUILD)/host/obj/%.o: %.c
 	@mkdir -p $(@D)
 	$(HOSTCC) $(HOST_CFLAGS) $(SRC_CFLAGS.$<) $(DEPFLAGS) -c $< -o $@
@@ -93,7 +99,8 @@ $(BUILD)/$(1).ld: programs/$(1)/$(1).ld.S ld/core1.ld.S include/ce_core1_abi.h
 	@mkdir -p $$(@D)
 	$(CC) -E -P -x assembler-with-cpp -Iinclude -Ild $$< -o $$@
 
-PROGRAM_OBJ_$(1) := $(patsubst %.c,$(BUILD)/target/%.o,$(TARGET_SRC) $(call program_codec_src,$(1)) programs/$(1)/program.c)
+PROGRAM_OBJ_$(1) := $(patsubst %.c,$(BUILD)/target/%.o,$(TARGET_SRC) $(call program_codec_src,$(1)) programs/$(1)/program.c) \
+	$(patsubst %.S,$(BUILD)/target/%.o,$(TARGET_ASM))
 $(BUILD)/$(1).elf: $(BUILD)/$(1).ld $$(PROGRAM_OBJ_$(1))
 	$(CC) $(TARGET_LDFLAGS) -T$(BUILD)/$(1).ld -Wl,-Map=$(BUILD)/$(1).map -o $$@ $$(filter %.o,$$^) -lgcc
 	$(SIZE) $$@
