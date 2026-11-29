@@ -77,6 +77,11 @@ jobs:
       - name: Clippy, device crate
         run: cargo clippy --locked --release -p neo-device --target thumbv7m-none-eabi -- -D warnings
 
+      - name: Clippy and tests, SD write path
+        run: |
+          cargo clippy --locked --all-targets --features neo-hal/sd-write -- -D warnings
+          cargo test --locked --features neo-hal/sd-write
+
       - name: Host tests
         run: cargo test --locked
 
