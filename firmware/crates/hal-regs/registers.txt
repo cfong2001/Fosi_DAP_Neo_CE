@@ -76,7 +76,9 @@
 
 0x40090200   ACODEC.PLLCFG[6]          -            31:0   the audio PLL that makes MCLK; stock 0x03050aa4, SDK rockcodec.h names
 
-0x4012000C   WDT.CRR                   -            31:0   stock writes 0x76 to restart the watchdog (0x030611e0); this firmware never starts it
+0x40120000   WDT.CR                    -            31:0   enable bit 0, interrupt-first mode bit 1, reset pulse length 4:2; stock 0x030612a4
+0x40120004   WDT.TORR                  -            31:0   timeout 2^(16 + n) pclk cycles; stock 0x030612a4, module 21 0x0307d442
+0x4012000C   WDT.CRR                   -            31:0   0x76 restarts the count (stock 0x030611e0); this firmware starts the watchdog only to reset after an update
 
 0x400F0000   PWM0.CNT                  -            31:0   channel 0 drives the backlight on GPIO2.4; stock 0x03061144
 0x400F0004   PWM0.PERIOD               -            31:0
