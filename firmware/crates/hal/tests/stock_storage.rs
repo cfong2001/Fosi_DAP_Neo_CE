@@ -94,6 +94,8 @@ struct Device {
     rca: u32,
     app: bool,
     ready_after: u32,
+    /// A standard-capacity card: CCS stays clear and addresses are bytes.
+    standard: bool,
     total: u32,
     ext_csd: Vec<u8>,
     bus_test: Vec<u8>,
@@ -112,6 +114,7 @@ impl Device {
             rca: 0,
             app: false,
             ready_after: 3,
+            standard: false,
             total,
             ext_csd,
             bus_test: Vec::new(),
@@ -201,19 +204,31 @@ impl Device {
                 data: Some(sd_switch_status(argument)),
                 ..r1(self)
             },
-            17 | 18 if argument >= self.total => Reply {
+            17 | 18 | 24 | 25 if self.standard && !argument.is_multiple_of(512) => Reply {
+                response: short(self.r1(1 << 30)),
+                ..Reply::default()
+            },
+            17 | 18 if self.lba(argument) >= self.total => Reply {
                 response: short(self.r1(1 << 31)),
                 ..Reply::default()
             },
             17 | 18 => Reply {
-                blocks: Some(argument),
+                blocks: Some(self.lba(argument)),
                 ..r1(self)
             },
             24 | 25 => Reply {
-                write: Some(Some(argument)),
+                write: Some(Some(self.lba(argument))),
                 ..r1(self)
             },
             _ => Reply::default(),
+        }
+    }
+
+    fn lba(&self, argument: u32) -> u32 {
+        if self.standard {
+            argument / 512
+        } else {
+            argument
         }
     }
 
@@ -232,7 +247,7 @@ impl Device {
             }
             41 => {
                 self.state = READY;
-                let ocr = if argument & 1 << 30 != 0 {
+                let ocr = if argument & 1 << 30 != 0 && !self.standard {
                     0xC0FF_8000
                 } else {
                     0x80FF_8000
@@ -366,6 +381,8 @@ struct Rig {
     reading: bool,
     incoming: Option<(Option<u32>, usize)>,
     written: Vec<u8>,
+    /// Data reads still to fail their CRC.
+    crc_errors: u32,
 }
 
 impl Rig {
@@ -382,6 +399,7 @@ impl Rig {
             reading: false,
             incoming: None,
             written: Vec::new(),
+            crc_errors: 0,
         }
     }
 
@@ -468,6 +486,11 @@ impl Rig {
         if cmd & WRITE != 0 {
             self.incoming = Some((reply.write.unwrap_or(Some(0)), length));
             self.take_written();
+            return;
+        }
+        if reply.blocks.is_some() && self.crc_errors > 0 {
+            self.crc_errors -= 1;
+            self.raise(1 << 7 | DTO);
             return;
         }
         let mut data = reply.data.unwrap_or_default();
@@ -844,4 +867,45 @@ fn sd_writes_land_and_read_back() {
         sd.0.read(&mut rig, 0x200, &mut back).unwrap();
         assert!(back == data, "{count} blocks did not read back");
     }
+}
+
+#[test]
+fn standard_capacity_cards_take_byte_addresses() {
+    let mut rig = Rig::sd();
+    rig.device.standard = true;
+    let SdCard(card) = open_sd(&mut rig);
+    assert!(!card.block_addressed);
+    rig.take();
+    let mut buf = [0; 2 * BLOCK];
+    card.read(&mut rig, 0x30, &mut buf).unwrap();
+    assert!(rig.take().iter().any(|l| l == "cmd 18 0x00006000"));
+    assert!(buf[..BLOCK] == pattern(0x30)[..] && buf[BLOCK..] == pattern(0x31)[..]);
+}
+
+#[test]
+fn a_crc_error_is_retried() {
+    let mut rig = Rig::sd();
+    let SdCard(card) = open_sd(&mut rig);
+    for count in [1, 4] {
+        rig.take();
+        rig.crc_errors = 2;
+        let mut buf = vec![0; count * BLOCK];
+        card.read(&mut rig, 0x99, &mut buf).unwrap();
+        let want: Vec<u8> = (0..count as u32).flat_map(|i| pattern(0x99 + i)).collect();
+        assert!(buf == want, "{count} blocks after two CRC errors");
+        let lines = rig.take();
+        let reads = lines
+            .iter()
+            .filter(|l| l.starts_with("cmd 17") || l.starts_with("cmd 18"))
+            .count();
+        let stops = lines.iter().filter(|l| l.starts_with("cmd 12")).count();
+        assert_eq!(
+            (reads, stops),
+            (3, if count > 1 { 3 } else { 0 }),
+            "{count}"
+        );
+    }
+    rig.crc_errors = 3;
+    let mut buf = [0; BLOCK];
+    assert_eq!(card.read(&mut rig, 0x99, &mut buf), Err(Error::Crc));
 }
