@@ -1,124 +1,205 @@
-//! The audio output: PCM from the player into a DMA ring that feeds I2S1
-//! and the CS43198, as `neo-playback`'s [`Sink`].
+//! The audio output: PCM from the player into a staging queue, and from
+//! there through a two-half DMA ring to I2S1 and the CS43198, as
+//! `neo-playback`'s [`Sink`].
 //!
-//! The DAC and I2S start in the order of stock's playback overlay, as the
-//! milestone tone did: the DAC open (mod33 0x03089e2e), then the track
-//! start (mod33 0x03088e92: I2S reset, DAC rate, volume, I2S open, DMA,
-//! 80 ms, transmit); stop is the overlay's close (0x0308a926). DMA channel
-//! 5 loops over a closed chain of descriptors that tile [`RING_WORDS`]
-//! words in data RAM (crates/hal/src/dma.rs).
+//! The DAC powers up once at boot, before the interrupts run, as stock's
+//! playback overlay opens it (mod33 0x03089e2e). A start then follows the
+//! overlay's track start (mod33 0x03088e92: I2S reset, DAC rate, volume,
+//! I2S open, DMA, 80 ms, transmit), except that the 80 ms pass while the
+//! engine goes on ([`Output::service`]). Stop is the overlay's close
+//! (0x0308a926).
+//!
+//! DMA channel 5 loops over two descriptors, the two halves of the ring
+//! (`crates/hal/src/dma_irq.rs`), and the DMAC's block interrupt, the most
+//! urgent on core 0, refills the half that just played from the staging
+//! queue ([`refill`], `neo_playback::output`). A half lasts about 2.9 ms
+//! (128 frames to 48 kHz, 256 to 96 kHz, 512 above), so a pause, a
+//! resume or a skip, which ramp the gain there over 2 ms, is heard within
+//! two halves. The engine keeps [`TARGET_MS`] staged, which covers what
+//! can hold it off (the thread's longest lock); before a program reload,
+//! when core 1's PCM must all move out first, it takes up to its 64 KiB
+//! (85 ms at 96 kHz and 24 bits), so the reload stays gapless.
 //!
 //! The ring holds I2S FIFO words: 16-bit frames as one word, left in the
 //! low half; 24-bit samples as one word each, left-justified. Mono is
-//! written to both channels. [`Output::service`] runs once per tick: it
-//! reads where the DMA is, zeroes the words it has read so a late refill
-//! plays silence rather than old audio, and counts an underrun when the
-//! DMA ran dry and more PCM followed. A rate I2S cannot clock (it runs at
-//! 44.1, 48, 88.2, 96, 176.4 and 192 kHz) is consumed without output and
-//! shown on the screen.
+//! written to both channels. A rate I2S cannot clock (it runs at 44.1, 48,
+//! 88.2, 96, 176.4 and 192 kHz) is consumed without output and shown on
+//! the screen.
 //!
-//! Volume is the DAC's. The player applies the EQ and ReplayGain before
-//! the PCM gets here (`neo_playback::dsp`).
+//! Volume is the DAC's: a step reaches it at once, over I2C. The player
+//! applies the EQ and ReplayGain before the PCM gets here
+//! (`neo_playback::dsp`).
 
 use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use neo_hal::dac::{self, Balance, Filter, Settings, Volume};
 use neo_hal::dma::{self, Descriptor};
-use neo_hal::i2s::{self, Rate, Width};
-use neo_hal::{Bus, i2c};
+use neo_hal::i2s::{self, Rate};
+use neo_hal::{dma_irq, i2c, nvic};
 use neo_link::Format;
 use neo_playback::Sink;
+use neo_playback::output::{Feed, Staging, Width};
 
-use crate::board::Board;
+use crate::board::{self, Board};
 
-const BLOCKS: usize = 8;
-const BLOCK_WORDS: u32 = 2048;
-pub const RING_WORDS: usize = BLOCKS * BLOCK_WORDS as usize;
-/// Words written before the DMA starts, so a start does not run dry.
-const PREFILL_WORDS: u64 = RING_WORDS as u64 / 2;
-/// Words kept free, so the writer never reaches the block the DMA reads.
-const GUARD_WORDS: u64 = BLOCK_WORDS as u64;
-/// A start with less than the prefill waits this long for more PCM.
+const STAGING_WORDS: usize = 16 * 1024;
+/// The largest half: 512 frames of two words.
+const HALF_MAX: usize = 1024;
+/// What the engine keeps staged.
+pub const TARGET_MS: u32 = 20;
+/// A start with less than the target staged waits this long for more.
 const SHORT_START_MS: u32 = 20;
 /// Stock's wait between starting the DMA and the bit clock (mod33 0x03088fe8).
 const DMA_SETTLE_MS: u32 = 80;
 
-struct Buffers {
-    ring: [u32; RING_WORDS],
-    items: [Descriptor; BLOCKS],
+static STAGED: Staging<STAGING_WORDS> = Staging::new();
+
+/// The engine asks for a hold (a pause) rather than play. False, so it
+/// lives in .bss.
+static HOLD: AtomicBool = AtomicBool::new(false);
+/// Words in the two halves that came from the queue, not padding.
+static IN_RING: AtomicU32 = AtomicU32::new(0);
+/// A refill ran out while a stream played.
+static SHORT: AtomicBool = AtomicBool::new(false);
+/// The channel runs and the ring is the interrupt's.
+static LIVE: AtomicBool = AtomicBool::new(false);
+
+/// The ring and the refill's state: the engine's while the channel is
+/// stopped, the interrupt's while it runs.
+struct Ring {
+    words: [u32; 2 * HALF_MAX],
+    items: [Descriptor; 2],
+    /// Words per half.
+    half: usize,
+    feed: Option<Feed>,
+    /// Queue words in each half.
+    real: [u32; 2],
+    bus: Option<Board>,
 }
 
-struct Shared(UnsafeCell<Buffers>);
+struct Shared(UnsafeCell<MaybeUninit<Ring>>);
 
-// SAFETY: only `Output`, made once in `run`, touches the buffers.
+// SAFETY: the engine touches the ring only while the channel is stopped
+// (no block interrupt can come), the interrupt only while it runs.
 unsafe impl Sync for Shared {}
 
-const EMPTY: Descriptor = Descriptor {
-    source: 0,
-    destination: 0,
-    next: 0,
-    control: 0,
-    words: 0,
-    status: 0,
-};
+/// Filled by [`Output::new`]: an `Option<Feed>`'s `None` is not all zero,
+/// and module 0 has no initialised data but its entry vector.
+static RING: Shared = Shared(UnsafeCell::new(MaybeUninit::uninit()));
 
-/// All zero, so it lives in .bss.
-static BUFFERS: Shared = Shared(UnsafeCell::new(Buffers {
-    ring: [0; RING_WORDS],
-    items: [EMPTY; BLOCKS],
-}));
+/// The ring, once [`Output::new`] has filled it.
+///
+/// # Safety
+///
+/// As for [`Shared`]: the caller is the context that owns it now.
+unsafe fn ring() -> &'static mut Ring {
+    // SAFETY: filled before the DMA, the only way to the interrupt, starts.
+    unsafe { (*RING.0.get()).assume_init_mut() }
+}
+
+/// The DMAC's block interrupt: refills the half that just played.
+pub fn refill() {
+    // SAFETY: the channel runs (it raised this), so the ring is ours.
+    let ring = unsafe { ring() };
+    let Some(mut bus) = ring.bus else { return };
+    dma_irq::acknowledge(&mut bus);
+    if !LIVE.load(Ordering::Acquire) {
+        return;
+    }
+    let half = ring.half;
+    let Some(feed) = ring.feed.as_mut() else {
+        return;
+    };
+    let at = (dma::source(&mut bus).wrapping_sub(ring.words.as_ptr() as u32) / 4) as usize;
+    let done = usize::from(at < half);
+    let filled = feed.fill(
+        &mut ring.words[done * half..(done + 1) * half],
+        &STAGED,
+        !HOLD.load(Ordering::Acquire),
+    );
+    ring.real[done] = filled.words as u32;
+    IN_RING.store(ring.real[0] + ring.real[1], Ordering::Release);
+    if filled.short {
+        SHORT.store(true, Ordering::Release);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Run {
+    Stopped,
+    /// The DMA runs; the bit clock starts at this millisecond.
+    Settling(u32),
+    Running,
+}
 
 /// The I2S mode for a stream, if I2S can clock it.
-fn mode(format: Format) -> Option<(Rate, Width)> {
+fn mode(format: Format) -> Option<(Rate, i2s::Width, Width)> {
     let rate = Rate::ALL.into_iter().find(|r| r.hz() == format.rate)?;
-    let width = if format.bits == 16 {
-        Width::Bits16
+    Some(if format.bits == 16 {
+        (rate, i2s::Width::Bits16, Width::Packed16)
     } else {
-        Width::Bits24
-    };
-    Some((rate, width))
+        (rate, i2s::Width::Bits24, Width::Word24)
+    })
+}
+
+/// Frames in a half at `rate`: about 2.9 ms.
+fn half_frames(rate: u32) -> usize {
+    if rate <= 48_000 {
+        128
+    } else if rate <= 96_000 {
+        256
+    } else {
+        512
+    }
 }
 
 pub struct Output {
-    buffers: &'static mut Buffers,
     bus: Board,
     pclk_hz: u32,
     format: Option<Format>,
-    mode: Option<(Rate, Width)>,
+    mode: Option<(Rate, i2s::Width, Width)>,
     dac_up: bool,
-    running: bool,
+    run: Run,
     paused: bool,
-    /// Ring words written and read by the DMA, since the last start.
-    written: u64,
-    played: u64,
-    /// The DMA ran past `written`; the next write is an underrun.
+    /// A refill ran short and no flush or format change came since: the
+    /// next write is an underrun.
     dry: bool,
     waited_ms: u32,
+    target_words: usize,
+    /// Offer the whole queue ([`Sink::reserve`]).
+    deep: bool,
     volume: Volume,
     filter: Filter,
     pub underruns: u32,
-    /// The DAC did not answer when the output started.
+    /// The DAC did not answer when it powered up.
     pub dac_failed: bool,
 }
 
 impl Output {
-    /// Call once: it takes the ring and descriptors.
+    /// Call once, before the interrupts run.
     pub fn new(bus: Board, pclk_hz: u32) -> Self {
-        // SAFETY: called once from `run`, so this is the only reference.
-        let buffers = unsafe { &mut *BUFFERS.0.get() };
+        // SAFETY: called once from `run`, before any context uses the ring.
+        // .bss is zero, which is the rest of an idle ring (words, items,
+        // half, real), so only the options are written, in place.
+        unsafe {
+            let ring = (*RING.0.get()).as_mut_ptr();
+            (&raw mut (*ring).feed).write(None);
+            (&raw mut (*ring).bus).write(None);
+        }
         Self {
-            buffers,
             bus,
             pclk_hz,
             format: None,
             mode: None,
             dac_up: false,
-            running: false,
+            run: Run::Stopped,
             paused: false,
-            written: 0,
-            played: 0,
             dry: false,
             waited_ms: 0,
+            target_words: 0,
+            deep: false,
             volume: Volume::DEFAULT,
             filter: Filter::FastLowLatency,
             underruns: 0,
@@ -126,11 +207,25 @@ impl Output {
         }
     }
 
+    /// Powers the DAC up, muted: at boot, before the interrupts run, since
+    /// its sequence waits 80 ms.
+    pub fn power_up(&mut self) {
+        i2c::init(&mut self.bus, self.pclk_hz);
+        self.dac_up = true;
+        let settings = Settings {
+            filter: self.filter,
+            ..Settings::default()
+        };
+        if dac::power_up(&mut self.bus, settings).is_err() {
+            self.dac_failed = true;
+        }
+    }
+
     pub fn volume(&self) -> Volume {
         self.volume
     }
 
-    /// The DAC's interpolation filter, now and at each power-up.
+    /// The DAC's interpolation filter.
     pub fn set_filter(&mut self, filter: Filter) {
         self.filter = filter;
         if self.dac_up {
@@ -148,109 +243,93 @@ impl Output {
         self.format.map(|f| (f, self.mode.is_some()))
     }
 
-    fn words_per_frame(&self) -> u64 {
-        self.mode
-            .map_or(1, |(_, width)| u64::from(width.words_per_frame()))
+    fn words_per_frame(&self) -> usize {
+        self.mode.map_or(1, |(_, _, w)| w.words_per_frame())
     }
 
     fn frame_bytes(&self) -> u64 {
         self.format.map_or(4, |f| u64::from(f.frame_bytes()))
     }
 
-    /// Follows the DMA once per tick; starts it once enough is written.
+    /// Once per engine run: starts the output once enough is staged, and
+    /// the bit clock once the DMA has settled.
     pub fn service(&mut self) {
-        if self.running {
-            let ring = self.buffers.ring.as_ptr() as u32;
-            let at = (dma::source(&mut self.bus).wrapping_sub(ring) / 4) as u64 % RING_WORDS as u64;
-            let now = self.played % RING_WORDS as u64;
-            let advanced = (at + RING_WORDS as u64 - now) % RING_WORDS as u64;
-            for k in 0..advanced {
-                self.buffers.ring[((now + k) % RING_WORDS as u64) as usize] = 0;
+        match self.run {
+            Run::Running => {
+                if SHORT.swap(false, Ordering::AcqRel) {
+                    self.dry = true;
+                }
             }
-            self.played += advanced;
-            if self.played >= self.written {
-                self.dry = true;
+            Run::Settling(at) => {
+                if board::now_ms().wrapping_sub(at) as i32 >= 0 {
+                    i2s::start_tx(&mut self.bus);
+                    self.run = Run::Running;
+                }
             }
-            return;
-        }
-        let held = self.written - self.played;
-        if self.paused || held == 0 || self.mode.is_none() {
-            return;
-        }
-        self.waited_ms += 1;
-        if held >= PREFILL_WORDS || self.waited_ms >= SHORT_START_MS {
-            self.start();
+            Run::Stopped => {
+                let held = STAGED.len();
+                if self.paused || held == 0 || self.mode.is_none() {
+                    return;
+                }
+                self.waited_ms += 1;
+                if held >= self.target_words || self.waited_ms >= SHORT_START_MS {
+                    self.start();
+                }
+            }
         }
     }
 
-    /// Powers up the DAC if needed and starts the DMA and bit clock on the
-    /// words held, moved to the front of the ring.
+    /// Starts the DMA on the words staged, both halves filled first; the
+    /// bit clock follows once it has settled.
     fn start(&mut self) {
-        let Some((rate, width)) = self.mode else {
+        let Some((rate, width, _)) = self.mode else {
             return;
         };
         let bus = &mut self.bus;
-        if !self.dac_up {
-            i2c::init(bus, self.pclk_hz);
-            self.dac_up = true;
-            if dac::power_up(
-                bus,
-                Settings {
-                    filter: self.filter,
-                    ..Settings::default()
-                },
-            )
-            .is_err()
-            {
-                self.dac_failed = true;
-            }
-        }
         i2s::hold_reset(bus);
         let _ = dac::set_rate(bus, rate);
         let _ = dac::set_volume(bus, self.volume, Balance::CENTRE);
         i2s::start(bus, rate, width);
-        let held = (self.written - self.played) as usize;
-        let from = (self.played % RING_WORDS as u64) as usize;
-        self.buffers.ring.rotate_left(from);
-        self.buffers.ring[held..].fill(0);
-        (self.played, self.written, self.dry) = (0, held as u64, false);
-        let buffers = &mut *self.buffers;
-        let items_address = buffers.items.as_ptr() as u32;
-        dma::ring(
-            &mut buffers.items,
-            buffers.ring.as_ptr() as u32,
-            BLOCK_WORDS,
+        // SAFETY: the channel is stopped, so the ring is the engine's.
+        let ring = unsafe { ring() };
+        let half = ring.half;
+        let play = !HOLD.load(Ordering::Relaxed);
+        if let Some(feed) = ring.feed.as_mut() {
+            for (k, words) in ring.words[..2 * half].chunks_exact_mut(half).enumerate() {
+                ring.real[k] = feed.fill(words, &STAGED, play).words as u32;
+            }
+        }
+        IN_RING.store(ring.real[0] + ring.real[1], Ordering::Release);
+        SHORT.store(false, Ordering::Release);
+        ring.bus = Some(*bus);
+        let items_address = ring.items.as_ptr() as u32;
+        dma_irq::ring(
+            &mut ring.items,
+            ring.words.as_ptr() as u32,
+            half as u32,
             items_address,
         );
-        if dma::start(bus, &buffers.items[0], items_address).is_err() {
+        LIVE.store(true, Ordering::Release);
+        if dma_irq::start(bus, &ring.items[0], items_address).is_err() {
+            LIVE.store(false, Ordering::Release);
             return;
         }
-        bus.delay_ms(DMA_SETTLE_MS);
-        i2s::start_tx(bus);
-        self.running = true;
+        self.run = Run::Settling(board::now_ms().wrapping_add(DMA_SETTLE_MS));
     }
 
-    /// Stops the bit clock and the DMA, keeping what is unplayed.
+    /// Stops the bit clock and the DMA and drops what was staged.
     fn halt(&mut self) {
-        if !self.running {
-            return;
+        if self.run != Run::Stopped {
+            // A refill that comes now leaves the ring alone.
+            LIVE.store(false, Ordering::Release);
+            i2s::stop_tx(&mut self.bus);
+            dma_irq::stop(&mut self.bus);
+            nvic::clear_pending(&mut self.bus, nvic::DMAC);
+            self.run = Run::Stopped;
         }
-        i2s::stop_tx(&mut self.bus);
-        dma::stop(&mut self.bus);
-        self.running = false;
-        self.service_stopped();
-    }
-
-    /// After a stop, where the DMA stopped is what has been played.
-    fn service_stopped(&mut self) {
-        let ring = self.buffers.ring.as_ptr() as u32;
-        let at = (dma::source(&mut self.bus).wrapping_sub(ring) / 4) as u64 % RING_WORDS as u64;
-        let now = self.played % RING_WORDS as u64;
-        self.played += (at + RING_WORDS as u64 - now) % RING_WORDS as u64;
-        if self.played > self.written {
-            self.played = self.written;
-        }
-        self.waited_ms = 0;
+        STAGED.reset();
+        IN_RING.store(0, Ordering::Release);
+        (self.dry, self.waited_ms) = (false, 0);
     }
 
     /// Mutes, stops and powers the DAC down: before power off.
@@ -272,80 +351,91 @@ impl Sink for Output {
         self.halt();
         self.format = Some(format);
         self.mode = mode(format);
-        (self.played, self.written, self.dry, self.waited_ms) = (0, 0, false, 0);
-        self.buffers.ring.fill(0);
+        if let Some((_, _, width)) = self.mode {
+            let wpf = width.words_per_frame();
+            let per_ms = format.rate as usize * wpf / 1000;
+            self.target_words = per_ms * TARGET_MS as usize;
+            // SAFETY: halted above, so the ring is the engine's.
+            let ring = unsafe { ring() };
+            ring.half = half_frames(format.rate) * wpf;
+            ring.feed = Some(Feed::new(width, format.rate, &STAGED));
+            ring.real = [0; 2];
+        }
     }
 
     fn space(&self) -> usize {
         if self.mode.is_none() {
             return 4096;
         }
-        let held = if self.dry {
-            0
+        let target = if self.deep {
+            STAGING_WORDS
         } else {
-            self.written - self.played
+            self.target_words
         };
-        let free = (RING_WORDS as u64).saturating_sub(held + GUARD_WORDS);
-        (free / self.words_per_frame() * self.frame_bytes()) as usize
+        let room = target.saturating_sub(STAGED.len());
+        room.min(STAGED.free()) / self.words_per_frame() * self.frame_bytes() as usize
     }
 
     fn write(&mut self, pcm: &[u8]) {
-        let Some(format) = self.format.filter(|_| self.mode.is_some()) else {
+        let Some((format, (_, _, width))) = self.format.zip(self.mode) else {
             return;
         };
         if self.dry {
-            // The DMA is playing zeros past `written`: carry on a little
-            // ahead of it.
             self.underruns += 1;
-            self.written = self.played + u64::from(BLOCK_WORDS / 4);
             self.dry = false;
         }
-        let ring = &mut self.buffers.ring;
-        let mut at = self.written;
-        let mut put = |word: u32| {
-            ring[(at % RING_WORDS as u64) as usize] = word;
-            at += 1;
-        };
+        let bytes = format.frame_bytes() as usize;
+        let frames = pcm.len() / bytes;
         let stereo = format.channels == 2;
-        for frame in pcm.chunks_exact(format.frame_bytes() as usize) {
-            if format.bits == 16 {
-                let left = u32::from(u16::from_le_bytes([frame[0], frame[1]]));
+        match width {
+            Width::Packed16 => STAGED.push(frames, |i| {
+                let f = &pcm[i * bytes..];
+                let left = u32::from(u16::from_le_bytes([f[0], f[1]]));
                 let right = if stereo {
-                    u32::from(u16::from_le_bytes([frame[2], frame[3]]))
+                    u32::from(u16::from_le_bytes([f[2], f[3]]))
                 } else {
                     left
                 };
-                put(left | right << 16);
-            } else {
-                let sample =
-                    |b: &[u8]| u32::from(b[0]) << 8 | u32::from(b[1]) << 16 | u32::from(b[2]) << 24;
-                let left = sample(&frame[..3]);
-                put(left);
-                put(if stereo { sample(&frame[3..6]) } else { left });
-            }
+                left | right << 16
+            }),
+            Width::Word24 => STAGED.push(2 * frames, |i| {
+                let at = i / 2 * bytes + if stereo { i % 2 * 3 } else { 0 };
+                let s = &pcm[at..at + 3];
+                u32::from(s[0]) << 8 | u32::from(s[1]) << 16 | u32::from(s[2]) << 24
+            }),
         }
-        self.written = at;
         self.waited_ms = 0;
     }
 
     fn pending(&self) -> usize {
-        if self.mode.is_none() || self.dry {
+        if self.mode.is_none() {
             return 0;
         }
-        ((self.written - self.played) / self.words_per_frame() * self.frame_bytes()) as usize
+        let words = STAGED.len() + IN_RING.load(Ordering::Acquire) as usize;
+        words / self.words_per_frame() * self.frame_bytes() as usize
     }
 
+    /// A pause ramps down and holds, with the DMA running on silence, so
+    /// a resume is heard within a half too.
     fn pause(&mut self, paused: bool) {
-        if paused && !self.paused {
-            self.halt();
-        }
         self.paused = paused;
+        HOLD.store(paused, Ordering::Release);
     }
 
+    /// Ramps down what plays and drops the rest; the DMA runs on, so what
+    /// is written next starts within a half.
     fn flush(&mut self) {
-        self.halt();
-        (self.played, self.written, self.dry, self.waited_ms) = (0, 0, false, 0);
-        self.buffers.ring.fill(0);
+        if self.run == Run::Stopped {
+            STAGED.reset();
+        } else {
+            STAGED.flush();
+        }
+        SHORT.store(false, Ordering::Release);
+        (self.dry, self.waited_ms) = (false, 0);
+    }
+
+    fn reserve(&mut self, deep: bool) {
+        self.deep = deep;
     }
 
     fn set_volume(&mut self, volume: u8) {

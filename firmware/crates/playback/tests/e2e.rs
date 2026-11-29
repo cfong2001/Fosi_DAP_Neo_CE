@@ -154,10 +154,7 @@ fn player(names: &[&str], sink_bytes: usize) -> (TestPlayer, Time) {
     let build = Build::open(&dir);
     let files = names.iter().map(|n| vector(n)).collect();
     let time = Time::default();
-    let engine = Engine {
-        link: Link::new(Emu::new(build.clone())),
-        images: Programs(build),
-    };
+    let engine = Engine::new(Link::new(Emu::new(build.clone())), Programs(build));
     let sink = TimedSink::new(time.clone(), sink_bytes);
     (Player::new(engine, sink, Files(files), time.clone()), time)
 }

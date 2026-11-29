@@ -42,8 +42,8 @@ What is proven, and how:
 - `tests/test_play.py` runs this image on core 0 and the decoders on core 1, each under its own Unicorn engine on one HIGHRAM and one mailbox.
   The eMMC holds the image, and the card a FAT32 volume with FLAC, AAC, MP3, WMA and Opus files at 44.1 and 48 kHz, 16 and 24 bits, stereo and mono.
   Every word the DMA takes from the I2S ring equals `core1/harness/emu.py`'s reference PCM for its file: 81,506 words in 2.8 s of emulated time, no underruns, and FLAC to AAC joined without a gap across a decoder reload.
-  A pause and resume inside a file loses no sample; holding Vol+ skips; the long press sends stock's mute and power-down bytes.
-  A second card nests its tracks in folders out of natural order and carries `/NEOCE.CFG` with all 31 EQ bands, the automatic preamp and track ReplayGain: the tracks play in library order and every word equals the script's own model of the fixed-point chain on emu.py's PCM, with the bands and gain neo-playback's host build designs, bit for bit (the FLAC's +4 dB clipped to its 0.8 peak, the filter running on across the gapless join). The DSP costs 35 instructions per sample and band there. A third boot plays the card's M3U in its order, pauses when the headphones come out and resumes on OK, equal to emu.py.
+  A pause and resume inside a file loses no sample: every word equals emu.py's but for the 2 ms ramps, which equal the documented ramp word for word (`crates/playback/src/output.rs`); holding Vol+ skips; the long press sends stock's mute and power-down bytes.
+  A second card nests its tracks in folders out of natural order and carries `/NEOCE.CFG` with all 31 EQ bands, the automatic preamp and track ReplayGain: the tracks play in library order and every word equals the script's own model of the fixed-point chain on emu.py's PCM, with the bands and gain neo-playback's host build designs, bit for bit (the FLAC's +4 dB clipped to its 0.8 peak, the filter running on across the gapless join). The DSP costs 32 instructions per sample and band there. A third boot plays the card's M3U in its order, pauses when the headphones come out and resumes on OK, equal to emu.py.
 - `crates/playback/tests/` check the DSP against an f64 model (6 LSB RMS at 24 bits over 28 bands), flat against bypass and saturation; the player's EQ, ReplayGain and repeat boundaries; and the library over every `crates/fs` fixture volume: order, reopening each file, lookup, folder and album scopes, shuffle, M3U import and the arena bound.
 - `tests/test_boot.py` boots the image alone: the boot contract, stock's panel init bytes, a full screen, the decoders found on the eMMC, core 1 held in reset, the card listed, removed and listed again, the wheel, and the long press.
 - `tests/test_ui.py` boots it with core 1 on a card of tagged tracks (a JPEG cover, Cyrillic and CJK titles, an M3U) and walks every screen with the emulated keys and wheel; at each step the panel's memory, rebuilt from the bytes the image sent, equals `crates/ui-sim`'s golden for the same card and keys (`scenarios/05_device.txt`) pixel for pixel.
@@ -56,13 +56,17 @@ Deliberate differences from stock, each explained in its module:
 
 - Stock drives the panel through the SoC's display controller. This image drives the same pins as GPIO, as NeoPod does on the Neo (`crates/hal/src/panel.rs`).
 - Stock sets up I2C0 again before every DAC transfer and moves the bytes from an interrupt. This image sets the bus up once and polls, as NeoPod does (`crates/hal/src/i2c.rs`).
-- Stock's DMA moves one block per interrupt. Here the channel loops over a closed chain of descriptors, as in NeoPod (`crates/hal/src/dma.rs`).
+- Stock's DMA moves one block per interrupt and reprograms the next. Here the channel loops over a closed chain of two descriptors, the two halves of a small ring, with each block's interrupt on (stock's line, IRQ 6, at stock's priority 0x00): the handler refills the half that just played (`crates/hal/src/dma_irq.rs`, `device/src/output.rs`).
+- Stock runs its player from a scheduler. This image runs it in four contexts (`crates/rt`): the DMAC's interrupt, the engine on the core-1 mailbox's line, SysTick for the keys, and the thread for the interface; a key's audible part (volume, pause, skip) is applied from SysTick, before the interface has drawn anything (`device/src/input.rs`).
+- Stock's playback overlay powers the DAC up when a track starts. This image powers it up at boot, muted, so no start waits for its 80 ms.
 - Stock kicks the watchdog before DAC start and while it waits for core 1. This image never starts the watchdog, so it does not kick it (`crates/hal/src/dac.rs`, `tests/stock_core1.py`).
 - Stock's decoders take a parameter page and a ready word; CE's take the ABI v2 control blocks (`crates/hal/src/core1.rs`, `core1/ABI.md`).
 - Stock learns its firmware slot from module 1, which this image does not run, so it finds the slot that holds its own module 0 (`crates/hal/src/package.rs`).
 - Stock reads its SARADC in an interrupt; this image polls it once per millisecond (`crates/hal/src/adc.rs`).
 
-Known limits of this candidate: the index walk runs in one go at boot and insertion, so a large card holds the screen until it ends; a cover is decoded in one go when its track starts (the output keeps running, but core 1 is not fed meanwhile); there is no battery reading or clock yet, so neither shows; Bluetooth is only an indicator; the EQ menu offers four built-in curves and the card's own `eq-gains`; and 31 active EQ bands need about 96 million core-0 instructions a second at 44.1 kHz stereo (35 per sample and band, measured in emulation), twice that at 96 kHz, which may be more than core 0 has: listen for dropouts with the EQ on.
+Known limits of this candidate: the index walk runs in one go at boot and insertion, so a large card holds the screen until it ends (the keys stay live, and volume steps reach the DAC within a millisecond); a cover is decoded in one go when its track starts, so a large one holds the screen (3.3 s for a 1200 x 1200 JPEG at an assumed 200 MHz; the sound, the keys and core 1 go on meanwhile); there is no battery reading or clock yet, so neither shows; Bluetooth is only an indicator; the EQ menu offers four built-in curves and the card's own `eq-gains`; 31 active EQ bands need about 88 million core-0 instructions a second at 44.1 kHz stereo (32 per sample and band, measured in emulation) and 190 million at 96 kHz, which core 0 does not have at 200 MHz (`tests/test_latency.py`: the output goes silent for 11% of the time and the interface stops): listen for dropouts with the EQ on at 88.2 kHz and above; and a skip to a track that needs another decoder takes about 90 ms (the program loads from the eMMC), one at another rate about 240 ms (the DAC's 80 ms settle and, with the EQ on, the new rate's design).
+
+Latency (`tests/test_latency.py`, both cores emulated, core 0 at an assumed 200 MHz with one instruction per cycle, 31 EQ bands at 44.1 kHz, a 977 KiB cover decoding and full redraws): a volume step reaches the DAC within 1 ms of the key; a pause is silent 6 to 8 ms after OK comes up (the 2 ms fade-out starts before) and a resume sounds within 6 ms; a skip to the next file of the same decoder plays its first sample 21 ms after the hold counts as long; no underrun. The highlighted track now runs ahead of what you hear by the staged 20 ms and the 6 ms ring, not 0.37 s.
 
 ### Testing it on a player
 
@@ -95,7 +99,8 @@ The stock updater installs files with those names.
 - `crates/core`: pure logic with no hardware access, tested on the host. It holds the library's natural sort, ported from CE.
 - `crates/hal-regs`: the register map, generated from the single table `registers.txt`, the only `unsafe` MMIO code, and the recording fake bus for host tests.
 - `crates/hal`: the core-0 drivers (GPIO, clocks, power hold, panel and text, backlight, keys and wheel, the SARADC ladder, jack detect, I2C0, the CS43198 DAC, I2S1, DMA channel 5, the SD and eMMC hosts, core 1's port) and the firmware package reader.
-- `crates/fs`, `link`, `playback` and the other logic crates: the file systems, core 0's half of the core-1 ABI, and the player.
+- `crates/fs`, `link`, `playback` and the other logic crates: the file systems, core 0's half of the core-1 ABI, and the player, with the output's staging queue and ramps.
+- `crates/rt`: the interrupt priorities, the engine lock and the queues between the contexts.
 - `core1`: the decoder programs that run on core 1 (`core1/ABI.md`, `core1/PORTING.md`).
 - `device`: the module 0 binary for the system core, with its linker script `neo.ld`.
 - `tools/pack.py`: packs the device ELF and the ten core-1 programs into a DP3 image built from stock `DP3_V137.img`; `tools/core1_programs.py` places the programs in modules 71 to 80.
@@ -104,8 +109,9 @@ The stock updater installs files with those names.
 - `tests/machine.py`: the emulated player both boot tests run on.
 - `tests/test_boot.py`: boots the packed image under Unicorn and drives its inputs.
 - `tests/test_play.py`: plays a card on both cores in emulation and compares the output with `emu.py`.
+- `tests/test_latency.py`: times the keys, the skips and the underruns under the worst load the interface and the card make, on both cores in emulation.
 - `tests/test_settings_write.py`: builds the `sd-write` variant and checks in emulation that it writes the index image and rewrites `/NEOCE.CFG` in place, only those files' sectors, across a fragmented chain, and that a second boot loads the index without reading the track.
-- `tests/stock_oracle.py`: records stock's own hardware routines into `crates/hal/tests/stock/`, with the audio routines in `tests/stock_audio.py`.
+- `tests/stock_oracle.py`: records stock's own hardware routines into `crates/hal/tests/stock/`, with the audio routines in `tests/stock_audio.py` and the interrupt controller in `tests/stock_nvic.py`.
 - `tests/test_pack.py`: checks that `pack.py` refuses bad inputs.
 - `PINS.txt`: the image hash a build must reproduce.
 
@@ -128,6 +134,7 @@ python3 tests/stock_oracle.py --check
 python3 tests/test_boot.py
 make -C core1 vectors
 python3 tests/test_play.py
+python3 tests/test_latency.py
 ```
 
 `build.sh` prints the image's SHA-256.

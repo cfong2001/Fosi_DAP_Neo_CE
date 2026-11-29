@@ -22,6 +22,7 @@
 use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use neo_fs::{File, Volume};
 use neo_hal::card::{self, Detect, Drive, SdCard};
@@ -117,7 +118,9 @@ struct SharedVolume {
     volume: UnsafeCell<MaybeUninit<Sd>>,
 }
 
-// SAFETY: one thread and no interrupt handlers (crate::board).
+// SAFETY: the engine reads the playing file through it in its handler;
+// the thread uses it only inside the engine lock, or while it walks the
+// card with the engine kept off it ([`walking`]), so no two uses overlap.
 unsafe impl Sync for SharedVolume {}
 
 static VOLUME: SharedVolume = SharedVolume {
@@ -126,10 +129,11 @@ static VOLUME: SharedVolume = SharedVolume {
 };
 
 /// The volume, for the length of one call: no caller keeps the reference
-/// across another call that borrows it.
+/// across another call that borrows it. The thread calls this only inside
+/// the engine lock (or during its walk).
 pub fn volume() -> Option<&'static mut Sd> {
-    // SAFETY: see above; nothing runs concurrently, and `mounted` is set
-    // only while the volume is.
+    // SAFETY: see above; no two contexts use it at once, and `mounted` is
+    // set only while the volume is.
     unsafe { (*VOLUME.mounted.get()).then(|| (*VOLUME.volume.get()).assume_init_mut()) }
 }
 
@@ -163,6 +167,68 @@ impl Reader for SdFile {
     }
 }
 
+static LIBRARY: Slot<Library> = Slot::new();
+/// The thread is walking the card: the index and the volume are its own.
+static WALKING: AtomicBool = AtomicBool::new(false);
+
+/// The library, for reading. The thread reads it at any time; the engine
+/// only while no walk runs, and neither writes it then.
+pub fn get() -> &'static Library {
+    // SAFETY: filled by `start` before any context runs; writers are the
+    // thread alone (`get_mut`), so shared readers never see a write.
+    unsafe { LIBRARY.get() }
+}
+
+/// The library, for changing: the thread only, inside the engine lock, or
+/// while it walks the card.
+pub fn get_mut() -> &'static mut Library {
+    // SAFETY: as in `get`; the engine lock (or the walk) keeps the engine,
+    // the only other reader, out while this reference lives.
+    unsafe { LIBRARY.get() }
+}
+
+pub fn walking() -> bool {
+    WALKING.load(Ordering::Acquire)
+}
+
+/// The player's queue: the library's play order, read through [`get`].
+/// Empty while the card is walked.
+pub struct Tracks;
+
+impl Queue for Tracks {
+    type Input = SdFile;
+
+    fn tracks(&self) -> usize {
+        if walking() {
+            0
+        } else {
+            get().index.order_len()
+        }
+    }
+
+    fn open(&mut self, place: usize) -> Option<(Codec, SdFile)> {
+        if walking() {
+            return None;
+        }
+        let index = &get().index;
+        let track = index.track(index.order(place)?)?;
+        let file = index.open(volume()?, track)?;
+        Some((index.codec(track), SdFile { file }))
+    }
+
+    fn replay_gain(&self, place: usize) -> ReplayGain {
+        if walking() {
+            return ReplayGain::default();
+        }
+        let index = &get().index;
+        index
+            .order(place)
+            .and_then(|n| index.track(n))
+            .map(|t| index.replay_gain(t))
+            .unwrap_or_default()
+    }
+}
+
 pub struct Library {
     listing: &'static mut Listing,
     index: Index<'static>,
@@ -182,15 +248,17 @@ pub struct Library {
 }
 
 impl Library {
-    /// Call once: it takes the listing and the arena. [`Library::mount`]
-    /// then indexes the card, once the player holds the library, so the
-    /// walk does not share the stack with the player's construction.
-    pub fn start(mut bus: Board, source: Source) -> Self {
+    /// Call once: it takes the listing and the arena, and stores the
+    /// library where [`get`] finds it. [`Library::mount`] then indexes the
+    /// card, once the player is built, so the walk does not share the
+    /// stack with the player's construction.
+    #[inline(never)]
+    pub fn start(mut bus: Board, source: Source) {
         // SAFETY: called once from `run`, so these are the only references.
         let (listing, arena) = unsafe { (&mut *LISTING.0.get(), &mut *ARENA.0.get()) };
         listing.magic = MAGIC;
         let present = card::present(&mut bus);
-        Self {
+        LIBRARY.put_with(|| Self {
             listing,
             index: Index::new(arena),
             tags: TAGS.put_with(Tags::default),
@@ -201,36 +269,14 @@ impl Library {
             settings: Settings::default(),
             path: [0; 384],
             stored: None,
-        }
+        });
     }
 
-    /// Indexes the card if one is in.
+    /// Indexes the card if one is in. The player must be stopped.
     pub fn mount(&mut self) {
         if card::present(&mut self.bus) {
-            self.insert();
+            walk(|| self.insert());
         }
-    }
-
-    pub fn state(&self) -> (State, u32) {
-        let state = match self.listing.state {
-            1 => State::Listed,
-            2 => State::CardFailed,
-            3 => State::VolumeFailed,
-            _ => State::Empty,
-        };
-        (state, self.listing.code)
-    }
-
-    /// Writes the name of queue place `i`: its title, else its file name.
-    pub fn name_of<'b>(&self, i: usize, out: &'b mut [u8]) -> &'b str {
-        let Some(track) = self.index.order(i).and_then(|n| self.index.track(n)) else {
-            return "";
-        };
-        let mut len = self.index.title(track, out).len();
-        if len == 0 {
-            len = self.index.name(track, out).len();
-        }
-        core::str::from_utf8(&out[..len]).unwrap_or("?")
     }
 
     /// The path of queue place `i`.
@@ -241,18 +287,24 @@ impl Library {
         }
     }
 
-    /// Follows card detect: `Some(true)` once a card went in and was
-    /// indexed, `Some(false)` once one came out.
-    pub fn poll(&mut self, elapsed_ms: u32) -> Option<bool> {
-        let change = self
-            .detect
-            .update(card::present(&mut self.bus), elapsed_ms)?;
-        if change {
-            self.insert();
-        } else {
-            self.remove();
-        }
-        Some(change)
+    /// Follows card detect: `Some(true)` once a card went in, `Some(false)`
+    /// once one came out. Only the detect pin: call inside the engine lock.
+    pub fn card_change(&mut self, elapsed_ms: u32) -> Option<bool> {
+        self.detect.update(card::present(&mut self.bus), elapsed_ms)
+    }
+
+    /// Indexes the card that went in, or forgets the one that came out.
+    /// The walk runs with the engine kept off the card and the index
+    /// ([`walking`]), however long it takes; the keys stay live. Call with
+    /// the player stopped.
+    pub fn follow_card(&mut self, inserted: bool) {
+        walk(|| {
+            if inserted {
+                self.insert();
+            } else {
+                self.remove();
+            }
+        });
     }
 
     fn set(&mut self, state: State, code: u32) {
@@ -595,26 +647,11 @@ impl neo_fs::BlockDevice for Recorder<'_> {
     }
 }
 
-impl Queue for Library {
-    type Input = SdFile;
-
-    fn tracks(&self) -> usize {
-        self.index.order_len()
-    }
-
-    fn open(&mut self, place: usize) -> Option<(Codec, SdFile)> {
-        let track = self.index.track(self.index.order(place)?)?;
-        let file = self.index.open(volume()?, track)?;
-        Some((self.index.codec(track), SdFile { file }))
-    }
-
-    fn replay_gain(&self, place: usize) -> ReplayGain {
-        self.index
-            .order(place)
-            .and_then(|n| self.index.track(n))
-            .map(|t| self.index.replay_gain(t))
-            .unwrap_or_default()
-    }
+/// Runs `f` with the engine kept off the card and the index.
+fn walk(f: impl FnOnce()) {
+    WALKING.store(true, Ordering::Release);
+    f();
+    WALKING.store(false, Ordering::Release);
 }
 
 fn error_code(error: neo_hal::mmc::Error) -> u32 {

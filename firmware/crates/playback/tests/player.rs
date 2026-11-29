@@ -278,8 +278,8 @@ impl Sink for TestSink {
     }
 }
 
-/// The tracks, and the ReplayGain tags of the first few.
-struct Tracks(Vec<Option<Track>>, Vec<ReplayGain>);
+/// The tracks, the ReplayGain tags of the first few, and the files opened.
+struct Tracks(Vec<Option<Track>>, Vec<ReplayGain>, usize);
 
 impl Queue for Tracks {
     type Input = Track;
@@ -287,6 +287,7 @@ impl Queue for Tracks {
         self.0.len()
     }
     fn open(&mut self, i: usize) -> Option<(Codec, Track)> {
+        self.2 += 1;
         self.0[i].map(|t| (t.codec, t))
     }
     fn replay_gain(&self, i: usize) -> ReplayGain {
@@ -308,7 +309,7 @@ fn player(tracks: Vec<Option<Track>>) -> P {
     Player::new(
         Fake::default(),
         TestSink::default(),
-        Tracks(tracks, Vec::new()),
+        Tracks(tracks, Vec::new(), 0),
         NoClock,
     )
 }
@@ -373,6 +374,27 @@ fn same_program_tracks_join_in_the_ring() {
             QueueEnded
         ]
     );
+}
+
+#[test]
+fn a_skip_to_the_opened_next_track_reads_no_file_again() {
+    let ts = [
+        track(1, Codec::Flac, F44, 5000),
+        track(2, Codec::Flac, F44, 300),
+    ];
+    let mut p = player(ts.iter().copied().map(Some).collect());
+    let mut notices = Vec::new();
+    p.play();
+    // Track 0 decodes and track 1 is open to follow it.
+    run_until(&mut p, &mut notices, |p| {
+        p.stage() == Stage::Decoding(0) && p.queue().2 == 2
+    });
+    p.next();
+    run_until(&mut p, &mut notices, |_| false);
+    assert_eq!(p.queue().2, 2, "each file opened once");
+    let fake = p.core1_mut();
+    assert_eq!(fake.opens, [(0, Flush::Discard), (1, Flush::Discard)]);
+    assert!(notices.contains(&Notice::TrackStarted(1)));
 }
 
 #[test]
@@ -635,4 +657,45 @@ fn repeat_all_wraps_gapless_and_repeat_one_plays_the_track_again() {
     p.set_repeat(Repeat::Off);
     let notices = run(&mut p);
     assert_eq!(notices.last(), Some(&Notice::QueueEnded));
+}
+
+/// Deferred designs: the player asks for each rate's design as the stream
+/// opens and waits for it at a change of rate, so what reaches the sink
+/// is what an immediate design gives, word for word.
+#[test]
+fn deferred_designs_are_asked_for_and_waited_for() {
+    let ts = [
+        track(1, Codec::Wav, F44, 1500),
+        track(2, Codec::Mp3, F8K, 900),
+    ];
+    let mut gains = [0; 31];
+    gains[3] = 45;
+    gains[20] = -60;
+    let eq = EqSettings {
+        enabled: true,
+        gains,
+        preamp: Preamp::Auto,
+    };
+    let mut now = player(ts.iter().copied().map(Some).collect());
+    now.set_eq(eq);
+    run(&mut now);
+    let mut p = player(ts.iter().copied().map(Some).collect());
+    p.defer_designs();
+    p.set_eq(eq);
+    let mut notices = Vec::new();
+    let mut asked = Vec::new();
+    p.play();
+    while notices.last() != Some(&Notice::QueueEnded) {
+        step(&mut p, &mut notices);
+        if let Some((e, rate)) = p.wanted_design() {
+            asked.push(rate);
+            // Handed over a few polls late, as from another context.
+            if asked.len() % 3 == 0 {
+                p.install_design(e, rate, &Design::new(&e, rate));
+            }
+        }
+    }
+    assert_eq!(p.sink().played, now.sink().played);
+    asked.dedup();
+    assert_eq!(asked, [F44.rate, F8K.rate]);
 }

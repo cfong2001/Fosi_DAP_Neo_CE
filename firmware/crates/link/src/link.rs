@@ -133,7 +133,14 @@ pub struct Chunk {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Boot {
     Held,
-    Booting { deadline: Micros },
+    /// The image is being copied in, `at` bytes so far ([`Link::load_some`]).
+    Placing {
+        at: u32,
+        crc: u32,
+    },
+    Booting {
+        deadline: Micros,
+    },
     Ready,
     Failed,
 }
@@ -196,6 +203,8 @@ pub struct Link<P, R> {
     /// When `progress` last changed or core 0 started waiting on core 1.
     since: Micros,
     waiting: bool,
+    /// The most input bytes one poll serves.
+    input_per_poll: usize,
 }
 
 impl<P: Port, R: Reader> Link<P, R> {
@@ -219,7 +228,14 @@ impl<P: Port, R: Reader> Link<P, R> {
             progress: Progress::default(),
             since: 0,
             waiting: false,
+            input_per_poll: INPUT_PER_POLL,
         }
+    }
+
+    /// Serves at most `bytes` of input per [`Link::poll`] (by default
+    /// [`INPUT_PER_POLL`]), so a poll's storage reads stay short.
+    pub fn set_input_per_poll(&mut self, bytes: usize) {
+        self.input_per_poll = bytes.max(512);
     }
 
     pub fn port(&self) -> &P {
@@ -248,10 +264,67 @@ impl<P: Port, R: Reader> Link<P, R> {
     /// start", steps 1 to 5). [`Event::Ready`] follows from [`Link::poll`]
     /// once core 1 answers. Core 1 stays held in reset if the image is bad.
     pub fn load<I: Reader>(&mut self, image: &mut I, now: Micros) -> Result<Program, LinkError> {
+        let program = self.begin_load(image)?;
+        while !self.load_some(image, usize::MAX, now)? {}
+        Ok(program)
+    }
+
+    /// [`Link::load`] in steps: checks the header and holds core 1;
+    /// [`Link::load_some`] then copies the image a part at a time.
+    pub fn begin_load<I: Reader>(&mut self, image: &mut I) -> Result<Program, LinkError> {
         self.port.hold_core1();
         self.reset_state();
         self.boot = Boot::Failed;
-        let program = place(&mut self.port, image).map_err(LinkError::Image)?;
+        let mut front = [0u8; HEADER_END];
+        read_exact(image, 0, &mut front).map_err(LinkError::Image)?;
+        let program = Program::parse(&front, image.size()).map_err(LinkError::Image)?;
+        self.program = Some(program);
+        self.boot = Boot::Placing {
+            at: 0,
+            crc: Crc32::default().0,
+        };
+        Ok(program)
+    }
+
+    /// Copies up to about `budget` more bytes of the image that
+    /// [`Link::begin_load`] started; once all are in, checks the CRC and
+    /// releases core 1. True when done.
+    pub fn load_some<I: Reader>(
+        &mut self,
+        image: &mut I,
+        budget: usize,
+        now: Micros,
+    ) -> Result<bool, LinkError> {
+        let (Boot::Placing { at, crc }, Some(program)) = (self.boot, self.program) else {
+            return Err(LinkError::NotReady);
+        };
+        let mut crc = Crc32(crc);
+        let mut at = at as usize;
+        let end = program.image_bytes as usize;
+        let stop = at.saturating_add(budget).min(end);
+        let mut buf = [0u8; 512];
+        while at < stop {
+            let n = buf.len().min(end - at);
+            if let Err(e) = read_exact(image, at as u64, &mut buf[..n]) {
+                return Err(self.fail_load(e));
+            }
+            self.port.write_bytes(CE_CODE_LOAD + at as u32, &buf[..n]);
+            for i in CRC_FIELD.max(at)..(CRC_FIELD + 4).min(at + n) {
+                buf[i - at] = 0;
+            }
+            crc.update(&buf[..n]);
+            at += n;
+        }
+        if at < end {
+            self.boot = Boot::Placing {
+                at: at as u32,
+                crc: crc.0,
+            };
+            return Ok(false);
+        }
+        if crc.finish() != program.crc32 {
+            return Err(self.fail_load(ImageError::Crc));
+        }
         for block in [CE_HOST_BLOCK, CE_DSP_BLOCK] {
             for at in (0..CE_BLOCK_SIZE).step_by(4) {
                 self.port.write32(block + at, 0);
@@ -261,11 +334,16 @@ impl<P: Port, R: Reader> Link<P, R> {
             .write32(CE_MB_BASE + CE_MB_B2A_STATUS, CE_MB_CHANNEL0);
         self.port.barrier();
         self.port.release_core1();
-        self.program = Some(program);
         self.boot = Boot::Booting {
             deadline: now + READY_TIMEOUT,
         };
-        Ok(program)
+        Ok(true)
+    }
+
+    fn fail_load(&mut self, error: ImageError) -> LinkError {
+        self.program = None;
+        self.boot = Boot::Failed;
+        LinkError::Image(error)
     }
 
     /// Holds core 1 in reset. The program must be loaded again.
@@ -378,7 +456,7 @@ impl<P: Port, R: Reader> Link<P, R> {
 
     fn poll_inner(&mut self, now: Micros) -> Result<(), LinkError> {
         match self.boot {
-            Boot::Held | Boot::Failed => return Ok(()),
+            Boot::Held | Boot::Failed | Boot::Placing { .. } => return Ok(()),
             Boot::Booting { deadline } => return self.poll_boot(now, deadline),
             Boot::Ready => {}
         }
@@ -611,7 +689,7 @@ impl<P: Port, R: Reader> Link<P, R> {
         }
         let mut budget = (program.in_ring_bytes - used)
             .min(input.size - input.pos)
-            .min(INPUT_PER_POLL as u32) as usize;
+            .min(self.input_per_poll as u32) as usize;
         let mut buf = [0u8; 512];
         while budget > 0 {
             let at = self.in_head & (program.in_ring_bytes - 1);
@@ -747,31 +825,6 @@ impl<P: Port, R: Reader> Link<P, R> {
             _ => Ok(()),
         }
     }
-}
-
-/// Checks the header, copies the image to `CE_CODE_LOAD` while summing it,
-/// then checks the CRC.
-fn place<P: Port, I: Reader>(port: &mut P, image: &mut I) -> Result<Program, ImageError> {
-    let mut front = [0u8; HEADER_END];
-    read_exact(image, 0, &mut front)?;
-    let program = Program::parse(&front, image.size())?;
-    let mut crc = Crc32::default();
-    let mut buf = [0u8; 512];
-    let mut at = 0usize;
-    while at < program.image_bytes as usize {
-        let n = buf.len().min(program.image_bytes as usize - at);
-        read_exact(image, at as u64, &mut buf[..n])?;
-        port.write_bytes(CE_CODE_LOAD + at as u32, &buf[..n]);
-        for i in CRC_FIELD.max(at)..(CRC_FIELD + 4).min(at + n) {
-            buf[i - at] = 0;
-        }
-        crc.update(&buf[..n]);
-        at += n;
-    }
-    if crc.finish() != program.crc32 {
-        return Err(ImageError::Crc);
-    }
-    Ok(program)
 }
 
 fn read_exact<I: Reader>(image: &mut I, offset: u64, buf: &mut [u8]) -> Result<(), ImageError> {

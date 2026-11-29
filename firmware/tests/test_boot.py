@@ -9,8 +9,9 @@ core 0 alone, with the packed image on the eMMC.
 The run checks, in order: .bss is cleared before the first register access,
 the power hold goes high before any panel byte, the panel receives stock's
 init bytes (crates/hal/tests/stock/lcd_init.txt) and then a full screen,
-the backlight PWM starts, and the main loop idles at one wfi without
-drawing. The image finds its core-1 programs in the package on the eMMC
+the backlight PWM starts, and the thread idles at one wfi without
+drawing, interrupts on, on its own stack (PSP, the 16 KiB below the data
+segment) while the handlers run on theirs (MSP, in .bss). The image finds its core-1 programs in the package on the eMMC
 (the title row) and holds core 1 in reset. Then it turns the wheel and
 expects the volume redrawn on stock's edges.
 
@@ -37,7 +38,8 @@ import struct
 import sys
 from pathlib import Path
 
-from unicorn.arm_const import UC_ARM_REG_PRIMASK, UC_ARM_REG_SP
+from unicorn.arm_const import (UC_ARM_REG_BASEPRI, UC_ARM_REG_CONTROL, UC_ARM_REG_MSP,
+                               UC_ARM_REG_PRIMASK, UC_ARM_REG_SP)
 
 FIRMWARE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FIRMWARE / 'tests'))
@@ -83,17 +85,24 @@ def volume_card(volume):
     return mmc_model.sparse((IMAGES / f'{volume}.sparse').read_bytes()) if volume else None
 
 
-def boot(raw, initial_sp=None, volume=VOLUME, card=None, core1=False):
+def boot(raw, initial_sp=None, volume=VOLUME, card=None, core1=False, watch=(0, 0)):
     board = Board(raw, card=card or volume_card(volume), core1=core1)
+    board.watch = watch
     # Power key down (it was pressed to switch on), OK up, wheel at rest.
     board.pins = {POWER_KEY: 1, OK_KEY: 1, WHEEL_A: 0, WHEEL_B: 0}
-    steps = board.start(initial_sp, BOOT_LIMIT)
+    # With core 1, playback (and its EQ, in the handlers) starts before the
+    # thread's first wfi, and its instructions count.
+    steps = board.start(initial_sp, BOOT_LIMIT * (4 if core1 else 1))
 
     address, cleared = board.first_register
     assert cleared, f'.bss still holds stale bytes at the first register access ({address:#x})'
     assert bytes(board.uc.mem_read(ENTRY_VECTOR, 8)) == board.entry, 'entry vector was overwritten'
-    assert board.uc.reg_read(UC_ARM_REG_PRIMASK) == 1, 'interrupts are not masked at idle'
-    assert STACK[0] <= board.uc.reg_read(UC_ARM_REG_SP) <= STACK[1], 'SP is outside the stack region'
+    regs = board.uc.reg_read
+    assert regs(UC_ARM_REG_PRIMASK) == 0 and regs(UC_ARM_REG_BASEPRI) == 0, \
+        'interrupts are masked at idle'
+    assert regs(UC_ARM_REG_CONTROL) & 2, 'the thread is not on PSP'
+    assert STACK[0] <= regs(UC_ARM_REG_SP) <= STACK[1], 'the thread\'s SP is outside the stack region'
+    assert board.bss[0] <= regs(UC_ARM_REG_MSP) <= board.bss[1], 'the handlers\' stack is outside .bss'
     assert board.word(VTOR) == CODE_BASE, f'VTOR is {board.word(VTOR):#x}, not {CODE_BASE:#x}'
     assert board.word(SYST_CSR) & 0x7 == 0x7, 'SysTick is not ticking with its wake-up enabled'
     assert board.gpio2_writes[0] >> POWER_HOLD & 1 and board.panel_at_hold == 0, \
@@ -201,12 +210,14 @@ def check_power_off(board):
         board.lap(REDRAW_LIMIT)
     assert board.pwm_ctrl[-1] & 1, 'switched off on the power-on press'
     drawn_after(board, POWER_KEY=0)
+    pressed = board.ms
     drawn_after(board, POWER_KEY=1)
     sent = len(board.panel)
-    for held in range(2, POWER_OFF_HOLD_MS + 50):
+    while board.ms - pressed < POWER_OFF_HOLD_MS + 50:
         board.lap(REDRAW_LIMIT)
         if board.pwm_ctrl[-1] & 1 == 0:
             break
+    held = board.ms - pressed
     assert board.pwm_ctrl[-1] & 1 == 0, 'backlight still on after the long press'
     assert held >= POWER_OFF_HOLD_MS, f'switched off after a {held} ms hold, not {POWER_OFF_HOLD_MS}'
     assert ('c', 0x28) in board.panel[sent:] and ('c', 0x10) in board.panel[sent:], 'panel not put to sleep'

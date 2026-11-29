@@ -81,6 +81,7 @@ dependencies = [
  "neo-link",
  "neo-playback",
  "neo-playlist",
+ "neo-rt",
  "neo-tags",
  "neo-ui",
  "neo-update",
@@ -126,6 +127,10 @@ dependencies = [
 
 [[package]]
 name = "neo-playlist"
+version = "0.0.0"
+
+[[package]]
+name = "neo-rt"
 version = "0.0.0"
 
 [[package]]

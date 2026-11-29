@@ -9,7 +9,7 @@ use neo_ui::state::{
     Folder, NowPlaying, PlayMode, PowerProfile, Settings, Theme, sort_entries,
 };
 use neo_ui::text::{Bitmap, Face, Fonts, GlyphImage, GlyphSource};
-use neo_ui::ui::{DWELL_MS, FOCUS_HIDE_MS, SCROLL_PX_PER_S, Screen, scroll_offset};
+use neo_ui::ui::{DWELL_MS, FOCUS_HIDE_MS, SCROLL_PX_PER_S, Screen, audible, scroll_offset};
 use neo_ui::{Band, Ui};
 
 const RED: [u16; 4] = [0xF800; 4];
@@ -547,4 +547,45 @@ fn the_neo_keys_alone_reach_every_screen() {
         press(&mut ui, Button::VolDown, 7_000, &s),
         Some(Command::Volume(-1))
     );
+}
+
+/// Every input `audible` acts on gives the same command through the
+/// interface, on Home and on Now Playing; the rest it leaves alone.
+#[test]
+fn audible_inputs_agree_with_the_interface() {
+    let entries = entries();
+    let s = state(&entries, 0, None);
+    let buttons = [
+        Button::Ok,
+        Button::Back,
+        Button::Power,
+        Button::VolUp,
+        Button::VolDown,
+    ];
+    let mut inputs: Vec<Input> = vec![Input::Wheel(1), Input::Wheel(-2)];
+    for b in buttons {
+        inputs.extend([Input::Press(b), Input::Long(b)]);
+    }
+    for now_playing in [false, true] {
+        for &input in &inputs {
+            let mut ui = Ui::new(0);
+            if now_playing {
+                open_player(&mut ui, 0, &s);
+            }
+            assert_eq!(ui.screen() == Screen::NowPlaying, now_playing);
+            let given = ui.input(input, 10, &s);
+            if let Some(cmd) = audible(input, now_playing) {
+                assert_eq!(given, Some(cmd), "{input:?}, now playing {now_playing}");
+                assert_eq!(
+                    ui.screen() == Screen::NowPlaying,
+                    now_playing,
+                    "{input:?} moved"
+                );
+            }
+        }
+    }
+    let mut ui = Ui::new(0);
+    open_player(&mut ui, 0, &s);
+    assert_eq!(ui.hides_at(true), Some(FOCUS_HIDE_MS));
+    assert_eq!(ui.hides_at(false), None);
 }
