@@ -29,6 +29,12 @@ the owner's player and are recorded with the image hash.
 
 Then 1d: WMA (v1, v2) on ABI v2, from Rockbox libwma or FFmpeg's decoder.
 
+Wave 1 status (2026-11-29): done. Core 1 plays WAV, FLAC, ALAC, APE, DSD,
+MP3, AAC-LC, HE-AAC v1 and v2, Vorbis, Opus and WMA v1 and v2: 1,119 of 1,119
+host runs and 373 of 373 emulated scenarios pass. The core-0 hardware layer
+and the logic crates pass their stock oracles and host tests. Unit 2a, the
+audio output path, is also merged.
+
 ## Wave 2: playing music
 
 Storage driver (DW-MMC, SD and internal), the Rust side of the core-1 loader,
@@ -60,7 +66,7 @@ reset. Check: battery current measured against patched CE.
 
 | Stock or CE limit | New firmware |
 |---|---|
-| WMA dropped for Opus; no HE-AAC | WMA, HE-AAC and Opus together |
+| WMA dropped for Opus; no HE-AAC | WMA v1/v2, HE-AAC v1/v2 and Opus together (done) |
 | M3U up to 150 tracks from 32 folders (CE code space) | bounded by RAM only |
 | EQ presets use 5 of 31 bands; AutoEQ only at build time | 31-band presets and AutoEQ files chosen in the menu |
 | Gapless only between same-format files, not sample-exact | sample-exact for every format with delay and padding data |
@@ -79,3 +85,6 @@ reset. Check: battery current measured against patched CE.
 | 2026-11-28 | No Helix AAC | RPSL and RCSL are not GPL-compatible |
 | 2026-11-28 | ABI v2 per-program memory split | fixed 64 + 64 KiB rings left 120 KiB, too little for libwma and SBR |
 | 2026-11-28 | Workspace members by glob, device crate at `device/` | parallel crates merge without editing `Cargo.toml` |
+| 2026-11-29 | ALAC in its own program; core 0 picks by the `stsd` sample entry | mp4 was at 127.7 of 128 KiB and ALAC's PCM ring had dropped to 32 KiB |
+| 2026-11-29 | WMA from Rockbox libwma with four accuracy and memory patches | fits 208 KiB of ABI v2 RAM; 96 to 115 dB against ffmpeg |
+| 2026-11-29 | HE-AAC from FAAD2 SBR/PS with a PS sign fix | upstream regression made v2's right channel unusable |
