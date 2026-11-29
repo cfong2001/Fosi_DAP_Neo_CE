@@ -28,7 +28,7 @@ Fixtures:
             bus (eMMC pin mux), card init through stock's MMC branch
             (0x0305ed20: high speed, bus test, 8-bit bus), then the scan
             for the Rockchip ID block over two-block reads; the device here
-            holds no ID block, so the scan reads all six places
+            holds no ID block, so the scan reads all five places
 """
 from unicorn.arm_const import UC_ARM_REG_R0
 

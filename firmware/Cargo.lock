@@ -26,6 +26,7 @@ version = "0.0.0"
 name = "neo-hal"
 version = "0.0.0"
 dependencies = [
+ "neo-fs",
  "neo-hal-regs",
 ]
 
