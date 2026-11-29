@@ -27,7 +27,16 @@ bytes on I2C, I2S1 transmitting at the mode's rate and width, and DMA
 channel 5 running a closed descriptor chain whose blocks tile a ring in
 data RAM that holds the tone; the wheel then sets the DAC volume, and a
 second press mutes and powers down in stock's order. A third press plays
-the next mode, 44.1 kHz at 24 bits. It keeps the power key down from power-on without
+the next mode, 44.1 kHz at 24 bits.
+
+A microSD card sits in the slot: tests/mmc_model.py's DW-MMC controller and
+SD card, serving a crates/fs/tests/images volume. The image must list its
+root directory into the RAM buffer tagged NEOLIST1 exactly as the volume's
+manifest from the host tools has it; taken out, the card is powered off
+and the listing cleared; put back, it is listed again. A run with an empty
+slot must reach the main loop without sending the card a command.
+
+It keeps the power key down from power-on without
 switching off, and finally holds it for the long press and expects the
 tone stopped, the backlight off, the panel asleep and, once the key is up,
 the power hold low.
@@ -55,6 +64,7 @@ sys.path.insert(0, str(FIRMWARE.parent / 'tools'))
 sys.path.insert(0, str(FIRMWARE / 'tests'))
 from rknano_image import Image  # noqa: E402
 from stock_oracle import FIXTURES, register_names, stale_fixtures  # noqa: E402
+import mmc_model  # noqa: E402
 
 STACK = (0x03000000, 0x03004000)
 RAM = (0x03004000, 0x0304C000)
@@ -65,7 +75,13 @@ STALE = 0xA5
 WFI = b'\x30\xbf'
 VTOR, SYST_CSR = 0xE000ED08, 0xE000E010
 REGISTERS = set(register_names())
-GPIO0_DR, GPIO0_DDR = 0x40160000, 0x40160004
+GPIO0_DR, GPIO0_DDR, GPIO0_EXT_PORT = 0x40160000, 0x40160004, 0x40160050
+SDMMC = 0x60020000
+CARD_DETECT = 11
+VOLUME = 'fat32_mbr'
+IMAGES = FIRMWARE / 'crates' / 'fs' / 'tests' / 'images'
+LISTING_MAGIC = b'NEOLIST1'
+INSERTION_LAPS = 300
 GPIO2_DR, GPIO2_EXT_PORT = 0x50030000, 0x50030050
 PWM0_CTRL = 0x400F000C
 I2C0 = 0x40040000
@@ -104,7 +120,7 @@ def stock_panel_bytes():
 class Board:
     """The emulated core with module 0 loaded and every access recorded."""
 
-    def __init__(self, raw):
+    def __init__(self, raw, volume=VOLUME):
         image = Image(raw)
         record = image.modules[0]
         code_off, code_len = image.module_region(0, 'code')
@@ -125,6 +141,12 @@ class Board:
         # where any access is already a fault.
         self.pages = sorted({r & ~0xFFF for r in REGISTERS})
         self.regs = {}
+        self.sd_events = []         # 'cmd N ARG' and 'block r LBA', as the card sees them
+        blocks, total = mmc_model.sparse((IMAGES / f'{volume}.sparse').read_bytes()) if volume \
+            else (lambda lba: bytes(512), 0)
+        self.sd = mmc_model.Controller(SDMMC, mmc_model.SdCard(blocks, total, self.sd_events),
+                                       self.sd_events, log_registers=False)
+        self.card_in = volume is not None
         for page in self.pages:
             self.uc.mmio_map(page, 0x1000, self._read_register, page, self._write_register, page)
         self.uc.mem_write(CODE_BASE, raw[code_off:code_off + code_len])
@@ -175,6 +197,8 @@ class Board:
     def _read_register(self, uc, offset, size, page):
         address = page + offset
         self._register(address, size, 'read')
+        if page == SDMMC:
+            return self.sd.read(offset)
         if address == SYST_CSR:
             self.regs[SYST_CSR] = self.word(SYST_CSR) | 1 << 16
         elif address == I2C_IPD:
@@ -183,11 +207,16 @@ class Board:
             return self.word(CFG5) | 1 << 9
         elif address == GPIO2_EXT_PORT:
             return sum(level << pin for pin, level in self.pins.items())
+        elif address == GPIO0_EXT_PORT:
+            return 0 if self.card_in else 1 << CARD_DETECT
         return self.word(address)
 
     def _write_register(self, uc, offset, size, value, page):
         address = page + offset
         self._register(address, size, 'write')
+        if page == SDMMC:
+            self.sd.write(offset, value)
+            return
         self._on_register_write(address, value)
         if address == I2S_CLR:
             value = 0
@@ -257,6 +286,8 @@ class Board:
         return self.run_to_wfi(self.stop_at + 2, limit)
 
     def word(self, address):
+        if address & ~0xFFF == SDMMC:
+            return self.sd.regs.get(address - SDMMC, 0)
         if address & ~0xFFF in self.pages:
             return self.regs.get(address, 0)
         return struct.unpack('<I', self.uc.mem_read(address, 4))[0]
@@ -272,8 +303,8 @@ class Board:
         return STALE not in bytes(self.uc.mem_read(self.bss[0], self.bss[1] - self.bss[0]))
 
 
-def boot(raw, initial_sp=None):
-    board = Board(raw)
+def boot(raw, initial_sp=None, volume=VOLUME):
+    board = Board(raw, volume)
     # Power key down (it was pressed to switch on), OK up, wheel at rest.
     board.pins = {POWER_KEY: 1, OK_KEY: 1, WHEEL_A: 0, WHEEL_B: 0}
     sp, reset = struct.unpack('<II', board.entry)
@@ -411,6 +442,58 @@ def check_tone(board):
     return ring, words, blocks, steps
 
 
+def manifest_root(volume):
+    """The root entries tools/gen_images.py put on a volume, as the listing
+    writes them: `D name` or `F name size`."""
+    lines = []
+    for line in (IMAGES / f'{volume}.txt').read_text().splitlines():
+        cols = line.split()
+        if cols[0] not in ('D', 'F'):
+            continue
+        path = bytes.fromhex(cols[1]).decode()
+        if path.count('/') == 1:
+            lines.append(f'D {path[1:]}' if cols[0] == 'D' else f'F {path[1:]} {cols[2]}')
+    return sorted(lines)
+
+
+def listing(board):
+    """The listing buffer: (state, code, entry lines)."""
+    bss = bytes(board.uc.mem_read(board.bss[0], board.bss[1] - board.bss[0]))
+    at = bss.find(LISTING_MAGIC)
+    assert at >= 0 and at % 4 == 0, 'no listing buffer in .bss'
+    state, code, length, entries = struct.unpack_from('<4I', bss, at + 8)
+    text = bss[at + 24:at + 24 + length].decode()
+    lines = text.splitlines()
+    assert len(lines) == entries, f'listing has {len(lines)} lines for {entries} entries'
+    return state, code, lines
+
+
+def check_storage(board):
+    state, code, lines = listing(board)
+    assert (state, code) == (1, 0), f'card not listed: state {state}, code {code:#x}'
+    want = manifest_root(VOLUME)
+    assert sorted(lines) == want, f'root listing differs from the manifest:\n{lines}\n{want}'
+    commands = [e for e in board.sd_events if e.startswith('cmd ')]
+    assert board.sd.card.width == 4 and board.sd.card.high_speed, 'card left at 1 bit or default speed'
+    blocks = sum(1 for e in board.sd_events if e.startswith('block r'))
+
+    board.card_in = False
+    board.lap(REDRAW_LIMIT)
+    assert listing(board)[:2] == (0, 0) and board.sd.regs.get(mmc_model.PWREN) == 0, \
+        'removed card not powered off and cleared'
+    sent = len(board.sd_events)
+    board.card_in = True
+    for laps in range(1, INSERTION_LAPS + 1):
+        board.lap(REDRAW_LIMIT)
+        if listing(board)[0] == 1:
+            break
+    again = listing(board)
+    assert again == (1, 0, lines), 'reinserted card not listed again'
+    assert any(e == 'cmd 0 0x00000000' for e in board.sd_events[sent:]), 'reinserted card not reset'
+    assert not any(e.startswith('block w') for e in board.sd_events), 'the image wrote to the card'
+    return len(lines), len(commands), blocks, laps
+
+
 def check_power_off(board):
     # The power key has been down since power-on: holding it on must not switch off.
     for _ in range(POWER_OFF_HOLD_MS + 500):
@@ -447,6 +530,11 @@ def main():
     board, steps, _ = boot(raw, HIGH_RAM[1])
     print(f'hostile SP in HIGH_RAM: main loop wfi at {board.stop_at:#010x} after {steps} instructions')
 
+    board, steps, _ = boot(raw, volume=None)
+    state, _, lines = listing(board)
+    assert (state, lines) == (0, []) and not board.sd_events, 'an empty slot was listed or sent a command'
+    print(f'empty slot: main loop wfi at {board.stop_at:#010x} after {steps} instructions, no card command')
+
     board, steps, init = boot(raw)
     print(f'entry-vector SP: main loop wfi at {board.stop_at:#010x} after {steps} instructions '
           f'(bound {BOOT_LIMIT}); .bss cleared first; power hold high before the first panel byte')
@@ -455,6 +543,10 @@ def main():
     idle_laps(board, 3)
     check_inputs(board)
     print('inputs: wheel steps redraw the count on stock\'s edges; idle passes draw nothing')
+    entries, commands, blocks, laps = check_storage(board)
+    print(f'storage: {VOLUME} listed {entries} root entries as its manifest has them, after {commands} '
+          f'commands and {blocks} block reads (4-bit, high speed); removal powers the card off; '
+          f'reinserted, it is listed again after {laps} ms')
     ring, words, blocks, steps = check_tone(board)
     print(f'tone: OK sends stock\'s DAC power-up, rate and volume bytes; DMA channel 5 loops {blocks} '
           f'descriptors over a {words}-word ring at {ring:#010x} in .bss holding 441 Hz; the wheel '

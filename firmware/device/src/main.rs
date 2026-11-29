@@ -2,13 +2,15 @@
 //!
 //! A hardware-test candidate: it holds the power rail, brings up the panel
 //! and backlight, draws a test screen and counts wheel steps on it, plays a
-//! test tone through the DAC on OK with the volume on the wheel, and
+//! test tone through the DAC on OK with the volume on the wheel, lists the
+//! microSD card's root directory into RAM at boot and on insertion, and
 //! switches off after a long press of the power key. The reset path
 //! honours the boot contract in DESIGN.md; the drivers are neo-hal.
 
 #![no_std]
 #![no_main]
 
+mod storage_test;
 mod tone_test;
 
 use core::arch::naked_asm;
@@ -17,10 +19,12 @@ use core::panic::PanicInfo;
 use neo_hal::clock::{self, ClockWords, Clocks};
 use neo_hal::jack::{self, Jack};
 use neo_hal::keys::{self, PowerKey, Turn};
+use neo_hal::mmc::Source;
 use neo_hal::panel::Panel;
 use neo_hal::{Bus, backlight, board, test_card};
 use neo_hal_regs::mmio::{self, Mmio};
 use neo_hal_regs::{nvic, scb, syst};
+use storage_test::Storage;
 use tone_test::{Event, Player};
 
 type Handler = unsafe extern "C" fn() -> !;
@@ -153,6 +157,7 @@ fn run(bus: &mut Mmio) -> ! {
     let mut count: i32 = 0;
     test_card::draw(&panel, bus, count, shown, jack.plugged());
     backlight::on(bus, clocks.pclk_hz, backlight::LOW_PERCENT[BRIGHTNESS]);
+    let mut storage = Storage::start(bus, Source::for_system(clocks.core_hz));
 
     let mut player = Player::new();
     let mut power = PowerKey::default();
@@ -188,6 +193,7 @@ fn run(bus: &mut Mmio) -> ! {
         if let Some(plugged) = jack.update(jack::read(bus), TICK_MS) {
             test_card::draw_jack(&panel, bus, plugged);
         }
+        storage.poll(bus, TICK_MS);
         if power.update(now.power, TICK_MS) {
             player.stop(bus);
             power_off(bus, &panel);

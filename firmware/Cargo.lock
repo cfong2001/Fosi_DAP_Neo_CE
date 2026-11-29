@@ -10,6 +10,7 @@ version = "0.0.0"
 name = "neo-device"
 version = "0.0.0"
 dependencies = [
+ "neo-fs",
  "neo-hal",
  "neo-hal-regs",
 ]

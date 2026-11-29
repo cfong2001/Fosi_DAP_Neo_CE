@@ -371,3 +371,45 @@ class Controller:
         if self.incoming and len(self.fifo) <= tx:
             status |= TXDR
         self.regs[RINTSTS] = status
+
+
+def _splitmix(state):
+    state = (state + 0x9E3779B97F4A7C15) & (1 << 64) - 1
+    z = state
+    z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9 & (1 << 64) - 1
+    z = (z ^ z >> 27) * 0x94D049BB133111EB & (1 << 64) - 1
+    return state, z ^ z >> 31
+
+
+def _pattern(seed, index):
+    """Block `index` of a file with `seed`; mirrors pattern() in gen_images.py."""
+    state = (seed * 0x100000001B3 + index) & (1 << 64) - 1
+    out = bytearray()
+    for _ in range(64):
+        state, word = _splitmix(state)
+        out += word.to_bytes(8, 'little')
+    return bytes(out)
+
+
+def sparse(data):
+    """A crates/fs/tests/images volume: (block source, block count)."""
+    assert data[:8] == b'NEOIMG01'
+    total = int.from_bytes(data[8:16], 'little')
+    blocks, at = {}, 16
+    while at < len(data):
+        kind, lba = data[at], int.from_bytes(data[at + 1:at + 9], 'little')
+        at += 9
+        if kind == 0:
+            blocks[lba] = data[at:at + 512]
+            at += 512
+        else:
+            seed, index = (int.from_bytes(data[at + o:at + o + 8], 'little') for o in (0, 8))
+            count = int.from_bytes(data[at + 16:at + 20], 'little')
+            for i in range(count):
+                blocks[lba + i] = (seed, index + i)
+            at += 20
+
+    def block(lba):
+        found = blocks.get(lba, bytes(512))
+        return _pattern(*found) if isinstance(found, tuple) else found
+    return block, total
