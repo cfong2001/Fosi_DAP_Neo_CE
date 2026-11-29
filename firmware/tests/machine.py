@@ -45,7 +45,8 @@ The board is modelled only as far as the image needs:
   write-enable bits, reports its FIFO empty when suspended, and, while I2S1
   transmits, reads the descriptor chain from RAM at the DAC's rate and
   width, word by word into `played`, moving SAR5 as it goes.
-- The SARADC finishes a conversion as soon as it starts, reading `ladder`.
+- The SARADC finishes a conversion as soon as it starts, reading `ladder`
+  on channel 1 and `battery` on channel 0 (0, no cell, by default).
 - The microSD slot and the eMMC are tests/mmc_model.py's DW-MMC controllers
   and cards. The eMMC holds the packed image as fw1, at device-3 sector 0.
 - HIGHRAM is one buffer that core 0 and core 1 both map, and the mailbox
@@ -128,6 +129,7 @@ EXCEPTION_EXIT = 8          # Unicorn's interrupt number for a branch to EXC_RET
 FRAME_REGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R12, UC_ARM_REG_LR)
 CHANNEL5 = 1 << 5
 SARADC_DATA, SARADC_CTRL = 0x400D0000, 0x400D0008
+GRF_STATUS = 0x500100E8
 ADC_START, ADC_DONE = 1 << 4, 1 << 6
 NO_KEY = 1023
 MBOX = 0x40110000
@@ -380,6 +382,8 @@ class Board:
         self.first_register = None  # (address, whether .bss was cleared then)
         self.pins = {}              # GPIO2 pad levels the script drives
         self.ladder = NO_KEY        # the SARADC channel 1 reading
+        self.battery = 0            # the SARADC channel 0 reading
+        self.usb_power = False      # GRF.STATUS bit 1
         self.panel = []             # ('c' | 'd', byte) per byte the VOP puts on the bus
         self.vop_hz = core_hz or VOP_HZ
         if core_hz:
@@ -695,7 +699,9 @@ class Board:
         elif address == GPIO0_EXT_PORT:
             return (0 if self.card_in else 1 << CARD_DETECT) | (self.jack_in << JACK_SENSE)
         elif address == SARADC_DATA:
-            return self.ladder
+            return self.battery if self.word(SARADC_CTRL) & 7 == 0 else self.ladder
+        elif address == GRF_STATUS:
+            return 2 if self.usb_power else 0
         return self.word(address)
 
     def _write_register(self, uc, offset, size, value, page):

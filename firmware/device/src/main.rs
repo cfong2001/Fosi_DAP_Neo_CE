@@ -456,7 +456,8 @@ fn run(mut bus: Board) -> ! {
         let power_off_ms = View::power_off_ms();
         let idle_off =
             power_off_ms > 0 && idle_ms >= power_off_ms && snap.transport != Transport::Playing;
-        if input::POWER_OFF.load(Ordering::Acquire) || idle_off {
+        let empty = input::BATTERY_EMPTY.load(Ordering::Acquire);
+        if input::POWER_OFF.load(Ordering::Acquire) || idle_off || empty {
             with_player(|player| {
                 save(player);
                 player.stop();

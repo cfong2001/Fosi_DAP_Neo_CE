@@ -418,7 +418,7 @@ impl Model {
                 Theme::Dark
             },
             clock: None,
-            battery: None,
+            battery: crate::input::battery(),
             headphones,
             bluetooth: self.bluetooth,
             library: Folder {

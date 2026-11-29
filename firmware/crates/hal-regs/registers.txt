@@ -20,6 +20,8 @@
 0x500100BC   GRF.IOMUX_CON             -            31:0   pin groups, write-enable in the high half: I2C0 bits 1:0 (0x030527d2), I2S1 bit 13 (0x03052934)
 0x500100C4   GRF.INTER_CON0            -            31:0   stock board init clears bit 0 (0x030529de)
 0x500100CC   GRF.SARADC_CON            -            31:0   stock ADC init and stop write bit 0 with its write-enable (0x03052a0e); meaning not traced
+0x500100E8   GRF.STATUS                -            31:0   read only
+0x500100E8   GRF.STATUS                USB_POWER    1      USB power present; stock's charging test 0x030535bc
 
 0x40160000   GPIO0.DR                  -            31:0   output level; stock 0x030560d2
 0x40160004   GPIO0.DDR                 -            31:0   1 = output; stock 0x03056098

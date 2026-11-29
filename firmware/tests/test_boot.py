@@ -231,6 +231,40 @@ def check_power_off(board):
     return held
 
 
+def battery_reading(mv):
+    """The SARADC channel 0 reading for a cell at `mv` (crates/hal/src/battery.rs)."""
+    return -(-(mv << 10) // 5000)
+
+
+def laps_until_off(board, limit_ms):
+    start = board.ms
+    while board.ms - start < limit_ms and board.word(GPIO2_DR) >> POWER_HOLD & 1:
+        board.lap(REDRAW_LIMIT)
+    return board.ms - start
+
+
+def check_battery(raw):
+    """A plausible cell draws the gauge; a low one on USB stays on; off USB
+    it saves and switches off within the gauge's window."""
+    board, _, _ = boot(raw)
+    settle(board)
+    board.pins[POWER_KEY] = 0
+    sent = len(board.panel)
+    board.battery = battery_reading(3900)
+    for _ in range(300):
+        board.lap(REDRAW_LIMIT)
+    assert len(board.panel) > sent, 'a plausible cell did not draw the battery'
+    board.usb_power = True
+    board.battery = battery_reading(3200)
+    on_usb = laps_until_off(board, 15_000)
+    assert board.word(GPIO2_DR) >> POWER_HOLD & 1, f'switched off on USB after {on_usb} ms'
+    board.usb_power = False
+    off_usb = laps_until_off(board, 15_000)
+    assert not board.word(GPIO2_DR) >> POWER_HOLD & 1, 'a low cell off USB did not switch off'
+    assert board.pwm_ctrl[-1] & 1 == 0, 'backlight on after the low-battery switch-off'
+    return off_usb
+
+
 def check_core1_held(board):
     assert board.word(SOFTRST3) == CORE1_HOLD, 'core 1 is not held in reset at idle'
 
@@ -268,6 +302,9 @@ def main():
     held = check_power_off(board)
     print(f'power: the power-on press never switches off; a {held} ms hold darkens the backlight '
           f'and sleeps the panel; the hold drops only after the key is up')
+    off_ms = check_battery(raw)
+    print(f'battery: a 3.9 V cell draws the gauge; at 3.2 V it stays on over USB for 15 s '
+          f'and switches off {off_ms} ms after USB goes')
     print(f'accesses checked: fetch code {board.code[0]:#010x}..{board.code[1]:#010x}; write stack, '
           f'.bss, HIGHRAM and {len(REGISTERS)} registers from registers.txt; HIGH_RAM untouched')
     print('test_boot: passed')

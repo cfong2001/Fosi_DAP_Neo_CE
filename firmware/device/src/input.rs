@@ -13,7 +13,8 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use neo_hal::adc::{Key, Ladder};
+use neo_hal::adc::{Key, Sample, Scan};
+use neo_hal::battery::{self, Gauge};
 use neo_hal::jack::{self, Jack};
 use neo_hal::keys::{self, Keys, PowerKey, Turn, Wheel};
 use neo_playback::Transport;
@@ -34,6 +35,20 @@ pub static POWER_OFF: AtomicBool = AtomicBool::new(false);
 /// The jack changed; and whether headphones are in.
 pub static JACK_CHANGED: AtomicBool = AtomicBool::new(false);
 pub static PLUGGED: AtomicBool = AtomicBool::new(false);
+/// The gauge for the thread: 0 until a plausible sample, else the percent
+/// in bits 7:0, charging in bit 8 and 1 in bit 9.
+static BATTERY: AtomicU32 = AtomicU32::new(0);
+/// Set once the cell has stayed low long enough to switch off.
+pub static BATTERY_EMPTY: AtomicBool = AtomicBool::new(false);
+
+/// The battery as the gauge last showed it.
+pub fn battery() -> Option<neo_ui::state::Battery> {
+    let bits = BATTERY.load(Ordering::Relaxed);
+    (bits & 0x200 != 0).then_some(neo_ui::state::Battery {
+        percent: bits as u8,
+        charging: bits & 0x100 != 0,
+    })
+}
 
 const OPEN: u32 = 1;
 const NOW_PLAYING: u32 = 2;
@@ -92,7 +107,8 @@ pub struct Keyboard {
     /// The press that switched the player on is not an input.
     power_armed: bool,
     power: PowerKey,
-    ladder: Ladder,
+    scan: Scan,
+    gauge: Gauge,
     ladder_key: Option<Key>,
     jack: Jack,
     gestures: Gestures,
@@ -112,7 +128,8 @@ impl Keyboard {
             shown,
             power_armed: !shown.power,
             power: PowerKey::default(),
-            ladder: Ladder::default(),
+            scan: Scan::default(),
+            gauge: Gauge::default(),
             ladder_key: None,
             jack,
             gestures: Gestures::default(),
@@ -144,7 +161,22 @@ impl Keyboard {
             self.power_armed |= !keys.power;
         }
         self.shown = keys;
-        if let Some(reading) = self.ladder.poll(bus)
+        let reading = match self.scan.poll(bus) {
+            Some(Sample::Ladder(key)) => Some(key),
+            Some(Sample::Battery(value)) => {
+                self.gauge.sample(value, battery::usb_power(bus));
+                if let Some(r) = self.gauge.reading() {
+                    let bits = 0x200 | u32::from(r.charging) << 8 | u32::from(r.percent);
+                    BATTERY.store(bits, Ordering::Relaxed);
+                }
+                if self.gauge.must_shut_down() {
+                    BATTERY_EMPTY.store(true, Ordering::Release);
+                }
+                None
+            }
+            None => None,
+        };
+        if let Some(reading) = reading
             && reading != self.ladder_key
         {
             raws[3] = match (self.ladder_key, reading) {
