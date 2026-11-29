@@ -465,6 +465,126 @@ impl Sim {
     }
 }
 
+/// Strings a script gives last as long as the run.
+pub fn leak(s: &str) -> &'static str {
+    Box::leak(s.to_string().into_boxed_str())
+}
+
+impl Sim {
+    /// An empty card: a root folder titled `title`, no tracks, playlists or
+    /// presets (the `world` command); `folder`, `track`, `playlist` and
+    /// `preset` then fill it, as a device's card and settings would.
+    pub fn clear_world(&mut self, title: &str) {
+        self.tracks.clear();
+        self.folders = vec![FolderData {
+            title: leak(title),
+            items: Vec::new(),
+        }];
+        self.path = vec![0];
+        self.playing = None;
+        self.eq.clear();
+        self.playlists.clear();
+        self.playlist_folders.clear();
+        self.refresh();
+    }
+
+    /// The folder at `path` (`a/b`), made with its parents if new.
+    fn folder_at(&mut self, path: &str) -> usize {
+        let mut at = 0;
+        for name in path.split('/').filter(|n| !n.is_empty()) {
+            let found = self.folders[at]
+                .items
+                .iter()
+                .find(|i| i.kind == EntryKind::Folder && i.file == name)
+                .map(|i| i.target);
+            at = match found {
+                Some(f) => f,
+                None => {
+                    self.folders.push(FolderData {
+                        title: leak(name),
+                        items: Vec::new(),
+                    });
+                    let f = self.folders.len() - 1;
+                    self.folders[at]
+                        .items
+                        .push(item(EntryKind::Folder, leak(name), None, f));
+                    sort_items(&mut self.folders[at].items);
+                    f
+                }
+            };
+        }
+        self.refresh();
+        at
+    }
+
+    pub fn add_folder(&mut self, path: &str) {
+        self.folder_at(path);
+    }
+
+    /// A track at `path`, with what the device would read for it.
+    pub fn add_track(&mut self, path: &str, track: Track) {
+        let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+        let folder = self.folder_at(dir);
+        let title = track.title;
+        self.tracks.push(Track {
+            file: leak(file),
+            ..track
+        });
+        let index = self.tracks.len() - 1;
+        self.folders[folder]
+            .items
+            .push(item(EntryKind::Track, leak(file), title, index));
+        sort_items(&mut self.folders[folder].items);
+        self.refresh();
+    }
+
+    /// A playlist file at `path`, listed as `name` with its import counts.
+    pub fn add_playlist(&mut self, path: &str, name: &str, stats: PlaylistStats) {
+        let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+        let folder = self.folder_at(dir);
+        self.folders[folder]
+            .items
+            .push(item(EntryKind::Playlist, leak(file), None, folder));
+        sort_items(&mut self.folders[folder].items);
+        self.playlists.push(Playlist {
+            name: leak(name),
+            stats,
+        });
+        self.playlist_folders.push(folder);
+        self.refresh();
+    }
+
+    pub fn add_preset(&mut self, name: &str, gains: [i16; 31]) {
+        self.eq.push(EqPreset {
+            name: leak(name),
+            source: EqSource::BuiltIn,
+            gains,
+        });
+    }
+
+    /// A cover decoded the way the device decodes one (neo-cover, to focus
+    /// mode's box); returns its index for a track.
+    pub fn add_cover(&mut self, jpeg: &[u8]) -> Result<usize, String> {
+        struct Bytes<'a>(&'a [u8]);
+        impl neo_cover::Host for Bytes<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> usize {
+                let n = buf.len().min(self.0.len());
+                buf[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                n
+            }
+        }
+        let mut scratch = Box::new(neo_cover::Scratch::new());
+        let mut pixels = vec![0u16; 190 * 190];
+        let (w, h) = neo_cover::decode(&mut Bytes(jpeg), &mut scratch, &mut pixels, 190)
+            .map_err(|e| format!("cover: {e:?}"))?;
+        pixels.truncate(usize::from(w) * usize::from(h));
+        let serial = self.covers.len() as u32;
+        self.covers.push(Cover::new(w, h, pixels.leak(), serial));
+        Ok(self.covers.len() - 1)
+    }
+}
+
 impl Default for Sim {
     fn default() -> Self {
         Self::new()

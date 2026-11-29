@@ -18,7 +18,10 @@ MEMORY
     RAM      (rw) : ORIGIN = 0x03004000, LENGTH = 0x48000
     /* Stock module 0 code length: the update image reserves no more. */
     CODE     (rx) : ORIGIN = 0x03050000, LENGTH = 0x29C14
-    HIGH_RAM (rw) : ORIGIN = 0x0307A000, LENGTH = 0x25000
+    /* The top 128 KiB of SYSRAM1's overlay area, which nothing loads:
+       below it, 0x0307A000..0x0307F000 holds stock module 8's window while
+       the update path runs the installer (device/src/update.rs). */
+    HIGH_RAM (rw) : ORIGIN = 0x0307F000, LENGTH = 0x20000
 }
 
 __stack_top = ORIGIN(STACK) + LENGTH(STACK);

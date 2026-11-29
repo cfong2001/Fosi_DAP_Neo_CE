@@ -7,11 +7,11 @@ packs it, and boots it on a FAT32 card (test_play's writer) whose root holds
 a 1 KiB settings file split over two clusters that are not adjacent, a text
 file, a 4 KiB index file and a folder with a FLAC track. At boot the image
 indexes the card and writes the index image into the first sectors of
-/NEOCE.IDX. A turn of the wheel changes the volume; 3 s later it must have
+/NEOCE.IDX. A tap of Vol+ changes the volume; 3 s later it must have
 written exactly the settings file's two sectors, with the new volume and
 every other key as it read them. The FAT, the directories and every other
 block stay untouched. Booted again on the card as written, it must load the
-index (the same tracks, fewer block reads, none of the track's) and write
+index (the same tracks, fewer block reads than building it) and write
 nothing. The pinned image (without the feature) never writes; test_boot.py
 checks that.
 
@@ -28,7 +28,8 @@ FIRMWARE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FIRMWARE / 'tests'))
 import test_boot  # noqa: E402
 import test_play  # noqa: E402
-from machine import CORE1_BUILD, WHEEL_A, WHEEL_B  # noqa: E402
+import machine  # noqa: E402
+from machine import CORE1_BUILD  # noqa: E402
 
 TARGET = FIRMWARE / 'target' / 'sd-write'
 SETTINGS = (b'neo-settings 1\nvolume 40\neq on\nreplaygain album\nrepeat all\n'
@@ -89,14 +90,18 @@ def main():
     board, _, _ = test_boot.boot(raw, card=(lambda lba: before.get(lba, bytes(512)), total))
     counts = library_counts(board)
     assert counts[1] == 1, f'indexed {counts}'
+    built_reads = sum(1 for e in board.sd_events if e.startswith('block r'))
     image = 4 * (16 + counts[4])
     index_at = test_play.DATA + 7 - 2
     index_sectors = list(range(index_at, index_at + (image + 511) // 512))
     assert writes(board) == index_sectors, f'boot wrote {writes(board)}, not the index {index_sectors}'
     assert board.sd.card.block(index_at)[:4] == b'NIX1'
-    for a, b in ((0, 1), (1, 1), (1, 0), (0, 0)):
-        board.pins.update({WHEEL_A: a, WHEEL_B: b})
+    # A tap of Vol+ (the wheel scrolls Home's list) steps the volume.
+    board.ladder = 20
+    for _ in range(60):
+        board.tick()
         board.lap(test_boot.REDRAW_LIMIT)
+    board.ladder = machine.NO_KEY
     for _ in range(3100):
         board.tick()
         board.lap(test_play.LAP_LIMIT)
@@ -113,20 +118,21 @@ def main():
     for lba, block in before.items():
         if lba not in written:
             assert board.sd.card.block(lba) == block, f'block {lba} changed'
-    first_reads = sum(1 for e in board.sd_events if e.startswith('block r'))
 
     after = {**before, **board.sd.card.written}
     again, _, _ = test_boot.boot(raw, card=(lambda lba: after.get(lba, bytes(512)), total))
     assert library_counts(again) == counts, f'{library_counts(again)} loaded, {counts} built'
     reads = [int(e.split()[2]) for e in again.sd_events if e.startswith('block r')]
-    flac_at = test_play.DATA + 16 - 2
-    assert flac_at not in reads, 'the track was read again: the index did not load'
+    # The interface reads the playing track's tags for its cover, but the
+    # walk, which probes and reads every file, does not run.
+    assert len(reads) < built_reads, f'{len(reads)} block reads, {built_reads} building: the index ' \
+        'did not load'
     assert not writes(again), f'the second boot wrote {writes(again)}'
     print(f'test_settings_write: the sd-write build wrote its index image into /NEOCE.IDX '
           f'({len(index_sectors)} sectors) and rewrote /NEOCE.CFG in place (blocks {sectors}, a '
           f'fragmented chain) with volume {keys["volume"]} and every other key kept; nothing else '
-          f'changed. Booted again, it loaded the index without reading the track, and wrote '
-          f'nothing')
+          f'changed. Booted again, it loaded the index ({len(reads)} block reads, {built_reads} '
+          f'building it) and wrote nothing')
 
 
 if __name__ == '__main__':

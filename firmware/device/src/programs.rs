@@ -3,7 +3,7 @@
 
 use neo_hal::card::{Drive, Internal};
 use neo_hal::mmc::Source;
-use neo_hal::package::{self, Device3, Image, Programs};
+use neo_hal::package::{self, Device3, Image, Package, Programs};
 use neo_link::Codec;
 use neo_playback::Images;
 
@@ -14,7 +14,7 @@ unsafe extern "C" {
     static __code_end: u8;
 }
 
-type Emmc = Drive<Board>;
+pub type Emmc = Drive<Board>;
 
 /// Why no program can be loaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +28,7 @@ pub enum Missing {
 }
 
 pub struct Store {
-    found: Result<(Device3<Emmc>, Programs), Missing>,
+    found: Result<(Device3<Emmc>, Package, Programs), Missing>,
 }
 
 /// Module 0's code as module 1 copied it to 0x03050000.
@@ -52,7 +52,7 @@ impl Store {
                 _ => Missing::Read,
             })?;
             let programs = Programs::scan(&mut dev, &booted).map_err(|_| Missing::Read)?;
-            Ok((dev, programs))
+            Ok((dev, booted, programs))
         })();
         Self { found }
     }
@@ -60,8 +60,15 @@ impl Store {
     pub fn status(&self) -> Result<usize, Missing> {
         self.found
             .as_ref()
-            .map(|(_, programs)| programs.found.iter().flatten().count())
+            .map(|(_, _, programs)| programs.found.iter().flatten().count())
             .map_err(|&e| e)
+    }
+
+    /// The eMMC and the package this image booted from, for the other
+    /// things read from it (`crate::assets`).
+    pub fn package(&self) -> Option<(Device3<Emmc>, Package)> {
+        let (dev, package, _) = self.found.as_ref().ok()?;
+        Some((dev.clone(), *package))
     }
 }
 
@@ -69,7 +76,7 @@ impl Images for Store {
     type Image = Image<Emmc>;
 
     fn image(&mut self, codec: Codec) -> Option<Self::Image> {
-        let (dev, programs) = self.found.as_ref().ok()?;
+        let (dev, _, programs) = self.found.as_ref().ok()?;
         let found = programs.carrying(codec)?;
         Some(Image {
             dev: dev.clone(),

@@ -22,7 +22,7 @@
 
 use core::cell::UnsafeCell;
 
-use neo_hal::dac::{self, Balance, Settings, Volume};
+use neo_hal::dac::{self, Balance, Filter, Settings, Volume};
 use neo_hal::dma::{self, Descriptor};
 use neo_hal::i2s::{self, Rate, Width};
 use neo_hal::{Bus, i2c};
@@ -95,6 +95,7 @@ pub struct Output {
     dry: bool,
     waited_ms: u32,
     volume: Volume,
+    filter: Filter,
     pub underruns: u32,
     /// The DAC did not answer when the output started.
     pub dac_failed: bool,
@@ -119,6 +120,7 @@ impl Output {
             dry: false,
             waited_ms: 0,
             volume: Volume::DEFAULT,
+            filter: Filter::FastLowLatency,
             underruns: 0,
             dac_failed: false,
         }
@@ -126,6 +128,19 @@ impl Output {
 
     pub fn volume(&self) -> Volume {
         self.volume
+    }
+
+    /// The DAC's interpolation filter, now and at each power-up.
+    pub fn set_filter(&mut self, filter: Filter) {
+        self.filter = filter;
+        if self.dac_up {
+            let _ = dac::set_filter(&mut self.bus, filter);
+        }
+    }
+
+    /// Frames written and not yet played.
+    pub fn pending_frames(&self) -> u64 {
+        self.pending() as u64 / self.frame_bytes()
     }
 
     /// The stream's format, and whether I2S plays it.
@@ -178,7 +193,15 @@ impl Output {
         if !self.dac_up {
             i2c::init(bus, self.pclk_hz);
             self.dac_up = true;
-            if dac::power_up(bus, Settings::default()).is_err() {
+            if dac::power_up(
+                bus,
+                Settings {
+                    filter: self.filter,
+                    ..Settings::default()
+                },
+            )
+            .is_err()
+            {
                 self.dac_failed = true;
             }
         }

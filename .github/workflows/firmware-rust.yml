@@ -90,8 +90,13 @@ jobs:
           cargo clippy --locked --all-targets --features neo-hal/sd-write -- -D warnings
           cargo test --locked --features neo-hal/sd-write
 
-      - name: Host tests
+      - name: Host tests (with the ui-sim goldens)
         run: cargo test --locked
+
+      - name: Interface assets match a fresh render
+        run: |
+          python -m pip install pillow==13.0.0
+          python tools/gen_ui_assets.py --check
 
       - name: Sort fixture matches CE's host reference
         run: python tools/gen_sort_fixture.py --check
@@ -137,6 +142,9 @@ jobs:
 
       - name: Play the card under emulation
         run: python tests/test_play.py
+
+      - name: Every screen on the emulated panel equals ui-sim's goldens
+        run: python tests/test_ui.py
 
       - name: SD writes touch only the index and settings sectors
         run: python tests/test_settings_write.py

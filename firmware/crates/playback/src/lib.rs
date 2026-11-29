@@ -33,7 +33,9 @@ pub mod dsp;
 pub mod library;
 pub mod settings;
 
-use dsp::{Design, Dsp, EqSettings, ReplayGain, RgSettings, replay_gain, to_q28};
+use dsp::{
+    Design, Dsp, EqSettings, Factor, ONE, ReplayGain, RgSettings, replay_gain, times, to_q28,
+};
 use neo_link::{
     Chunk, Codec, Event, Fifo, Flush, Format, Link, LinkError, Micros, Port, Reader, Status, Tag,
 };
@@ -233,9 +235,12 @@ pub struct Player<C: Core1, S, Q, K> {
     rg: RgSettings,
     repeat: Repeat,
     /// The EQ's preamp factor for the sink's rate.
-    preamp: f64,
+    preamp: Factor,
     dsp: Dsp,
     notices: Fifo<Notice, 32>,
+    /// The frame counts of the last two streams opened (the playing one
+    /// and the one queued to follow it), when their containers said.
+    lengths: [(Tag, u32); 2],
     buf: [u8; COPY_BYTES],
 }
 
@@ -268,9 +273,10 @@ where
             eq: EqSettings::FLAT,
             rg: RgSettings::OFF,
             repeat: Repeat::Off,
-            preamp: 1.0,
+            preamp: ONE,
             dsp: Dsp::new(),
             notices: Fifo::new(),
+            lengths: [(LAP, 0); 2],
             buf: [0; COPY_BYTES],
         }
     }
@@ -314,6 +320,18 @@ where
 
     pub fn event(&mut self) -> Option<Notice> {
         self.notices.pop()
+    }
+
+    /// The audible stream's format and its length in frames, if its
+    /// container gave one.
+    pub fn audible(&self) -> Option<(u32, Option<u32>)> {
+        let a = self.audible.filter(|a| a.track == self.cursor)?;
+        let length = self
+            .lengths
+            .iter()
+            .find(|(t, n)| *t == a.tag && *n > 0)
+            .map(|&(_, n)| n);
+        Some((a.rate, length))
     }
 
     pub fn play(&mut self) {
@@ -452,7 +470,7 @@ where
             .audible
             .map(|a| self.queue.replay_gain(a.track))
             .unwrap_or_default();
-        let factor = self.preamp * replay_gain(self.rg, tags);
+        let factor = times(self.preamp, replay_gain(self.rg, tags));
         self.dsp.set_gain(to_q28(factor));
     }
 
@@ -619,7 +637,10 @@ where
                     self.post_open(p, Flush::Discard);
                 }
             }
-            Event::Opened { .. } => {
+            Event::Opened {
+                tag, total_frames, ..
+            } => {
+                self.lengths = [(tag, total_frames.unwrap_or(0)), self.lengths[0]];
                 let Stage::Opening(track, _) = stage else {
                     return;
                 };

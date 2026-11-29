@@ -20,6 +20,7 @@ pub fn div(a: i128, b: i128) -> i128 {
 }
 
 /// (sin x, cos x) for 0 <= x <= pi, Q60 in and out.
+#[inline(never)]
 pub fn sin_cos(x: i128) -> (i128, i128) {
     let (x, negate_cos) = if x > HALF_PI {
         (PI - x, true)
@@ -44,6 +45,7 @@ pub fn sin_cos(x: i128) -> (i128, i128) {
 }
 
 /// e^y for |y| <= 1, Q60 in and out.
+#[inline(never)]
 pub fn exp(y: i128) -> i128 {
     let mut t = ONE;
     for k in (1..=26i128).rev() {

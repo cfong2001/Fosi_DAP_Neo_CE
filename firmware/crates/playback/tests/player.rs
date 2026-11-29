@@ -3,7 +3,7 @@
 
 use neo_link::{Chunk, Codec, Event, Flush, Format, LinkError, Micros, Status, Tag};
 use neo_playback::dsp::{
-    Design, Dsp, EqSettings, Preamp, ReplayGain, RgMode, RgSettings, replay_gain, to_q28,
+    Design, Dsp, EqSettings, Preamp, ReplayGain, RgMode, RgSettings, replay_gain, times, to_q28,
 };
 use neo_playback::{Clock, Core1, Error, Notice, Player, Queue, Repeat, Sink, Stage, Transport};
 use std::collections::VecDeque;
@@ -578,7 +578,7 @@ fn eq_and_replay_gain_change_at_the_exact_track_boundary() {
             last = Some(t.format);
         }
         let tags = p.queue().1.get(i).copied().unwrap_or_default();
-        dsp.set_gain(to_q28(design.preamp * replay_gain(rg, tags)));
+        dsp.set_gain(to_q28(times(design.preamp, replay_gain(rg, tags))));
         let mut pcm = pcm(t, 0..t.frames);
         dsp.process(&mut pcm, t.format);
         want.extend(pcm);
