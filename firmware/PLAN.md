@@ -42,6 +42,14 @@ the DAC, I2S and DMA path, the playback engine with sample-exact gapless, and
 settings storage. Check: emulated playback of every format end to end, then
 the first audio on hardware.
 
+Wave 2 status (2026-11-29): unit 2d done. The image plays the microSD card's
+root through core 1: the ten programs sit in stock's decoder modules 71 to
+80 and are read from the booted slot, core 1 starts with stock's reset
+sequence, and in emulation of both cores every word the DMA plays equals
+emu.py's PCM for FLAC, AAC, MP3, WMA and Opus files, with no underrun.
+Settings storage and playing below the root remain. Next is the first
+audio on hardware (firmware/README.md).
+
 ## Wave 3: the interface
 
 UI framework and simulator that renders screens to PNG. Screens: browse with
@@ -88,3 +96,6 @@ reset. Check: battery current measured against patched CE.
 | 2026-11-29 | ALAC in its own program; core 0 picks by the `stsd` sample entry | mp4 was at 127.7 of 128 KiB and ALAC's PCM ring had dropped to 32 KiB |
 | 2026-11-29 | WMA from Rockbox libwma with four accuracy and memory patches | fits 208 KiB of ABI v2 RAM; 96 to 115 dB against ffmpeg |
 | 2026-11-29 | HE-AAC from FAAD2 SBR/PS with a PS sign fix | upstream regression made v2's right channel unusable |
+| 2026-11-29 | Core-1 programs in stock's decoder modules 71..80, one gate rule for them | 481 KB fit stock's 629 KB there, so length, mirror and every other module stay stock |
+| 2026-11-29 | The booted slot is the one holding the running module 0 | module 1, which tells stock, does not run; matching the code cannot pick the wrong slot |
+| 2026-11-29 | One copyable register handle in the device crate | the link reaches the mailbox, card and eMMC from inside `poll`; one core, no interrupts |

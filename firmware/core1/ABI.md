@@ -120,11 +120,13 @@ Core 0 does these steps in order.
 
 1. Read the image. Check `magic`, `abi_version`, that `image_bytes` equals the
    file length and is at most 128 KiB, the CRC, and that the split is valid.
-2. Hold core 1 in reset. Power and clock it. NeoPod's `core1_power_up` and
-   `core1_hold` show the register writes that work on this SoC.
+2. Hold core 1 in reset with its clock on, as stock's reset-and-start
+   routine does (module 0, 0x0306cb2c): clock gate 2 on, reset line 0x32
+   held (`firmware/crates/hal/src/core1.rs`).
 3. Copy the image to `0x01000000`.
 4. Zero both control blocks.
-5. Clear the B2A channel-0 status bit, then release core 1 from reset.
+5. Clear the B2A channel-0 status bit, then release core 1 from reset
+   (stock waits 5 ms after the load first).
 6. Wait for the B2A channel-0 status bit. Check that the command word is
    `CE_MB_READY` and the data word is `0x01021000`. Clear the bit.
 7. Check the core-1 block. `magic` must be `0x44314543` ("CE1D"),
