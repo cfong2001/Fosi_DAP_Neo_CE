@@ -13,25 +13,24 @@ Flash it only to test it, on a unit whose recovery you have already proven, and 
 What it should do:
 
 - Hold the power rail on GPIO2.6, so the player stays on when you let go of the power key.
-- Bring up the panel and the backlight, at stock's middle brightness setting.
-- Read the internal eMMC (read only) and find its ten decoders in the firmware slot it booted from.
-  The title row says `Neo CE   10 decoders`, or why it found none: `no eMMC`, `no firmware slot` or `eMMC read failed`.
+- Bring up the panel and the backlight, at the brightness of the Power Profile (Balanced, 60 %, by default).
+- Read the internal eMMC (read only) and find its ten decoders, the interface's fonts and icons (a blob in stock module 61, `tools/ui_assets.py`) and stock's Font B in the firmware slot it booted from.
+- Show the interface of `crates/ui` (Home, Music, Playlists, Settings with the EQ, DAC filter and Power Profile, Now Playing with the theater ground and the cover, track info, the lock screen): the screens of `crates/ui-sim`'s goldens, drawn into a 16-row band in HIGH_RAM and sent to the panel as the rectangles that changed.
+  Text other than Latin comes from stock's Font B, read from the package. A track's cover is read from its tags and decoded once per track (baseline JPEG, `crates/cover`); progressive JPEG, PNG and Ogg covers show the no-art tile.
 - Index the whole card at boot: every folder, every file it can play (by content, whatever its name) with its tags, and every `.m3u` or `.m3u8`.
   The index is bounded by RAM (176 KiB, about 1,500 tracks at 110 bytes each with long names and titles), not by a track count.
   If `/NEOCE.IDX` holds an index image whose fingerprint (every folder's names, sizes and kinds) still matches the card, it is loaded instead of reading every file again; else the index is rebuilt.
 - Start playing at boot: all tracks in library order (folders by path, then files by name, both in natural order: `Disc 2` before `Disc 10`), or what `/NEOCE.CFG` asks for.
   It plays FLAC, WAV, ALAC, APE, DSD, MP3, AAC and HE-AAC, Ogg Vorbis, Opus and WMA.
-  The screen lists the play order around the current track (title, else file name), highlighted; the row below shows `> 2/5 name`, and the bottom row the volume, the stream's rate and depth, and `no hp` without headphones.
-- Read `/NEOCE.CFG`, a text file (format in `crates/playback/src/settings.rs`), for: the volume; the 31-band EQ in 0.1 dB, its preamp (`auto` or a level); ReplayGain (`off`, `track` or `album`, a preamp, clip protection); the scope (`all`, `folder` or `album` of the last track, or `playlist` with a path); shuffle; repeat (`off`, `all`, `one`); pausing when the headphones come out (`jack-pause`, on by default); the last track and frame, where playback resumes.
+- Read `/NEOCE.CFG`, a text file (format in `crates/playback/src/settings.rs`), for: the volume; the 31-band EQ in 0.1 dB, its preamp (`auto` or a level); ReplayGain (`off`, `track` or `album`, a preamp, clip protection); the scope (`all`, `folder` or `album` of the last track, or `playlist` with a path); shuffle; repeat (`off`, `all`, `one`); pausing when the headphones come out (`jack-pause`, on by default); the last track and frame, where playback resumes; and the interface's theme, theater and focus mode, DAC filter, brightness, screen-off and power-off times and Bluetooth auto-off.
   This image only reads it. Built with `--features sd-write`, it also rewrites it in place, 3 s after a change and at power off, and writes the index image into `/NEOCE.IDX` after a rebuild: both files must already exist and be large enough (1 KiB; the index needs 64 bytes plus its words in use, at most 176 KiB), since the image never changes the FAT, a directory or a file's size (`tests/test_settings_write.py`). It never writes the internal storage.
 - Apply the EQ and ReplayGain on core 0 in fixed point, with 36 dB of headroom inside and the automatic preamp; a flat EQ with no gain is bit for bit the decoded PCM.
 - Pause when the headphones come out (the jack detect of unit 2a, 150 ms filter), unless `jack-pause off`.
 - Join files of one format with no gap, even when the next one needs another decoder.
   A change of rate or depth drains the output first, so there is a short silence.
-- Skip a file at a rate the DAC link cannot clock (anything but 44.1, 48, 88.2, 96, 176.4 and 192 kHz) without sound; the bottom row shows `no I2S rate`.
-- Turn the wheel to change the volume by one of stock's 120 steps per detent, from stock's default of 50 (-35 dB).
-- Press OK to pause and again to resume. Once the last file has played, OK starts again from the first.
-- Hold Vol+ for half a second to skip to the next file, Vol- for the previous one (or the start of this one after 3 s), as NeoPod does. A short press steps the volume, as in stock.
+- Skip a file at a rate the DAC link cannot clock (anything but 44.1, 48, 88.2, 96, 176.4 and 192 kHz) without sound.
+- Keys, the Neo has OK, Power, Vol+, Vol- and the wheel (`crates/ui/src/input.rs`): the wheel moves through lists and sets the volume on Now Playing, by one of stock's 120 steps per detent; OK opens, and on Now Playing pauses and resumes (after the last file, it starts again from the first); holding OK goes back (and on Home's Now Playing row opens the track info); a tap of Vol+ or Vol- steps the volume and holding one for 0.7 s skips to the next or previous file; a tap of Power locks and unlocks, holding it 0.7 s switches the Bluetooth indicator.
+- Darken the screen after the Power Profile's idle time (the next key only wakes it), and switch off after its idle minutes while not playing.
 - Switch off after the power key is held for 2 seconds: playback stops (muted, DAC powered down, core 1 held in reset), the screen goes dark and the player turns off when you release the key.
 - Index a card put in later and play it as its settings say; stop and clear the list when it comes out.
 
@@ -47,10 +46,11 @@ What is proven, and how:
   A second card nests its tracks in folders out of natural order and carries `/NEOCE.CFG` with all 31 EQ bands, the automatic preamp and track ReplayGain: the tracks play in library order and every word equals the script's own model of the fixed-point chain on emu.py's PCM, with the bands and gain neo-playback's host build designs, bit for bit (the FLAC's +4 dB clipped to its 0.8 peak, the filter running on across the gapless join). The DSP costs 35 instructions per sample and band there. A third boot plays the card's M3U in its order, pauses when the headphones come out and resumes on OK, equal to emu.py.
 - `crates/playback/tests/` check the DSP against an f64 model (6 LSB RMS at 24 bits over 28 bands), flat against bypass and saturation; the player's EQ, ReplayGain and repeat boundaries; and the library over every `crates/fs` fixture volume: order, reopening each file, lookup, folder and album scopes, shuffle, M3U import and the arena bound.
 - `tests/test_boot.py` boots the image alone: the boot contract, stock's panel init bytes, a full screen, the decoders found on the eMMC, core 1 held in reset, the card listed, removed and listed again, the wheel, and the long press.
+- `tests/test_ui.py` boots it with core 1 on a card of tagged tracks (a JPEG cover, Cyrillic and CJK titles, an M3U) and walks every screen with the emulated keys and wheel; at each step the panel's memory, rebuilt from the bytes the image sent, equals `crates/ui-sim`'s golden for the same card and keys (`scenarios/05_device.txt`) pixel for pixel.
 - `tests/stock_oracle.py` runs stock DP3_V137's own routines under Unicorn and records their register accesses; the Rust drivers replay each one on a recording fake (`crates/hal/tests/`).
   Board init, key init, the backlight, the key scan, the wheel decoder, the panel init bytes, the audio path (DAC, I2C, I2S, DMA), the storage driver (SD and eMMC), the SARADC key ladder and core 1's reset, start and mailbox (stock 0x0306cb2c) all match stock.
 - `crates/hal/tests/package.rs` reads the decoders the way stock's segment loader does (0x0306777a): device 3 at eMMC sector 0x2000, the module table, fw1 then the fw2 candidates.
-- `tools/flash_gate.py` accepts the image: outside modules 0 and 71..80 it is stock, and each of modules 71..80 holds a valid CE decoder image inside stock's decoder bytes.
+- `tools/flash_gate.py` accepts the image: outside modules 0, 61 and 71..80 it is stock, each of modules 71..80 holds a valid CE decoder image inside stock's decoder bytes, and module 61's code bytes hold the interface's asset blob (its record and data stock; neither the boot validator nor the installer loads module 61).
 
 Deliberate differences from stock, each explained in its module:
 
@@ -62,7 +62,7 @@ Deliberate differences from stock, each explained in its module:
 - Stock learns its firmware slot from module 1, which this image does not run, so it finds the slot that holds its own module 0 (`crates/hal/src/package.rs`).
 - Stock reads its SARADC in an interrupt; this image polls it once per millisecond (`crates/hal/src/adc.rs`).
 
-Known limits of this candidate: the highlighted track runs ahead of what you hear by up to the output buffer (about 0.37 s at 44.1 kHz); the index walk runs in one go at boot and insertion, so a large card holds the screen until it ends; there are no menus yet, so only `/NEOCE.CFG` sets the EQ and modes; and 31 active EQ bands need about 96 million core-0 instructions a second at 44.1 kHz stereo (35 per sample and band, measured in emulation), twice that at 96 kHz, which may be more than core 0 has: watch for `u` on the bottom row with the EQ on.
+Known limits of this candidate: the index walk runs in one go at boot and insertion, so a large card holds the screen until it ends; a cover is decoded in one go when its track starts (the output keeps running, but core 1 is not fed meanwhile); there is no battery reading or clock yet, so neither shows; Bluetooth is only an indicator; the EQ menu offers four built-in curves and the card's own `eq-gains`; and 31 active EQ bands need about 96 million core-0 instructions a second at 44.1 kHz stereo (35 per sample and band, measured in emulation), twice that at 96 kHz, which may be more than core 0 has: listen for dropouts with the EQ on.
 
 ### Testing it on a player
 
@@ -76,11 +76,11 @@ Known limits of this candidate: the highlighted track runs ahead of what you hea
 5. Unplug USB, put the card in, start with the physical reset button, then the power key. Turn the volume down first: the wheel lowers it.
 6. Record what you see and hear, with the image hash:
    - Does the player stay on after you release the power key?
-   - What does the title row say? Is the list every track, folders and names in natural order?
+   - Does Home show? Under Music, is every folder and track there, in natural order? Do Cyrillic and CJK names draw? Does a JPEG cover show on Now Playing, with the ground in its colour?
    - Which file plays first, and does each format sound clean, at the right speed and pitch, with no clicks or dropouts?
    - Is there a gap between two files of one format? Between formats?
-   - Which way of turning raises the volume? Does OK pause and resume? Does holding Vol+ skip forward and Vol- back?
-   - Does the bottom row ever show `u` and a number (underruns)?
+   - Which way of turning raises the volume on Now Playing? Does OK pause and resume there, and holding OK go back? Does holding Vol+ skip forward and Vol- back?
+   - Do turning the wheel, opening screens or a new cover ever cause a click or dropout?
    - Does a 2-second hold of the power key stop the sound, darken the screen, and turn the player off on release?
 7. Restore a release with the same Rockusb procedure and check that it boots.
 

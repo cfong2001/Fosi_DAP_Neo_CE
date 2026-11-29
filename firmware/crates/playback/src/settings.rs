@@ -79,6 +79,41 @@ pub struct Settings {
     /// Where playback stood: the track's path and its frame.
     pub last: Path,
     pub last_frame: u64,
+    pub look: Look,
+}
+
+/// What the interface keeps: theme, theater and focus mode, the DAC
+/// filter, the power values and the Bluetooth auto-off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look {
+    /// `theme light`; dark by default.
+    pub light: bool,
+    pub theater: bool,
+    pub focus: bool,
+    /// `neo_hal::dac::Filter::ALL` index.
+    pub dac_filter: u8,
+    pub brightness: u8,
+    pub screen_off_s: u16,
+    /// 0: never.
+    pub power_off_min: u16,
+    /// Minutes, 0 for never.
+    pub bt_auto_off: u8,
+}
+
+impl Default for Look {
+    /// The interface's Balanced profile, theater and focus on.
+    fn default() -> Self {
+        Look {
+            light: false,
+            theater: true,
+            focus: true,
+            dac_filter: 0,
+            brightness: 60,
+            screen_off_s: 30,
+            power_off_min: 10,
+            bt_auto_off: 10,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -94,6 +129,7 @@ impl Default for Settings {
             jack_pause: true,
             last: Path::EMPTY,
             last_frame: 0,
+            look: Look::default(),
         }
     }
 }
@@ -185,6 +221,27 @@ impl Settings {
                 "jack-pause" => s.jack_pause = on_off(value).unwrap_or(s.jack_pause),
                 "last" => s.last = Path::new(value),
                 "last-frame" => s.last_frame = value.parse().unwrap_or(0),
+                "theme" => s.look.light = value == "light",
+                "theater" => s.look.theater = on_off(value).unwrap_or(s.look.theater),
+                "focus" => s.look.focus = on_off(value).unwrap_or(s.look.focus),
+                "dac-filter" => {
+                    if let Some(f) = value.parse::<u8>().ok().filter(|&f| f < 5) {
+                        s.look.dac_filter = f;
+                    }
+                }
+                "brightness" => {
+                    if let Some(b) = value.parse::<u8>().ok().filter(|b| (1..=100).contains(b)) {
+                        s.look.brightness = b;
+                    }
+                }
+                "screen-off" => s.look.screen_off_s = value.parse().unwrap_or(s.look.screen_off_s),
+                "power-off" => s.look.power_off_min = value.parse().unwrap_or(s.look.power_off_min),
+                "bt-auto-off" => {
+                    s.look.bt_auto_off = match value {
+                        "never" => 0,
+                        v => v.parse().unwrap_or(s.look.bt_auto_off),
+                    }
+                }
                 _ => {}
             }
         }
@@ -235,7 +292,19 @@ impl Settings {
             writeln!(w, "repeat {repeat}")?;
             writeln!(w, "jack-pause {}", on(self.jack_pause))?;
             writeln!(w, "last {}", self.last.as_str())?;
-            writeln!(w, "last-frame {}", self.last_frame)
+            writeln!(w, "last-frame {}", self.last_frame)?;
+            let l = &self.look;
+            writeln!(w, "theme {}", if l.light { "light" } else { "dark" })?;
+            writeln!(w, "theater {}", on(l.theater))?;
+            writeln!(w, "focus {}", on(l.focus))?;
+            writeln!(w, "dac-filter {}", l.dac_filter)?;
+            writeln!(w, "brightness {}", l.brightness)?;
+            writeln!(w, "screen-off {}", l.screen_off_s)?;
+            writeln!(w, "power-off {}", l.power_off_min)?;
+            match l.bt_auto_off {
+                0 => writeln!(w, "bt-auto-off never"),
+                m => writeln!(w, "bt-auto-off {m}"),
+            }
         })();
         r.ok()?;
         let len = w.len;

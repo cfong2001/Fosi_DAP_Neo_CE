@@ -58,7 +58,7 @@ These are the rules, with the file that enforces each one.
 | Entry vector | initial SP `0x03004000`, then the reset address with the Thumb bit | `pack.py`, `test_boot.py` |
 | Stack | `0x03000000` to `0x03004000`, below the data segment | `neo.ld`, `test_boot.py` |
 | `.bss` | inside RAM `0x03004000` to `0x0304C000`, zeroed by reset | `neo.ld`, `pack.py`, `test_boot.py` |
-| HIGH_RAM | `0x0307A000`, `0x25000` bytes, never loaded | `neo.ld`, `pack.py` |
+| HIGH_RAM | `0x0307F000`, `0x20000` bytes, never loaded; below it stock module 8's window for the update path | `neo.ld`, `pack.py`, `machine.py` |
 
 The reset path follows stock's own entry at `0x030556b0`.
 It masks interrupts and takes SP from the linker script, because nothing proves that the loader sets SP.

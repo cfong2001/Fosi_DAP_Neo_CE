@@ -25,6 +25,9 @@
 
 use core::cmp::Ordering;
 
+#[cfg(not(target_endian = "little"))]
+compile_error!("Index::text borrows packed strings: little-endian targets only");
+
 use neo_core::sort;
 use neo_fs::{BlockDevice, DirEntry, File, Volume};
 use neo_link::Codec;
@@ -119,6 +122,37 @@ fn same_name(a: &[u8], b: &str) -> bool {
     a.chars()
         .flat_map(char::to_uppercase)
         .eq(b.chars().flat_map(char::to_uppercase))
+}
+
+/// Heapsort over `order`, a total order. One routine behind a `dyn`
+/// comparator for every sort here: `sort_unstable_by` would build a
+/// quicksort per call site (4.8 KB each on the device).
+#[inline(never)]
+fn sort_words(words: &mut [u32], order: &mut dyn FnMut(u32, u32) -> Ordering) {
+    let mut sift = |words: &mut [u32], mut root: usize, end: usize| {
+        loop {
+            let mut child = 2 * root + 1;
+            if child >= end {
+                return;
+            }
+            if child + 1 < end && order(words[child], words[child + 1]) == Ordering::Less {
+                child += 1;
+            }
+            if order(words[root], words[child]) != Ordering::Less {
+                return;
+            }
+            words.swap(root, child);
+            root = child;
+        }
+    };
+    let n = words.len();
+    for root in (0..n / 2).rev() {
+        sift(words, root, n);
+    }
+    for end in (1..n).rev() {
+        words.swap(0, end);
+        sift(words, 0, end);
+    }
 }
 
 fn natural(a: &[u8], b: &[u8]) -> Ordering {
@@ -355,6 +389,101 @@ impl<'a> Index<'a> {
         self.string(playlist, 2, 0, out)
     }
 
+    // Browsing: a folder's subfolders, playlists and run of tracks.
+
+    /// The root folder, once something is indexed.
+    pub fn root(&self) -> Option<Ref> {
+        (self.used > 0 && self.kind(0) == FOLDER).then_some(0)
+    }
+
+    /// The folder a playlist is in.
+    pub fn playlist_folder(&self, playlist: Ref) -> Ref {
+        self.word(playlist, 1)
+    }
+
+    pub fn is_playlist(&self, record: Ref) -> bool {
+        (record as usize) < self.used && self.kind(record) == PLAYLIST
+    }
+
+    /// The folders directly in `folder`, in path order.
+    pub fn subfolders<'b>(&self, folder: Ref, out: &'b mut [Ref]) -> &'b [Ref] {
+        let mut n = 0;
+        for r in self.records() {
+            if n < out.len() && self.kind(r) == FOLDER && self.parent(r) == Some(folder) {
+                out[n] = r;
+                n += 1;
+            }
+        }
+        let rank = |r: Ref| self.word(r, 3);
+        sort_words(&mut out[..n], &mut |a, b| rank(a).cmp(&rank(b)));
+        &out[..n]
+    }
+
+    /// The playlists directly in `folder`, by name in natural order.
+    pub fn playlists_in<'b>(&self, folder: Ref, out: &'b mut [Ref]) -> &'b [Ref] {
+        let mut n = 0;
+        for r in self.records() {
+            if n < out.len() && self.kind(r) == PLAYLIST && self.word(r, 1) == folder {
+                out[n] = r;
+                n += 1;
+            }
+        }
+        sort_words(&mut out[..n], &mut |a, b| {
+            natural(self.text(a).0, self.text(b).0)
+        });
+        &out[..n]
+    }
+
+    /// The library positions of the tracks directly in `folder`: one run,
+    /// in name order.
+    pub fn tracks_in(&self, folder: Ref) -> core::ops::Range<usize> {
+        let of = |n: usize| self.track(n).map(|t| self.folder_of(t));
+        let start = (0..self.tracks).find(|&n| of(n) == Some(folder));
+        let Some(start) = start else {
+            return 0..0;
+        };
+        let end = (start..self.tracks)
+            .find(|&n| of(n) != Some(folder))
+            .unwrap_or(self.tracks);
+        start..end
+    }
+
+    /// How many tracks of `run` sort before `name` (natural order).
+    pub fn tracks_before(&self, run: core::ops::Range<usize>, name: &[u8]) -> usize {
+        let (mut lo, mut hi) = (run.start, run.end);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let t = self.track(mid).map_or(&[][..], |t| self.text(t).0);
+            if natural(t, name) == Ordering::Less {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo - run.start
+    }
+
+    /// A folder's, track's or playlist's name and its second string (a
+    /// track's title, else empty), borrowed from the arena.
+    pub fn text(&self, record: Ref) -> (&[u8], &[u8]) {
+        let fields = match self.kind(record) {
+            FOLDER => 3,
+            TRACK => 9,
+            PLAYLIST => 2,
+            _ => 0,
+        };
+        let lens = self.word(record, 1 + fields);
+        let (l0, l1) = ((lens & 0xFFFF) as usize, (lens >> 16) as usize);
+        let base = record as usize + 2 + fields;
+        let words = &self.words[base..record as usize + self.len(record)];
+        // SAFETY: the string bytes are packed little end first into these
+        // words (`push`), so on a little-endian target their memory is the
+        // string; the slice stays inside `words`.
+        let bytes =
+            unsafe { core::slice::from_raw_parts(words.as_ptr().cast::<u8>(), words.len() * 4) };
+        (&bytes[..l0], &bytes[l0..l0 + l1])
+    }
+
     /// The album record for (name, artist), added if new.
     #[inline(never)]
     fn album(&mut self, last: &mut Option<Ref>, name: &[u8], artist: &[u8]) -> Option<Ref> {
@@ -521,7 +650,7 @@ impl<'a> Index<'a> {
                 order: 0,
                 built: Built::default(),
             };
-            rest[..count].sort_unstable_by(|&a, &b| index.compare_folders(a, b));
+            sort_words(&mut rest[..count], &mut |a, b| index.compare_folders(a, b));
             for (rank, &folder) in rest[..count].iter().enumerate() {
                 records[folder as usize + 3] = rank as u32;
             }
@@ -538,7 +667,7 @@ impl<'a> Index<'a> {
         };
         // The table runs from the end down: reverse it so that index 0,
         // the last word, is the first track.
-        table.sort_unstable_by(|&a, &b| index.compare_tracks(a, b).reverse());
+        sort_words(table, &mut |a, b| index.compare_tracks(a, b).reverse());
         for (i, &track) in table.iter().enumerate() {
             records[track as usize + 9] = (tracks - 1 - i) as u32;
         }
@@ -625,7 +754,7 @@ impl<'a> Index<'a> {
                     built: Built::default(),
                 };
                 let track_at = |n: u32| table[tracks - 1 - n as usize];
-                order_words[..order].sort_unstable_by(|&a, &b| {
+                sort_words(&mut order_words[..order], &mut |a, b| {
                     let (ta, tb) = (track_at(a), track_at(b));
                     index.numbers(ta).cmp(&index.numbers(tb)).then(a.cmp(&b))
                 });
@@ -838,6 +967,26 @@ impl Index<'_> {
         volume: &mut Volume<D>,
         path: &str,
     ) -> Result<neo_playlist::Stats, neo_playlist::ReadError> {
+        self.import_as(volume, path, true)
+    }
+
+    /// What importing the playlist at `path` would give, leaving the play
+    /// order as it is.
+    pub fn count_playlist<D: BlockDevice>(
+        &mut self,
+        volume: &mut Volume<D>,
+        path: &str,
+    ) -> Result<neo_playlist::Stats, neo_playlist::ReadError> {
+        self.import_as(volume, path, false)
+    }
+
+    #[inline(never)]
+    fn import_as<D: BlockDevice>(
+        &mut self,
+        volume: &mut Volume<D>,
+        path: &str,
+        keep: bool,
+    ) -> Result<neo_playlist::Stats, neo_playlist::ReadError> {
         let (used, tracks) = (self.used, self.tracks);
         let (records, rest) = self.words.split_at_mut(used);
         let room = rest.len() - tracks;
@@ -854,6 +1003,9 @@ impl Index<'_> {
         };
         let mut count = 0;
         let stats = neo_playlist::import(&mut lib, path, |t| {
+            if !keep {
+                return true;
+            }
             if count == order.len() {
                 return false;
             }
@@ -861,7 +1013,9 @@ impl Index<'_> {
             count += 1;
             true
         });
-        self.order = count;
+        if keep {
+            self.order = count;
+        }
         stats
     }
 }
@@ -952,7 +1106,7 @@ pub fn fingerprint<D: BlockDevice>(volume: &mut Volume<D>) -> u64 {
 }
 
 /// Empties `tags` field by field, so no whole `Tags` lands on the stack.
-fn clear(tags: &mut Tags) {
+pub fn clear(tags: &mut Tags) {
     tags.title = Default::default();
     tags.artist = Default::default();
     tags.album = Default::default();
@@ -1033,7 +1187,14 @@ pub fn inspect<D: BlockDevice>(volume: &mut Volume<D>, entry: &DirEntry, tags: &
     let Ok(codec) = probe(&mut input) else {
         return Found::Other;
     };
-    let mut scratch = [0u8; 256];
-    let _ = neo_tags::read(&mut input, &mut scratch, tags);
+    read_tags(&mut input, tags);
     Found::Track(codec)
+}
+
+/// Reads `file`'s tags into `tags`, cover location included. One copy of
+/// `neo_tags::read` for the walk and for the interface's cover lookup.
+#[inline(never)]
+pub fn read_tags<D: BlockDevice>(file: &mut VolumeFile<'_, D>, tags: &mut Tags) -> bool {
+    let mut scratch = [0u8; 256];
+    neo_tags::read(file, &mut scratch, tags).is_ok()
 }

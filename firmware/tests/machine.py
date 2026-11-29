@@ -55,6 +55,9 @@ STACK = (0x03000000, 0x03004000)
 RAM = (0x03004000, 0x0304C000)
 CODE_BASE = 0x03050000
 HIGH_RAM = (0x0307A000, 0x0309F000)
+# The part of HIGH_RAM module 0 keeps its own data in (device/neo.ld), above
+# stock module 8's window, so the installer and the interface never share.
+IMAGE_HIGH_RAM = (0x0307F000, 0x0309F000)
 HIGHRAM = (0x01000000, 0x01060000)
 CODE_WINDOW = 0x20000
 ENTRY_VECTOR = 0x03004000
@@ -328,7 +331,8 @@ class Board:
         for at in range(0, code_len - 1, 2):
             if code[at:at + 2] == WFI:
                 self.uc.hook_add(UC_HOOK_CODE, self._on_wfi, begin=CODE_BASE + at, end=CODE_BASE + at)
-        high = [(HIGH_RAM[0], overlay[0]), (overlay[1], HIGH_RAM[1])] if overlay else [HIGH_RAM]
+        low = (HIGH_RAM[0], IMAGE_HIGH_RAM[0])
+        high = [(low[0], overlay[0]), (overlay[1], low[1])] if overlay else [low]
         forbidden_writes = [(ENTRY_VECTOR, self.bss[0]), (self.bss[1], RAM[1])] + high
         for begin, end in forbidden_writes:
             if begin < end:

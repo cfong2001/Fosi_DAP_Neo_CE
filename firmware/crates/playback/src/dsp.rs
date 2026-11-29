@@ -20,7 +20,7 @@
 //! A flat EQ with no preamp and no ReplayGain gain is the identity, and
 //! [`Dsp::process`] then leaves the PCM untouched, bit for bit.
 
-use neo_eq::{BANDS, Biquad, COEFF_SHIFT, design, fmath};
+use neo_eq::{BANDS, Biquad, COEFF_SHIFT, design, fixed};
 use neo_link::Format;
 
 /// Gains are Q4.28: 1.0 is `1 << GAIN_SHIFT`, the largest just under 8.
@@ -91,15 +91,42 @@ pub struct ReplayGain {
     pub album_peak: Option<u32>,
 }
 
-/// `10^(db / 20)` for `db` in thousandths of a dB.
-fn linear(milli_db: i32) -> f64 {
-    fmath::exp(f64::from(milli_db) * (core::f64::consts::LN_10 / 20_000.0))
+/// A gain factor in Q60 fixed point (`neo_eq::fixed`): 1.0 is [`ONE`].
+/// Everything here is integer, so the device needs no soft float and
+/// every build computes the same gains.
+pub type Factor = i128;
+pub const ONE: Factor = fixed::ONE;
+/// A product of Q60 values too large for `fixed::mul`, at 30 fraction
+/// bits a side.
+fn mul_wide(a: i128, b: i128) -> i128 {
+    (a >> 30) * (b >> 30)
 }
 
-/// The ReplayGain factor for one track, as a real.
-pub fn replay_gain(settings: RgSettings, tags: ReplayGain) -> f64 {
+/// `10^(db / 20)` for `db` in thousandths of a dB, within +-60 dB:
+/// e^y as (e^(y/8))^8, so `fixed::exp` stays inside its |y| <= 1.
+fn linear(milli_db: i32) -> Factor {
+    let y = fixed::LN_10 * i128::from(milli_db.clamp(-60_000, 60_000)) / 160_000;
+    let mut e = fixed::exp(y);
+    for _ in 0..3 {
+        // Full precision while the square stays inside i128 (below 8).
+        e = if e < 1 << 63 {
+            fixed::mul(e, e)
+        } else {
+            mul_wide(e, e)
+        };
+    }
+    e
+}
+
+/// The product of two factors.
+pub fn times(a: Factor, b: Factor) -> Factor {
+    fixed::mul(a, b)
+}
+
+/// The ReplayGain factor for one track.
+pub fn replay_gain(settings: RgSettings, tags: ReplayGain) -> Factor {
     let (gain, peak) = match settings.mode {
-        RgMode::Off => return 1.0,
+        RgMode::Off => return ONE,
         RgMode::Track => match tags.track_gain {
             Some(g) => (g, tags.track_peak),
             None => (tags.album_gain.unwrap_or(0), tags.album_peak),
@@ -112,61 +139,77 @@ pub fn replay_gain(settings: RgSettings, tags: ReplayGain) -> f64 {
     let factor = linear(gain.saturating_add(i32::from(settings.preamp) * 100));
     match peak {
         Some(p) if settings.clip_protect && p > 0 => {
-            let ceiling = 1_000_000.0 / f64::from(p);
-            if factor > ceiling { ceiling } else { factor }
+            let ceiling = (1_000_000i128 << 60) / i128::from(p);
+            factor.min(ceiling)
         }
         _ => factor,
     }
 }
 
-/// The largest power gain of a cascade, at every band centre below
+fn isqrt(n: u64) -> u64 {
+    if n < 2 {
+        return n;
+    }
+    let mut x = 1u64 << (64 - n.leading_zeros()).div_ceil(2);
+    loop {
+        let y = (x + n / x) / 2;
+        if y >= x {
+            return x;
+        }
+        x = y;
+    }
+}
+
+/// The largest power gain of a cascade (Q60), at every band centre below
 /// Nyquist and the geometric midpoint of each pair of neighbours (1/6
 /// octave apart), where the peaks of these bands lie.
-pub fn peak_power(bands: &[Biquad], rate: u32) -> f64 {
+pub fn peak_power(bands: &[Biquad], rate: u32) -> Factor {
     // |H|^2 of each band as quadratics in cos w: numerator n0 + n1 cos w
     // + n2 cos 2w over 1 + a1^2 + a2^2 + d1 cos w + d2 cos 2w.
-    let mut forms = [[0.0; 6]; BANDS_N];
+    let mut forms = [[0i128; 6]; BANDS_N];
+    let m = fixed::mul;
     for (form, band) in forms.iter_mut().zip(bands) {
-        let [b0, b1, b2, a1, a2] = band.to_f64();
+        let [b0, b1, b2, a1, a2] = [band.b0, band.b1, band.b2, band.a1, band.a2]
+            .map(|c| i128::from(c) << (60 - COEFF_SHIFT));
         *form = [
-            b0 * b0 + b1 * b1 + b2 * b2,
-            2.0 * (b0 * b1 + b1 * b2),
-            2.0 * b0 * b2,
-            1.0 + a1 * a1 + a2 * a2,
-            2.0 * (a1 * a2 - a1),
-            -2.0 * a2,
+            m(b0, b0) + m(b1, b1) + m(b2, b2),
+            2 * (m(b0, b1) + m(b1, b2)),
+            2 * m(b0, b2),
+            ONE + m(a1, a1) + m(a2, a2),
+            2 * (m(a1, a2) - a1),
+            -2 * a2,
         ];
     }
     let forms = &forms[..bands.len()];
-    let nyquist = f64::from(rate) / 2.0;
-    let mut peak: f64 = 0.0;
+    let mut peak: Factor = 0;
     for (i, band) in BANDS.iter().enumerate() {
-        let centre = band.centre_hz();
         let next = BANDS
             .get(i + 1)
-            .map(|b| fmath::sqrt(centre * b.centre_hz()));
-        for freq in [Some(centre), next].into_iter().flatten() {
-            if freq >= nyquist {
+            .map(|b| isqrt(u64::from(band.centre) * u64::from(b.centre)) as u32);
+        for centre in [Some(band.centre), next].into_iter().flatten() {
+            // Tenths of a hertz against the rate: below Nyquist only.
+            if u64::from(centre) >= u64::from(rate) * 5 {
                 continue;
             }
-            let (_, cos) = fmath::sin_cos(2.0 * core::f64::consts::PI * freq / f64::from(rate));
-            let cos2 = 2.0 * cos * cos - 1.0;
-            let mut power = 1.0;
+            let w = fixed::TWO_PI * i128::from(centre) / (i128::from(rate) * 10);
+            let (_, cos) = fixed::sin_cos(w);
+            let cos2 = 2 * m(cos, cos) - ONE;
+            let mut power = ONE;
             for f in forms {
-                power *= (f[0] + f[1] * cos + f[2] * cos2) / (f[3] + f[4] * cos + f[5] * cos2);
+                let num = f[0] + m(f[1], cos) + m(f[2], cos2);
+                let den = f[3] + m(f[4], cos) + m(f[5], cos2);
+                power = mul_wide(power, fixed::div(num, den)).min(1 << 100);
             }
-            if power > peak {
-                peak = power;
-            }
+            peak = peak.max(power);
         }
     }
     peak
 }
 
-/// A real gain as Q4.28, rounded, within `0..=i32::MAX`.
-pub fn to_q28(factor: f64) -> i32 {
-    let q = fmath::round_half_even(factor * f64::from(UNITY));
-    q.clamp(0, i64::from(i32::MAX)) as i32
+/// A factor as Q4.28, rounded, within `0..=i32::MAX`.
+pub fn to_q28(factor: Factor) -> i32 {
+    let q = (factor + (1 << 31)) >> 32;
+    q.clamp(0, i128::from(i32::MAX)) as i32
 }
 
 /// The designed EQ for one rate: its active bands, in order, and the
@@ -175,7 +218,7 @@ pub fn to_q28(factor: f64) -> i32 {
 pub struct Design {
     pub bands: [Biquad; BANDS_N],
     pub active: usize,
-    pub preamp: f64,
+    pub preamp: Factor,
 }
 
 impl Design {
@@ -192,15 +235,18 @@ impl Design {
             }
         }
         let preamp = match eq.preamp {
-            _ if !eq.enabled => 1.0,
+            _ if !eq.enabled => ONE,
             Preamp::Fixed(tenths) => linear(i32::from(tenths) * 100),
-            Preamp::Auto if active == 0 => 1.0,
+            Preamp::Auto if active == 0 => ONE,
             Preamp::Auto => {
                 let peak = peak_power(&bands[..active], rate);
-                if peak > 1.0 {
-                    1.0 / fmath::sqrt(peak)
+                if peak > ONE {
+                    // sqrt of a Q60 x is sqrt(x) * 2^30 in Q60; x is taken
+                    // to 2^80 (60 dB) at most, 16 bits down to fit a u64.
+                    let x = (peak.min((1 << 80) - 1) >> 16) as u64;
+                    fixed::div(ONE, i128::from(isqrt(x)) << 38)
                 } else {
-                    1.0
+                    ONE
                 }
             }
         };

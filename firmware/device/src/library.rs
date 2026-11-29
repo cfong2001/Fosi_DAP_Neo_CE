@@ -127,7 +127,7 @@ static VOLUME: SharedVolume = SharedVolume {
 
 /// The volume, for the length of one call: no caller keeps the reference
 /// across another call that borrows it.
-fn volume() -> Option<&'static mut Sd> {
+pub fn volume() -> Option<&'static mut Sd> {
     // SAFETY: see above; nothing runs concurrently, and `mounted` is set
     // only while the volume is.
     unsafe { (*VOLUME.mounted.get()).then(|| (*VOLUME.volume.get()).assume_init_mut()) }
@@ -173,6 +173,9 @@ pub struct Library {
     card: Option<SdCard>,
     /// The card's settings file, or the defaults.
     pub settings: Settings,
+    /// A path being built, here rather than on the stack, since what uses
+    /// it (a playlist's import) goes deep.
+    path: [u8; 384],
     /// The settings as the card holds them, so only a change is written.
     #[cfg_attr(not(feature = "sd-write"), allow(dead_code))]
     stored: Option<Settings>,
@@ -196,6 +199,7 @@ impl Library {
             detect: Detect::new(present),
             card: None,
             settings: Settings::default(),
+            path: [0; 384],
             stored: None,
         }
     }
@@ -356,6 +360,96 @@ impl Library {
         match place {
             Some(p) => (p, self.settings.last_frame),
             None => (0, 0),
+        }
+    }
+
+    /// The index, for the interface to browse.
+    pub fn index(&self) -> &Index<'static> {
+        &self.index
+    }
+
+    /// Plays the folder of library position `position` from it (the
+    /// interface's choice of a track): returns its place in the order.
+    #[inline(never)]
+    pub fn play_folder(&mut self, position: usize, seed: u32) -> usize {
+        self.settings.scope = ScopeKind::Folder;
+        let place = self.index.set_scope(Scope::Folder, Some(position));
+        self.shuffled(place, seed)
+    }
+
+    /// Plays the playlist `record`; `None` if it holds no track.
+    #[inline(never)]
+    pub fn play_playlist(&mut self, record: library::Ref, seed: u32) -> Option<usize> {
+        let path = self.index.path(record, &mut self.path);
+        let vol = volume()?;
+        self.index.import(vol, path).ok()?;
+        if self.index.order_len() == 0 {
+            return None;
+        }
+        self.settings.scope = ScopeKind::Playlist;
+        self.settings.playlist = neo_playback::settings::Path::new(path);
+        Some(self.shuffled(Some(0), seed))
+    }
+
+    /// What playlist `record` resolves to, leaving the order alone.
+    #[inline(never)]
+    pub fn playlist_stats(&mut self, record: library::Ref) -> neo_playlist::Stats {
+        let path = self.index.path(record, &mut self.path);
+        match volume() {
+            Some(vol) => self.index.count_playlist(vol, path).unwrap_or_default(),
+            None => neo_playlist::Stats::default(),
+        }
+    }
+
+    /// Shuffles the order or restores it (as the settings now say),
+    /// keeping library position `position`: its new place.
+    #[inline(never)]
+    pub fn reorder(&mut self, position: usize, seed: u32) -> usize {
+        let place = match self.settings.scope {
+            ScopeKind::Playlist => {
+                let path = self.settings.playlist;
+                if let Some(vol) = volume() {
+                    let _ = self.index.import(vol, path.as_str());
+                }
+                (0..self.index.order_len()).find(|&i| self.index.order(i) == Some(position))
+            }
+            ScopeKind::Folder => self.index.set_scope(Scope::Folder, Some(position)),
+            ScopeKind::Album => self.index.set_scope(Scope::Album, Some(position)),
+            ScopeKind::All => self.index.set_scope(Scope::All, Some(position)),
+        };
+        self.shuffled(place, seed)
+    }
+
+    fn shuffled(&mut self, place: Option<usize>, seed: u32) -> usize {
+        if self.settings.shuffle {
+            self.index.shuffle(seed, place);
+            return 0;
+        }
+        place.unwrap_or(0)
+    }
+
+    /// The file at library position `position` and where its cover
+    /// picture is, read from its tags again (the index keeps no cover).
+    #[inline(never)]
+    pub fn cover_of(&mut self, position: usize) -> Option<(File, neo_tags::Location)> {
+        let track = self.index.track(position)?;
+        let vol = volume()?;
+        let file = self.index.open(vol, track)?;
+        let mut source = library::VolumeFile { volume: vol, file };
+        library::clear(self.tags);
+        if !library::read_tags(&mut source, self.tags) {
+            return None;
+        }
+        let cover = self.tags.cover.take()?;
+        Some((source.file, cover.location))
+    }
+
+    /// The size of the file at library position `position`.
+    pub fn file_size(&self, position: usize) -> u64 {
+        let track = self.index.track(position);
+        match (track, volume()) {
+            (Some(t), Some(vol)) => self.index.open(vol, t).map_or(0, |f| f.size()),
+            _ => 0,
         }
     }
 

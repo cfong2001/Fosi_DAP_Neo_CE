@@ -194,6 +194,7 @@ impl Hash for Paint<'_> {
                     cover.pixels.len(),
                     cover.width,
                     cover.height,
+                    cover.serial,
                 )
                     .hash(h);
                 (ground, radius).hash(h);
@@ -414,7 +415,9 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
         Paint::Icon { icon, color } => {
             let x = r.x + (r.w - i16::from(icon.width)) / 2;
             let y = r.y + (r.h - i16::from(icon.height)) / 2;
-            c.mask(x, y, icon.width, icon.height, icon.data(), color);
+            if let Some(data) = fonts.icon(icon) {
+                c.mask(x, y, icon.width, icon.height, data, color);
+            }
         }
         Paint::Cover {
             cover,

@@ -17,7 +17,7 @@
 
 mod design;
 pub mod fit;
-mod fixed;
+pub mod fixed;
 pub mod fmath;
 
 pub use design::{BANDS, Band, Biquad, COEFF_SHIFT, MAX_GAIN, design};

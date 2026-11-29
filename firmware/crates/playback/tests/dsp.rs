@@ -4,7 +4,8 @@
 use neo_eq::{BANDS, design};
 use neo_link::Format;
 use neo_playback::dsp::{
-    Design, Dsp, EqSettings, Preamp, ReplayGain, RgMode, RgSettings, UNITY, replay_gain, to_q28,
+    Design, Dsp, EqSettings, ONE, Preamp, ReplayGain, RgMode, RgSettings, UNITY, replay_gain,
+    times, to_q28,
 };
 
 const S24: Format = Format {
@@ -90,7 +91,10 @@ fn a_flat_eq_is_bypass_bit_for_bit() {
     let flat = Design::new(&eq([0; 31], Preamp::Auto), 44100);
     assert_eq!(flat.active, 0);
     assert_eq!(
-        to_q28(flat.preamp * replay_gain(RgSettings::OFF, ReplayGain::default())),
+        to_q28(times(
+            flat.preamp,
+            replay_gain(RgSettings::OFF, ReplayGain::default())
+        )),
         UNITY
     );
     let mut dsp = Dsp::new();
@@ -142,7 +146,7 @@ fn auto_preamp_keeps_a_boosted_full_scale_tone_from_clipping() {
     gains[7..12].fill(120);
     let design = Design::new(&eq(gains, Preamp::Auto), 48000);
     assert!(
-        design.preamp < 0.2,
+        design.preamp < ONE / 5,
         "five +12 dB bands need more than 14 dB"
     );
     let mut dsp = Dsp::new();
@@ -216,7 +220,7 @@ fn replay_gain_picks_its_value_and_protects_the_peak() {
         album_gain: Some(3_000),
         album_peak: Some(950_000),
     };
-    let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+    let close = |a: i128, b: f64| (a as f64 / ONE as f64 - b).abs() < 1e-12;
     let rg = |mode, preamp, clip_protect| RgSettings {
         mode,
         preamp,
@@ -252,9 +256,9 @@ fn replay_gain_picks_its_value_and_protects_the_peak() {
     ));
     assert_eq!(
         replay_gain(rg(RgMode::Album, 0, true), ReplayGain::default()),
-        1.0
+        ONE
     );
-    assert_eq!(replay_gain(RgSettings::OFF, tags), 1.0);
+    assert_eq!(replay_gain(RgSettings::OFF, tags), ONE);
 }
 
 #[test]
@@ -267,5 +271,5 @@ fn a_band_matches_its_design() {
     assert_eq!(d.active, 2);
     assert_eq!(d.bands[0], design(&BANDS[3], 45, 96000));
     assert_eq!(d.bands[1], design(&BANDS[20], -70, 96000));
-    assert_eq!(d.preamp, 1.0);
+    assert_eq!(d.preamp, ONE);
 }

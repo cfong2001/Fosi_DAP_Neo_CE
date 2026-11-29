@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! theme dark|light          theater on|off       focus on|off
-//! clock 9:41 | clock off    battery 72 [charging]
+//! clock 9:41 | clock off    battery 72 [charging] | battery off
 //! bluetooth on|off          headphones on|off    mode once|all|one|shuffle
 //! play <track> [paused]     stop                 elapsed <seconds>
 //! noart on|off              power <brightness> <screen s> <off min>
@@ -12,6 +12,18 @@
 //! at <ms>                   wait <ms>            (advance the clock, then tick)
 //! press <button>            hold <button> <ms>   down <button>   up <button>
 //! wheel <steps>             shot <name>
+//! ```
+//!
+//! A script can describe a card instead of the demo library, as a device
+//! would read it (tests/test_ui.py writes such a script for the emulated
+//! player and compares its panel with the shots):
+//!
+//! ```text
+//! world <root title>
+//! folder <path>
+//! track <path> | <title> | <artist> | <album> | <format> | <rate> <bits> <kbps> <size> <ms> | <cover.jpg>
+//! playlist <path> | <name> | <entries> <resolved> <missing>
+//! preset <name> | <31 gains in tenths of a dB>
 //! ```
 //!
 //! Buttons: ok back play prev next power volup voldown. Each `shot` renders
@@ -26,7 +38,7 @@ use std::path::{Path, PathBuf};
 use neo_ui::gfx::Damage;
 use neo_ui::input::{Button, Raw};
 use neo_ui::scene::{Retained, Scene, render};
-use neo_ui::state::{BtAutoOff, DacFilter, PlayMode, PowerValues, Theme};
+use neo_ui::state::{Battery, BtAutoOff, DacFilter, PlayMode, PowerValues, Theme};
 use neo_ui::text::{Fonts, StockFont};
 use neo_ui::{Band, Ui};
 
@@ -171,6 +183,88 @@ impl<'f> Run<'f> {
         Ok(full)
     }
 
+    /// The commands that describe a card instead of the demo library.
+    fn world(&mut self, cmd: &str, rest: &str) -> Result<(), String> {
+        let fields: Vec<&str> = rest.split('|').map(str::trim).collect();
+        let s = &mut self.sim;
+        match cmd {
+            "world" => s.clear_world(rest),
+            "folder" => s.add_folder(rest),
+            "track" => {
+                let [path, title, artist, album, format, numbers, cover] = fields[..] else {
+                    return Err("track PATH | TITLE | ARTIST | ALBUM | FORMAT | RATE BITS KBPS SIZE MS | COVER".into());
+                };
+                let n: Vec<u64> = numbers
+                    .split_whitespace()
+                    .map(|v| v.parse().map_err(|_| format!("bad number {v}")))
+                    .collect::<Result<_, _>>()?;
+                let [rate, bits, kbps, size, ms] = n[..] else {
+                    return Err("track numbers: RATE BITS KBPS SIZE MS".into());
+                };
+                let text = |v: &str| (!v.is_empty()).then(|| demo::leak(v));
+                let cover = match cover {
+                    "" => None,
+                    file => {
+                        let path = crate_dir().join("covers").join(file);
+                        let jpeg =
+                            std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                        Some(s.add_cover(&jpeg)?)
+                    }
+                };
+                s.add_track(
+                    path,
+                    demo::Track {
+                        file: "",
+                        title: text(title),
+                        artist: text(artist),
+                        album: text(album),
+                        format: demo::leak(format),
+                        rate: rate as u32,
+                        bits: bits as u8,
+                        kbps: kbps as u32,
+                        size,
+                        duration_ms: ms as u32,
+                        cover,
+                    },
+                );
+            }
+            "playlist" => {
+                let [path, name, counts] = fields[..] else {
+                    return Err("playlist PATH | NAME | ENTRIES RESOLVED MISSING".into());
+                };
+                let n: Vec<u32> = counts
+                    .split_whitespace()
+                    .filter_map(|v| v.parse().ok())
+                    .collect();
+                let [entries, resolved, missing] = n[..] else {
+                    return Err("playlist counts: ENTRIES RESOLVED MISSING".into());
+                };
+                s.add_playlist(
+                    path,
+                    name,
+                    neo_ui::state::PlaylistStats {
+                        entries,
+                        resolved,
+                        missing,
+                        urls: 0,
+                        refused: 0,
+                    },
+                );
+            }
+            _ => {
+                let [name, gains] = fields[..] else {
+                    return Err("preset NAME | 31 GAINS".into());
+                };
+                let g: Vec<i16> = gains
+                    .split_whitespace()
+                    .filter_map(|v| v.parse().ok())
+                    .collect();
+                s.add_preset(name, g.try_into().map_err(|_| "preset needs 31 gains")?);
+            }
+        }
+        Ok(())
+    }
+
     /// Runs one script line; a `shot` returns its name and frame.
     pub fn line(&mut self, line: &str) -> Result<Option<(String, Vec<u16>)>, String> {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -204,8 +298,13 @@ impl<'f> Run<'f> {
                 }
             }
             "battery" => {
-                s.battery.percent = num(arg)?;
-                s.battery.charging = words.next() == Some("charging");
+                s.battery = match arg {
+                    Some("off") => None,
+                    _ => Some(Battery {
+                        percent: num(arg)?,
+                        charging: words.next() == Some("charging"),
+                    }),
+                }
             }
             "mode" => {
                 s.settings.play_mode = match arg {
@@ -261,6 +360,10 @@ impl<'f> Run<'f> {
             "down" => self.feed(Raw::Down(button(arg.unwrap_or(""))?)),
             "up" => self.feed(Raw::Up(button(arg.unwrap_or(""))?)),
             "wheel" => self.feed(Raw::Wheel(num(arg)?)),
+            "world" | "folder" | "track" | "playlist" | "preset" => {
+                let rest = line[cmd.len()..].trim();
+                self.world(cmd, rest)?;
+            }
             "shot" => {
                 let name = arg.ok_or("shot needs a name")?.to_string();
                 return Ok(Some((name, self.shot()?)));
@@ -354,7 +457,10 @@ pub fn scenarios() -> Result<Vec<PathBuf>, String> {
 pub fn render_scripts(scripts: &[PathBuf]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let table = stock_font_table()?;
     let stock = StockFont { table: &table };
+    let assets =
+        neo_ui_assets::Assets::parse(neo_ui_assets::BLOB).map_err(|e| format!("ui.blob: {e:?}"))?;
     let fonts = Fonts {
+        assets: Some(&assets),
         fallback: Some(&stock),
     };
     let mut out: Vec<(String, Vec<u8>)> = Vec::new();

@@ -34,9 +34,10 @@ shot np_title_end
 play 6
 shot np_cjk
 play 0
-press ok
+press back                  # Home, the Now Playing row
+hold ok 800                 # held: the track's info
 shot track_info
 press back
 play 3
-press ok
+hold ok 800
 shot track_info_untagged

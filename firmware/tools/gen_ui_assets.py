@@ -12,7 +12,10 @@ every pixel back onto the ink-ground line to recover a coverage mask, so
 the firmware can blend the edge into whatever ground it draws on.
 
 Masks and glyphs are 4 bits per pixel, high nibble first, rows padded to a
-byte. Every input is pinned by SHA-256 and the render depends on the
+byte. They go into one blob, data/ui.blob, that tools/pack.py stores in a
+reclaimed stock module and the firmware reads at boot, so none of it takes
+module 0's code space; src/generated.rs keeps only the face metrics and the
+icon boxes. Every input is pinned by SHA-256 and the render depends on the
 Pillow version, so a mismatch fails before anything is written. With
 --check, fail if any output differs from a fresh render.
 """
@@ -178,6 +181,41 @@ def font(face, size, codes):
     return ascent, descent, glyphs, bytes(data)
 
 
+# The blob tools/pack.py stores in module 61 and the device reads at boot
+# (crates/ui-assets/src/lib.rs has the layout and its parser).
+MAGIC = b'NEOUIA01'
+VERSION = 1
+HEADER = 24
+FACE = 16
+GLYPH = 10
+
+
+def blob(faces, icon_data):
+    """faces: [(ascent, line_height, glyphs, data)] in SMALL, BODY, LARGE order."""
+    import zlib
+    body = bytearray()
+    at = HEADER + FACE * len(faces) + 8
+    heads = bytearray()
+    for ascent, line_height, glyphs, data in faces:
+        table = b''.join(struct.pack('<HBbbBBxH', code, advance, left, top, w, h, offset)
+                         for code, advance, left, top, w, h, offset in glyphs)
+        glyphs_at = at + len(body)
+        body += table
+        body += bytes(-len(body) % 4)
+        data_at = at + len(body)
+        body += data
+        body += bytes(-len(body) % 4)
+        heads += struct.pack('<BBHIII', ascent, line_height, len(glyphs), glyphs_at, data_at, len(data))
+    icons_at = at + len(body)
+    body += icon_data
+    body += bytes(-len(body) % 4)
+    heads += struct.pack('<II', icons_at, len(icon_data))
+    out = bytearray(MAGIC + struct.pack('<IIII', VERSION, HEADER + len(heads) + len(body), 0, 0))
+    out += heads + body
+    struct.pack_into('<I', out, 16, zlib.crc32(out))
+    return bytes(out)
+
+
 def render():
     verify()
     raw = {k: SOURCES[k][0].read_bytes() for k in ('ce', 'stock')}
@@ -187,29 +225,22 @@ def render():
         '//! Written by tools/gen_ui_assets.py; do not edit. Sources, by SHA-256:',
         *[f'//! {SOURCES[k][0].relative_to(REPO)} {SOURCES[k][1]}' for k in SOURCES],
         f'//! Rendered with Pillow {PILLOW}.', '',
-        'use crate::{Font, Glyph, Icon};', '',
+        'use crate::{Icon, Metrics};', '',
     ]
+    faces = []
     for name, size, codes in FONTS:
         ascent, descent, glyphs, data = font(SOURCES['barlow'][0], size, codes)
         assert len(data) < 1 << 16
-        file = f'{name.lower()}.bin'
-        files[f'data/{file}'] = data
+        faces.append((ascent, ascent + descent, glyphs, data))
         lines += [f'/// Barlow SemiBold {size} px: {len(glyphs)} glyphs, {len(data)} bytes of coverage.',
-                  f'pub static {name}: Font = Font {{',
-                  f'    ascent: {ascent},', f'    line_height: {ascent + descent},',
-                  f'    data: include_bytes!("../data/{file}"),', '    glyphs: &[']
-        for code, advance, left, top, w, h, offset in glyphs:
-            lines.append(f'        Glyph {{ code: 0x{code:04X}, advance: {advance}, left: {left}, top: {top}, '
-                         f'width: {w}, height: {h}, offset: {offset} }},')
-        lines += ['    ],', '};', '']
-    blob = bytearray()
+                  f'pub const {name}: Metrics = Metrics {{ ascent: {ascent}, line_height: {ascent + descent} }};', '']
+    icon_data = bytearray()
     for name, rid, origin, w, h, data in icons(ce, stock):
         lines.append(f'/// Resource {rid} ({origin}), {w}x{h}.')
-        lines.append(f'pub const {name}: Icon = Icon {{ width: {w}, height: {h}, offset: {len(blob)} }};')
-        blob += data
-    files['data/icons.bin'] = bytes(blob)
-    lines += ['', '/// Every icon mask, 4 bits per pixel.',
-              'pub static ICON_DATA: &[u8] = include_bytes!("../data/icons.bin");', '']
+        lines.append(f'pub const {name}: Icon = Icon {{ width: {w}, height: {h}, offset: {len(icon_data)} }};')
+        icon_data += data
+    files['data/ui.blob'] = blob(faces, bytes(icon_data))
+    lines.append('')
     files['src/generated.rs'] = '\n'.join(lines).encode()
     return files
 

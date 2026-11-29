@@ -206,7 +206,7 @@ def report(board):
     bss = bytes(board.uc.mem_read(board.bss[0], board.bss[1] - board.bss[0]))
     at = bss.find(b'NEOPLAY1')
     assert at >= 0 and at % 4 == 0, 'no NEOPLAY1 report in .bss'
-    return struct.unpack_from('<9I', bss, at + 8)
+    return struct.unpack_from('<11I', bss, at + 8)
 
 
 class Clock:
@@ -234,12 +234,14 @@ class Clock:
 
 
 def press(clock, pin, ms=60):
+    """A short press: the interface acts when the key comes up."""
     board = clock.board
     level = 0 if pin == OK_KEY else 1
     board.pins[pin] = level
     for _ in range(ms):
         clock.lap()
     board.pins[pin] = 1 - level
+    clock.lap()
 
 
 def main():
@@ -302,8 +304,10 @@ def check_controls(clock, refs):
     board = clock.board
     tracks = [refs[v][1] for _, v in FILES if v]
     first = [w for w in tracks[0] if w]
-    # The queue ended: OK plays it again from the first file.
+    # The queue ended: OK on Home opens Now Playing, where OK plays the
+    # queue again from the first file.
     assert report(board)[0] == 0, 'still playing after the queue ended'
+    press(clock, OK_KEY)
     replay = len(board.played)
     press(clock, OK_KEY)
     clock.until(lambda: len(nonzero_from(board, replay)) > 3000, 3000, 'replay')
@@ -320,17 +324,20 @@ def check_controls(clock, refs):
     got = nonzero_from(board, replay)[:len(first)]
     assert got == first, 'the replayed first file, paused and resumed, differs from emu.py ' \
         f'at word {next(i for i, (a, b) in enumerate(zip(got, first)) if a != b)}'
-    # Holding Vol+ (ladder below 50) skips to the file after the cursor.
-    board.ladder = 20
-    for _ in range(495):
-        clock.lap()
+    # Holding Vol+ (ladder below 50) for the interface's long press skips
+    # to the file after the cursor; paused first, so the files (each well
+    # under the hold) do not move on by themselves meanwhile.
+    press(clock, OK_KEY)
     track = report(board)[1]
-    skip_at = len(board.played)
-    for _ in range(10):
+    board.ladder = 20
+    for _ in range(710):
         clock.lap()
     board.ladder = machine.NO_KEY
     clock.lap()
     assert report(board)[1] == track + 1, f'holding Vol+ left track {track} for {report(board)[1]}'
+    skip_at = len(board.played)
+    press(clock, OK_KEY)
+    assert report(board)[0] == 1, 'OK did not resume after the skip'
     after = [w for w in tracks[track + 1] if w][:2000]
     clock.until(lambda: len(nonzero_from(board, skip_at)) >= 2 * len(after) + 20000, 3000, 'skip')
     played = nonzero_from(board, skip_at)
@@ -498,7 +505,7 @@ def check_library(raw, refs):
     assert report(board)[0] == 1 and report(board)[5] == 0, 'paused with jack-pause off'
     clock.until(lambda: report(board)[4], PLAY_LIMIT_MS, 'the end of the nested queue')
     core1_busy = (board.core1.instructions - core1_from) / ((board.ms - ms_from) * machine.CORE1_HZ / 1000)
-    _, _, underruns, failed, _, _, queued, _, active = report(board)
+    _, _, underruns, failed, _, _, queued, _, active = report(board)[:9]
     assert (failed, underruns, queued) == (0, 0, 3), f'nested card: {report(board)}'
     expected, state, last, samples = [], {}, None, 0
     for vector in NESTED_ORDER:
@@ -534,6 +541,7 @@ def check_library(raw, refs):
         clock.lap()
     assert len(board.played) == held, 'the DMA kept playing with the headphones out'
     board.jack_in = 1
+    press(clock, OK_KEY)  # Home: Now Playing
     press(clock, OK_KEY)
     assert report(board)[0] == 1, 'OK did not resume'
     clock.until(lambda: report(board)[4], PLAY_LIMIT_MS, 'the end of the playlist')

@@ -1,0 +1,68 @@
+# Written by tests/test_ui.py --write: the card it gives the emulated
+# player, as the device reads it, then the same key presses.
+world Music
+clock off
+battery off
+bluetooth off
+headphones on
+theme dark
+theater on
+focus off
+mode once
+autooff 10
+eq 0
+dac 0
+power 60 30 10
+noart off
+preset Flat | 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+preset Bass boost | 60 60 60 60 50 50 40 30 20 10 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+preset Vocal | -30 -30 -20 -20 -10 -10 0 0 0 0 0 10 20 30 30 40 40 30 30 20 10 10 0 0 0 0 -10 -10 -20 -20 -20
+preset Treble lift | 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 10 10 20 20 30 30 40 40 40 40 40
+preset Card EQ | 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+folder Horizons
+track Horizons/01 Ember.flac | Ember | Demonstration Ensemble | Horizons | FLAC | 44100 16 339 42458 1000 | dawn.jpg
+track Horizons/02 Tide.flac | Tide | Demonstration Ensemble | Horizons | FLAC | 44100 16 267 6827 204 | 
+track Untitled.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Время.flac | Время |  |  | FLAC | 44100 16 216 5517 204 | 
+track 東京.flac | 東京の夜 |  |  | FLAC | 44100 16 216 5519 204 | 
+playlist Road trip.m3u | Road trip | 3 2 1
+play 0
+elapsed 0
+shot dev_home
+press ok
+press ok
+shot dev_now_playing
+hold ok 800
+hold ok 800
+shot dev_track_info
+press ok
+wheel 1
+press ok
+shot dev_browse_root
+press ok
+shot dev_browse_folder
+hold ok 800
+hold ok 800
+wheel 1
+press ok
+shot dev_playlists
+hold ok 800
+wheel 1
+press ok
+shot dev_settings
+press ok
+shot dev_eq
+hold ok 800
+wheel 1
+press ok
+shot dev_dac_filter
+hold ok 800
+wheel 1
+press ok
+shot dev_power
+hold ok 800
+hold ok 800
+wheel -3
+press ok
+press power
+shot dev_lock

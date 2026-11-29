@@ -67,15 +67,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "neo-cover"
+version = "0.0.0"
+
+[[package]]
 name = "neo-device"
 version = "0.0.0"
 dependencies = [
+ "neo-cover",
  "neo-fs",
  "neo-hal",
  "neo-hal-regs",
  "neo-link",
  "neo-playback",
+ "neo-playlist",
  "neo-tags",
+ "neo-ui",
  "neo-update",
 ]
 
@@ -149,9 +156,11 @@ name = "neo-ui-sim"
 version = "0.0.0"
 dependencies = [
  "miniz_oxide",
+ "neo-cover",
  "neo-eq",
  "neo-playlist",
  "neo-ui",
+ "neo-ui-assets",
 ]
 
 [[package]]

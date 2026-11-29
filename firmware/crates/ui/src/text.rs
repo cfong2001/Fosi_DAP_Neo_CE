@@ -8,7 +8,8 @@
 //! in RAM. [`StockFont`] reads stock's Font B table, which covers the BMP:
 //! Cyrillic, Greek, CJK, kana and Hangul included.
 
-use neo_ui_assets::{BODY, Font, LARGE, SMALL};
+pub use neo_ui_assets::Assets;
+use neo_ui_assets::{BODY, Font, Icon, LARGE, Metrics, SMALL};
 
 use crate::gfx::{Canvas, Framebuffer, Rect};
 
@@ -23,16 +24,24 @@ pub enum Face {
 }
 
 impl Face {
-    pub fn font(self) -> &'static Font {
+    pub fn metrics(self) -> Metrics {
         match self {
-            Face::Small => &SMALL,
-            Face::Body => &BODY,
-            Face::Large => &LARGE,
+            Face::Small => SMALL,
+            Face::Body => BODY,
+            Face::Large => LARGE,
         }
     }
 
     pub fn line_height(self) -> i16 {
-        i16::from(self.font().line_height)
+        i16::from(self.metrics().line_height)
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Face::Small => 0,
+            Face::Body => 1,
+            Face::Large => 2,
+        }
     }
 }
 
@@ -76,12 +85,11 @@ impl StockFont<'_> {
     pub const LEN: usize = 0x1_0000 * Self::RECORD;
 }
 
-impl GlyphSource for StockFont<'_> {
-    fn glyph(&self, ch: char) -> Option<GlyphImage<'_>> {
-        let code = ch as usize;
-        let record = self
-            .table
-            .get(code * Self::RECORD..(code + 1) * Self::RECORD)?;
+impl StockFont<'_> {
+    /// The glyph one Font B record holds, `None` for an empty one. A
+    /// device that reads records from flash itself uses this too.
+    pub fn decode(record: &[u8]) -> Option<GlyphImage<'static>> {
+        let record = record.get(..Self::RECORD)?;
         let mut rows = [0u16; 16];
         for (r, row) in rows.iter_mut().enumerate() {
             *row = u16::from_be_bytes([record[2 * r], record[2 * r + 1]]);
@@ -99,15 +107,31 @@ impl GlyphSource for StockFont<'_> {
             bitmap: Bitmap::Mono16(rows),
         })
     }
+}
+
+/// Font B's baseline row from its cell top.
+pub const STOCK_BASELINE: i8 = 13;
+
+impl GlyphSource for StockFont<'_> {
+    fn glyph(&self, ch: char) -> Option<GlyphImage<'_>> {
+        let code = ch as usize;
+        Self::decode(
+            self.table
+                .get(code * Self::RECORD..(code + 1) * Self::RECORD)?,
+        )
+    }
 
     fn baseline(&self) -> i8 {
-        13
+        STOCK_BASELINE
     }
 }
 
-/// The face plus the optional fallback, for one draw.
+/// The faces and icons (the asset blob, when the device has read it) plus
+/// the optional fallback, for one draw. Without the blob every character
+/// goes to the fallback and icons are left out; the metrics stay the same.
 #[derive(Clone, Copy)]
 pub struct Fonts<'a> {
+    pub assets: Option<&'a Assets<'a>>,
     pub fallback: Option<&'a dyn GlyphSource>,
 }
 
@@ -117,13 +141,25 @@ enum Found<'a> {
 }
 
 impl<'a> Fonts<'a> {
-    pub const NONE: Fonts<'static> = Fonts { fallback: None };
+    pub const NONE: Fonts<'static> = Fonts {
+        assets: None,
+        fallback: None,
+    };
+
+    fn font(&self, face: Face) -> Option<Font<'a>> {
+        self.assets.map(|a| a.faces[face.index()])
+    }
+
+    /// `icon`'s coverage mask, when the blob is there.
+    pub fn icon(&self, icon: Icon) -> Option<&'a [u8]> {
+        self.assets?.icon(icon)
+    }
 
     fn find(&self, face: Face, ch: char) -> Found<'a> {
-        let font = face.font();
-        if let Some(g) = font.glyph(ch) {
-            let offset = usize::from(g.offset);
-            let len = Font::stride(g.width) * usize::from(g.height);
+        let metrics = face.metrics();
+        if let Some(font) = self.font(face)
+            && let Some(g) = font.glyph(ch)
+        {
             return Found::Glyph(
                 GlyphImage {
                     advance: g.advance,
@@ -131,7 +167,7 @@ impl<'a> Fonts<'a> {
                     top: g.top,
                     width: g.width,
                     height: g.height,
-                    bitmap: Bitmap::Alpha4(&font.data[offset..offset + len]),
+                    bitmap: Bitmap::Alpha4(font.coverage(&g)),
                 },
                 0,
             );
@@ -141,7 +177,7 @@ impl<'a> Fonts<'a> {
         {
             // Sit the fallback's baseline on the face's, but keep the cell
             // inside the line where the face is too small to hold it.
-            let shift = (i16::from(font.ascent) - i16::from(source.baseline()))
+            let shift = (i16::from(metrics.ascent) - i16::from(source.baseline()))
                 .min(face.line_height() - i16::from(g.height))
                 .max(0);
             return Found::Glyph(g, shift);
@@ -217,9 +253,9 @@ impl<'a> Fonts<'a> {
                 }
                 Found::Missing => {
                     let w = Self::tofu(face);
-                    let font = face.font();
-                    let h = i16::from(font.ascent) * 3 / 4;
-                    let top = y + i16::from(font.ascent) - h;
+                    let ascent = i16::from(face.metrics().ascent);
+                    let h = ascent * 3 / 4;
+                    let top = y + ascent - h;
                     let r = Rect::new(x + 1, top, w - 3, h);
                     canvas.fill(Rect::new(r.x, r.y, r.w, 1), color);
                     canvas.fill(Rect::new(r.x, r.bottom() - 1, r.w, 1), color);

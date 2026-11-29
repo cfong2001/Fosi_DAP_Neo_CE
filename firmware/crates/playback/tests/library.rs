@@ -370,3 +370,71 @@ fn an_index_image_restores_when_the_folders_are_unchanged() {
         built.fingerprint
     );
 }
+
+#[test]
+fn browsing_lists_each_folder_as_the_manifest_has_it() {
+    for (name, image, text) in VOLUMES {
+        let mut volume = mount(image);
+        let mut words = vec![0u32; 64 * 1024];
+        let mut index = Index::new(&mut words);
+        let mut tags = Tags::default();
+        index.build(&mut volume, &mut tags, inspect);
+        let m = manifest(text);
+        let dirs: Vec<&String> = m
+            .entries
+            .iter()
+            .filter(|(path, p)| matches!(p, Planned::Dir) && !path.contains("/."))
+            .map(|(path, _)| path)
+            .collect();
+        let files = audio_files(text);
+        // Every folder down from the root, by path, as the walk keeps them.
+        let mut queue = vec![(index.root().unwrap(), String::new())];
+        let mut seen = Vec::new();
+        while let Some((folder, path)) = queue.pop() {
+            seen.push(folder);
+            let mut out = [0u32; 64];
+            let subs = index.subfolders(folder, &mut out).to_vec();
+            let mut want: Vec<String> = dirs
+                .iter()
+                .filter(|d| d.rsplit_once('/').map(|(p, _)| p) == Some(path.as_str()))
+                .map(|d| d.rsplit('/').next().unwrap().to_string())
+                .collect();
+            want.sort_by(|a, b| natural(a, b));
+            let got: Vec<String> = subs
+                .iter()
+                .map(|&f| String::from_utf8(index.text(f).0.to_vec()).unwrap())
+                .collect();
+            if path.matches('/').count() < library::DEPTH - 1 {
+                assert_eq!(got, want, "{name}: subfolders of {path:?}");
+            }
+            let run = index.tracks_in(folder);
+            let tracks: Vec<String> = run
+                .clone()
+                .map(|n| String::from_utf8(index.text(index.track(n).unwrap()).0.to_vec()).unwrap())
+                .collect();
+            let want: Vec<String> = files
+                .iter()
+                .filter(|(p, ..)| p.rsplit_once('/').map(|(d, _)| d) == Some(path.as_str()))
+                .map(|(p, ..)| p.rsplit('/').next().unwrap().to_string())
+                .collect();
+            assert_eq!(tracks, want, "{name}: tracks of {path:?}");
+            if let Some(first) = tracks.first() {
+                assert_eq!(index.tracks_before(run.clone(), first.as_bytes()), 0);
+                assert_eq!(
+                    index.tracks_before(run.clone(), "\u{FFFF}".as_bytes()),
+                    tracks.len()
+                );
+            }
+            for (&f, n) in subs.iter().zip(&got) {
+                queue.push((f, format!("{path}/{n}")));
+            }
+        }
+        assert_eq!(seen.len() as u32, index.built().folders, "{name}");
+        let mut out = [0u32; 8];
+        let lists: usize = seen
+            .iter()
+            .map(|&f| index.playlists_in(f, &mut out).len())
+            .sum();
+        assert_eq!(lists, index.playlists().count(), "{name}");
+    }
+}

@@ -19,6 +19,7 @@ pub mod ui;
 
 pub use gfx::{Band, Canvas, Damage, Framebuffer, HEIGHT, Rect, WIDTH};
 pub use input::{Button, Gestures, Input, LONG_PRESS_MS, Raw};
+pub use neo_ui_assets::Assets;
 pub use scene::{Retained, Scene, render};
 pub use state::{AppState, Command};
 pub use text::{Fonts, GlyphSource, StockFont};

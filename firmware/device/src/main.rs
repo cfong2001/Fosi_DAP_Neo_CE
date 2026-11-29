@@ -15,16 +15,17 @@
 #![no_std]
 #![no_main]
 
+mod assets;
 mod board;
 mod library;
 mod output;
 mod programs;
-mod screen;
 mod update;
+mod view;
 
 use core::arch::naked_asm;
-use core::fmt::Write;
 use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use neo_hal::adc::{self, Key, Ladder};
 use neo_hal::clock::{self, ClockWords, Clocks};
@@ -32,19 +33,21 @@ use neo_hal::core1::Core1;
 use neo_hal::jack::{self, Jack};
 use neo_hal::keys::{self, PowerKey, Turn};
 use neo_hal::mmc::Source;
-use neo_hal::panel::Panel;
+use neo_hal::panel::{self, Panel};
 use neo_hal::{backlight, board as pins};
 use neo_hal_regs::mmio::{self, Highram};
 use neo_hal_regs::{Bus, nvic, scb, syst};
 use neo_link::Link;
 use neo_playback::{Engine, Notice, Player, Queue, Transport};
 
+use assets::FontB;
 use board::{Board, Clock, Slot};
-use library::{Library, SdFile, State};
-use neo_playback::settings::Path;
+use library::{Library, SdFile};
+use neo_playback::settings::{Look, Path};
+use neo_ui::input::{Button, Raw};
 use output::Output;
-use programs::{Missing, Store};
-use screen::{Line, Screen};
+use programs::Store;
+use view::View;
 
 type Handler = unsafe extern "C" fn() -> !;
 
@@ -110,33 +113,30 @@ static VECTOR_TABLE: VectorTable = VectorTable {
 };
 
 const AIRCR_VECTCLRACTIVE: u32 = 0x05FA_0002;
-/// Stock's brightness setting 3 of 5 ("60%").
-const BRIGHTNESS: usize = 2;
 /// Main-loop passes wait for the next 1 ms tick.
 const TICK_MS: u32 = 1;
 /// The power key must stay up this long before the rail is let go.
 const RELEASE_MS: u32 = 50;
-/// Holding Vol+ or Vol- this long skips a track (NeoPod's hold-to-skip);
-/// a shorter press steps the volume (stock).
-const SKIP_HOLD_MS: u32 = 500;
 /// A changed setting is written to the card this long after the last
 /// change (with the `sd-write` feature).
 const SAVE_AFTER_MS: u32 = 3000;
 
 static PLAYER: Slot<Play> = Slot::new();
+static VIEW: Slot<View> = Slot::new();
 
 /// What the player is doing, for the emulation (and a debugger) to read:
 /// tagged `NEOPLAY1`, then transport (0 stopped, 1 playing, 2 paused), the
 /// queue position, underruns, tracks that failed, 1 once the queue ended,
-/// 1 while headphones are in, the tracks in the queue, and the gain
-/// stage and EQ bands in use. Written every tick.
+/// 1 while headphones are in, the tracks in the queue, the gain stage
+/// and EQ bands in use, the core-1 programs found, and 1 once the
+/// interface's assets loaded. Written every tick.
 #[repr(C)]
 struct Report {
     magic: [u8; 8],
     words: [u32; WORDS],
 }
 
-const WORDS: usize = 9;
+const WORDS: usize = 11;
 
 impl Report {
     /// Volatile, since nothing in the image reads the report back.
@@ -152,7 +152,7 @@ impl Report {
 
 static REPORT: Slot<Report> = Slot::new();
 
-type Play = Player<Engine<Core1<Board, Highram>, SdFile, Store>, Output, Library, Clock>;
+pub type Play = Player<Engine<Core1<Board, Highram>, SdFile, Store>, Output, Library, Clock>;
 
 /// Runs before anything may touch the stack or a static: it takes the stack
 /// from the linker script rather than trusting the loader's SP, as stock's
@@ -207,112 +207,103 @@ fn run(mut bus: Board) -> ! {
     pins::run(&mut bus, jack::INIT);
     let mut jack = Jack::new(jack::read(&mut bus));
     adc::init(&mut bus);
-    let screen = Screen {
-        panel: Panel::start(&mut bus),
-    };
-    screen.clear(&mut bus);
-    backlight::on(&mut bus, clocks.pclk_hz, backlight::LOW_PERCENT[BRIGHTNESS]);
+    let panel = Panel::start(&mut bus);
+    panel.fill(&mut bus, 0, 0, panel::WIDTH, panel::HEIGHT, 0);
+    let mut lit = view::low_percent(Look::default().brightness);
+    backlight::on(&mut bus, clocks.pclk_hz, lit);
     let source = Source::for_system(clocks.core_hz);
-    update::run(bus, source, &screen.panel);
+    update::run(bus, source, &panel);
     let store = Store::open(bus, source);
-    let mut title = Line::default();
-    let _ = match store.status() {
-        Ok(count) => write!(title, " Neo CE   {count} decoders"),
-        Err(Missing::Emmc) => write!(title, " Neo CE   no eMMC"),
-        Err(Missing::Package) => write!(title, " Neo CE   no firmware slot"),
-        Err(Missing::Read) => write!(title, " Neo CE   eMMC read failed"),
-    };
-    screen.title(&mut bus, title.as_str());
+    let decoders = store.status().map_or(0, |n| n as u32);
+    let view = make_view(&store);
     let player = make_player(bus, store, clocks.pclk_hz, source);
     player.queue_mut().mount();
-    start_card(player);
+    start_card(player, view);
     let report = REPORT.put_with(|| Report {
         magic: *b"NEOPLAY1",
         words: [0; WORDS],
     });
-    let mut unsaved_ms: Option<u32> = None;
     let mut failed = 0;
     let mut ended = 0;
-    let mut ui = Ui::default();
-    ui.draw(&screen, &mut bus, player, true, jack.plugged());
+    let mut ms: u32 = 0;
+    let mut idle_ms: u32 = 0;
+    let mut dark = false;
 
     let mut shown = keys::scan(&mut bus);
+    // The press that switched the player on is not an input.
+    let mut power_armed = !shown.power;
     let mut power = PowerKey::default();
     let mut ladder = Ladder::default();
-    let mut ladder_key: Option<(Key, u32)> = None;
+    let mut ladder_key: Option<Key> = None;
     loop {
+        ms = ms.wrapping_add(TICK_MS);
         let now = keys::scan(&mut bus);
-        let step = match keys::poll_wheel(&mut bus, &mut wheel) {
-            Some(Turn::Rising) => Some(true),
-            Some(Turn::Falling) => Some(false),
-            None => None,
-        };
-        if let Some(up) = step {
-            step_volume(player, up);
-            unsaved_ms = Some(0);
+        let mut raws = [None; 4];
+        if let Some(turn) = keys::poll_wheel(&mut bus, &mut wheel) {
+            raws[0] = Some(Raw::Wheel(if turn == Turn::Rising { 1 } else { -1 }));
         }
-        if now.ok && !shown.ok {
-            match player.transport() {
-                Transport::Playing => player.pause(),
-                Transport::Paused => player.play(),
-                Transport::Stopped => {
-                    // After the last track, OK starts the queue again.
-                    if ended == 1 {
-                        player.jump(0);
-                        ended = 0;
-                    }
-                    player.play();
-                }
+        if now.ok != shown.ok {
+            raws[1] = Some(edge(Button::Ok, now.ok));
+        }
+        if now.power != shown.power {
+            if power_armed {
+                raws[2] = Some(edge(Button::Power, now.power));
             }
+            power_armed |= !now.power;
         }
         shown = now;
-        if let Some(reading) = ladder.poll(&mut bus) {
-            ladder_key = match (ladder_key, reading) {
-                (Some((key, ms)), Some(now_key)) if key == now_key => {
-                    if ms + 1 == SKIP_HOLD_MS {
-                        match key {
-                            Key::Up => player.next(),
-                            Key::Down => player.previous(),
-                        }
-                    }
-                    Some((key, ms + 1))
-                }
-                (Some((key, ms)), _) => {
-                    if ms < SKIP_HOLD_MS {
-                        step_volume(player, key == Key::Up);
-                        unsaved_ms = Some(0);
-                    }
-                    reading.map(|k| (k, 0))
-                }
-                (None, _) => reading.map(|k| (k, 0)),
+        if let Some(reading) = ladder.poll(&mut bus)
+            && reading != ladder_key
+        {
+            raws[3] = match (ladder_key, reading) {
+                (Some(old), _) => Some(Raw::Up(view::ladder_button(old))),
+                (None, Some(new)) => Some(Raw::Down(view::ladder_button(new))),
+                (None, None) => None,
             };
+            ladder_key = if ladder_key.is_some() { None } else { reading };
+        }
+        let plugged = jack.plugged();
+        for raw in raws.into_iter().flatten() {
+            idle_ms = 0;
+            if dark {
+                // The first input after the screen went dark only wakes it.
+                if matches!(raw, Raw::Down(_)) {
+                    (dark, lit) = (false, View::brightness(player));
+                    backlight::on(&mut bus, clocks.pclk_hz, lit);
+                }
+                continue;
+            }
+            view.input(raw, ms, player, plugged);
         }
         if let Some(plugged) = jack.update(jack::read(&mut bus), TICK_MS) {
             if !plugged && player.queue().settings.jack_pause {
                 player.pause();
             }
-            ui.shown = None;
+            view.urgent = true;
         }
         let changed = player.queue_mut().poll(TICK_MS);
         if let Some(inserted) = changed {
             (failed, ended) = (0, 0);
             player.stop();
+            view.card_changed(player);
             if inserted {
-                start_card(player);
+                start_card(player, view);
             }
         }
         player.sink_mut().service();
         player.poll();
-        let mut redraw = changed.is_some();
         while let Some(notice) = player.event() {
             match notice {
                 Notice::TrackFailed(..) => failed += 1,
                 Notice::QueueEnded => ended = 1,
-                Notice::TrackStarted(_) => unsaved_ms = Some(0),
+                Notice::TrackStarted(_) => {
+                    ended = 0;
+                    settings_changed();
+                }
             }
-            ui.notice = Some(notice);
-            redraw = true;
+            view.urgent = true;
         }
+        view.follow(player);
         let transport = match player.transport() {
             Transport::Stopped => 0,
             Transport::Playing => 1,
@@ -329,22 +320,74 @@ fn run(mut bus: Board) -> ! {
             player.queue().tracks() as u32,
             player.dsp().gain() as u32,
             player.dsp().active() as u32,
+            decoders,
+            u32::from(view.has_assets()),
         ]);
-        ui.draw(&screen, &mut bus, player, redraw, jack.plugged());
-        unsaved_ms = unsaved_ms.map(|ms| ms + TICK_MS);
-        if unsaved_ms.is_some_and(|ms| ms >= SAVE_AFTER_MS) {
-            unsaved_ms = None;
-            save(player);
+        if !dark {
+            view.tick(ms, player, jack.plugged(), &mut bus, &panel);
+            let level = View::brightness(player);
+            if level != lit {
+                lit = level;
+                backlight::on(&mut bus, clocks.pclk_hz, lit);
+            }
         }
-        if power.update(now.power, TICK_MS) {
+        idle_ms = idle_ms.saturating_add(TICK_MS);
+        let off_ms = View::screen_off_ms(player);
+        if !dark && off_ms > 0 && idle_ms >= off_ms {
+            dark = true;
+            backlight::off(&mut bus);
+        }
+        tick_settings(player);
+        let power_off_ms = View::power_off_ms(player);
+        let idle_off =
+            power_off_ms > 0 && idle_ms >= power_off_ms && player.transport() != Transport::Playing;
+        if power.update(now.power, TICK_MS) || idle_off {
             save(player);
             player.stop();
             player.sink_mut().shut_down();
             player.core1_mut().link.stop();
-            power_off(&mut bus, &screen.panel);
+            power_off(&mut bus, &panel);
         }
         wait_tick(&mut bus);
     }
+}
+
+fn edge(button: Button, down: bool) -> Raw {
+    if down {
+        Raw::Down(button)
+    } else {
+        Raw::Up(button)
+    }
+}
+
+/// One more than the milliseconds since a setting last changed; 0 once
+/// saved (so the static starts at zero, in .bss).
+static UNSAVED_MS: AtomicU32 = AtomicU32::new(0);
+
+/// Something the settings file holds changed: write it soon.
+pub fn settings_changed() {
+    UNSAVED_MS.store(1, Ordering::Relaxed);
+}
+
+fn tick_settings(player: &mut Play) {
+    let ms = UNSAVED_MS.load(Ordering::Relaxed);
+    if ms == 0 {
+        return;
+    }
+    if ms > SAVE_AFTER_MS {
+        UNSAVED_MS.store(0, Ordering::Relaxed);
+        save(player);
+    } else {
+        UNSAVED_MS.store(ms + TICK_MS, Ordering::Relaxed);
+    }
+}
+
+#[inline(never)]
+fn make_view(store: &Store) -> &'static mut View {
+    let package = store.package();
+    let assets = assets::load(package.as_ref());
+    let font_b = FontB::open(package.as_ref());
+    VIEW.put_with(|| View::new(assets, font_b))
 }
 
 /// The player, built in its static: everything it owns is too large for
@@ -364,12 +407,15 @@ fn make_player(bus: Board, store: Store, pclk_hz: u32, source: Source) -> &'stat
 /// Applies a new card's settings and starts its play order where the
 /// settings left off.
 #[inline(never)]
-fn start_card(player: &mut Play) {
+fn start_card(player: &mut Play, view: &mut View) {
+    view.card_changed(player);
     let settings = player.queue().settings;
     player.set_volume(settings.volume);
     player.set_eq(settings.eq);
     player.set_replay_gain(settings.rg);
     player.set_repeat(settings.repeat);
+    let filter = neo_hal::dac::Filter::ALL[usize::from(settings.look.dac_filter.min(4))];
+    player.sink_mut().set_filter(filter);
     let seed = (<Clock as neo_playback::Clock>::now(&Clock) / 1000) as u32 ^ 0x9E37_79B9;
     let (place, frame) = player.queue_mut().arrange(seed);
     if player.queue().tracks() == 0 {
@@ -399,101 +445,10 @@ fn save(player: &mut Play) {
     library.save();
 }
 
-fn step_volume(player: &mut Play, up: bool) {
+pub fn step_volume(player: &mut Play, up: bool) {
     let volume = player.sink().volume().step(up);
     player.set_volume(volume.level());
-}
-
-/// What the screen shows, so only what changed is redrawn.
-#[derive(Default)]
-struct Ui {
-    notice: Option<Notice>,
-    shown: Option<Shown>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Shown {
-    transport: Transport,
-    track: usize,
-    volume: u8,
-    underruns: u32,
-    headphones: bool,
-    /// Rate, bits, and whether I2S plays the rate.
-    format: Option<(u32, u8, bool)>,
-}
-
-impl Ui {
-    fn draw(
-        &mut self,
-        screen: &Screen,
-        bus: &mut Board,
-        player: &Play,
-        list: bool,
-        headphones: bool,
-    ) {
-        let library = player.queue();
-        let (track, _) = player.position();
-        let output = player.sink();
-        let format = output.format().map(|(f, ok)| (f.rate, f.bits, ok));
-        let state = Shown {
-            transport: player.transport(),
-            track,
-            volume: output.volume().level(),
-            underruns: output.underruns,
-            headphones,
-            format,
-        };
-        if !list && self.shown == Some(state) {
-            return;
-        }
-        let track_moved = self
-            .shown
-            .is_none_or(|s| s.track != track || s.transport != state.transport);
-        self.shown = Some(state);
-        if list || track_moved {
-            let current = (player.transport() != Transport::Stopped).then_some(track);
-            screen.list(bus, library, track, current);
-            let mut line = Line::default();
-            let mut buf = [0u8; 256];
-            let name = library.name_of(track, &mut buf);
-            let _ = match (library.state(), player.transport()) {
-                ((State::CardFailed, code), _) => write!(line, "card failed ({code})"),
-                ((State::VolumeFailed, code), _) => write!(line, "no volume ({code:#x})"),
-                ((State::Empty, _), _) => write!(line, "no card"),
-                (_, _) if library.tracks() == 0 => write!(line, "no audio files"),
-                (_, Transport::Playing) => {
-                    write!(line, "> {}/{} {name}", track + 1, library.tracks())
-                }
-                (_, Transport::Paused) => {
-                    write!(line, "|| {}/{} {name}", track + 1, library.tracks())
-                }
-                (_, Transport::Stopped) => match self.notice {
-                    Some(Notice::QueueEnded) => write!(line, "end of queue"),
-                    _ => write!(line, "stopped"),
-                },
-            };
-            screen.track(bus, line.as_str());
-        }
-        let mut line = Line::default();
-        let _ = write!(line, " vol {:3}", output.volume().level());
-        let _ = match format {
-            Some((rate, bits, true)) => write!(
-                line,
-                "  {}.{} kHz {bits} bit",
-                rate / 1000,
-                rate % 1000 / 100
-            ),
-            Some((rate, _, false)) => write!(line, "  {rate} Hz: no I2S rate"),
-            None => Ok(()),
-        };
-        if output.underruns > 0 {
-            let _ = write!(line, "  u{}", output.underruns);
-        }
-        if !headphones {
-            let _ = write!(line, "  no hp");
-        }
-        screen.status(bus, line.as_str());
-    }
+    settings_changed();
 }
 
 /// Darkens the screen, waits for the power key to come up (while it is down

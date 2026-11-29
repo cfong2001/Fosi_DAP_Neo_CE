@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""The interface on the emulated player, pixel for pixel against ui-sim.
+
+The image boots under tests/machine.py with core 1, on a card built here:
+a folder with two tagged FLAC tracks, one with a baseline JPEG cover in a
+PICTURE block and one with a PNG cover (which this firmware does not
+decode, so it shows the no-art tile), three tracks in the root with
+Latin, Cyrillic and CJK titles (the last two drawn from stock's Font B,
+read from the package on the eMMC), an M3U with a missing entry, and
+/NEOCE.CFG (focus mode off, resume at the first track).
+
+The same card, as the device will read it (titles, album artist, codec,
+rate, depth, size, the bitrate and length the device works out), is
+written as crates/ui-sim/scenarios/05_device.txt with the same key
+presses (`--write`; the simulator then renders its goldens). This test
+checks that script is current, drives the emulated keys and wheel through
+the same steps, rebuilds the panel's memory from the bytes the image
+sent (tests/panel.py) at each shot, and requires it to equal the golden
+PNG pixel for pixel. Playback is paused within the track's first second,
+so the elapsed time and the bar match the script's `elapsed 0`.
+
+It also reports the longest main-loop pass in instructions and the stack
+used.
+
+Usage: python3 firmware/tests/test_ui.py [--write] [image]
+"""
+import struct
+import sys
+import time
+from pathlib import Path
+
+FIRMWARE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(FIRMWARE / 'tests'))
+sys.path.insert(0, str(FIRMWARE / 'core1' / 'harness'))
+import panel  # noqa: E402
+import test_boot  # noqa: E402
+from machine import OK_KEY, POWER_KEY, WHEEL_A, WHEEL_B  # noqa: E402
+
+SIM = FIRMWARE / 'crates' / 'ui-sim'
+SCRIPT = SIM / 'scenarios' / '05_device.txt'
+VECTORS = FIRMWARE / 'core1' / 'build' / 'vectors'
+LONG = 'flac_44k1_s16_2ch'          # one second, 44.1 kHz, 16-bit stereo
+SHORT = 'flac_44k1_s16_2ch_left'
+ALBUM = ('Demonstration Ensemble', 'Horizons')
+# (path, vector, title, cover file): the card's tracks, the first played.
+TRACKS = [
+    ('Horizons/01 Ember.flac', LONG, 'Ember', 'dawn.jpg'),
+    ('Horizons/02 Tide.flac', SHORT, 'Tide', 'dusk.png'),
+    ('Untitled.flac', SHORT, None, None),
+    ('Время.flac', SHORT, 'Время', None),
+    ('東京.flac', SHORT, '東京の夜', None),
+]
+PLAYLIST = ('Road trip.m3u', 'Road trip', ['Horizons/02 Tide.flac', 'Horizons/01 Ember.flac',
+                                          'missing.flac'])
+# The device's presets (device/src/view.rs), in tenths of a dB.
+PRESETS = [
+    ('Flat', [0] * 31),
+    ('Bass boost', [60, 60, 60, 60, 50, 50, 40, 30, 20, 10] + [0] * 21),
+    ('Vocal', [-30, -30, -20, -20, -10, -10, 0, 0, 0, 0, 0, 10, 20, 30, 30, 40, 40, 30, 30, 20, 10,
+               10, 0, 0, 0, 0, -10, -10, -20, -20, -20]),
+    ('Treble lift', [0] * 20 + [10, 10, 20, 20, 30, 30, 40, 40, 40, 40, 40]),
+    ('Card EQ', [0] * 31),
+]
+CFG = b'neo-settings 1\nfocus off\nlast /Horizons/01 Ember.flac\n'.ljust(1024, b'\n')
+# The steps, as simulator script lines; the emulation does the same.
+STEPS = '''\
+shot dev_home
+press ok
+press ok
+shot dev_now_playing
+hold ok 800
+hold ok 800
+shot dev_track_info
+press ok
+wheel 1
+press ok
+shot dev_browse_root
+press ok
+shot dev_browse_folder
+hold ok 800
+hold ok 800
+wheel 1
+press ok
+shot dev_playlists
+hold ok 800
+wheel 1
+press ok
+shot dev_settings
+press ok
+shot dev_eq
+hold ok 800
+wheel 1
+press ok
+shot dev_dac_filter
+hold ok 800
+wheel 1
+press ok
+shot dev_power
+hold ok 800
+hold ok 800
+wheel -3
+press ok
+press power
+shot dev_lock
+'''
+
+
+# The card: FAT32 with long names, files contiguous.
+
+SECTOR, RESERVED, FATS, CLUSTERS = 512, 32, 2, 66000
+FAT_SECTORS = ((CLUSTERS + 2) * 4 + SECTOR - 1) // SECTOR
+DATA = RESERVED + FATS * FAT_SECTORS
+EOC = 0x0FFFFFFF
+
+
+def lfn_entries(name, short):
+    units = list(name.encode('utf-16-le'))
+    units = [units[i] | units[i + 1] << 8 for i in range(0, len(units), 2)] + [0]
+    units += [0xFFFF] * (-len(units) % 13)
+    check = 0
+    for b in short:
+        check = ((check >> 1) | (check << 7 & 0x80)) + b & 0xFF
+    parts = [units[i:i + 13] for i in range(0, len(units), 13)]
+    out = b''
+    for seq in range(len(parts), 0, -1):
+        p = parts[seq - 1]
+        e = bytearray(32)
+        e[0] = seq | (0x40 if seq == len(parts) else 0)
+        struct.pack_into('<5H', e, 1, *p[:5])
+        e[11], e[13] = 0x0F, check
+        struct.pack_into('<6H', e, 14, *p[5:11])
+        struct.pack_into('<2H', e, 28, *p[11:13])
+        out += bytes(e)
+    return out
+
+
+def fat32(tree):
+    """(block source, block count) for a volume whose root is `tree`: a
+    list of (long name, bytes for a file or a list for a folder)."""
+    blocks, fat, nxt, serial = {}, {0: 0x0FFFFFF8, 1: EOC, 2: EOC}, [3], [0]
+
+    def chain(payload):
+        first, count = nxt[0], max(1, -(-len(payload) // SECTOR))
+        for i in range(count):
+            fat[first + i] = first + i + 1 if i + 1 < count else EOC
+            blocks[DATA + first - 2 + i] = payload[i * SECTOR:(i + 1) * SECTOR].ljust(SECTOR, b'\0')
+        nxt[0] += count
+        return first
+
+    def entry(name, attr, cluster, size):
+        serial[0] += 1
+        short = f'F{serial[0]:06d} '.encode() + b'   '
+        e = bytearray(32)
+        e[0:11], e[11] = short, attr
+        struct.pack_into('<HH', e, 20, cluster >> 16, 0)
+        struct.pack_into('<HHHI', e, 22, 0, 0x5781, cluster & 0xFFFF, size)
+        return lfn_entries(name, short) + bytes(e)
+
+    def directory(children, own, parent):
+        table = bytearray()
+        if own is not None:
+            for dot, c in ((b'.          ', own), (b'..         ', parent)):
+                e = bytearray(32)
+                e[0:11], e[11] = dot, 0x10
+                struct.pack_into('<HHHI', e, 22, 0, 0x5781, c & 0xFFFF, 0)
+                table += e
+        for name, data in children:
+            if isinstance(data, bytes):
+                table += entry(name, 0x20, chain(data), len(data))
+            else:
+                count = 4
+                first = nxt[0]
+                nxt[0] += count
+                for i in range(count):
+                    fat[first + i] = first + i + 1 if i + 1 < count else EOC
+                body = directory(data, first, own or 0)
+                for i in range(count):
+                    blocks[DATA + first - 2 + i] = body[i * SECTOR:(i + 1) * SECTOR].ljust(SECTOR, b'\0')
+                table += entry(name, 0x10, first, 0)
+        return bytes(table)
+
+    root = directory(tree, None, 0)
+    for i in range(0, max(len(root), 1), SECTOR):
+        blocks[DATA + i // SECTOR] = root[i:i + SECTOR].ljust(SECTOR, b'\0')
+    fat[2] = EOC
+    boot = bytearray(SECTOR)
+    boot[0:3], boot[3:11] = b'\xEB\x58\x90', b'MSWIN4.1'
+    total = DATA + CLUSTERS
+    struct.pack_into('<HBHBHHBHHHII', boot, 11, SECTOR, 1, RESERVED, FATS, 0, 0, 0xF8, 0, 32, 64, 0, total)
+    struct.pack_into('<IHHIHH', boot, 36, FAT_SECTORS, 0, 0, 2, 1, 6)
+    boot[64], boot[66], boot[67:71], boot[71:82], boot[82:90] = 0x80, 0x29, b'NEO2', b'NEO UI     ', b'FAT32   '
+    boot[510:512] = b'\x55\xAA'
+    blocks[0] = bytes(boot)
+    table = bytearray(FAT_SECTORS * SECTOR)
+    for index, value in fat.items():
+        struct.pack_into('<I', table, 4 * index, value)
+    for copy in range(FATS):
+        for i in range(FAT_SECTORS):
+            chunk = bytes(table[i * SECTOR:(i + 1) * SECTOR])
+            if any(chunk):
+                blocks[RESERVED + copy * FAT_SECTORS + i] = chunk
+    return (lambda lba: blocks.get(lba, bytes(SECTOR))), total
+
+
+def flac(vector, comments, picture=None):
+    """The vector's FLAC with only STREAMINFO, then a VORBIS_COMMENT block
+    and an optional PICTURE block (front cover)."""
+    data = (VECTORS / vector_info(vector)['file']).read_bytes()
+    assert data[:4] == b'fLaC'
+    at, info = 4, None
+    while True:
+        head, length = data[at], int.from_bytes(data[at + 1:at + 4], 'big')
+        if head & 0x7F == 0:
+            info = data[at + 4:at + 4 + length]
+        at += 4 + length
+        if head & 0x80:
+            break
+    body = struct.pack('<I', 0) + struct.pack('<I', len(comments))
+    for c in comments:
+        body += struct.pack('<I', len(c.encode())) + c.encode()
+    blocks = [(0, info), (4, body)]
+    if picture:
+        mime = b'image/jpeg' if picture.endswith('.jpg') else b'image/png'
+        image = (SIM / 'covers' / picture).read_bytes()
+        pic = struct.pack('>II', 3, len(mime)) + mime + struct.pack('>I', 0)
+        pic += struct.pack('>IIIII', 0, 0, 0, 0, len(image)) + image
+        blocks.append((6, pic))
+    out = bytearray(b'fLaC')
+    for i, (kind, payload) in enumerate(blocks):
+        out.append(kind | (0x80 if i == len(blocks) - 1 else 0))
+        out += len(payload).to_bytes(3, 'big') + payload
+    return bytes(out + data[at:])
+
+
+_manifest = None
+
+
+def vector_info(vector):
+    global _manifest
+    if _manifest is None:
+        import json
+        _manifest = json.loads((VECTORS / 'manifest.json').read_text())['vectors']
+    return _manifest[vector]
+
+
+def card():
+    """The FAT32 card and the simulator script describing it."""
+    files, lines = {}, ['# Written by tests/test_ui.py --write: the card it gives the emulated',
+                        '# player, as the device reads it, then the same key presses.',
+                        'world Music', 'clock off', 'battery off', 'bluetooth off',
+                        'headphones on', 'theme dark', 'theater on', 'focus off', 'mode once',
+                        'autooff 10', 'eq 0', 'dac 0', 'power 60 30 10', 'noart off']
+    lines += [f'preset {name} | {" ".join(map(str, gains))}' for name, gains in PRESETS]
+    lines.append('folder Horizons')
+    for path, vector, title, cover in TRACKS:
+        comments = [f'TITLE={title}'] if title else []
+        if path.startswith('Horizons/'):
+            comments += [f'ARTIST={ALBUM[0]}', f'ALBUM={ALBUM[1]}']
+        data = flac(vector, comments, cover)
+        files[path] = data
+        info = vector_info(vector)
+        ms = info['frames'] * 1000 // info['rate']
+        kbps = len(data) * 8 // ms
+        tagged = path.startswith('Horizons/')
+        sim_cover = cover if cover and cover.endswith('.jpg') else ''
+        lines.append(f'track {path} | {title or ""} | {ALBUM[0] if tagged else ""} | '
+                     f'{ALBUM[1] if tagged else ""} | FLAC | {info["rate"]} {info["bits"]} {kbps} '
+                     f'{len(data)} {ms} | {sim_cover}')
+    name, label, entries = PLAYLIST
+    files[name] = ('#EXTM3U\r\n' + ''.join(e + '\r\n' for e in entries)).encode()
+    found = sum(1 for e in entries if e in files)
+    lines.append(f'playlist {name} | {label} | {len(entries)} {found} {len(entries) - found}')
+    lines += ['play 0', 'elapsed 0', '']
+    tree = [('NEOCE.CFG', CFG)]
+    folders = {}
+    for path, data in files.items():
+        if '/' in path:
+            d, f = path.split('/', 1)
+            folders.setdefault(d, []).append((f, data))
+        else:
+            tree.append((path, data))
+    tree[1:1] = [(d, kids) for d, kids in folders.items()]
+    return fat32(tree), '\n'.join(lines) + STEPS
+
+
+class Wheel:
+    """crates/hal keys::Wheel, stock's decoder, so the script knows when a
+    detent has registered."""
+
+    def __init__(self):
+        self.last, self.phases, self.next = (0, 0), [0, 0, 0], 0
+
+    def poll(self, a, b):
+        if self.last != (b, a):
+            self.phases[self.next] = {(1, 0): 0, (1, 1): 1, (0, 1): 2, (0, 0): 3}[(b, a)]
+            self.next = (self.next + 1) % 3
+            self.last = (b, a)
+        if self.next != 0:
+            return 0
+        first, second, third = self.phases
+        if third != (first + 2) % 4 or second not in ((first + 1) % 4, (first + 3) % 4):
+            return 0
+        self.phases, self.next = [third, 5, 5], 1
+        return 1 if second == (first + 1) % 4 else -1
+
+
+LEVELS = {0: (0, 1), 1: (1, 1), 2: (1, 0), 3: (0, 0)}  # phase -> (A, B)
+
+
+# The first pass indexes the card, decodes the first track's cover and
+# draws the whole screen.
+BOOT_LIMIT = 400_000_000
+
+
+class Device:
+    def __init__(self, raw, volume):
+        test_boot.BOOT_LIMIT = BOOT_LIMIT
+        self.board, self.steps, _ = test_boot.boot(raw, card=volume, core1=True)
+        self.busy = 0
+        self.mirror = Wheel()
+        self.mirror.poll(0, 0)
+        # Let go of the power key that switched the player on.
+        self.board.pins[POWER_KEY] = 0
+        self.lap()
+
+    def lap(self):
+        self.board.tick()
+        self.busy = max(self.busy, self.board.lap(40_000_000))
+
+    def laps(self, n):
+        for _ in range(n):
+            self.lap()
+
+    def ok(self, ms):
+        self.board.pins[OK_KEY] = 0
+        self.laps(ms)
+        self.board.pins[OK_KEY] = 1
+        self.laps(20)
+
+    def power(self):
+        self.board.pins[POWER_KEY] = 1
+        self.laps(60)
+        self.board.pins[POWER_KEY] = 0
+        self.laps(20)
+
+    def wheel(self, steps):
+        """Turns phase by phase until `steps` detents registered."""
+        done, sign = 0, 1 if steps > 0 else -1
+        while done != steps:
+            a, b = self.board.pins[WHEEL_A], self.board.pins[WHEEL_B]
+            phase = {(1, 0): 0, (1, 1): 1, (0, 1): 2, (0, 0): 3}[(b, a)]
+            a, b = LEVELS[(phase + sign) % 4]
+            self.board.pins.update({WHEEL_A: a, WHEEL_B: b})
+            self.lap()
+            done += self.mirror.poll(a, b)
+        self.laps(20)
+
+    def frame(self):
+        return panel.Frame().feed(self.board.panel).pixels
+
+
+def main():
+    args = [a for a in sys.argv[1:] if a != '--write']
+    (volume, script) = card()
+    if '--write' in sys.argv:
+        SCRIPT.write_text(script)
+        print(f'wrote {SCRIPT.relative_to(FIRMWARE)}; now run cargo run -p neo-ui-sim')
+        return
+    assert SCRIPT.read_text() == script, \
+        f'{SCRIPT.name} is stale: run tests/test_ui.py --write, then cargo run -p neo-ui-sim'
+    path = Path(args[0]) if args else FIRMWARE / 'out' / 'neo.img'
+    started = time.monotonic()
+    dev = Device(path.read_bytes(), volume)
+    report = lambda: struct.unpack_from('<11I', bytes(dev.board.uc.mem_read(  # noqa: E731
+        dev.board.bss[0], dev.board.bss[1] - dev.board.bss[0])), bytes(dev.board.uc.mem_read(
+            dev.board.bss[0], dev.board.bss[1] - dev.board.bss[0])).find(b'NEOPLAY1') + 8)
+    assert report()[10] == 1, 'the interface assets did not load from module 61'
+    for _ in range(4000):
+        dev.lap()
+        if any(w for w, _ in dev.board.played):
+            break
+    else:
+        raise AssertionError('nothing played within 4 s')
+    print(f'boot: main loop after {dev.steps} instructions; Ember playing after {dev.board.ms} ms')
+    out = Path('/tmp/neo-ui-shots')
+    failures, shots = [], 0
+    for line in STEPS.splitlines():
+        cmd, *rest = line.split()
+        if cmd == 'press':
+            dev.ok(60) if rest[0] == 'ok' else dev.power()
+        elif cmd == 'hold':
+            dev.ok(int(rest[1]))
+        elif cmd == 'wheel':
+            dev.wheel(int(rest[0]))
+        elif cmd == 'shot':
+            shots += 1
+            got = dev.frame()
+            want = panel.png_pixels((SIM / 'goldens' / f'{rest[0]}.png').read_bytes())
+            bad = sum(1 for a, b in zip(got, want) if a != b)
+            if bad:
+                out.mkdir(exist_ok=True)
+                (out / f'{rest[0]}.png').write_bytes(panel.to_png(got))
+                failures.append(f'{rest[0]}: {bad} pixels differ (device frame in {out})')
+            else:
+                print(f'  {rest[0]}: equal to the golden, {len(got)} pixels')
+    assert report()[0] == 2, 'playback is not paused at the end'
+    assert not failures, '; '.join(failures)
+    print(f'test_ui: {shots} screens equal ui-sim\'s goldens pixel for pixel; longest main-loop '
+          f'pass {dev.busy} instructions; stack {dev.board.stack_used()} of 16384 bytes; '
+          f'{time.monotonic() - started:.0f} s')
+
+
+if __name__ == '__main__':
+    main()

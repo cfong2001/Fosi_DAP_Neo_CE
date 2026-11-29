@@ -1,0 +1,896 @@
+//! The interface on the panel: `neo-ui`'s screens over the player, the
+//! card's library and the settings.
+//!
+//! Each pass of the main loop the keys, the ladder and the wheel go to
+//! [`neo_ui::Ui`] as raw events; the [`Command`]s it answers are applied
+//! to the player and the library here. Every [`FRAME_MS`], and at once
+//! after an input, the screen is described again from the app state and
+//! only what changed since the last frame ([`Retained`]) is rendered, a
+//! band of rows at a time into HIGH_RAM, and sent to the panel as those
+//! rectangles. The fonts and icons come from the package (`crate::assets`).
+
+use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
+
+use neo_hal::backlight;
+use neo_hal::dac::Filter;
+use neo_hal::panel::Panel;
+use neo_link::Codec;
+use neo_playback::library::{Index, Ref};
+use neo_playback::{Queue, Repeat, Transport};
+use neo_tags::Location;
+use neo_ui::gfx::{Band, Damage, Rect};
+use neo_ui::input::{Button, Raw};
+use neo_ui::scene::{Retained, Scene, render};
+use neo_ui::state::Cover;
+use neo_ui::state::{
+    AppState, BtAutoOff, Command, DacFilter, Entry, EntryKind, EqPreset, EqSource, Folder,
+    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Settings, Theme,
+};
+use neo_ui::text::{Fonts, GlyphSource};
+use neo_ui::{Assets, Ui};
+
+use crate::Play;
+use crate::assets::FontB;
+use crate::board::Board;
+
+/// The interface redraws at most this often without an input.
+pub const FRAME_MS: u32 = 40;
+/// Rows rendered at a time.
+const BAND_ROWS: usize = 16;
+/// The browse window: the rows a list shows, and one either side.
+const WINDOW: usize = 9;
+const SUBFOLDERS: usize = 256;
+const PLAYLISTS: usize = 32;
+
+struct HighRam<T>(UnsafeCell<MaybeUninit<T>>);
+
+// SAFETY: one thread, no interrupt handlers (crate::board); only `flush`
+// borrows it, for one call.
+unsafe impl<T> Sync for HighRam<T> {}
+
+/// The cover decoder's memory, which is also the band the frames render
+/// into: a cover is decoded between frames, never during one.
+#[unsafe(link_section = ".high_ram")]
+static WORK: HighRam<neo_cover::Scratch> = HighRam(UnsafeCell::new(MaybeUninit::uninit()));
+
+const _: () = assert!(core::mem::size_of::<neo_cover::Scratch>() >= 240 * BAND_ROWS * 2);
+
+/// The playing track's cover, decoded to focus mode's art box.
+const COVER_SIDE: u16 = 190;
+#[unsafe(link_section = ".high_ram")]
+static COVER: HighRam<[u16; COVER_SIDE as usize * COVER_SIDE as usize]> =
+    HighRam(UnsafeCell::new(MaybeUninit::uninit()));
+
+/// The frame's nodes: 5.8 KB, too much for the stack beside the player's
+/// deepest paths. Filled and emptied within one `View::frame`.
+static SCENE: HighRam<Scene<'static>> = HighRam(UnsafeCell::new(MaybeUninit::uninit()));
+
+/// The device's EQ presets: flat, three shapes, and the card's own gains.
+const BASS: [i16; 31] = [
+    60, 60, 60, 60, 50, 50, 40, 30, 20, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0,
+];
+const VOCAL: [i16; 31] = [
+    -30, -30, -20, -20, -10, -10, 0, 0, 0, 0, 0, 10, 20, 30, 30, 40, 40, 30, 30, 20, 10, 10, 0, 0,
+    0, 0, -10, -10, -20, -20, -20,
+];
+const TREBLE: [i16; 31] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 10, 20, 20, 30, 30, 40, 40, 40,
+    40, 40,
+];
+const PRESETS: usize = 5;
+
+/// What the browser shows: a folder of the card, or the play order after
+/// a playlist was chosen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Folder(Ref),
+    Queue { playlist: Ref, depth: u8 },
+}
+
+struct Browser {
+    place: Place,
+    depth: u8,
+    subfolders: [Ref; SUBFOLDERS],
+    folders: usize,
+    playlists: [Ref; PLAYLISTS],
+    /// Each playlist's place among the folder's tracks.
+    before: [u32; PLAYLISTS],
+    lists: usize,
+    tracks: core::ops::Range<usize>,
+}
+
+impl Browser {
+    fn new() -> Self {
+        Self {
+            place: Place::Folder(0),
+            depth: 0,
+            subfolders: [0; SUBFOLDERS],
+            folders: 0,
+            playlists: [0; PLAYLISTS],
+            before: [0; PLAYLISTS],
+            lists: 0,
+            tracks: 0..0,
+        }
+    }
+
+    /// Lists `folder` at `depth`.
+    fn enter(&mut self, index: &Index, folder: Ref, depth: u8) {
+        self.place = Place::Folder(folder);
+        self.depth = depth;
+        self.folders = index.subfolders(folder, &mut self.subfolders).len();
+        self.lists = index.playlists_in(folder, &mut self.playlists).len();
+        self.tracks = index.tracks_in(folder);
+        for k in 0..self.lists {
+            let name = index.text(self.playlists[k]).0;
+            self.before[k] = index.tracks_before(self.tracks.clone(), name) as u32;
+        }
+    }
+
+    fn root(&mut self, index: &Index) {
+        match index.root() {
+            Some(root) => self.enter(index, root, 0),
+            None => {
+                self.place = Place::Folder(0);
+                (self.depth, self.folders, self.lists, self.tracks) = (0, 0, 0, 0..0);
+            }
+        }
+    }
+
+    fn len(&self, index: &Index) -> usize {
+        match self.place {
+            Place::Folder(_) => self.folders + self.lists + self.tracks.len(),
+            Place::Queue { .. } => index.order_len(),
+        }
+    }
+
+    /// Entry `i`: a folder, a playlist, or a track's library position.
+    fn entry(&self, index: &Index, i: usize) -> Option<(EntryKind, Ref)> {
+        if let Place::Queue { .. } = self.place {
+            let position = index.order(i)?;
+            return Some((EntryKind::Track, index.track(position)?));
+        }
+        if i < self.folders {
+            return Some((EntryKind::Folder, self.subfolders[i]));
+        }
+        let j = i - self.folders;
+        let mut lists_before = 0;
+        for k in 0..self.lists {
+            let at = self.before[k] as usize + k;
+            if at == j {
+                return Some((EntryKind::Playlist, self.playlists[k]));
+            }
+            if at < j {
+                lists_before += 1;
+            }
+        }
+        let position = self.tracks.start + j - lists_before;
+        (position < self.tracks.end)
+            .then(|| index.track(position))?
+            .map(|t| (EntryKind::Track, t))
+    }
+
+    fn title<'a>(&self, index: &'a Index) -> &'a str {
+        let name = match self.place {
+            Place::Folder(f) if self.depth == 0 => return if f == 0 { "Music" } else { "" },
+            Place::Folder(f) => index.text(f).0,
+            Place::Queue { playlist, .. } => {
+                let n = index.text(playlist).0;
+                n.iter()
+                    .rposition(|&b| b == b'.')
+                    .map_or(n, |dot| &n[..dot])
+            }
+        };
+        utf8(name)
+    }
+}
+
+fn utf8(bytes: &[u8]) -> &str {
+    match core::str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => core::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or(""),
+    }
+}
+
+fn codec_name(codec: Codec) -> &'static str {
+    match codec {
+        Codec::Wav => "WAV",
+        Codec::Flac => "FLAC",
+        Codec::Mp3 => "MP3",
+        Codec::Aac => "AAC",
+        Codec::Vorbis => "OGG",
+        Codec::Opus => "OPUS",
+        Codec::Alac => "ALAC",
+        Codec::Ape => "APE",
+        Codec::Wma => "WMA",
+        Codec::Dsd => "DSD",
+    }
+}
+
+fn lossy(codec: Codec) -> bool {
+    matches!(
+        codec,
+        Codec::Mp3 | Codec::Aac | Codec::Vorbis | Codec::Opus | Codec::Wma
+    )
+}
+
+/// The backlight's low time for a brightness, by stock's five steps.
+pub fn low_percent(brightness: u8) -> u32 {
+    backlight::LOW_PERCENT[usize::from(brightness.clamp(1, 100) - 1) / 20]
+}
+
+/// Storage for the slices one [`AppState`] lends out, on the caller's
+/// stack for one call.
+struct Scratch<'a> {
+    entries: [Entry<'a>; WINDOW],
+    presets: [EqPreset<'a>; PRESETS],
+    lists: [Playlist<'a>; PLAYLISTS],
+}
+
+impl<'a> Scratch<'a> {
+    fn new() -> Self {
+        let preset = EqPreset {
+            name: "",
+            source: EqSource::BuiltIn,
+            gains: [0; 31],
+        };
+        Self {
+            entries: [Entry {
+                kind: EntryKind::Track,
+                file_name: "",
+                title: None,
+            }; WINDOW],
+            presets: [preset; PRESETS],
+            lists: [Playlist {
+                name: "",
+                stats: PlaylistStats::default(),
+            }; PLAYLISTS],
+        }
+    }
+}
+
+/// The track at the cursor, as the interface shows it: found again only
+/// when the track changes.
+#[derive(Clone, Copy)]
+struct Now {
+    position: usize,
+    size: u64,
+}
+
+pub struct View {
+    ui: Ui,
+    retained: Retained,
+    m: Model,
+    last_frame: u32,
+    /// Something happened that the next frame must show.
+    pub urgent: bool,
+    seed: u32,
+}
+
+/// What the app state is made from, apart from the interface's own state.
+struct Model {
+    assets: Option<Assets<'static>>,
+    font_b: Option<FontB>,
+    browser: Browser,
+    now: Option<Now>,
+    /// The playlists' counts, once the Playlists screen asked for them.
+    stats: [PlaylistStats; PLAYLISTS],
+    counted: bool,
+    /// The card's own EQ gains, the last preset.
+    card_eq: [i16; 31],
+    bluetooth: bool,
+    /// The cover of `now`, its theater average taken once.
+    cover: Option<Cover<'static>>,
+    serial: u32,
+}
+
+impl View {
+    pub fn new(assets: Option<Assets<'static>>, font_b: Option<FontB>) -> Self {
+        // SAFETY: called once, before any frame borrows SCENE.
+        unsafe { (*SCENE.0.get()).write(Scene::default()) };
+        Self {
+            ui: Ui::new(0),
+            retained: Retained::default(),
+            m: Model {
+                assets,
+                font_b,
+                browser: Browser::new(),
+                now: None,
+                stats: [PlaylistStats::default(); PLAYLISTS],
+                counted: false,
+                card_eq: [0; 31],
+                bluetooth: false,
+                cover: None,
+                serial: 0,
+            },
+            last_frame: 0,
+            urgent: true,
+            seed: 0x9E37_79B9,
+        }
+    }
+
+    pub fn has_assets(&self) -> bool {
+        self.m.assets.is_some()
+    }
+
+    /// A card went in or out: browse its root, forget what was counted.
+    pub fn card_changed(&mut self, player: &Play) {
+        let library = player.queue();
+        self.m.browser.root(library.index());
+        self.m.card_eq = library.settings.eq.gains;
+        self.m.now = None;
+        self.m.counted = false;
+        self.urgent = true;
+    }
+}
+
+impl Model {
+    fn fonts(&self) -> Fonts<'_> {
+        Fonts {
+            assets: self.assets.as_ref(),
+            fallback: self.font_b.as_ref().map(|f| f as &dyn GlyphSource),
+        }
+    }
+
+    /// The app state the screens read, borrowing the player and the
+    /// card's index; `scratch` holds the visible entries, the presets and
+    /// the playlists it lends.
+    fn state<'a>(
+        &'a self,
+        player: &'a Play,
+        headphones: bool,
+        top: u16,
+        scratch: &'a mut Scratch<'a>,
+    ) -> AppState<'a> {
+        let library = player.queue();
+        let index = library.index();
+        let s = &library.settings;
+        let look = s.look;
+        let first = usize::from(top).saturating_sub(1);
+        let mut n = 0;
+        for (i, slot) in scratch.entries.iter_mut().enumerate() {
+            let Some((kind, record)) = self.browser.entry(index, first + i) else {
+                break;
+            };
+            let (name, title) = index.text(record);
+            *slot = Entry {
+                kind,
+                file_name: utf8(name),
+                title: (!title.is_empty()).then(|| utf8(title)),
+            };
+            n += 1;
+        }
+        let names = ["Flat", "Bass boost", "Vocal", "Treble lift", "Card EQ"];
+        let gains = [[0; 31], BASS, VOCAL, TREBLE, self.card_eq];
+        for ((p, name), gains) in scratch.presets.iter_mut().zip(names).zip(gains) {
+            *p = EqPreset {
+                name,
+                source: EqSource::BuiltIn,
+                gains,
+            };
+        }
+        let mut refs = [0; PLAYLISTS];
+        let lists = playlist_refs(index, &mut refs);
+        for (k, (slot, &r)) in scratch.lists.iter_mut().zip(&refs[..lists]).enumerate() {
+            let name = index.text(r).0;
+            let name = name
+                .iter()
+                .rposition(|&b| b == b'.')
+                .map_or(name, |dot| &name[..dot]);
+            *slot = Playlist {
+                name: utf8(name),
+                stats: if self.counted {
+                    self.stats[k]
+                } else {
+                    PlaylistStats::default()
+                },
+            };
+        }
+        let scratch: &'a Scratch<'a> = scratch;
+        let entries = &scratch.entries[..n];
+        let play_mode = match (s.shuffle, s.repeat) {
+            (true, _) => PlayMode::Shuffle,
+            (false, Repeat::Off) => PlayMode::Once,
+            (false, Repeat::All) => PlayMode::All,
+            (false, Repeat::One) => PlayMode::One,
+        };
+        let eq = if !s.eq.enabled {
+            0
+        } else {
+            [BASS, VOCAL, TREBLE]
+                .iter()
+                .position(|g| *g == s.eq.gains)
+                .map_or(PRESETS - 1, |i| i + 1)
+        };
+        AppState {
+            theme: if look.light {
+                Theme::Light
+            } else {
+                Theme::Dark
+            },
+            clock: None,
+            battery: None,
+            headphones,
+            bluetooth: self.bluetooth,
+            library: Folder {
+                title: self.browser.title(index),
+                depth: self.browser.depth,
+                len: self.browser.len(index),
+                first,
+                entries,
+            },
+            playing: self.now_playing(player),
+            settings: Settings {
+                eq,
+                dac_filter: DacFilter::ALL[usize::from(look.dac_filter.min(4))],
+                power: PowerValues {
+                    brightness_percent: look.brightness,
+                    screen_off_s: look.screen_off_s,
+                    power_off_min: look.power_off_min,
+                },
+                theater: look.theater,
+                focus: look.focus,
+                play_mode,
+                bt_auto_off: match look.bt_auto_off {
+                    0 => BtAutoOff::Never,
+                    1..=5 => BtAutoOff::Min5,
+                    _ => BtAutoOff::Min10,
+                },
+            },
+            eq_presets: &scratch.presets,
+            playlists: &scratch.lists[..lists],
+        }
+    }
+
+    fn now_playing<'a>(&'a self, player: &'a Play) -> Option<NowPlaying<'a>> {
+        let library = player.queue();
+        let index = library.index();
+        let (place, frame) = player.position();
+        let position = index.order(place)?;
+        let track = index.track(position)?;
+        let (name, title) = index.text(track);
+        let album = index.album_of(track).map(|a| index.text(a));
+        let codec = index.codec(track);
+        let (rate, frames) = player.audible().unwrap_or((0, None));
+        let heard = frame.saturating_sub(player.sink().pending_frames());
+        let per_s = u64::from(rate.max(1));
+        let elapsed_ms = (heard / per_s * 1000) as u32;
+        let duration_ms = frames.map_or(0, |f| (u64::from(f) * 1000 / per_s) as u32);
+        let size = self
+            .now
+            .filter(|n| n.position == position)
+            .map_or(0, |n| n.size);
+        let bits = match player.sink().format() {
+            Some((f, _)) if !lossy(codec) => f.bits,
+            _ => 0,
+        };
+        let text = |b: &'a [u8]| (!b.is_empty()).then(|| utf8(b));
+        Some(NowPlaying {
+            track: position as u32,
+            file_name: utf8(name),
+            title: text(title),
+            artist: album.and_then(|a| text(a.1)),
+            album: album.and_then(|a| text(a.0)),
+            format: codec_name(codec),
+            sample_rate: rate,
+            bits,
+            bitrate_kbps: if duration_ms > 0 {
+                (size * 8 / u64::from(duration_ms)) as u32
+            } else {
+                0
+            },
+            size_bytes: size,
+            elapsed_ms,
+            duration_ms,
+            playing: player.transport() == Transport::Playing,
+            cover: self
+                .cover
+                .filter(|_| self.now.is_some_and(|n| n.position == position)),
+        })
+    }
+}
+
+impl View {
+    /// One raw input; applies the command it gives. Not inlined, so its
+    /// app state leaves the stack before the main loop goes deeper.
+    #[inline(never)]
+    pub fn input(&mut self, raw: Raw, now: u32, player: &mut Play, headphones: bool) {
+        let cmd = {
+            let mut scratch = Scratch::new();
+            let state = self
+                .m
+                .state(player, headphones, self.ui.level().top, &mut scratch);
+            self.ui.raw(raw, now, &state)
+        };
+        self.urgent = true;
+        if let Some(cmd) = cmd {
+            self.apply(cmd, player);
+        }
+    }
+
+    /// Long presses and timers; then a frame, if one is due. Each step is
+    /// its own call, so their stack frames never add up.
+    pub fn tick(
+        &mut self,
+        now: u32,
+        player: &mut Play,
+        headphones: bool,
+        bus: &mut Board,
+        panel: &Panel,
+    ) {
+        if let Some(cmd) = self.timers(now, player, headphones) {
+            self.urgent = true;
+            self.apply(cmd, player);
+        }
+        if self.ui.screen() == neo_ui::Screen::Playlists && !self.m.counted {
+            self.count_playlists(player);
+        }
+        if self.urgent || now.wrapping_sub(self.last_frame) >= FRAME_MS {
+            self.urgent = false;
+            self.last_frame = now;
+            self.frame(now, player, headphones, bus, panel);
+        }
+    }
+
+    #[inline(never)]
+    fn timers(&mut self, now: u32, player: &Play, headphones: bool) -> Option<Command> {
+        let mut scratch = Scratch::new();
+        let state = self
+            .m
+            .state(player, headphones, self.ui.level().top, &mut scratch);
+        self.ui.tick(now, &state)
+    }
+
+    /// What each playlist resolves to, for the Playlists screen: read once
+    /// per card, when the screen first shows.
+    #[inline(never)]
+    fn count_playlists(&mut self, player: &mut Play) {
+        self.m.counted = true;
+        let library = player.queue_mut();
+        for k in 0..PLAYLISTS {
+            let Some(record) = library.index().playlists().nth(k) else {
+                break;
+            };
+            self.m.stats[k] = library.playlist_stats(record);
+        }
+        self.urgent = true;
+    }
+
+    #[inline(never)]
+    fn frame(&mut self, now: u32, player: &Play, headphones: bool, bus: &mut Board, panel: &Panel) {
+        let mut scratch = Scratch::new();
+        let state = self
+            .m
+            .state(player, headphones, self.ui.level().top, &mut scratch);
+        let fonts = self.m.fonts();
+        // SAFETY: `new` initialised SCENE and this is its only borrow. A
+        // Scene's lifetime only bounds what its nodes borrow; it is cleared
+        // before the borrow ends, so no node outlives what it points at.
+        let scene = unsafe { &mut *(*SCENE.0.get()).as_mut_ptr().cast::<Scene<'_>>() };
+        neo_ui::screens::build(&self.ui, &state, now, &fonts, scene);
+        let damage = self.retained.update(scene);
+        flush(scene, &damage, &fonts, bus, panel);
+        scene.clear();
+    }
+
+    /// Notes the track the player stands at, once per track, and decodes
+    /// its cover.
+    #[inline(never)]
+    pub fn follow(&mut self, player: &mut Play) {
+        let library = player.queue();
+        let Some(position) = library.index().order(player.position().0) else {
+            self.m.now = None;
+            return;
+        };
+        if self.m.now.is_some_and(|n| n.position == position) {
+            return;
+        }
+        self.m.now = Some(Now {
+            position,
+            size: library.file_size(position),
+        });
+        self.urgent = true;
+        self.m.cover = None;
+        let Some((file, location)) = player.queue_mut().cover_of(position) else {
+            return;
+        };
+        let (offset, len, unsync) = match location {
+            Location::Plain { offset, len } => (offset, len, false),
+            Location::Unsync { offset, raw_len } => (offset, raw_len, true),
+            // Base64 pictures (Vorbis comments) are not streamed yet.
+            _ => return,
+        };
+        let mut host = Picture {
+            file,
+            at: offset,
+            end: offset + len,
+            unsync,
+            ff: false,
+            player,
+        };
+        // SAFETY: the only borrows of WORK and COVER: no frame is being
+        // drawn, and the last cover's slice went with `self.m.cover`.
+        let (work, pixels) = unsafe {
+            (
+                &mut *(*WORK.0.get()).as_mut_ptr(),
+                &mut *(*COVER.0.get()).as_mut_ptr(),
+            )
+        };
+        if let Ok((w, h)) = neo_cover::decode(&mut host, work, pixels, COVER_SIDE) {
+            self.m.serial = self.m.serial.wrapping_add(1);
+            let n = usize::from(w) * usize::from(h);
+            // SAFETY: written above; shared from here until the next cover.
+            let shown: &'static [u16] = unsafe { &(&*(*COVER.0.get()).as_ptr())[..n] };
+            self.m.cover = Some(Cover::new(w, h, shown, self.m.serial));
+        }
+    }
+
+    fn next_seed(&mut self) -> u32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        self.seed
+    }
+
+    /// What a command does to the player, the library and the settings.
+    #[inline(never)]
+    fn apply(&mut self, cmd: Command, player: &mut Play) {
+        let seed = self.next_seed();
+        match cmd {
+            Command::OpenEntry(i) => {
+                let index = player.queue().index();
+                let Some((kind, record)) = self.m.browser.entry(index, i) else {
+                    return;
+                };
+                match (kind, self.m.browser.place) {
+                    (EntryKind::Folder, _) => {
+                        let depth = self.m.browser.depth + 1;
+                        self.m.browser.enter(index, record, depth);
+                    }
+                    (EntryKind::Playlist, _) => {
+                        let depth = self.m.browser.depth + 1;
+                        if let Some(place) = player.queue_mut().play_playlist(record, seed) {
+                            start(player, place);
+                        }
+                        self.m.browser.place = Place::Queue {
+                            playlist: record,
+                            depth,
+                        };
+                        self.m.browser.depth = depth;
+                    }
+                    (EntryKind::Track, Place::Queue { .. }) => start(player, i),
+                    (EntryKind::Track, Place::Folder(_)) => {
+                        let position = index.position_of(record);
+                        let place = player.queue_mut().play_folder(position, seed);
+                        start(player, place);
+                    }
+                }
+            }
+            Command::ParentFolder => {
+                let index = player.queue().index();
+                match self.m.browser.place {
+                    Place::Queue { playlist, depth } => {
+                        let folder = index.playlist_folder(playlist);
+                        self.m.browser.enter(index, folder, depth.saturating_sub(1));
+                    }
+                    Place::Folder(f) => match index.parent(f) {
+                        Some(p) => self.m.browser.enter(index, p, self.m.browser.depth - 1),
+                        None => self.m.browser.root(index),
+                    },
+                }
+            }
+            Command::BrowseRoot => self.m.browser.root(player.queue().index()),
+            Command::OpenPlaylist(i) => {
+                let record = player.queue().index().playlists().take(PLAYLISTS).nth(i);
+                if let Some(record) = record {
+                    if let Some(place) = player.queue_mut().play_playlist(record, seed) {
+                        start(player, place);
+                    }
+                    self.m.browser.place = Place::Queue {
+                        playlist: record,
+                        depth: 0,
+                    };
+                    self.m.browser.depth = 0;
+                }
+            }
+            Command::TogglePause => match player.transport() {
+                Transport::Playing => player.pause(),
+                Transport::Paused => player.play(),
+                Transport::Stopped => {
+                    if player.position().0 + 1 >= player.queue().tracks() {
+                        player.jump(0);
+                    }
+                    player.play();
+                }
+            },
+            Command::Next => player.next(),
+            Command::Prev => player.previous(),
+            Command::Seek(seconds) => {
+                if let Some((rate, _)) = player.audible() {
+                    let at = player.position().1 as i64 + i64::from(seconds) * i64::from(rate);
+                    player.seek(at.clamp(0, i64::from(u32::MAX)) as u32);
+                }
+            }
+            Command::Volume(steps) => {
+                for _ in 0..steps.unsigned_abs() {
+                    crate::step_volume(player, steps > 0);
+                }
+            }
+            Command::SetEq(i) => {
+                let gains = [[0; 31], BASS, VOCAL, TREBLE, self.m.card_eq];
+                let mut eq = player.queue().settings.eq;
+                eq.enabled = i > 0;
+                eq.gains = gains[i.min(PRESETS - 1)];
+                player.queue_mut().settings.eq = eq;
+                player.set_eq(eq);
+            }
+            Command::SetDacFilter(f) => {
+                let i = DacFilter::ALL.iter().position(|&g| g == f).unwrap_or(0);
+                player.queue_mut().settings.look.dac_filter = i as u8;
+                player.sink_mut().set_filter(Filter::ALL[i]);
+            }
+            Command::SetPower(p) => {
+                let v = p.values();
+                let look = &mut player.queue_mut().settings.look;
+                look.brightness = v.brightness_percent;
+                look.screen_off_s = v.screen_off_s;
+                look.power_off_min = v.power_off_min;
+                self.urgent = true;
+            }
+            Command::SetTheme(t) => {
+                player.queue_mut().settings.look.light = t == Theme::Light;
+            }
+            Command::SetTheater(on) => player.queue_mut().settings.look.theater = on,
+            Command::SetFocus(on) => player.queue_mut().settings.look.focus = on,
+            Command::SetBtAutoOff(v) => {
+                player.queue_mut().settings.look.bt_auto_off = match v {
+                    BtAutoOff::Min5 => 5,
+                    BtAutoOff::Min10 => 10,
+                    BtAutoOff::Never => 0,
+                }
+            }
+            Command::ToggleBluetooth => self.m.bluetooth = !self.m.bluetooth,
+            Command::SetPlayMode(mode) => {
+                let (shuffle, repeat) = match mode {
+                    PlayMode::Once => (false, Repeat::Off),
+                    PlayMode::All => (false, Repeat::All),
+                    PlayMode::One => (false, Repeat::One),
+                    PlayMode::Shuffle => (true, Repeat::All),
+                };
+                let settings = &mut player.queue_mut().settings;
+                let reshuffle = settings.shuffle != shuffle;
+                settings.shuffle = shuffle;
+                settings.repeat = repeat;
+                player.set_repeat(repeat);
+                if reshuffle && let Some(position) = self.m.now.map(|n| n.position) {
+                    let (_, frame) = player.position();
+                    let playing = player.transport() == Transport::Playing;
+                    let place = player.queue_mut().reorder(position, seed);
+                    player.jump(place);
+                    if playing {
+                        player.play();
+                        player.seek(u32::try_from(frame).unwrap_or(u32::MAX));
+                    }
+                }
+            }
+        }
+        crate::settings_changed();
+    }
+
+    /// The backlight level the settings ask for.
+    pub fn brightness(player: &Play) -> u32 {
+        low_percent(player.queue().settings.look.brightness)
+    }
+
+    pub fn screen_off_ms(player: &Play) -> u32 {
+        u32::from(player.queue().settings.look.screen_off_s) * 1000
+    }
+
+    pub fn power_off_ms(player: &Play) -> u32 {
+        u32::from(player.queue().settings.look.power_off_min) * 60_000
+    }
+}
+
+/// A cover picture's bytes in the track's file, as the decoder reads
+/// them; between rows of blocks the audio output keeps running.
+struct Picture<'p> {
+    file: neo_fs::File,
+    at: u64,
+    end: u64,
+    /// ID3v2 unsynchronisation: drop a 0x00 after each 0xFF.
+    unsync: bool,
+    ff: bool,
+    player: &'p mut Play,
+}
+
+impl neo_cover::Host for Picture<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        let Some(volume) = crate::library::volume() else {
+            return 0;
+        };
+        let want = buf.len().min((self.end - self.at) as usize);
+        self.file.seek(self.at);
+        let Ok(got) = volume.read(&mut self.file, &mut buf[..want]) else {
+            return 0;
+        };
+        self.at += got as u64;
+        if !self.unsync {
+            return got;
+        }
+        let mut kept = 0;
+        for i in 0..got {
+            let b = buf[i];
+            if !(self.ff && b == 0) {
+                buf[kept] = b;
+                kept += 1;
+            }
+            self.ff = b == 0xFF;
+        }
+        kept
+    }
+
+    fn idle(&mut self) {
+        self.player.sink_mut().service();
+    }
+}
+
+fn start(player: &mut Play, place: usize) {
+    player.jump(place);
+    player.play();
+}
+
+/// Up to [`PLAYLISTS`] playlists of the card, in arena order.
+fn playlist_refs(index: &Index, out: &mut [Ref; PLAYLISTS]) -> usize {
+    let mut n = 0;
+    for (slot, r) in out.iter_mut().zip(index.playlists()) {
+        *slot = r;
+        n += 1;
+    }
+    n
+}
+
+/// Renders `damage` band by band and sends each rectangle to the panel.
+#[inline(never)]
+fn flush(scene: &Scene, damage: &Damage, fonts: &Fonts, bus: &mut Board, panel: &Panel) {
+    // SAFETY: the only borrow of WORK, for this call (no cover decodes
+    // during a frame); it is large and aligned enough for the band, and
+    // every pixel sent is written by `fill` first.
+    let band = unsafe {
+        &mut *(*WORK.0.get())
+            .as_mut_ptr()
+            .cast::<[u16; 240 * BAND_ROWS]>()
+    };
+    for &r in damage.rects() {
+        let mut top = r.y;
+        while top < r.bottom() {
+            let rows = (r.bottom() - top).min(BAND_ROWS as i16);
+            let pixels = &mut band[..rows as usize * 240];
+            pixels.fill(0);
+            let mut one = Damage::default();
+            one.add(Rect::new(r.x, top, r.w, rows));
+            render(scene, &one, &mut Band { top, pixels }, fonts);
+            let (x, w) = (r.x as usize, r.w as usize);
+            let rows_px = &band[..rows as usize * 240];
+            panel.draw(
+                bus,
+                r.x as u16,
+                top as u16,
+                r.w as u16,
+                rows as u16,
+                rows_px
+                    .chunks_exact(240)
+                    .flat_map(|row| row[x..x + w].iter().copied()),
+            );
+            top += rows;
+        }
+    }
+}
+
+/// Maps the Neo's keys onto the interface's buttons.
+pub fn ladder_button(key: neo_hal::adc::Key) -> Button {
+    match key {
+        neo_hal::adc::Key::Up => Button::VolUp,
+        neo_hal::adc::Key::Down => Button::VolDown,
+    }
+}

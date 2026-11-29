@@ -66,11 +66,17 @@ as `/NEOCE.CFG` says, applies the 31-band EQ and ReplayGain on core 0
 headphones come out. An index image in `/NEOCE.IDX` loads when the
 card's folders still match it; the `sd-write` build writes it after a
 rebuild and rewrites the settings file, both in place.
+Unit 3d done: the interface runs on the device. Every screen of the
+simulator is wired to the player, the library and the settings, with the
+Neo's keys, covers from tags (baseline JPEG) and the theater ground taken
+once per cover; under emulation of both cores, 11 screens equal the
+simulator's goldens for the same card and keys pixel for pixel
+(`tests/test_ui.py`).
 
 ## Release blockers
 
 - **Update path.** Done (unit 3c). At boot the firmware looks for `RKNANOFW.IMG` or the highest `DP3_Vnnn.IMG` on DAP Sys, as stock module 1 does, and runs stock's installer (module 8, byte-identical, its calls relinked). In emulation it makes the same 53,280 eMMC writes as stock's own run, in the same order with the same data. It refuses a damaged file before any write, and it leaves a file that is already installed alone. Stock reinstalls such a file at every boot. Not yet run on hardware.
-- **Module 0 code space.** Module 0 holds at most 171,028 bytes of code. It holds 134,284 bytes with playback and the update path, before the interface (about 71 KB more) is wired in.
+- **Module 0 code space.** Done (unit 3d). With the interface wired in, module 0 holds 147,236 of 171,028 bytes (131,806 code, 15,242 read-only data; 155,920 with `sd-write`). The fonts and icons (37 KB) are a blob in stock module 61, read at boot; other scripts come from stock's Font B, read from the package; one heapsort replaced three quicksorts (16.6 KB); the gain stage lost its soft float; the release profile builds for size (`opt-level = "z"`, 15.5 KB, and the DSP got faster: 32.1 instructions per sample and band).
 
 ## Wave 3.5: responsiveness
 
@@ -147,3 +153,8 @@ reset. Check: battery current measured against patched CE.
 | 2026-11-29 | Updates run stock's module 8, not a Rust installer | its writes are the reference; test_update.py compares ours with stock's under emulation |
 | 2026-11-29 | Skip an update whose transfer fw1 already holds | stock reinstalls on every boot while the file stays; the check only reads |
 | 2026-11-29 | Settings as a text file rewritten in place, never resized | neo-fs cannot allocate; one or two sector writes touch no FAT or directory |
+| 2026-11-29 | Interface fonts and icons in stock module 61, one gate rule for it | the voice recorder overlay; module 1 loads only modules 2 and 4, module 8 none; 37 KB out of module 0 |
+| 2026-11-29 | Non-Latin text from stock's Font B in the package, 33 bytes a glyph on demand | 2.1 MB stays stock in the resources; a 64-glyph cache in RAM |
+| 2026-11-29 | Neo keys: hold OK is Back, OK on Now Playing pauses, hold Vol+/Vol- skips | the Neo has no Back or Play key; every screen stays reachable |
+| 2026-11-29 | Covers: own baseline JPEG decoder, no PNG | JPEG fits 13 KB of RAM and 5 KB of code; PNG's 32 KB inflate window does not fit beside the 190 px cover |
+| 2026-11-29 | Release profile at opt-level z | 15.5 KB smaller; the DSP runs faster, drawing about 40% more instructions |

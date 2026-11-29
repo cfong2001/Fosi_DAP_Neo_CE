@@ -13,12 +13,15 @@ test = false
 bench = false
 
 [dependencies]
+neo-cover = { path = "../crates/cover" }
 neo-fs = { path = "../crates/fs" }
 neo-hal = { path = "../crates/hal" }
 neo-hal-regs = { path = "../crates/hal-regs" }
 neo-link = { path = "../crates/link" }
 neo-playback = { path = "../crates/playback" }
+neo-playlist = { path = "../crates/playlist" }
 neo-tags = { path = "../crates/tags" }
+neo-ui = { path = "../crates/ui" }
 neo-update = { path = "../crates/update" }
 
 [features]

@@ -1,0 +1,8 @@
+[package]
+name = "neo-cover"
+description = "Cover art: baseline JPEG decoded straight to RGB565 at the size the interface shows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true

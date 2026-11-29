@@ -49,17 +49,13 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
     AppState {
         theme: Theme::Dark,
         clock: Some((9, 41)),
-        battery: Battery {
+        battery: Some(Battery {
             percent: 50,
             charging: false,
-        },
+        }),
         headphones: false,
         bluetooth: false,
-        library: Folder {
-            title: "Music",
-            depth,
-            entries,
-        },
+        library: Folder::whole("Music", depth, entries),
         playing: Some(NowPlaying {
             track: 1,
             file_name: "a.flac",
@@ -170,15 +166,7 @@ fn focus_needs_the_setting_and_the_player() {
 #[test]
 fn focus_layout_enlarges_the_cover_and_drops_the_controls() {
     let e = entries();
-    let s = state(
-        &e,
-        0,
-        Some(Cover {
-            width: 2,
-            height: 2,
-            pixels: &RED,
-        }),
-    );
+    let s = state(&e, 0, Some(Cover::new(2, 2, &RED, 0)));
     let mut ui = Ui::new(0);
     open_player(&mut ui, 0, &s);
     let count = |ui: &Ui| {
@@ -394,11 +382,7 @@ fn entries_sort_naturally_folders_first_with_titles_over_file_names() {
 #[test]
 fn theater_ground_comes_from_the_cover_and_the_bar_inverts_it() {
     let e = entries();
-    let cover = Cover {
-        width: 2,
-        height: 2,
-        pixels: &RED,
-    };
+    let cover = Cover::new(2, 2, &RED, 0);
     let mut s = state(&e, 0, Some(cover));
     let ground = neo_theater::ground([255, 0, 0], Theme::Dark);
     assert_eq!(screens::player_ground(&s), ground);
@@ -500,14 +484,67 @@ impl GlyphSource for Cyrillic {
 
 #[test]
 fn text_falls_back_to_the_next_source_then_a_box() {
+    let assets = neo_ui_assets::Assets::parse(neo_ui_assets::BLOB).unwrap();
+    let faces = Fonts {
+        assets: Some(&assets),
+        fallback: None,
+    };
     let with = Fonts {
         fallback: Some(&Cyrillic),
+        ..faces
     };
-    let a = Fonts::NONE.measure(Face::Body, "A");
+    let a = faces.measure(Face::Body, "A");
     assert_eq!(with.measure(Face::Body, "AЖ"), a + 11);
-    let tofu = Fonts::NONE.measure(Face::Body, "Ж");
+    let tofu = faces.measure(Face::Body, "Ж");
     assert!(tofu > 0 && tofu != 11);
     assert_eq!(with.measure(Face::Body, "東"), tofu);
     let (end, cut) = with.fit(Face::Body, "ЖЖЖЖЖЖЖЖ", 40);
     assert!(cut && end > 0 && end < "ЖЖЖЖЖЖЖЖ".len());
+}
+
+#[test]
+fn the_neo_keys_alone_reach_every_screen() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    let hold = |ui: &mut Ui, now: u32| {
+        assert_eq!(ui.raw(Raw::Down(Button::Ok), now, &s), None);
+        let cmd = ui.tick(now + LONG_PRESS_MS, &s);
+        assert_eq!(
+            ui.raw(Raw::Up(Button::Ok), now + LONG_PRESS_MS + 10, &s),
+            None
+        );
+        cmd
+    };
+    // Home's Now Playing row, held: the track info; OK closes it.
+    assert_eq!(hold(&mut ui, 0), None);
+    assert_eq!(ui.screen(), Screen::TrackInfo);
+    press(&mut ui, Button::Ok, 1_000, &s);
+    assert_eq!(ui.screen(), Screen::Home);
+    // OK on Now Playing pauses; holding OK goes back.
+    press(&mut ui, Button::Ok, 1_100, &s);
+    assert_eq!(ui.screen(), Screen::NowPlaying);
+    assert_eq!(
+        press(&mut ui, Button::Ok, 1_200, &s),
+        Some(Command::TogglePause)
+    );
+    assert_eq!(hold(&mut ui, 1_300), None);
+    assert_eq!(ui.screen(), Screen::Home);
+    // In a list, holding OK goes back too.
+    ui.raw(Raw::Wheel(3), 3_000, &s);
+    press(&mut ui, Button::Ok, 3_100, &s);
+    assert_eq!(ui.screen(), Screen::Settings);
+    hold(&mut ui, 3_200);
+    assert_eq!(ui.screen(), Screen::Home);
+    // Holding Vol+ or Vol- skips; a tap steps the volume.
+    ui.raw(Raw::Down(Button::VolUp), 5_000, &s);
+    assert_eq!(ui.tick(5_000 + LONG_PRESS_MS, &s), Some(Command::Next));
+    ui.raw(Raw::Up(Button::VolUp), 5_800, &s);
+    ui.raw(Raw::Down(Button::VolDown), 6_000, &s);
+    assert_eq!(ui.tick(6_000 + LONG_PRESS_MS, &s), Some(Command::Prev));
+    ui.raw(Raw::Up(Button::VolDown), 6_800, &s);
+    assert_eq!(
+        press(&mut ui, Button::VolDown, 7_000, &s),
+        Some(Command::Volume(-1))
+    );
 }
