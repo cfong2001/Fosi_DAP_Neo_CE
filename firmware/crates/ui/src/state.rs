@@ -131,6 +131,9 @@ pub struct Cover<'a> {
     /// Changes whenever the pixels do, so a buffer reused for the next
     /// cover is repainted.
     pub serial: u32,
+    /// The box the pixels were already scaled and contrasted for
+    /// (`gfx::fit_cover`); they are drawn only there.
+    pub fitted: Option<crate::gfx::Rect>,
 }
 
 impl<'a> Cover<'a> {
@@ -141,6 +144,7 @@ impl<'a> Cover<'a> {
             pixels,
             top: top_average(width, height, pixels),
             serial,
+            fitted: None,
         }
     }
 }

@@ -83,6 +83,11 @@ pub trait Framebuffer {
     fn rows(&self) -> core::ops::Range<i16>;
     /// Row `y` (inside [`Framebuffer::rows`]): 240 pixels.
     fn row_mut(&mut self, y: i16) -> &mut [u16];
+    /// Pixels `x0..x1` of row `y` set to `color`. A buffer may do this
+    /// faster than a pixel at a time.
+    fn fill_span(&mut self, y: i16, x0: usize, x1: usize, color: u16) {
+        self.row_mut(y)[x0..x1].fill(color);
+    }
 }
 
 /// A band of rows starting at screen row `top`, over a caller's buffer of
@@ -208,7 +213,8 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
     pub fn fill(&mut self, rect: Rect, color: u16) {
         let r = rect.intersect(&self.clip);
         for y in r.y..r.bottom() {
-            self.fb.row_mut(y)[r.x as usize..r.right() as usize].fill(color);
+            self.fb
+                .fill_span(y, r.x as usize, r.right() as usize, color);
         }
     }
 
@@ -315,16 +321,27 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
     /// with its top-left at (x, y), inked in `color`.
     pub fn mask(&mut self, x: i16, y: i16, w: u8, h: u8, data: &[u8], color: u16) {
         let stride = usize::from(w).div_ceil(2);
+        // The columns inside the clip, as blend_pixel would keep them.
+        let first = (self.clip.x - x).clamp(0, i16::from(w));
+        let last = (self.clip.right() - x).clamp(first, i16::from(w));
+        if first == last {
+            return;
+        }
         for row in 0..i16::from(h) {
             let py = y + row;
             if py < self.clip.y || py >= self.clip.bottom() {
                 continue;
             }
             let line = &data[row as usize * stride..][..stride];
-            for col in 0..i16::from(w) {
+            let out = &mut self.fb.row_mut(py)[(x + first) as usize..(x + last) as usize];
+            for (col, p) in (first..last).zip(out) {
                 let byte = line[col as usize / 2];
                 let level = if col % 2 == 0 { byte >> 4 } else { byte & 15 };
-                self.blend_pixel(x + col, py, color, level * 17);
+                match level {
+                    0 => {}
+                    15 => *p = color,
+                    _ => *p = blend(*p, color, level * 17),
+                }
             }
         }
     }
@@ -342,60 +359,108 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
 
     /// A cover scaled to fit `rect` (aspect kept, centred), with CE's 20%
     /// contrast and antialiased corners of `radius` px. Padding is `ground`.
-    /// Downscaling averages each output pixel's source footprint.
+    /// Downscaling averages each output pixel's source footprint. A cover
+    /// [`fit_cover`] made for `rect` already is that, and is copied.
     pub fn cover(&mut self, rect: Rect, cover: &Cover, radius: i16, ground: u16) {
-        let (sw, sh) = (i32::from(cover.width), i32::from(cover.height));
-        if sw == 0 || sh == 0 || cover.pixels.len() < (sw * sh) as usize {
+        let (w, h) = (cover.width, cover.height);
+        if w == 0 || h == 0 || cover.pixels.len() < usize::from(w) * usize::from(h) {
             self.fill(rect, ground);
             return;
         }
-        let image = fit(rect, cover.width, cover.height);
-        let (dw, dh) = (i32::from(image.w), i32::from(image.h));
+        let fitted = cover.fitted == Some(rect);
+        let image = if fitted {
+            centred(rect, w, h)
+        } else {
+            fit(rect, w, h)
+        };
         self.fill(rect, ground);
         let radius = radius.min(image.w / 2).min(image.h / 2);
         let rr = i32::from(radius) * 16;
+        let corner = |v: i16, lo: i16, hi: i16| {
+            if v < lo + radius {
+                Some(lo + radius)
+            } else if v >= hi - radius {
+                Some(hi - radius)
+            } else {
+                None
+            }
+        };
         let r = image.intersect(&self.clip);
         for y in r.y..r.bottom() {
-            let dy = i32::from(y - image.y);
-            let (y0, y1) = (dy * sh / dh, ((dy + 1) * sh / dh).max(dy * sh / dh + 1));
-            for x in r.x..r.right() {
-                let dx = i32::from(x - image.x);
-                let (x0, x1) = (dx * sw / dw, ((dx + 1) * sw / dw).max(dx * sw / dw + 1));
-                let mut sum = [0u32; 3];
-                for sy in y0..y1 {
-                    for &p in &cover.pixels[(sy * sw + x0) as usize..(sy * sw + x1) as usize] {
-                        sum[0] += u32::from(p >> 11);
-                        sum[1] += u32::from((p >> 5) & 63);
-                        sum[2] += u32::from(p & 31);
-                    }
-                }
-                let n = ((y1 - y0) * (x1 - x0)) as u32;
-                let avg = sum.map(|s| ((s + n / 2) / n) as u16);
-                let color = contrast(avg[0] << 11 | avg[1] << 5 | avg[2]);
-                let cx = if x < image.x + radius {
-                    Some(image.x + radius)
-                } else if x >= image.right() - radius {
-                    Some(image.right() - radius)
+            let dy = (y - image.y) as u16;
+            let cy = corner(y, image.y, image.bottom());
+            let row = &mut self.fb.row_mut(y)[r.x as usize..r.right() as usize];
+            for (x, p) in (r.x..r.right()).zip(row) {
+                let dx = (x - image.x) as u16;
+                let color = if fitted {
+                    cover.pixels[usize::from(dy) * usize::from(w) + usize::from(dx)]
                 } else {
-                    None
+                    footprint(cover.pixels, w, h, image.w as u16, image.h as u16, dx, dy)
                 };
-                let cy = if y < image.y + radius {
-                    Some(image.y + radius)
-                } else if y >= image.bottom() - radius {
-                    Some(image.bottom() - radius)
-                } else {
-                    None
-                };
-                let a = match (cx, cy) {
+                let a = match (corner(x, image.x, image.right()), cy) {
                     (Some(cx), Some(cy)) => {
                         disc_alpha(x, y, i32::from(cx) * 16, i32::from(cy) * 16, rr)
                     }
                     _ => 255,
                 };
-                self.blend_pixel(x, y, color, a);
+                // As blend_pixel: the row is inside the clip.
+                if a != 0 {
+                    *p = blend(*p, color, a);
+                }
             }
         }
     }
+}
+
+/// `w` x `h` centred in `rect`, as [`fit`] places its result.
+fn centred(rect: Rect, w: u16, h: u16) -> Rect {
+    let (w, h) = (w as i16, h as i16);
+    Rect::new(rect.x + (rect.w - w) / 2, rect.y + (rect.h - h) / 2, w, h)
+}
+
+/// Pixel (dx, dy) of a `sw` x `sh` image scaled to `dw` x `dh`: the
+/// average of its source footprint, with CE's contrast.
+fn footprint(pixels: &[u16], sw: u16, sh: u16, dw: u16, dh: u16, dx: u16, dy: u16) -> u16 {
+    let (sw, sh, dw, dh) = (u32::from(sw), u32::from(sh), u32::from(dw), u32::from(dh));
+    let (dx, dy) = (u32::from(dx), u32::from(dy));
+    let (y0, y1) = (dy * sh / dh, ((dy + 1) * sh / dh).max(dy * sh / dh + 1));
+    let (x0, x1) = (dx * sw / dw, ((dx + 1) * sw / dw).max(dx * sw / dw + 1));
+    let mut sum = [0u32; 3];
+    for sy in y0..y1 {
+        for &p in &pixels[(sy * sw + x0) as usize..(sy * sw + x1) as usize] {
+            sum[0] += u32::from(p >> 11);
+            sum[1] += u32::from((p >> 5) & 63);
+            sum[2] += u32::from(p & 31);
+        }
+    }
+    let n = (y1 - y0) * (x1 - x0);
+    let avg = sum.map(|s| ((s + n / 2) / n) as u16);
+    contrast(avg[0] << 11 | avg[1] << 5 | avg[2])
+}
+
+/// Scales a `width` x `height` cover in `pixels` to fit `rect`, with CE's
+/// contrast, in place, row-major from the start: the pixels
+/// [`Canvas::cover`] draws for `rect`, made once instead of every frame.
+/// Returns the new size, or `None` (the pixels left alone) when the cover
+/// is smaller than its fit, which an in-place pass cannot grow. Shrinking,
+/// each pixel's footprint lies at or after its own index in the source, so
+/// no pixel is overwritten before the last pixel that reads it.
+pub fn fit_cover(pixels: &mut [u16], width: u16, height: u16, rect: Rect) -> Option<(u16, u16)> {
+    if width == 0 || height == 0 || pixels.len() < usize::from(width) * usize::from(height) {
+        return None;
+    }
+    let image = fit(rect, width, height);
+    let (dw, dh) = (image.w as u16, image.h as u16);
+    if dw > width || dh > height {
+        return None;
+    }
+    for dy in 0..dh {
+        for dx in 0..dw {
+            let p = footprint(pixels, width, height, dw, dh, dx, dy);
+            pixels[usize::from(dy) * usize::from(dw) + usize::from(dx)] = p;
+        }
+    }
+    Some((dw, dh))
 }
 
 /// Up to four damaged rectangles; a fifth merges into the one it grows least.
@@ -412,27 +477,35 @@ impl Damage {
         d
     }
 
+    /// Adds `r`. Rectangles never overlap: one that meets `r` merges into
+    /// it, and so on while the merged one meets another, so no pixel is
+    /// drawn and sent twice.
     pub fn add(&mut self, r: Rect) {
-        let r = r.intersect(&Rect::SCREEN);
+        let mut r = r.intersect(&Rect::SCREEN);
         if r.is_empty() {
             return;
         }
-        if let Some(hit) = self.rects[..self.len]
-            .iter_mut()
-            .find(|d| !d.intersect(&r).is_empty())
-        {
-            *hit = hit.union(&r);
-            return;
+        loop {
+            if let Some(i) = (0..self.len).find(|&i| !self.rects[i].intersect(&r).is_empty()) {
+                r = r.union(&self.take(i));
+            } else if self.len == self.rects.len() {
+                let best = (0..self.len)
+                    .min_by_key(|&i| self.rects[i].union(&r).area() - self.rects[i].area())
+                    .unwrap_or(0);
+                r = r.union(&self.take(best));
+            } else {
+                self.rects[self.len] = r;
+                self.len += 1;
+                return;
+            }
         }
-        if self.len < self.rects.len() {
-            self.rects[self.len] = r;
-            self.len += 1;
-            return;
-        }
-        let best = (0..self.len)
-            .min_by_key(|&i| self.rects[i].union(&r).area() - self.rects[i].area())
-            .unwrap_or(0);
-        self.rects[best] = self.rects[best].union(&r);
+    }
+
+    fn take(&mut self, i: usize) -> Rect {
+        let r = self.rects[i];
+        self.len -= 1;
+        self.rects[i] = self.rects[self.len];
+        r
     }
 
     pub fn rects(&self) -> &[Rect] {

@@ -16,6 +16,10 @@ walks test_ui's screens and records, for every frame the thread draws:
   its last byte on the panel, with the engine and SysTick handlers that
   ran inside it.
 
+Every frame, full screen (a screen change that redraws the whole panel,
+the cover included) or partial, must take under 16.67 ms: 60 fps (units
+3e and 3g).
+
 machine.py's VOP model puts bytes on the bus back to back at VOP.TIMING's
 cycle while the DMA keeps its FIFO fed, so a transfer is bus-bound when its
 time equals its bytes x the cycle; the report says how close each is. The
@@ -195,13 +199,13 @@ def main():
             print(f'  {name:<16} {len(ms):>3} frames  median {med:6.2f} ({1000 / med:5.1f} fps)  '
                   f'longest {top:6.2f} ({1000 / top:5.1f} fps)')
     assert frames.get('full screen') and frames.get('title scroll') and frames.get('list focus move')
-    for name in ('title scroll', 'list focus move'):
-        assert max(frames[name]) < FRAME_60, f'{name} frames miss 60 fps'
+    for name, ms in frames.items():
+        assert max(ms) < FRAME_60, f'{name} frames miss 60 fps: {max(ms):.2f} ms'
     full = frames['full screen']
-    print(f'test_frame: partial updates (title scroll, list focus) within {FRAME_60:.2f} ms, 60 fps; '
-          f'full screen {statistics.median(full):.2f} ms median, {max(full):.2f} longest: '
-          f'{1000 / statistics.median(full):.0f} fps, render-bound (its bus time is '
-          f'{(2 * 240 * 320) * cycle / (board.vop_hz / 1000):.2f} ms); {time.monotonic() - started:.0f} s')
+    print(f'test_frame: every frame within {FRAME_60:.2f} ms, 60 fps; full screen '
+          f'{statistics.median(full):.2f} ms median, {max(full):.2f} longest (its bus time is '
+          f'{(2 * 240 * 320) * cycle / (board.vop_hz / 1000):.2f} ms); longest of all '
+          f'{max(max(ms) for ms in frames.values()):.2f} ms; {time.monotonic() - started:.0f} s')
 
 
 if __name__ == '__main__':

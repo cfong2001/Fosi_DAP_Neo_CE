@@ -589,3 +589,48 @@ fn audible_inputs_agree_with_the_interface() {
     assert_eq!(ui.hides_at(true), Some(FOCUS_HIDE_MS));
     assert_eq!(ui.hides_at(false), None);
 }
+
+/// A cover fitted to its box once (`fit_cover`, what the device keeps)
+/// draws the same pixels as the cover resampled at every frame.
+#[test]
+fn a_fitted_cover_draws_as_the_cover_it_came_from() {
+    use neo_ui::gfx::{Canvas, Rect, fit_cover};
+    let mut seed = 0x1234_5678u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as u16
+    };
+    let draw = |cover: &Cover, clip: Rect| {
+        let mut px = vec![0x1234u16; 240 * 320];
+        let mut band = Band {
+            top: 0,
+            pixels: &mut px,
+        };
+        Canvas::new(&mut band, clip).cover(ART, cover, 10, 0x0841);
+        px
+    };
+    for (w, h) in [(190, 190), (190, 120), (150, 190), (144, 144)] {
+        let raw: Vec<u16> = (0..w * h).map(|_| noise()).collect();
+        let mut kept = raw.clone();
+        let (fw, fh) = fit_cover(&mut kept, w as u16, h as u16, ART).unwrap();
+        let decoded = Cover::new(w as u16, h as u16, &raw, 0);
+        let fitted = Cover {
+            width: fw,
+            height: fh,
+            pixels: &kept[..usize::from(fw) * usize::from(fh)],
+            fitted: Some(ART),
+            ..decoded
+        };
+        for clip in [Rect::SCREEN, Rect::new(0, 60, 240, 16), Rect::new(50, 170, 30, 20)] {
+            assert!(
+                draw(&decoded, clip) == draw(&fitted, clip),
+                "{w} x {h} cover, clip {clip:?}"
+            );
+        }
+    }
+    // Smaller than its box: left as decoded.
+    let mut small = vec![0u16; 100 * 100];
+    assert_eq!(fit_cover(&mut small, 100, 100, ART), None);
+}

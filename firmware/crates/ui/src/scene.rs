@@ -195,6 +195,7 @@ impl Hash for Paint<'_> {
                     cover.width,
                     cover.height,
                     cover.serial,
+                    cover.fitted,
                 )
                     .hash(h);
                 (ground, radius).hash(h);

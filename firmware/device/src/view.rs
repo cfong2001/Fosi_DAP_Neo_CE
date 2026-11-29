@@ -610,11 +610,20 @@ impl View {
     #[inline(never)]
     pub fn follow(&mut self) {
         let library = library::get();
+        let focus = library.settings.look.focus;
+        // A cover fitted to the normal box has lost the pixels focus mode's
+        // larger box needs: decode it again.
+        if focus && self.m.cover.is_some_and(|c| c.fitted.is_some()) {
+            self.m.now = None;
+        }
         let Some(position) = library.index().order(Snap::take().place) else {
             self.m.now = None;
             return;
         };
         if self.m.now.is_some_and(|n| n.position == position) {
+            if !focus {
+                self.fit_cover();
+            }
             return;
         }
         self.m.now = Some(Now {
@@ -654,7 +663,45 @@ impl View {
             // SAFETY: written above; shared from here until the next cover.
             let shown: &'static [u16] = unsafe { &(&*(*COVER.0.get()).as_ptr())[..n] };
             self.m.cover = Some(Cover::new(w, h, shown, self.m.serial));
+            if !focus {
+                self.fit_cover();
+            }
         }
+    }
+
+    /// With focus mode off the cover only ever shows in the normal box:
+    /// scales and contrasts it for that box once, in its own buffer, so a
+    /// frame copies it instead of resampling it. Focus mode's box needs
+    /// the decoded pixels, so with focus on the cover stays as decoded.
+    fn fit_cover(&mut self) {
+        let art = neo_ui::screens::ART;
+        // A cover smaller than the box is drawn as it is: a pass in place
+        // cannot grow it.
+        let Some(cover) = self.m.cover.take_if(|c| {
+            let image = neo_ui::gfx::fit(art, c.width, c.height);
+            c.fitted.is_none() && image.w as u16 <= c.width && image.h as u16 <= c.height
+        }) else {
+            return;
+        };
+        // SAFETY: the cover's slice went with `self.m.cover`, and no frame
+        // is being drawn: this is COVER's only borrow.
+        let pixels = unsafe { &mut *(*COVER.0.get()).as_mut_ptr() };
+        let Some((w, h)) = neo_ui::gfx::fit_cover(pixels, cover.width, cover.height, art) else {
+            self.m.cover = Some(cover);
+            return;
+        };
+        self.m.serial = self.m.serial.wrapping_add(1);
+        let n = usize::from(w) * usize::from(h);
+        // SAFETY: written above; shared from here until the next cover.
+        let shown: &'static [u16] = unsafe { &(&*(*COVER.0.get()).as_ptr())[..n] };
+        self.m.cover = Some(Cover {
+            width: w,
+            height: h,
+            pixels: shown,
+            serial: self.m.serial,
+            fitted: Some(art),
+            ..cover
+        });
     }
 
     fn next_seed(&mut self) -> u32 {
@@ -899,6 +946,37 @@ impl Framebuffer for Strip<'_> {
     fn row_mut(&mut self, y: i16) -> &mut [u16] {
         let start = (y - self.top) as usize * self.width;
         &mut self.pixels[start..start + 240]
+    }
+
+    /// Eight pixels a store multiple: the screens' grounds and panels are
+    /// most of a frame's pixels.
+    fn fill_span(&mut self, y: i16, x0: usize, x1: usize, color: u16) {
+        let row = &mut self.row_mut(y)[x0..x1];
+        // SAFETY: any bits are a valid u32, and a word covers two pixels.
+        let (head, body, tail) = unsafe { row.align_to_mut::<u32>() };
+        head.fill(color);
+        tail.fill(color);
+        let word = u32::from(color) * 0x0001_0001;
+        let blocks = body.len() / 4;
+        if blocks > 0 {
+            // SAFETY: `blocks` stores of four words stay inside `body`.
+            unsafe {
+                core::arch::asm!(
+                    "1:",
+                    "stmia {p}!, {{r0, r1, r2, r3}}",
+                    "subs {n}, #1",
+                    "bne 1b",
+                    p = inout(reg) body.as_mut_ptr() => _,
+                    n = inout(reg) blocks => _,
+                    in("r0") word,
+                    in("r1") word,
+                    in("r2") word,
+                    in("r3") word,
+                    options(nostack),
+                );
+            }
+        }
+        body[blocks * 4..].fill(word);
     }
 }
 
