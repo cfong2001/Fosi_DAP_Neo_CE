@@ -17,6 +17,7 @@ pub mod clock;
 pub mod core1;
 pub mod dac;
 pub mod dma;
+pub mod font;
 pub mod gpio;
 pub mod i2c;
 pub mod i2s;
@@ -26,6 +27,7 @@ pub mod mmc;
 pub mod package;
 pub mod panel;
 pub mod test_card;
+pub mod text;
 pub mod tone;
 
 #[cfg(test)]

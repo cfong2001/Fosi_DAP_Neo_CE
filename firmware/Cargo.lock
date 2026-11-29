@@ -55,9 +55,12 @@ dependencies = [
 name = "neo-device"
 version = "0.0.0"
 dependencies = [
+ "neo-eq",
  "neo-fs",
  "neo-hal",
  "neo-hal-regs",
+ "neo-link",
+ "neo-playback",
 ]
 
 [[package]]

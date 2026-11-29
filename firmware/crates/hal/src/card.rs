@@ -545,17 +545,18 @@ impl Detect {
 }
 
 /// A card and the bus that reaches it, as a block device for neo-fs.
-pub struct Drive<'a, B> {
-    pub bus: &'a mut B,
+#[derive(Clone, Copy, Debug)]
+pub struct Drive<B> {
+    pub bus: B,
     pub card: Card,
 }
 
-impl<B: Bus> neo_fs::BlockDevice for Drive<'_, B> {
+impl<B: Bus> neo_fs::BlockDevice for Drive<B> {
     type Error = Error;
 
     fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
         let lba = u32::try_from(lba).map_err(|_| Error::Range)?;
-        self.card.read(self.bus, lba, buf)
+        self.card.read(&mut self.bus, lba, buf)
     }
 }
 

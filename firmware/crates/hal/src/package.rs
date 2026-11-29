@@ -43,6 +43,8 @@ const RECORD_BYTES: u64 = 32;
 pub const CORE1_MODULES: core::ops::RangeInclusive<u32> = 71..=80;
 /// The most sectors one read moves, so a read stays short.
 const SECTORS_PER_READ: usize = 32;
+/// Sectors of module 0 compared at a time.
+const COMPARE_SECTORS: usize = 4;
 
 /// Device 3 over the internal eMMC: sector `n` is eMMC block `n + 0x2000`.
 #[derive(Clone, Debug)]
@@ -228,10 +230,11 @@ fn holds_code<D: BlockDevice>(
     if code.len as usize != running.len() {
         return Ok(false);
     }
-    let mut chunk = [0u8; SECTORS_PER_READ * BLOCK];
+    // Small enough for the stack; whole sectors, so reads stay multi-block.
+    let mut chunk = [0u8; COMPARE_SECTORS * BLOCK];
     for (index, expected) in running.chunks(chunk.len()).enumerate() {
         let got = &mut chunk[..expected.len()];
-        dev.read(code.start + (index * SECTORS_PER_READ * BLOCK) as u64, got)?;
+        dev.read(code.start + (index * COMPARE_SECTORS * BLOCK) as u64, got)?;
         if got != expected {
             return Ok(false);
         }

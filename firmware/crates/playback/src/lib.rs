@@ -33,7 +33,7 @@ use neo_link::{
 /// Playing longer than this makes "previous" restart the track.
 pub const RESTART_THRESHOLD_US: u64 = 3_000_000;
 /// The most PCM bytes one copy into the sink moves.
-const COPY_BYTES: usize = 4096;
+const COPY_BYTES: usize = 1024;
 
 pub trait Clock {
     fn now(&self) -> Micros;
@@ -235,6 +235,15 @@ where
 
     pub fn sink(&self) -> &S {
         &self.sink
+    }
+
+    pub fn queue(&self) -> &Q {
+        &self.queue
+    }
+
+    /// The queue, for a caller that changes it: stop the player first.
+    pub fn queue_mut(&mut self) -> &mut Q {
+        &mut self.queue
     }
 
     pub fn sink_mut(&mut self) -> &mut S {

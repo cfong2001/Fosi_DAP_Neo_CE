@@ -99,7 +99,19 @@ pub trait SharedMemory {
 
 /// True when `len` bytes from `addr` lie inside [`HIGHRAM`].
 pub const fn in_highram(addr: u32, len: usize) -> bool {
-    addr >= HIGHRAM.start && (len as u64) <= (HIGHRAM.end - addr) as u64 && addr < HIGHRAM.end
+    addr >= HIGHRAM.start && addr <= HIGHRAM.end && len as u64 <= (HIGHRAM.end - addr) as u64
+}
+
+impl<B: Bus + ?Sized> Bus for &mut B {
+    fn read(&mut self, reg: Reg) -> u32 {
+        (**self).read(reg)
+    }
+    fn write(&mut self, reg: Reg, value: u32) {
+        (**self).write(reg, value)
+    }
+    fn delay_ms(&mut self, ms: u32) {
+        (**self).delay_ms(ms)
+    }
 }
 
 #[cfg(test)]
@@ -115,6 +127,15 @@ mod tests {
         assert_eq!(syst::CSR_COUNTFLAG.mask(), 1 << 16);
         assert_eq!(cru::PLL_CON0_POSTDIV1.bits(5), 5 << 12);
         assert_eq!(cru::MODE_CRYSTAL_DIV.get(0x3F00), 0x3F);
+    }
+
+    #[test]
+    fn highram_bounds() {
+        assert!(in_highram(0x0100_0000, 0x6_0000));
+        assert!(!in_highram(0x0100_0000, 0x6_0001));
+        assert!(!in_highram(0x00FF_FFFC, 4));
+        assert!(!in_highram(0x0106_0000, 4));
+        assert!(!in_highram(0xFFFF_FFFC, 4));
     }
 
     #[test]
