@@ -1,0 +1,8 @@
+[package]
+name = "neo-fs"
+description = "Read-only FAT12, FAT16, FAT32 and exFAT over a block device"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true

@@ -15,6 +15,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "neo-eq"
+version = "0.0.0"
+
+[[package]]
+name = "neo-fs"
+version = "0.0.0"
+
+[[package]]
 name = "neo-hal"
 version = "0.0.0"
 dependencies = [
@@ -23,4 +31,16 @@ dependencies = [
 
 [[package]]
 name = "neo-hal-regs"
+version = "0.0.0"
+
+[[package]]
+name = "neo-playlist"
+version = "0.0.0"
+
+[[package]]
+name = "neo-tags"
+version = "0.0.0"
+
+[[package]]
+name = "neo-theater"
 version = "0.0.0"
