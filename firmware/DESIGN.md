@@ -38,7 +38,7 @@ The RKNanoD has two Cortex-M3 cores ([platform_architecture.md](../analysis/plat
 - `crates/core` holds logic that touches no hardware. It is `no_std`, and every module builds and tests on the host. Today it holds the natural sort.
 - Other host-testable crates sit beside it under `crates/`, one per domain (for example the FAT reader, tags, playlists, EQ). The workspace picks up every directory in `crates/` without an edit to `Cargo.toml`.
 - `crates/hal-regs` holds the register map, generated from one table (`registers.txt`), and the only `unsafe` MMIO code. It also provides a recording fake bus for host tests.
-- `crates/hal` holds the drivers (GPIO, board init, clock, backlight, panel, keys and wheel). Its tests replay stock module 0's own init routines, recorded under emulation, and require the same register writes in the same order (`tests/stock_oracle.py`).
+- `crates/hal` holds the drivers (GPIO, board init, clock, backlight, panel, keys and wheel, jack detect, I2C0, the CS43198 DAC, I2S1 and DMA channel 5). Its tests replay stock module 0's own init routines, recorded under emulation, and require the same register writes in the same order (`tests/stock_oracle.py`).
 - `device` is the module 0 binary. It holds the boot contract (`neo.ld` and the reset path) and wires the drivers together.
 
 Logic moves into `crates/core` whenever it can be separated from a register.
@@ -101,4 +101,6 @@ These come from CE's analysis, from NeoPod and from building this skeleton.
 - **Validate images with `validate_grown`.** `firmware_patch.validate` pins the V137 length `0xD00004` and the mirror at `0xC94000`. It therefore refuses a correct image with any other layout. `validate_grown` derives both values from the image (`patches/framework/tools/validate_grown.py`), and `pack.py` runs it on every image.
 - **Keep the audio ring in data RAM.** HIGH_RAM shares its SRAM with the code at `0x03050000`. With the ring there, NeoPod saw I2S underruns at 192 kHz while the screen was on (NeoPod `docs/architecture.md`, device playback).
 - **A new image starts at the next power cycle.** A warm reboot does not work on this hardware (NeoPod `docs/architecture.md`, USB).
+- **Unicorn 2.1.4 breaks IT blocks under memory hooks.** A load or store inside an IT block, at an address a memory hook covers, leaves the IT state live after the block. The next instructions then run as predicated, or a conditional branch faults as invalid. `test_boot.py` therefore models registers with `mmio_map` callbacks and hooks only memory where any access is already a fault.
+- **Stock's reset helper waits 5 µs.** 0x0305261c ends in a 5 µs busy wait. The audio drivers use `clock::reset_settled`, which keeps it. Milestone 1's PWM reset predates this and skips the wait.
 - **Unicorn 2.1.4 rejects `yield` in M-profile mode.** `core::hint::spin_loop` emits `yield`, and `halt` uses it. A fault under emulation therefore stops `test_boot.py` with an invalid-instruction error at `halt`, not with a spin.

@@ -1,3 +1,3 @@
 # SHA-256 of build outputs. build.sh --check fails if a build differs.
 # Built by build.sh with the toolchain in rust-toolchain.toml from DP3_V137.img.
-neo.img 3c7e2678ae399133df1bff598640bdf6e68bc821a49d00a822bc5744345a8cb1
+neo.img dff9127d5abf2568fd96e54ca499d4785f808f086b6616a64d21698b5b1ab88f

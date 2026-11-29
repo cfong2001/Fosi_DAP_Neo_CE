@@ -1,0 +1,352 @@
+//! The Cirrus CS43198 DAC: power-up, volume, mute, filter, sample rate and
+//! power-down, over I2C0 at address byte 0x66.
+//!
+//! Every sequence is a stock routine step for step, recorded under
+//! emulation and compared in `tests/stock_oracle.rs`:
+//! [`POWER_UP`] is the playback overlay's DAC open (module 33,
+//! 0x03089e5c..0x03089ef4, which calls DAC start 0x03051a46 and its init
+//! 0x0305175e), [`set_volume`] is 0x03060efa, [`set_filter`] 0x03060e92,
+//! [`set_rate`] 0x03060d9c and [`POWER_DOWN`] the overlay's close
+//! (0x0308a94e..0x0308a9ce, which calls 0x03051736). Register meanings are
+//! in analysis/dac_audio_path.md and analysis/dac_init_table.txt.
+//!
+//! Two differences from stock. Stock kicks the watchdog (0x030611e0)
+//! between the reset pulse and DAC start; this firmware never starts the
+//! watchdog, so it leaves that out. Stock gives up on the DAC for good
+//! after two failed transfers (patches/dac_fix); here each call returns the
+//! first failure and the next call tries again.
+
+use neo_hal_regs::Bus;
+
+use crate::board::{self, AMP_ENABLE, DAC_ENABLE_B, DAC_MUTE, DAC_RESET};
+use crate::clock::MicroDelay;
+use crate::gpio::{Direction::Out, Function::Gpio, Level::High, Level::Low};
+use crate::i2c;
+use crate::i2s::Rate;
+
+/// The address byte on the wire (7-bit address 0x33), hard-coded in stock
+/// dac_write and dac_read.
+pub const ADDRESS: u8 = 0x66;
+/// The register map's auto-increment byte, sent after the 24-bit map.
+const INCREMENT: u8 = 0x01;
+/// The two PCM volume registers, channel B then A. 0xFF mutes.
+pub const VOLUME_B: u32 = 0x09_0001;
+pub const VOLUME_A: u32 = 0x09_0002;
+pub const FILTER: u32 = 0x09_0000;
+const GAIN: u32 = 0x08_0000;
+const RATE: u32 = 0x01_000B;
+const MUTED: u8 = 0xFF;
+
+/// One step of a stock DAC routine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A stock GPIO helper call on a DAC pin.
+    Pin(board::Step),
+    /// dac_write(map, value).
+    Write(u32, u8),
+    /// dac_read(map), whose value stock only logs.
+    Read(u32),
+    /// Stock's read-modify-write of the power control register: read, wait
+    /// 100 us twice, write the value with `bits` cleared (0x03051912).
+    Clear(u32, u8),
+    Ms(u32),
+    /// The PCM filter register, from [`Settings::filter`].
+    Filter,
+    /// The headphone gain register, from [`Settings::gain`].
+    Gain,
+}
+
+/// The CS43198's five interpolation filters, in stock's mode order
+/// (settings byte 0x030232A0 + 0x2E3). Datasheet DS1156F2 7.5.2: bit 7 slow
+/// roll-off, bit 6 linear phase, bit 5 NOS, bit 1 the DC high-pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Filter {
+    #[default]
+    FastLowLatency,
+    FastLinearPhase,
+    SlowLowLatency,
+    SlowLinearPhase,
+    NonOversampling,
+}
+
+impl Filter {
+    pub const ALL: [Filter; 5] = [
+        Filter::FastLowLatency,
+        Filter::FastLinearPhase,
+        Filter::SlowLowLatency,
+        Filter::SlowLinearPhase,
+        Filter::NonOversampling,
+    ];
+
+    pub const fn register(self) -> u8 {
+        match self {
+            Filter::FastLowLatency => 0x02,
+            Filter::FastLinearPhase => 0x42,
+            Filter::SlowLowLatency => 0x82,
+            Filter::SlowLinearPhase => 0xC2,
+            Filter::NonOversampling => 0x22,
+        }
+    }
+}
+
+/// Headphone amplifier gain (settings byte +0x2E4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gain {
+    #[default]
+    Low,
+    High,
+}
+
+impl Gain {
+    const fn register(self) -> u8 {
+        match self {
+            Gain::Low => 0x10,
+            Gain::High => 0x31,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub filter: Filter,
+    pub gain: Gain,
+}
+
+/// Stock's volume level, 0 (muted) to 120.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Volume(u8);
+
+impl Volume {
+    pub const MAX: u8 = 120;
+    pub const MUTED: Volume = Volume(0);
+    /// Stock's default (SAVEINFO +0x12).
+    pub const DEFAULT: Volume = Volume(50);
+
+    pub const fn new(level: u8) -> Option<Self> {
+        if level <= Self::MAX {
+            Some(Self(level))
+        } else {
+            None
+        }
+    }
+
+    pub const fn level(self) -> u8 {
+        self.0
+    }
+
+    /// One level up or down, held inside 0 to [`Self::MAX`].
+    pub fn step(self, up: bool) -> Self {
+        Self(if up {
+            (self.0 + 1).min(Self::MAX)
+        } else {
+            self.0.saturating_sub(1)
+        })
+    }
+
+    /// The PCM volume register, in 0.5 dB steps of attenuation: four coarse
+    /// levels, then -57.5 dB at level 5 up to 0 dB at 120 (0x03060f6a).
+    pub const fn register(self) -> u8 {
+        match self.0 {
+            0 => MUTED,
+            1 => 0xC8,
+            2 => 0xB1,
+            3 => 0x9D,
+            4 => 0x89,
+            level => 0x78 - level,
+        }
+    }
+}
+
+/// Stock's channel balance, 0 to 24 with 12 centred (SAVEINFO +0x2E8).
+/// dac_write trims the two volume registers by its distance from 12.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Balance(u8);
+
+impl Balance {
+    pub const CENTRE: Balance = Balance(12);
+
+    pub const fn new(value: u8) -> Option<Self> {
+        if value <= 24 { Some(Self(value)) } else { None }
+    }
+
+    /// The register values for channels B and A, as dac_write computes
+    /// them (0x03060c56..0x03060cea): one channel gets the trim added, the
+    /// other loses it unless that would reach zero, and mute stays mute.
+    pub fn trim(self, value: u8) -> (u8, u8) {
+        if value == MUTED {
+            return (MUTED, MUTED);
+        }
+        let toward_a = 12u8.saturating_sub(self.0);
+        let toward_b = self.0.saturating_sub(12);
+        let less = |value: u8, by: u8| if value > by { value - by } else { value };
+        if toward_a != 0 {
+            (value + toward_a, less(value, toward_a))
+        } else {
+            (less(value, toward_b), value + toward_b)
+        }
+    }
+}
+
+use Step::{Clear, Ms, Pin, Read, Write};
+use board::Step::{Dir, Drive, Mux};
+
+/// The DAC open: reset pulse, power and amplifier pins, then stock's DAC
+/// start and init with the volume muted, ending with the amplifier on.
+#[rustfmt::skip]
+pub const POWER_UP: &[Step] = &[
+    Pin(Mux(DAC_RESET, Gpio)), Pin(Dir(DAC_RESET, Out)), Pin(Drive(DAC_RESET, High)),
+    Pin(Mux(AMP_ENABLE, Gpio)), Pin(Dir(AMP_ENABLE, Out)), Pin(Drive(AMP_ENABLE, Low)),
+    Pin(Mux(DAC_ENABLE_B, Gpio)), Pin(Dir(DAC_ENABLE_B, Out)), Pin(Drive(DAC_ENABLE_B, High)),
+    Ms(2), Ms(1), Ms(8),
+    Pin(Mux(DAC_RESET, Gpio)), Pin(Dir(DAC_RESET, Out)), Pin(Drive(DAC_RESET, Low)),
+    // DAC start, 0x03051a46.
+    Write(0x0B_0000, 0x1F), Ms(80),
+    Pin(Mux(AMP_ENABLE, Gpio)), Pin(Dir(AMP_ENABLE, Out)), Pin(Drive(AMP_ENABLE, High)),
+    // Init, 0x0305175e.
+    Write(0x02_0052, 0x02), Read(0x0F_0000), Write(0x0F_0010, 0xE7),
+    Write(0x02_0000, 0xF6), Read(0x02_0000), Write(0x01_000C, 0x04),
+    Write(0x04_0010, 0x01), Write(0x04_0011, 0x00), Write(0x04_0012, 0x08),
+    Write(0x04_0013, 0x00), Write(0x04_0014, 0x1F), Write(0x04_0015, 0x00),
+    Write(0x04_0016, 0x3F), Write(0x04_0017, 0x00), Write(0x04_0018, 0x0C),
+    Write(0x04_0019, 0x0A), Write(0x05_0000, 0x00), Write(0x05_0001, 0x00),
+    Write(0x05_000A, 0x07), Write(0x05_000B, 0x0F),
+    Step::Filter, Write(VOLUME_B, MUTED), Write(VOLUME_A, MUTED),
+    Write(0x09_0003, 0xAC), Write(0x09_0004, 0x00), Write(0x0B_0000, 0x1F), Ms(80),
+    Step::Gain, Write(0x0D_0000, 0x04), Write(0x0D_0001, 0x00),
+    Read(0x0F_0000), Read(0x0F_0001), Write(0x0F_0010, 0x87), Write(0x0F_0011, 0x07),
+    Read(0x0F_0000), Write(0x01_0006, 0x04), Write(0x01_000D, 0x02),
+    Write(0x01_0010, 0x99), Write(0x18_0000, 0x45), Write(0x01_0010, 0x00),
+    Clear(0x02_0000, 0x40), Write(0x01_0010, 0x99), Write(0x08_0032, 0x20),
+    Clear(0x02_0000, 0x10), Ms(10),
+    Write(0x08_0032, 0x00), Write(0x01_0010, 0x00), Write(0x09_0004, 0x00),
+    Pin(Mux(AMP_ENABLE, Gpio)), Pin(Dir(AMP_ENABLE, Out)), Pin(Drive(AMP_ENABLE, High)),
+];
+
+/// The DAC close: mute and amplifier pins, stock's shutdown writes, then
+/// the DAC held in reset with its supply enable off.
+#[rustfmt::skip]
+pub const POWER_DOWN: &[Step] = &[
+    Pin(Mux(DAC_MUTE, Gpio)), Pin(Dir(DAC_MUTE, Out)), Pin(Drive(DAC_MUTE, High)),
+    Pin(Mux(AMP_ENABLE, Gpio)), Pin(Dir(AMP_ENABLE, Out)), Pin(Drive(AMP_ENABLE, Low)),
+    Write(0x0F_0010, 0x00), Write(0x02_0000, 0x10), Write(0x0F_0000, 0xFF), Write(0x02_0000, 0x40),
+    Pin(Mux(DAC_RESET, Gpio)), Pin(Dir(DAC_RESET, Out)), Pin(Drive(DAC_RESET, High)),
+    Pin(Mux(DAC_ENABLE_B, Gpio)), Pin(Dir(DAC_ENABLE_B, Out)), Pin(Drive(DAC_ENABLE_B, Low)),
+];
+
+const MUTE_PIN: [Step; 3] = [
+    Pin(Mux(DAC_MUTE, Gpio)),
+    Pin(Dir(DAC_MUTE, Out)),
+    Pin(Drive(DAC_MUTE, High)),
+];
+const UNMUTE_PIN: [Step; 3] = [
+    Pin(Mux(DAC_MUTE, Gpio)),
+    Pin(Dir(DAC_MUTE, Out)),
+    Pin(Drive(DAC_MUTE, Low)),
+];
+
+/// Runs stock steps, stopping at the first transfer that fails.
+pub fn run(
+    bus: &mut impl MicroDelay,
+    steps: &[Step],
+    settings: Settings,
+) -> Result<(), i2c::Error> {
+    for &step in steps {
+        match step {
+            Pin(pin) => board::run(bus, &[pin]),
+            Write(map, value) => write(bus, map, value)?,
+            Read(map) => {
+                read(bus, map)?;
+            }
+            Clear(map, bits) => {
+                let value = read(bus, map)?;
+                bus.delay_us(100);
+                bus.delay_us(100);
+                write(bus, map, value & !bits)?;
+            }
+            Ms(ms) => bus.delay_ms(ms),
+            Step::Filter => write(bus, FILTER, settings.filter.register())?,
+            Step::Gain => write(bus, GAIN, settings.gain.register())?,
+        }
+    }
+    Ok(())
+}
+
+pub fn power_up(bus: &mut impl MicroDelay, settings: Settings) -> Result<(), i2c::Error> {
+    run(bus, POWER_UP, settings)
+}
+
+/// Runs every step even past a failed transfer, so a DAC that stopped
+/// answering still ends held in reset with its supply off, and returns the
+/// first failure.
+pub fn power_down(bus: &mut impl MicroDelay) -> Result<(), i2c::Error> {
+    let mut first = Ok(());
+    for step in POWER_DOWN {
+        let done = run(bus, core::slice::from_ref(step), Settings::default());
+        first = first.and(done);
+    }
+    first
+}
+
+/// Sets both channels. Level 0 writes mute and then raises the mute pin;
+/// any other level lowers the pin first, as stock does while playing.
+pub fn set_volume(
+    bus: &mut impl MicroDelay,
+    volume: Volume,
+    balance: Balance,
+) -> Result<(), i2c::Error> {
+    let (b, a) = balance.trim(volume.register());
+    let writes = [Write(VOLUME_B, b), Write(VOLUME_A, a)];
+    if volume == Volume::MUTED {
+        run(bus, &writes, Settings::default())?;
+        run(bus, &MUTE_PIN, Settings::default())
+    } else {
+        run(bus, &UNMUTE_PIN, Settings::default())?;
+        run(bus, &writes, Settings::default())
+    }
+}
+
+pub fn set_filter(bus: &mut impl MicroDelay, filter: Filter) -> Result<(), i2c::Error> {
+    write(bus, FILTER, filter.register())
+}
+
+/// Tells the DAC the sample rate family and speed, after stock's two
+/// channel configuration writes.
+pub fn set_rate(bus: &mut impl MicroDelay, rate: Rate) -> Result<(), i2c::Error> {
+    write(bus, 0x05_000A, 0x07)?;
+    write(bus, 0x05_000B, 0x0F)?;
+    write(bus, RATE, rate.dac_code())
+}
+
+/// The frame stock's dac_write sends: the 24-bit map big-endian, the
+/// auto-increment byte, then the value.
+pub fn write(bus: &mut impl Bus, map: u32, value: u8) -> Result<(), i2c::Error> {
+    let [_, high, middle, low] = map.to_be_bytes();
+    i2c::write(bus, ADDRESS, &[high, middle, low, INCREMENT, value])
+}
+
+pub fn read(bus: &mut impl Bus, map: u32) -> Result<u8, i2c::Error> {
+    let [_, high, middle, low] = map.to_be_bytes();
+    i2c::read(bus, ADDRESS, &[high, middle, low, INCREMENT])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_spans_stocks_levels() {
+        assert_eq!(Volume::new(121), None);
+        assert_eq!(Volume::DEFAULT.register(), 0x46);
+        assert_eq!(Volume::new(120).unwrap().register(), 0);
+        assert_eq!(Volume::MUTED.step(false), Volume::MUTED);
+        assert_eq!(Volume::new(120).unwrap().step(true).level(), 120);
+    }
+
+    #[test]
+    fn balance_trims_like_dac_write() {
+        assert_eq!(Balance::CENTRE.trim(0x46), (0x46, 0x46));
+        assert_eq!(Balance::new(0).unwrap().trim(0xC8), (0xD4, 0xBC));
+        assert_eq!(Balance::new(24).unwrap().trim(0x05), (0x05, 0x11));
+        assert_eq!(Balance::new(0).unwrap().trim(MUTED), (MUTED, MUTED));
+    }
+}

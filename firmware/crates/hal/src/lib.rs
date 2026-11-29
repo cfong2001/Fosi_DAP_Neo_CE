@@ -12,10 +12,16 @@ pub use neo_hal_regs::{Bus, Reg};
 pub mod backlight;
 pub mod board;
 pub mod clock;
+pub mod dac;
+pub mod dma;
 pub mod gpio;
+pub mod i2c;
+pub mod i2s;
+pub mod jack;
 pub mod keys;
 pub mod panel;
 pub mod test_card;
+pub mod tone;
 
 #[cfg(test)]
 extern crate std;

@@ -1,22 +1,27 @@
 //! Module 0 for the Fosi DAP Neo system core.
 //!
-//! Milestone 1, a hardware-test candidate: it holds the power rail, brings
-//! up the panel and backlight, draws a test screen and counts wheel steps
-//! on it, and switches off after a long press of the power key. The reset
-//! path honours the boot contract in DESIGN.md; the drivers are neo-hal.
+//! A hardware-test candidate: it holds the power rail, brings up the panel
+//! and backlight, draws a test screen and counts wheel steps on it, plays a
+//! test tone through the DAC on OK with the volume on the wheel, and
+//! switches off after a long press of the power key. The reset path
+//! honours the boot contract in DESIGN.md; the drivers are neo-hal.
 
 #![no_std]
 #![no_main]
+
+mod tone_test;
 
 use core::arch::naked_asm;
 use core::panic::PanicInfo;
 
 use neo_hal::clock::{self, ClockWords, Clocks};
+use neo_hal::jack::{self, Jack};
 use neo_hal::keys::{self, PowerKey, Turn};
 use neo_hal::panel::Panel;
 use neo_hal::{Bus, backlight, board, test_card};
 use neo_hal_regs::mmio::{self, Mmio};
 use neo_hal_regs::{nvic, scb, syst};
+use tone_test::{Event, Player};
 
 type Handler = unsafe extern "C" fn() -> !;
 
@@ -88,6 +93,8 @@ const BRIGHTNESS: usize = 2;
 const TICK_MS: u32 = 1;
 /// The power key must stay up this long before the rail is let go.
 const RELEASE_MS: u32 = 50;
+/// Shown instead of the mode when the DAC does not answer.
+const NO_DAC: i32 = -1;
 
 /// Runs before anything may touch the stack or a static: it takes the stack
 /// from the linker script rather than trusting the loader's SP, as stock's
@@ -139,12 +146,15 @@ fn run(bus: &mut Mmio) -> ! {
     let clocks = Clocks::from_words(ClockWords::read(bus));
     clock::start_tick(bus, clocks.core_hz);
     let mut wheel = keys::init(bus);
+    board::run(bus, jack::INIT);
+    let mut jack = Jack::new(jack::read(bus));
     let panel = Panel::start(bus);
     let mut shown = keys::scan(bus);
     let mut count: i32 = 0;
-    test_card::draw(&panel, bus, count, shown);
+    test_card::draw(&panel, bus, count, shown, jack.plugged());
     backlight::on(bus, clocks.pclk_hz, backlight::LOW_PERCENT[BRIGHTNESS]);
 
+    let mut player = Player::new();
     let mut power = PowerKey::default();
     loop {
         let now = keys::scan(bus);
@@ -153,15 +163,33 @@ fn run(bus: &mut Mmio) -> ! {
             Some(Turn::Falling) => -1,
             None => 0,
         };
-        if step != 0 {
+        if step != 0 && player.playing() {
+            let level = player.step_volume(bus, step > 0);
+            test_card::draw_volume(&panel, bus, Some(level));
+        } else if step != 0 {
             count = count.wrapping_add(step);
             test_card::draw_count(&panel, bus, count);
         }
         if now != shown {
             test_card::draw_keys(&panel, bus, now);
+            if now.ok && !shown.ok {
+                let (number, level) = match player.toggle(bus, clocks.pclk_hz) {
+                    Event::Playing(mode) => {
+                        (tone_test::mode_number(mode), Some(player.volume.level()))
+                    }
+                    Event::Stopped => (count, None),
+                    Event::NoDac => (NO_DAC, None),
+                };
+                test_card::draw_count(&panel, bus, number);
+                test_card::draw_volume(&panel, bus, level);
+            }
             shown = now;
         }
+        if let Some(plugged) = jack.update(jack::read(bus), TICK_MS) {
+            test_card::draw_jack(&panel, bus, plugged);
+        }
         if power.update(now.power, TICK_MS) {
+            player.stop(bus);
             power_off(bus, &panel);
         }
         wait_tick(bus);
