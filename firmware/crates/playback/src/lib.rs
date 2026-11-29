@@ -23,14 +23,20 @@
 //! reload too. A track that will not open, ends in an error, or takes
 //! core 1 down is reported and skipped.
 //!
-//! On the way to the sink the PCM goes through [`dsp`]: the EQ and the
-//! track's ReplayGain, both off by default. Designing 31 bands takes about
-//! 20 million instructions, so with [`Player::defer_designs`] the player
-//! only asks for a design ([`Player::wanted_design`]), as soon as it knows
-//! a stream's rate, and another context hands it over
-//! ([`Player::install_design`]); a stream of a new rate waits for its
-//! design, so its first sample is filtered as the ones after. [`Repeat`] decides what
-//! follows the last track, or whether a track follows itself.
+//! Core 1 runs the EQ and the track's ReplayGain on the PCM before it
+//! enters the ring ([`dsp`] is the arithmetic, and its [`Dsp`] the model
+//! core 1 must equal), both off by default. The player designs them and
+//! hands each segment its parameters as core 1 opens or seeks it
+//! ([`Core1::set_eq`]); core 1 writes no frame of a segment before. The
+//! filter state starts afresh at a start, a seek and a change of format,
+//! and runs on across gapless joins, a program reload included. Designing
+//! 31 bands takes about 20 million instructions, so with
+//! [`Player::defer_designs`] the player only asks for a design
+//! ([`Player::wanted_design`]), as soon as it knows a stream's rate, and
+//! another context hands it over ([`Player::install_design`]); a segment
+//! of a new rate waits for its design, so its first sample is filtered as
+//! the ones after. [`Repeat`] decides what follows the last track, or
+//! whether a track follows itself.
 
 #![no_std]
 
@@ -39,17 +45,26 @@ pub mod library;
 pub mod output;
 pub mod settings;
 
-use dsp::{
-    Design, Dsp, EqSettings, Factor, ONE, ReplayGain, RgSettings, replay_gain, times, to_q28,
-};
+#[cfg(doc)]
+use dsp::Dsp;
+use dsp::{Design, EqSettings, ReplayGain, RgSettings, UNITY, replay_gain, times, to_q28};
+use neo_eq::Biquad;
 use neo_link::{
-    Chunk, Codec, Event, Fifo, Flush, Format, Link, LinkError, Micros, Port, Reader, Status, Tag,
+    Chunk, Codec, Eq, Event, Fifo, Flush, Format, Link, LinkError, Micros, Port, Reader, Status,
+    Tag,
 };
 
 /// Playing longer than this makes "previous" restart the track.
 pub const RESTART_THRESHOLD_US: u64 = 3_000_000;
 /// The most PCM bytes one copy into the sink moves.
 const COPY_BYTES: usize = 1024;
+/// The most copies into the sink one poll makes.
+const DRAIN_CHUNKS: usize = 16;
+
+/// A band as the link carries it.
+fn coefs(b: &Biquad) -> [i32; 5] {
+    [b.b0, b.b1, b.b2, b.a1, b.a2]
+}
 
 pub trait Clock {
     fn now(&self) -> Micros;
@@ -81,6 +96,10 @@ pub trait Core1 {
     fn pcm_held(&mut self) -> u32;
     /// Holds core 1 in reset.
     fn stop(&mut self);
+    /// The EQ for the segment core 1 writes now, the last one opened or
+    /// sought: every segment waits for it. False when there is no such
+    /// segment.
+    fn set_eq(&mut self, eq: &Eq<'_>) -> bool;
 }
 
 /// The audio output: I2S and the DAC on the device. It duplicates mono
@@ -207,6 +226,15 @@ fn track_of(tag: Tag) -> usize {
     (tag & !LAP) as usize
 }
 
+/// The segment core 1 writes, as the EQ sees it.
+#[derive(Clone, Copy, Debug)]
+struct Segment {
+    tag: Tag,
+    format: Format,
+    /// Its filter state starts from silence.
+    reset: bool,
+}
+
 /// The track whose PCM goes to the sink, and the frame it has reached.
 #[derive(Clone, Copy, Debug)]
 struct Audible {
@@ -246,19 +274,23 @@ pub struct Player<C: Core1, S, Q, K> {
     eq: EqSettings,
     rg: RgSettings,
     repeat: Repeat,
-    /// The EQ's preamp factor for the sink's rate.
-    preamp: Factor,
     /// Designs come from [`Player::install_design`], not from here.
     defer: bool,
-    /// The most copies into the sink one poll makes.
-    drain_chunks: usize,
-    /// What the bands in `dsp` were designed for.
+    /// What `design` was designed for.
     designed: Option<(EqSettings, u32)>,
+    design: Design,
     /// A design handed over for a rate still to come.
     ready: Option<((EqSettings, u32), Design)>,
     /// The design asked for.
     wanted: Option<(EqSettings, u32)>,
-    dsp: Dsp,
+    /// The segment core 1 writes now, and the format of the last one.
+    segment: Option<Segment>,
+    last_format: Option<Format>,
+    /// The next segment opened starts from silence: a start.
+    fresh: bool,
+    /// The gain stage and the bands handed to core 1 last.
+    gain: i32,
+    bands: usize,
     notices: Fifo<Notice, 32>,
     /// The frame counts of the last two streams opened (the playing one
     /// and the one queued to follow it), when their containers said.
@@ -295,13 +327,16 @@ where
             eq: EqSettings::FLAT,
             rg: RgSettings::OFF,
             repeat: Repeat::Off,
-            preamp: ONE,
             defer: false,
-            drain_chunks: 16,
             designed: None,
+            design: Design::FLAT,
             ready: None,
             wanted: None,
-            dsp: Dsp::new(),
+            segment: None,
+            last_format: None,
+            fresh: true,
+            gain: UNITY,
+            bands: 0,
             notices: Fifo::new(),
             lengths: [(LAP, 0); 2],
             buf: [0; COPY_BYTES],
@@ -393,6 +428,7 @@ where
         self.prepared = None;
         self.seek_after_open = None;
         self.audible = None;
+        self.segment = None;
         self.close_wanted = !matches!(self.stage, Stage::Idle | Stage::Booting(_));
         self.stage = Stage::Idle;
     }
@@ -442,7 +478,7 @@ where
             match self.core1.seek(frame) {
                 Ok(()) => {
                     self.sink.flush();
-                    self.dsp.reset();
+                    self.segment = None;
                     self.stage = Stage::Seeking(track, frame);
                 }
                 Err(e) => self.recover(e),
@@ -456,8 +492,8 @@ where
         self.sink.set_volume(volume);
     }
 
-    /// Sets the EQ, designed for the output's rate. It reaches the PCM
-    /// that core 1 sends from now on.
+    /// Sets the EQ, designed for the rate of the segment core 1 writes. It
+    /// reaches the PCM that core 1 decodes from now on.
     pub fn set_eq(&mut self, eq: EqSettings) {
         self.eq = eq;
         self.apply_eq();
@@ -476,15 +512,9 @@ where
         self.repeat
     }
 
-    pub fn dsp(&self) -> &Dsp {
-        &self.dsp
-    }
-
-    /// At most `chunks` copies of [`COPY_BYTES`] into the sink per poll
-    /// while the EQ or a gain runs (16 by default), so one poll's DSP work
-    /// stays short.
-    pub fn set_drain_chunks(&mut self, chunks: usize) {
-        self.drain_chunks = chunks.max(1);
+    /// The gain stage (Q4.28) and the number of bands handed to core 1 last.
+    pub fn eq_in_use(&self) -> (i32, usize) {
+        (self.gain, self.bands)
     }
 
     /// Leaves EQ designs to [`Player::install_design`].
@@ -497,14 +527,14 @@ where
         self.wanted
     }
 
-    /// Hands over the design asked for: used now if it is for the sink's
-    /// rate, else kept for the stream it was asked for.
+    /// Hands over the design asked for: used now if it is for the rate of
+    /// the segment core 1 writes, else kept for the stream it was asked for.
     pub fn install_design(&mut self, eq: EqSettings, rate: u32, design: &Design) {
         let key = (eq, rate);
         if self.wanted == Some(key) {
             self.wanted = None;
         }
-        if self.sink_format.map(|f| (self.eq, f.rate)) == Some(key) {
+        if self.segment.map(|s| (self.eq, s.format.rate)) == Some(key) {
             self.install(key, design);
         } else {
             self.ready = Some((key, *design));
@@ -512,8 +542,8 @@ where
     }
 
     fn apply_eq(&mut self) {
-        if let Some(format) = self.sink_format {
-            self.use_design((self.eq, format.rate));
+        if let Some(s) = self.segment {
+            self.use_design((self.eq, s.format.rate));
         }
     }
 
@@ -544,21 +574,53 @@ where
     }
 
     fn install(&mut self, key: (EqSettings, u32), design: &Design) {
-        self.dsp.set_bands(design);
-        self.preamp = design.preamp;
+        self.design = *design;
         self.designed = Some(key);
         self.apply_gain();
     }
 
-    /// The gain stage for the audible track: the EQ preamp and its
-    /// ReplayGain.
+    /// Hands core 1 the EQ for its segment: the bands designed for its
+    /// rate, and a gain stage of the EQ preamp and its track's
+    /// ReplayGain. Waits for a design still to come.
     fn apply_gain(&mut self) {
-        let tags = self
-            .audible
-            .map(|a| self.queue.replay_gain(a.track))
-            .unwrap_or_default();
-        let factor = times(self.preamp, replay_gain(self.rg, tags));
-        self.dsp.set_gain(to_q28(factor));
+        let Some(s) = self.segment else {
+            return;
+        };
+        if self.designed != Some((self.eq, s.format.rate)) {
+            return;
+        }
+        let tags = self.queue.replay_gain(track_of(s.tag));
+        let gain = to_q28(times(self.design.preamp, replay_gain(self.rg, tags)));
+        let active = &self.design.bands[..self.design.active];
+        let mut bands = [[0i32; 5]; neo_link::EQ_BANDS];
+        for (out, b) in bands.iter_mut().zip(active) {
+            *out = coefs(b);
+        }
+        let eq = Eq {
+            reset: s.reset,
+            gain,
+            bands: &bands[..active.len()],
+        };
+        if self.core1.set_eq(&eq) {
+            (self.gain, self.bands) = (gain, active.len());
+        }
+    }
+
+    /// Core 1 starts a segment: of a stream opened or sought.
+    fn begin_segment(&mut self, tag: Tag, format: Format, reset: bool) {
+        let reset = reset || self.last_format != Some(format);
+        self.last_format = Some(format);
+        self.segment = Some(Segment {
+            tag,
+            format,
+            reset,
+        });
+        let key = (self.eq, format.rate);
+        if self.designed == Some(key) {
+            self.apply_gain();
+        } else {
+            self.use_design(key);
+        }
     }
 
     /// The track after `track`: by [`Repeat`], or simply the next one
@@ -614,7 +676,8 @@ where
     /// its OPEN goes out without reading the card first.
     fn start(&mut self, track: usize, frame: u32) {
         self.sink.flush();
-        self.dsp.reset();
+        self.fresh = true;
+        self.segment = None;
         self.audible = None;
         self.started = None;
         self.opened = None;
@@ -733,6 +796,8 @@ where
                 total_frames,
             } => {
                 self.lengths = [(tag, total_frames.unwrap_or(0)), self.lengths[0]];
+                let fresh = core::mem::take(&mut self.fresh);
+                self.begin_segment(tag, format, fresh);
                 self.prefetch(format.rate);
                 let Stage::Opening(track, _) = stage else {
                     return;
@@ -760,6 +825,9 @@ where
                 }
             }
             Event::Seeked { tag, frame } => {
+                if let Some(format) = self.last_format {
+                    self.begin_segment(tag, format, true);
+                }
                 let track = track_of(tag);
                 if stage == Stage::Seeking(track, frame) {
                     self.stage = Stage::Decoding(track);
@@ -818,16 +886,10 @@ where
         self.notices.push(Notice::QueueEnded);
     }
 
-    /// Moves PCM from the ring into the sink, stream by stream: with the
-    /// EQ or a gain on, at most [`Player::set_drain_chunks`] copies per
-    /// poll; a plain copy costs little, so then up to 16.
+    /// Moves PCM from the ring into the sink, stream by stream, at most
+    /// [`DRAIN_CHUNKS`] copies a poll.
     fn drain(&mut self) {
-        let chunks = if self.dsp.is_identity() {
-            16
-        } else {
-            self.drain_chunks
-        };
-        for _ in 0..chunks {
+        for _ in 0..DRAIN_CHUNKS {
             let Some((tag, format)) = self.core1.front() else {
                 return;
             };
@@ -838,12 +900,6 @@ where
                 }
                 self.sink.configure(format);
                 self.sink_format = Some(format);
-                self.dsp.reset();
-                self.apply_eq();
-            }
-            if self.designed != Some((self.eq, format.rate)) {
-                // Deferred: the new rate's design is still to come.
-                return;
             }
             if self.audible.is_none_or(|a| a.tag != tag) {
                 let base = self.seek_base.take().filter(|&(t, _)| t == track);
@@ -855,7 +911,6 @@ where
                     rate: format.rate,
                 });
                 self.cursor = track;
-                self.apply_gain();
                 if self.started != Some(tag) {
                     self.started = Some(tag);
                     self.notices.push(Notice::TrackStarted(track));
@@ -864,9 +919,7 @@ where
             let room = self.sink.space().min(COPY_BYTES);
             match self.core1.read_pcm(&mut self.buf[..room]) {
                 Ok(Some(chunk)) => {
-                    let pcm = &mut self.buf[..chunk.bytes];
-                    self.dsp.process(pcm, chunk.format);
-                    self.sink.write(pcm);
+                    self.sink.write(&self.buf[..chunk.bytes]);
                     if let Some(a) = &mut self.audible {
                         a.frame += (chunk.bytes / chunk.format.frame_bytes() as usize) as u64;
                     }
@@ -891,7 +944,9 @@ pub struct Engine<P, R, I: Images> {
 }
 
 impl<P: Port, R: Reader, I: Images> Engine<P, R, I> {
-    pub fn new(link: Link<P, R>, images: I) -> Self {
+    /// Every stream it opens goes through core 1's EQ.
+    pub fn new(mut link: Link<P, R>, images: I) -> Self {
+        link.filter_streams(true);
         Engine {
             link,
             images,
@@ -970,5 +1025,9 @@ impl<P: Port, R: Reader, I: Images> Core1 for Engine<P, R, I> {
     fn stop(&mut self) {
         self.loading = None;
         self.link.stop();
+    }
+
+    fn set_eq(&mut self, eq: &Eq<'_>) -> bool {
+        self.link.set_eq(eq)
     }
 }

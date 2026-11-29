@@ -1,7 +1,7 @@
 //! The player's state machine against a fake core 1 whose tracks are
 //! synthetic: each frame's bytes name its track and frame number.
 
-use neo_link::{Chunk, Codec, Event, Flush, Format, LinkError, Micros, Status, Tag};
+use neo_link::{Chunk, Codec, Eq, Event, Flush, Format, LinkError, Micros, Status, Tag};
 use neo_playback::dsp::{
     Design, Dsp, EqSettings, Preamp, ReplayGain, RgMode, RgSettings, replay_gain, times, to_q28,
 };
@@ -73,6 +73,11 @@ struct Fake {
     loads: Vec<Codec>,
     opens: Vec<(Tag, Flush)>,
     closes: Vec<Flush>,
+    /// Segments started, the one the EQ is set for, and the EQ: core 1's
+    /// filter, whose state outlives a reload as core 1's does.
+    segments: u32,
+    eq_for: Option<u32>,
+    dsp: Dsp,
 }
 
 impl Fake {
@@ -100,6 +105,7 @@ impl Core1 for Fake {
             loads: std::mem::take(&mut self.loads),
             opens: std::mem::take(&mut self.opens),
             closes: std::mem::take(&mut self.closes),
+            dsp: std::mem::take(&mut self.dsp),
             ..Fake::default()
         };
         Ok(())
@@ -143,6 +149,7 @@ impl Core1 for Fake {
                     self.open = None;
                     self.events.push_back(Event::OpenFailed { tag, status });
                 } else {
+                    self.segments += 1;
                     self.live = Some((tag, t, 0));
                     self.open = Some((tag, t));
                     let (format, total_frames) = (t.format, Some(t.frames));
@@ -161,6 +168,7 @@ impl Core1 for Fake {
                     let status = Status::Range;
                     self.events.push_back(Event::SeekFailed { tag, status });
                 } else {
+                    self.segments += 1;
                     self.live = Some((tag, t, frame));
                     self.events.push_back(Event::Seeked { tag, frame });
                 }
@@ -180,10 +188,15 @@ impl Core1 for Fake {
                 };
                 let room = ((RING - held) / 4) as u32;
                 let n = room.min(t.end.1 - *next).min(100);
+                if n > 0 && self.eq_for != Some(self.segments) {
+                    // No frame before the segment's EQ.
+                    return Ok(());
+                }
                 if t.fault_at.is_some_and(|f| *next + n >= f) {
                     return Err(LinkError::Fault { pc: 0x100 });
                 }
-                let bytes = pcm(t, *next..*next + n);
+                let mut bytes = pcm(t, *next..*next + n);
+                self.dsp.process(&mut bytes, t.format);
                 *next += n;
                 match self.ring.back_mut() {
                     Some(seg) if seg.0 == *tag => seg.2.extend(bytes),
@@ -240,6 +253,18 @@ impl Core1 for Fake {
         self.open = None;
         self.pending = None;
         self.ring.clear();
+    }
+    fn set_eq(&mut self, eq: &Eq<'_>) -> bool {
+        if self.live.is_none() || self.pending.is_some() {
+            return false;
+        }
+        if self.eq_for != Some(self.segments) && eq.reset {
+            self.dsp.reset();
+        }
+        self.eq_for = Some(self.segments);
+        self.dsp.set_coefs(eq.bands);
+        self.dsp.set_gain(eq.gain);
+        true
     }
 }
 

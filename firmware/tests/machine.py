@@ -54,7 +54,9 @@ The board is modelled only as far as the image needs:
   copied in. Core 1 is the program's own code under Unicorn, given
   CORE1_HZ / 1000 instructions per emulated millisecond, as
   crates/core1-emu does; it stops early when it reaches ce_port_wait, and
-  only ever at the start of a block, as core1/harness/emu.py does.
+  only ever at the start of a block, as core1/harness/emu.py does. The
+  instructions it spends in the EQ (core1/runtime/eq.c and eq_band.S, the
+  functions named ce_eq_* and eq_*) are counted apart, in `eq`.
 """
 import ctypes
 import struct
@@ -196,6 +198,8 @@ class Core1:
         self.failure = None
         self.program = None
         self.instructions = 0
+        self.eq = 0
+        self.eq_code = ()
         self.cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
         self.block_sizes = {}
         self.wait = None
@@ -256,6 +260,8 @@ class Core1:
             count = len(list(self.cs.disasm(bytes(uc.mem_read(address, size)), address)))
             self.block_sizes[key] = count
         self.used += count
+        if any(lo <= address < hi for lo, hi in self.eq_code):
+            self.eq += count
 
     def release(self):
         """Core 0 released the reset line: boot the image it copied in."""
@@ -263,6 +269,7 @@ class Core1:
         elf = self.build / f'{name}.elf'
         self.program = name
         self.wait = symbols(elf).get('ce_port_wait') if elf.exists() else None
+        self.eq_code = tuple((a & ~1, (a & ~1) + n) for a, n, f in eq_functions(elf)) if elf.exists() else ()
         self.block_sizes = {}
         self.u = self._engine()
         sp, reset = struct.unpack('<II', self.highram.read(HIGHRAM[0], 8))
@@ -292,6 +299,12 @@ def symbols(elf):
     from emu import symbols as read_symbols
     table, _ = read_symbols(elf)
     return table
+
+
+def eq_functions(elf):
+    from emu import symbols as read_symbols
+    _, funcs = read_symbols(elf)
+    return [f for f in funcs if f[2].startswith(('ce_eq_', 'eq_')) and f[1] > 0]
 
 
 def emmc_blocks(image):

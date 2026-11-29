@@ -18,7 +18,7 @@
 
 typedef struct ce_shared {
 	const volatile ce_host_block *host;
-	volatile ce_dsp_block *dsp;
+	volatile ce_dsp_block *dsp;            /* the start of a CE_BLOCK_SIZE page: the EQ (eq.h) keeps the rest */
 	const uint8_t *in_ring; /* in_ring_bytes bytes */
 	uint8_t *out_ring;      /* out_ring_bytes bytes */
 	uint8_t *arena;         /* arena_bytes bytes, 8-byte aligned */

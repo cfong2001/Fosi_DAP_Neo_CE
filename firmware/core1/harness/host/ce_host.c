@@ -387,7 +387,8 @@ int main(int argc, char **argv)
 		fail("no codec %s", codec_name);
 
 	ce_host_block *host = zeroed(sizeof *host);
-	ce_dsp_block *dsp = zeroed(sizeof *dsp);
+	/* The whole page: the runtime keeps the EQ after the core-1 block. */
+	ce_dsp_block *dsp = zeroed(CE_BLOCK_SIZE);
 	uint8_t *in_ring = zeroed(c0.in_size);
 	uint8_t *out_ring = zeroed(c0.out_size);
 	uint8_t *arena = zeroed(arena_bytes + 1);

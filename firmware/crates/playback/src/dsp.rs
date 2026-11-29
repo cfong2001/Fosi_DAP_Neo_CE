@@ -1,5 +1,7 @@
-//! The PCM path on core 0: a gain stage (EQ preamp and ReplayGain), then
-//! the 31 EQ bands of `neo-eq`, in fixed point.
+//! The PCM path: a gain stage (EQ preamp and ReplayGain), then the 31 EQ
+//! bands of `neo-eq`, in fixed point. The player designs it here and core 1
+//! runs it (`core1/runtime/eq.c` and `eq_band.S`); [`Dsp`] is the model
+//! core 1 must equal bit for bit, and the fake core 1 of the host tests.
 //!
 //! Samples run at 24-bit scale in an `i32` (16-bit input is shifted up 8),
 //! so full scale is 2^23 and every stage saturates at 2^29: 36 dB of
@@ -222,6 +224,13 @@ pub struct Design {
 }
 
 impl Design {
+    /// No bands and no preamp.
+    pub const FLAT: Design = Design {
+        bands: [Biquad::IDENTITY; BANDS_N],
+        active: 0,
+        preamp: ONE,
+    };
+
     pub fn new(eq: &EqSettings, rate: u32) -> Design {
         let mut bands = [Biquad::IDENTITY; BANDS_N];
         let mut active = 0;
@@ -307,6 +316,14 @@ impl Dsp {
     pub fn set_bands(&mut self, design: &Design) {
         self.bands = design.bands;
         self.active = design.active;
+    }
+
+    /// The bands, `[b0, b1, b2, a1, a2]` each, as the link carries them.
+    pub fn set_coefs(&mut self, bands: &[[i32; 5]]) {
+        self.active = bands.len().min(BANDS_N);
+        for (b, &[b0, b1, b2, a1, a2]) in self.bands.iter_mut().zip(bands) {
+            *b = Biquad { b0, b1, b2, a1, a2 };
+        }
     }
 
     /// The gain stage, Q4.28.

@@ -215,6 +215,7 @@ impl Snap {
     pub fn take() -> Self {
         with_player(|p| {
             let (place, frame) = p.position();
+            let (gain, active) = p.eq_in_use();
             Snap {
                 place,
                 frame,
@@ -224,8 +225,8 @@ impl Snap {
                 format: p.sink().format(),
                 underruns: p.sink().underruns,
                 tracks: p.queue().tracks(),
-                gain: p.dsp().gain(),
-                active: p.dsp().active(),
+                gain,
+                active,
             }
         })
     }
@@ -302,7 +303,7 @@ extern "C" fn dmac() {
     output::refill();
 }
 
-/// The engine: core 1's events and input, PCM through the EQ into the
+/// The engine: core 1's events and input, its filtered PCM into the
 /// output, and the output's start. Kept off the card while it is walked.
 extern "C" fn engine() {
     // SAFETY: the engine owns the player; the others take the lock.
@@ -355,10 +356,6 @@ fn run(mut bus: Board) -> ! {
     // The thread designs the EQ (`design_eq`): 31 bands are 20 million
     // instructions, too long for the engine.
     player.defer_designs();
-    // One copy of 1 KiB per run (every millisecond): 5.8 ms of 44.1 kHz
-    // stereo and 1.8 ms of 96 kHz at 24 bits, more than the run's own
-    // millisecond, so the output keeps up while a run's EQ stays short.
-    player.set_drain_chunks(1);
     mmio::enable_interrupts();
     library::get_mut().mount();
     start_card(view);

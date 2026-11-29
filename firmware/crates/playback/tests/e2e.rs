@@ -8,7 +8,7 @@ use neo_core1_emu::scenarios::File;
 use neo_core1_emu::{Build, Emu, build_dir};
 use neo_link::probe::probe;
 use neo_link::{Codec, Format, Link, Micros};
-use neo_playback::dsp::EqSettings;
+use neo_playback::dsp::{Design, Dsp, EqSettings, Preamp, UNITY, to_q28};
 use neo_playback::{Clock, Engine, Error, Images, Notice, Player, Queue, Sink, Transport};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -271,7 +271,7 @@ fn a_mixed_queue_plays_with_exact_joins() {
             f(96000, 2, 24)
         ]
     );
-    assert!(p.dsp().is_identity());
+    assert_eq!(p.eq_in_use(), (UNITY, 0), "a flat EQ hands core 1 nothing to do");
 
     let started: Vec<usize> = notices
         .iter()
@@ -362,4 +362,75 @@ fn seek_pause_and_next_on_the_real_link() {
         emu_pcm("flac_48k_s16_1ch_fixed")
     );
     assert_eq!(notices.last(), Some(&Notice::QueueEnded));
+}
+
+/// Core 1 runs the EQ (core1/runtime/eq.c and eq_band.S): what reaches the
+/// sink must equal the Rust model, `Dsp`, on emu.py's PCM, word for word.
+/// Every band at +12 or -12 dB and a +6 dB preamp drive the cascade into
+/// its saturation; the state runs on across a program reload of one format
+/// (WAV to FLAC) and starts afresh at a change of format.
+#[test]
+#[ignore = "needs firmware/core1/build from `make check`"]
+fn core_1_filters_as_the_model_does() {
+    let f = |rate, channels, bits| Format {
+        rate,
+        channels,
+        bits,
+    };
+    let queue = [
+        ("noise_96k_s24_2ch", f(96000, 2, 24)),
+        ("sine_44k1_s16_2ch", f(44100, 2, 16)),
+        ("flac_44k1_s16_2ch", f(44100, 2, 16)),
+        ("aac_mono_22k05_1ch", f(22050, 1, 16)),
+    ];
+    let mut gains = [0i16; 31];
+    for (i, g) in gains.iter_mut().enumerate() {
+        *g = if i % 3 == 2 { -120 } else { 120 };
+    }
+    let eq = EqSettings {
+        enabled: true,
+        gains,
+        preamp: Preamp::Fixed(60),
+    };
+    let names: Vec<&str> = queue.iter().map(|q| q.0).collect();
+    let (mut p, time) = player(&names, 32 * 1024);
+    p.set_eq(eq);
+    p.play();
+    let mut notices = Vec::new();
+    run(&mut p, &time, &mut notices, |_| false);
+    assert!(!notices.iter().any(|n| matches!(n, Notice::TrackFailed(..))));
+
+    let mut want = Vec::new();
+    let mut dsp = Dsp::new();
+    let mut last = None;
+    let mut full_scale = 0;
+    for &(name, format) in &queue {
+        if last != Some(format) {
+            dsp.reset();
+            last = Some(format);
+        }
+        let design = Design::new(&eq, format.rate);
+        dsp.set_bands(&design);
+        dsp.set_gain(to_q28(design.preamp));
+        let mut pcm = emu_pcm(name);
+        dsp.process(&mut pcm, format);
+        let bytes = usize::from(format.bits / 8);
+        full_scale += pcm
+            .chunks_exact(bytes)
+            .filter(|s| s[bytes - 1] == 0x7F && s[0] == 0xFF || s[bytes - 1] == 0x80 && s[0] == 0)
+            .count();
+        want.extend(pcm);
+    }
+    let got = p.sink().played();
+    assert_eq!(got.len(), want.len(), "bytes played");
+    assert!(
+        got == want,
+        "PCM differs from the model at byte {:?}",
+        got.iter().zip(&want).position(|(a, b)| a != b)
+    );
+    assert!(full_scale > 0, "the settings never drove the chain to full scale");
+    eprintln!(
+        "{} bytes through the EQ on core 1 equal the model; {full_scale} samples at full scale",
+        got.len()
+    );
 }
