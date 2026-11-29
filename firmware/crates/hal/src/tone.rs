@@ -42,21 +42,26 @@ pub fn sine(index: u32, period: u32, amplitude: i32) -> i32 {
     if negative { -value } else { value }
 }
 
-/// Fills `ring` with the tone on both channels. The ring must hold a whole
-/// number of periods.
+/// Fills `ring` with the tone on both channels: one period computed, then
+/// copied. The ring must hold a whole number of periods.
 pub fn fill(ring: &mut [u32], rate: Rate, width: Width) {
     let period = period_frames(rate);
     let per_frame = width.words_per_frame() as usize;
-    assert!((ring.len() / per_frame).is_multiple_of(period as usize));
-    for (frame, words) in (0..).zip(ring.chunks_exact_mut(per_frame)) {
+    let period_words = period as usize * per_frame;
+    assert!(ring.len().is_multiple_of(period_words));
+    let (first, rest) = ring.split_at_mut(period_words);
+    for (frame, words) in (0..).zip(first.chunks_exact_mut(per_frame)) {
         let word = match width {
             Width::Bits16 => {
-                let half = sine(frame % period, period, AMPLITUDE_16) as u16 as u32;
+                let half = sine(frame, period, AMPLITUDE_16) as u16 as u32;
                 half | half << 16
             }
-            Width::Bits24 => (sine(frame % period, period, AMPLITUDE_24) << 8) as u32,
+            Width::Bits24 => (sine(frame, period, AMPLITUDE_24) << 8) as u32,
         };
         words.fill(word);
+    }
+    for copy in rest.chunks_exact_mut(period_words) {
+        copy.copy_from_slice(first);
     }
 }
 
@@ -88,8 +93,9 @@ mod tests {
 
     #[test]
     fn ring_words_carry_both_channels() {
-        let mut ring = [0u32; 400];
+        let mut ring = [0u32; 800];
         fill(&mut ring, Rate::Hz48000, Width::Bits24);
+        assert_eq!(ring[..200], ring[600..]);
         assert_eq!(ring[0], 0);
         assert_eq!(ring[50], ring[51]);
         assert_eq!(ring[50] as i32 >> 8, AMPLITUDE_24);

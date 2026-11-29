@@ -440,4 +440,9 @@ fn i2c_reports_a_missing_or_refusing_dac() {
     let lines = rig.take();
     assert!(!lines.iter().any(|line| line.starts_with("i2c")));
     assert_eq!(rig.get(i2c0::CON), 0);
+    // Power-down still leaves the DAC in reset with its enable off.
+    assert_eq!(dac::power_down(&mut rig), Err(i2c::Error::Nak));
+    let gpio2 = rig.get(neo_hal_regs::gpio2::DR);
+    assert_eq!(gpio2 >> 1 & 1, 1, "DAC reset held");
+    assert_eq!(gpio2 >> 2 & 1, 0, "DAC enable B off");
 }

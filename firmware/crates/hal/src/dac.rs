@@ -275,8 +275,16 @@ pub fn power_up(bus: &mut impl MicroDelay, settings: Settings) -> Result<(), i2c
     run(bus, POWER_UP, settings)
 }
 
+/// Runs every step even past a failed transfer, so a DAC that stopped
+/// answering still ends held in reset with its supply off, and returns the
+/// first failure.
 pub fn power_down(bus: &mut impl MicroDelay) -> Result<(), i2c::Error> {
-    run(bus, POWER_DOWN, Settings::default())
+    let mut first = Ok(());
+    for step in POWER_DOWN {
+        let done = run(bus, core::slice::from_ref(step), Settings::default());
+        first = first.and(done);
+    }
+    first
 }
 
 /// Sets both channels. Level 0 writes mute and then raises the mute pin;

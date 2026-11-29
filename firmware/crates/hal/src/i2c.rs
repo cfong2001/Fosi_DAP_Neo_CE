@@ -106,15 +106,18 @@ fn transmit(bus: &mut impl Bus, address: u8, bytes: &[u8]) -> Result<(), Error> 
         count <= TX_BYTES,
         "an I2C write holds at most {TX_BYTES} bytes"
     );
-    let byte = |index: usize| match index {
-        0 => address,
-        _ => bytes.get(index - 1).copied().unwrap_or(0),
-    };
-    for (word, reg) in i2c0::TXDATA.iter().enumerate().take(count.div_ceil(4)) {
-        let value = (0..4).fold(0, |value, lane| {
-            value | (byte(4 * word + lane) as u32) << (8 * lane)
-        });
-        bus.write(*reg, value);
+    let mut frame = [0; TX_BYTES];
+    frame[0] = address;
+    frame[1..count].copy_from_slice(bytes);
+    for (reg, word) in i2c0::TXDATA
+        .iter()
+        .zip(frame.chunks_exact(4))
+        .take(count.div_ceil(4))
+    {
+        bus.write(
+            *reg,
+            u32::from_le_bytes([word[0], word[1], word[2], word[3]]),
+        );
     }
     bus.write(i2c0::IPD, ALL_PENDING);
     bus.write(i2c0::MTXCNT, count as u32);
