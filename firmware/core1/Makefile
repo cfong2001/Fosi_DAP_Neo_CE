@@ -1,6 +1,7 @@
 # Core-1 programs, the host harness and both test runs.
 #
 #   make            build every program and the host harness
+#   make programs   build only the program images (what firmware/build.sh packs)
 #   make check      check codec pins, generate vectors, run both harnesses
 #
 # Programs and codecs are discovered: adding one touches only its own
@@ -74,7 +75,9 @@ $(foreach c,$(CODECS),$(eval $(call codec,$(c))))
 ALL_CODEC_SRC := $(foreach c,$(CODECS),$(CODEC_SRC_$(c)))
 program_codec_src = $(foreach c,$(CODECS),$(if $(filter $(1),$(CODEC_PROGRAMS_$(c))),$(CODEC_SRC_$(c))))
 
-all: $(foreach p,$(PROGRAMS),$(BUILD)/$(p).bin) $(BUILD)/host/ce_host
+all: programs $(BUILD)/host/ce_host
+
+programs: $(foreach p,$(PROGRAMS),$(BUILD)/$(p).bin)
 
 $(BUILD)/target/%.o: %.c
 	@mkdir -p $(@D)
@@ -134,5 +137,5 @@ check: check-upstream check-host check-emu
 clean:
 	rm -rf -- '$(BUILD)'
 
-.PHONY: all vectors check check-upstream check-host check-emu clean
+.PHONY: all programs vectors check check-upstream check-host check-emu clean
 .SECONDARY:

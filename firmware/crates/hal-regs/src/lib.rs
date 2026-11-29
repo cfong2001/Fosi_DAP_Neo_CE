@@ -4,7 +4,8 @@
 //! field and bits that the Python emulation tests read too. Drivers reach the
 //! registers through [`Bus`], so the same driver code runs against the real
 //! MMIO on the device ([`mmio`]) and against a recording fake in host tests
-//! (`fake`, behind the `fake` feature). Only `mmio` uses `unsafe`.
+//! (`fake`, behind the `fake` feature). [`SharedMemory`] is the same for
+//! the SRAM the two cores share. Only `mmio` uses `unsafe`.
 
 #![no_std]
 
@@ -81,6 +82,38 @@ pub trait Bus {
     }
 }
 
+/// Where core 1 runs from and what the two cores share: HIGHRAM0 and
+/// HIGHRAM1, `0x01000000` to `0x0105FFFF` in core 0's view (core1/ABI.md).
+pub const HIGHRAM: core::ops::Range<u32> = 0x0100_0000..0x0106_0000;
+
+/// Word and byte access to [`HIGHRAM`], with the barrier that orders data
+/// against the counter that covers it.
+pub trait SharedMemory {
+    fn read32(&mut self, addr: u32) -> u32;
+    fn write32(&mut self, addr: u32, value: u32);
+    fn read_bytes(&mut self, addr: u32, out: &mut [u8]);
+    fn write_bytes(&mut self, addr: u32, data: &[u8]);
+    /// `dmb`: every access before it completes before any after it.
+    fn barrier(&mut self);
+}
+
+/// True when `len` bytes from `addr` lie inside [`HIGHRAM`].
+pub const fn in_highram(addr: u32, len: usize) -> bool {
+    addr >= HIGHRAM.start && addr <= HIGHRAM.end && len as u64 <= (HIGHRAM.end - addr) as u64
+}
+
+impl<B: Bus + ?Sized> Bus for &mut B {
+    fn read(&mut self, reg: Reg) -> u32 {
+        (**self).read(reg)
+    }
+    fn write(&mut self, reg: Reg, value: u32) {
+        (**self).write(reg, value)
+    }
+    fn delay_ms(&mut self, ms: u32) {
+        (**self).delay_ms(ms)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +127,15 @@ mod tests {
         assert_eq!(syst::CSR_COUNTFLAG.mask(), 1 << 16);
         assert_eq!(cru::PLL_CON0_POSTDIV1.bits(5), 5 << 12);
         assert_eq!(cru::MODE_CRYSTAL_DIV.get(0x3F00), 0x3F);
+    }
+
+    #[test]
+    fn highram_bounds() {
+        assert!(in_highram(0x0100_0000, 0x6_0000));
+        assert!(!in_highram(0x0100_0000, 0x6_0001));
+        assert!(!in_highram(0x00FF_FFFC, 4));
+        assert!(!in_highram(0x0106_0000, 4));
+        assert!(!in_highram(0xFFFF_FFFC, 4));
     }
 
     #[test]

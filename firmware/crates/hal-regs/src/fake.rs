@@ -4,9 +4,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::string::String;
+use std::vec;
 use std::vec::Vec;
 
-use crate::{Bus, Reg};
+use crate::{Bus, HIGHRAM, Reg, SharedMemory, in_highram};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -74,5 +75,51 @@ impl Bus for Recorder {
 
     fn delay_ms(&mut self, ms: u32) {
         self.events.push(Event::Delay(ms));
+    }
+}
+
+/// [`HIGHRAM`] as a byte array, for host tests.
+pub struct Memory {
+    pub bytes: Vec<u8>,
+    pub barriers: usize,
+}
+
+impl Default for Memory {
+    fn default() -> Self {
+        Self {
+            bytes: vec![0; (HIGHRAM.end - HIGHRAM.start) as usize],
+            barriers: 0,
+        }
+    }
+}
+
+impl Memory {
+    fn at(addr: u32, len: usize) -> std::ops::Range<usize> {
+        assert!(in_highram(addr, len), "{addr:#x}+{len} is outside HIGHRAM");
+        let start = (addr - HIGHRAM.start) as usize;
+        start..start + len
+    }
+}
+
+impl SharedMemory for Memory {
+    fn read32(&mut self, addr: u32) -> u32 {
+        let b = &self.bytes[Self::at(addr, 4)];
+        u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+    }
+
+    fn write32(&mut self, addr: u32, value: u32) {
+        self.bytes[Self::at(addr, 4)].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn read_bytes(&mut self, addr: u32, out: &mut [u8]) {
+        out.copy_from_slice(&self.bytes[Self::at(addr, out.len())]);
+    }
+
+    fn write_bytes(&mut self, addr: u32, data: &[u8]) {
+        self.bytes[Self::at(addr, data.len())].copy_from_slice(data);
+    }
+
+    fn barrier(&mut self) {
+        self.barriers += 1;
     }
 }

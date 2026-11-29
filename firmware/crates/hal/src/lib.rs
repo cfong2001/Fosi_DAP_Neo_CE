@@ -7,22 +7,27 @@
 
 #![no_std]
 
-pub use neo_hal_regs::{Bus, Reg};
+pub use neo_hal_regs::{Bus, Reg, SharedMemory};
 
+pub mod adc;
 pub mod backlight;
 pub mod board;
 pub mod card;
 pub mod clock;
+pub mod core1;
 pub mod dac;
 pub mod dma;
+pub mod font;
 pub mod gpio;
 pub mod i2c;
 pub mod i2s;
 pub mod jack;
 pub mod keys;
 pub mod mmc;
+pub mod package;
 pub mod panel;
 pub mod test_card;
+pub mod text;
 pub mod tone;
 
 #[cfg(test)]

@@ -68,6 +68,7 @@ impl File {
     }
 }
 
+#[derive(Clone)]
 struct Cache {
     lba: u64,
     block: [u8; BLOCK],
@@ -112,6 +113,9 @@ struct Geometry {
 const FAT_DIR_MAX: u64 = 65536 * 32;
 const EXFAT_DIR_MAX: u64 = 256 << 20;
 
+/// A mounted volume. A clone shares nothing but the device's own state,
+/// so each open file can have its own, caches included.
+#[derive(Clone)]
 pub struct Volume<D> {
     dev: D,
     g: Geometry,

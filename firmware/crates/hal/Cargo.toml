@@ -14,6 +14,7 @@ sd-write = []
 
 [dependencies]
 neo-fs = { path = "../fs" }
+neo-link = { path = "../link" }
 neo-hal-regs = { path = "../hal-regs" }
 
 [dev-dependencies]

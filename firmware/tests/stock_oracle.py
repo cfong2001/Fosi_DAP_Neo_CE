@@ -21,8 +21,13 @@ Routines:
   backlight_off  module 0 0x0306499e  PWM backlight stop
   key_scan       module 0 0x030617a0  power and OK key mask
   wheel          module 0 0x03061936  wheel quadrature decoder counters
+  adc            module 0 0x0305fdbc  SARADC init, then a conversion start on the
+                 0x0305fdf4           key ladder's channel 1 and the register part
+                 0x0305fe92           of the conversion interrupt (critical-section
+                                      enter and exit 0x03066576/0x0306655c stubbed)
   dac_*, i2c_select, i2s, dma         the audio output path; see stock_audio.py
   sd_*, emmc_init                     the DW-MMC storage driver; see stock_storage.py
+  core1_start, core1_mailbox          core 1's reset, start and mailbox; see stock_core1.py
 
 Usage: stock_oracle.py [--check]   (--check fails if a fixture is stale)
 """
@@ -42,6 +47,7 @@ from rknano_image import Image  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stock_audio  # noqa: E402
+import stock_core1  # noqa: E402
 import stock_storage  # noqa: E402
 
 FIXTURES = FIRMWARE / 'crates' / 'hal' / 'tests' / 'stock'
@@ -244,6 +250,28 @@ def wheel(stock):
     return lines
 
 
+ADC_STATE, ADC_DATA, ADC_CTRL = 0x030040e4, 0x400d0000, 0x400d0008
+ADC_INIT, ADC_START, ADC_ISR = 0x0305fdbc, 0x0305fdf4, 0x0305fe92
+CRITICAL = (0x03066576, 0x0306655c)
+ADC_READING = 37
+
+
+def adc(stock):
+    stock.stubs.update({address: None for address in CRITICAL})
+    lines = []
+    for name, function, args in (('init', ADC_INIT, ()), ('start 1', ADC_START, (1,))):
+        stock.take()
+        stock.call(function, *args)
+        lines += [f'case {name}'] + stock.take()
+    stock.word(ADC_DATA, ADC_READING)
+    stock.word(ADC_CTRL, stock.word(ADC_CTRL) | 0x40)
+    stock.uc.mem_write(ADC_STATE + 4, bytes([1]))
+    stock.take()
+    stock.call(ADC_ISR)
+    lines += [f'case isr {ADC_READING}'] + stock.take()
+    return lines
+
+
 def record():
     image = Image((REPO / 'DP3_V137.img').read_bytes())
     fixtures = {}
@@ -253,7 +281,8 @@ def record():
         fixtures[name] = sequence(Stock(image), function)
     fixtures['key_scan'] = key_scan(Stock(image))
     fixtures['wheel'] = wheel(Stock(image))
-    for recorder in (stock_audio, stock_storage):
+    fixtures['adc'] = adc(Stock(image))
+    for recorder in (stock_audio, stock_storage, stock_core1):
         fixtures.update({name: initial_state() + lines
                          for name, lines in recorder.record(Stock, image).items()})
     names = register_names()

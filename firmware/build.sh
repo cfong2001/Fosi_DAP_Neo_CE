@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build module 0, pack it into out/neo.img and print the image's SHA-256.
+# Build module 0 and the core-1 programs, pack them into out/neo.img and print
+# the image's SHA-256. The programs need arm-none-eabi-gcc 13.2.1.
 # With --check, also fail unless the hash equals the one pinned in PINS.txt.
 # CARGO_TARGET_DIR is honoured, so two target directories can be compared.
 set -euo pipefail
@@ -15,8 +16,12 @@ case "${1-}" in
 esac
 
 target_dir=${CARGO_TARGET_DIR:-target}
+mkdir -p "$target_dir"
+core1_build=$(cd "$target_dir" && pwd)/core1
+make -C core1 --no-print-directory -j"$(nproc)" BUILD="$core1_build" programs
 cargo build --release --locked -p neo-device --target thumbv7m-none-eabi
-python3 tools/pack.py --elf "$target_dir/thumbv7m-none-eabi/release/neo-device" --out out/neo.img
+python3 tools/pack.py --elf "$target_dir/thumbv7m-none-eabi/release/neo-device" \
+  --core1 "$core1_build" --out out/neo.img
 
 sha=$(sha256sum out/neo.img | cut -d' ' -f1)
 echo "out/neo.img sha256 $sha"

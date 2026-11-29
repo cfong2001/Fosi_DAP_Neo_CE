@@ -168,14 +168,36 @@ impl Panel {
 
     /// Fills a rectangle with one RGB565 colour. The rectangle must fit.
     pub fn fill(&self, bus: &mut impl Bus, x: u16, y: u16, width: u16, height: u16, colour: u16) {
+        let count = usize::from(width) * usize::from(height);
+        self.draw(
+            bus,
+            x,
+            y,
+            width,
+            height,
+            core::iter::repeat_n(colour, count),
+        );
+    }
+
+    /// Writes RGB565 pixels into a rectangle, row by row from its top left.
+    /// The rectangle must fit; `pixels` should cover it.
+    pub fn draw(
+        &self,
+        bus: &mut impl Bus,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        pixels: impl IntoIterator<Item = u16>,
+    ) {
         assert!(width > 0 && height > 0 && x + width <= WIDTH && y + height <= HEIGHT);
         let [x0, x1] = [x, x + width - 1].map(u16::to_be_bytes);
         let [y0, y1] = [y, y + height - 1].map(u16::to_be_bytes);
         self.command(bus, COLUMNS, &[x0[0], x0[1], x1[0], x1[1]]);
         self.command(bus, ROWS, &[y0[0], y0[1], y1[0], y1[1]]);
         self.command(bus, MEMORY_WRITE, &[]);
-        let [high, low] = colour.to_be_bytes();
-        for _ in 0..u32::from(width) * u32::from(height) {
+        for colour in pixels {
+            let [high, low] = colour.to_be_bytes();
             self.send(bus, high, true);
             self.send(bus, low, true);
         }

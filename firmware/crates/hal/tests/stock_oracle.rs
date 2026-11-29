@@ -304,3 +304,31 @@ fn boot_clock_words_decode_to_a_tick() {
     );
     bus.delay_ms(1);
 }
+
+#[test]
+fn adc_matches_stock() {
+    use neo_hal::adc;
+    use neo_hal_regs::saradc;
+    let mut f = fixture("adc");
+    let bus = &mut f.recorder;
+    adc::init(bus);
+    let mut ours = vec!["case init".to_string()];
+    ours.extend(events(&bus.text()));
+    bus.events.clear();
+    adc::start(bus, adc::LADDER_CHANNEL);
+    ours.push("case start 1".into());
+    ours.extend(events(&bus.text()));
+    bus.events.clear();
+    // The fixture's reading, and the done bit the conversion sets.
+    bus.set(saradc::DATA, 37);
+    bus.set(
+        saradc::CTRL,
+        bus.get(saradc::CTRL) | saradc::CTRL_DONE.mask(),
+    );
+    assert!(adc::done(bus));
+    bus.events.clear();
+    assert_eq!(adc::take(bus), 37);
+    ours.push("case isr 37".into());
+    ours.extend(events(&bus.text()));
+    assert_same("adc", &f.lines, &ours);
+}

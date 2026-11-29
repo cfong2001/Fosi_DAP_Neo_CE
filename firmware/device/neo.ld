@@ -27,10 +27,12 @@ SECTIONS
 {
     .code ORIGIN(CODE) :
     {
+        __code_start = .;
         KEEP(*(.vector_table))
         *(.text .text.*)
         *(.rodata .rodata.*)
         . = ALIGN(4);
+        __code_end = .;
     } > CODE
 
     /* Only the entry vector: module 1 copies this segment and nothing else
@@ -63,6 +65,7 @@ SECTIONS
 }
 
 ASSERT(ADDR(.code) == 0x03050000, "code must start at 0x03050000 with the vector table")
+ASSERT(__code_end - __code_start == SIZEOF(.code), "the running-code symbols must span .code")
 ASSERT(SIZEOF(.code) <= 0x29C14, "code exceeds the stock module 0 code length 0x29C14")
 ASSERT(ADDR(.data) == 0x03004000, "the entry vector must load at 0x03004000")
 ASSERT(SIZEOF(.data) == 8, "only the 8-byte entry vector may be in .data")
