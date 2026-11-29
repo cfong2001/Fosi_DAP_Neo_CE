@@ -36,11 +36,10 @@ counted per sample and band. A third boot of that card plays its M3U,
 pulls the headphones out (playback pauses) and resumes with OK, with every
 word equal to emu.py.
 
-Emulated time: SysTick ticks, one per main-loop pass and one per delay
-poll, each run at once so a wait inside a pass takes its time; core 1 runs
-core1-emu's nominal 100 MHz. Core 0's own execution time inside a pass is
-not counted, so the timing is optimistic for core 0; the longest pass is
-reported in instructions.
+Emulated time: core 0 runs machine.CORE0_HZ instructions a second (an
+assumed 200 MHz at one instruction per cycle), so a long pass of the main
+loop takes its time while the DMA keeps reading; core 1 runs core1-emu's
+nominal 100 MHz. The longest pass is reported in instructions.
 
 Needs: ./build.sh (out/neo.img, target/core1), and the core-1 vectors
 (make -C core1 vectors).

@@ -10,8 +10,21 @@ ends at its wfi.
 
 The board is modelled only as far as the image needs:
 
-- SysTick's COUNTFLAG is set on every read, so a 1 ms delay costs one poll,
-  and each such read counts as a millisecond of emulated time.
+- Core 0 runs CORE0_HZ instructions per emulated second (an assumption:
+  one instruction per cycle at 200 MHz), so its own work takes emulated
+  time: every CORE0_HZ / 1000 instructions are a millisecond, in which
+  core 1 runs and the DMA moves its words. A wfi waits for the next
+  millisecond, and so does a SysTick COUNTFLAG poll that finds no tick
+  since the last one, so a 1 ms delay costs one poll.
+- Interrupts: SysTick (with TICKINT) pends its exception every
+  millisecond, the DMAC's line (IRQ 6) rises when channel 5 completes a
+  block whose control word has its interrupt enable and whose block
+  interrupt is unmasked, and NVIC.ISPR pends a line from software. The
+  NVIC model honours ISER/ICER, IPR and SHPR priorities, AIRCR's grouping,
+  PRIMASK and BASEPRI. An exception is taken at the start of a block, as
+  hardware would at an instruction boundary: the frame is pushed on the
+  stack in use (PSP or MSP), the handler runs on MSP, and its EXC_RETURN
+  unstacks it.
 - GPIO2's pad levels come from a script (power key, OK key, wheel), as do
   GPIO0's card detect and headphone jack inputs; GPIO0's output writes are
   decoded as the panel sees them, a byte per WR edge.
@@ -38,10 +51,13 @@ import sys
 from pathlib import Path
 
 from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
-from unicorn import (UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_INVALID, UC_HOOK_MEM_READ,
+from unicorn import (UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_INTR, UC_HOOK_MEM_INVALID, UC_HOOK_MEM_READ,
                      UC_HOOK_MEM_WRITE, UC_MEM_WRITE, UC_MODE_MCLASS, UC_MODE_THUMB, UC_PROT_EXEC,
                      UC_PROT_READ, UC_PROT_WRITE, Uc, UcError)
-from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M3
+from unicorn.arm_const import (UC_ARM_REG_BASEPRI, UC_ARM_REG_CONTROL, UC_ARM_REG_LR, UC_ARM_REG_MSP,
+                               UC_ARM_REG_PC, UC_ARM_REG_PRIMASK, UC_ARM_REG_PSP, UC_ARM_REG_R0,
+                               UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R12, UC_ARM_REG_SP,
+                               UC_ARM_REG_XPSR, UC_CPU_ARM_CORTEX_M3)
 
 FIRMWARE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FIRMWARE.parent / 'tools'))
@@ -78,6 +94,15 @@ I2S1 = 0x40030000
 I2S_TXCR, I2S_CKR, I2S_DMACR, I2S_XFER, I2S_CLR, I2S_TXDR = (I2S1 + o for o in (0, 8, 0x10, 0x1C, 0x20, 0x24))
 DMAC = 0x60000000
 SAR5, LLP5, CTL5, CFG5, CH_EN = (DMAC + o for o in (0x1B8, 0x1C8, 0x1D0, 0x1F8, 0x3A0))
+STATUS_BLOCK, MASK_BLOCK, CLEAR_BLOCK, DMA_CFG = (DMAC + o for o in (0x2F0, 0x318, 0x340, 0x398))
+INT_EN = 1
+DMAC_IRQ = 6
+NVIC_ISER, NVIC_ICER, NVIC_ISPR, NVIC_ICPR, NVIC_IPR = 0xE000E100, 0xE000E180, 0xE000E200, 0xE000E280, 0xE000E400
+SCB_ICSR, SCB_AIRCR, SCB_SHPR3 = 0xE000ED04, 0xE000ED0C, 0xE000ED20
+PENDSTSET, PENDSTCLR = 1 << 26, 1 << 25
+SYSTICK = 15
+EXCEPTION_EXIT = 8          # Unicorn's interrupt number for a branch to EXC_RETURN
+FRAME_REGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R12, UC_ARM_REG_LR)
 CHANNEL5 = 1 << 5
 SARADC_DATA, SARADC_CTRL = 0x400D0000, 0x400D0008
 ADC_START, ADC_DONE = 1 << 4, 1 << 6
@@ -94,6 +119,8 @@ DAC_RATES = {1: 44100, 2: 48000, 3: 88200, 4: 96000, 5: 176400, 6: 192000}
 DEVICE3 = 0x2000
 EMMC_BLOCKS = 0x20000
 CORE1_HZ = 100_000_000
+CORE0_HZ = 200_000_000
+CORE0_PER_MS = CORE0_HZ // 1000
 CORE1_BUILD = FIRMWARE / 'target' / 'core1'
 
 
@@ -321,13 +348,29 @@ class Board:
         self.address_phase = None
         self.i2c = []               # 'i2c w 0x66 HEX' / 'i2c r 0x66 HEX 0xVV', as the fixtures
         self.ms = 0                 # emulated time
-        self.dma = None             # [SAR, words left in the block, next item]
+        self.dma = None             # [SAR, words left in the block, next item, control]
+        self.cycles = 0             # core-0 instructions into the current millisecond
+        self.countflag = False      # a millisecond ended since SysTick's CSR was last read
+        self.enabled = 0            # NVIC lines enabled, bit n for IRQ n
+        self.pending = 0            # NVIC lines pending
+        self.systick_pending = False
+        self.prigroup = 0
+        self.active = []            # (vector, EXC_RETURN, CONTROL) per exception being handled
+        self.irq_due = None
+        self.exception_exit = False
+        self.resume_at = None       # where a wfi that an interrupt cut short resumes
+        self.check_after = 0
+        self.status_block = 0
+        self.mask_block = 0
+        self.taken = {}             # exceptions taken, by vector
+        self.longest_masked = 0     # most instructions run with BASEPRI or PRIMASK raised and an interrupt waiting
         self.played = []            # (word, ms) per word the DMA moved to the FIFO
         self.dma_credit = 0.0
         self.core1_events = []
         self.cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
         self.block_sizes = {}
         self.uc.hook_add(UC_HOOK_BLOCK, self._on_block)
+        self.uc.hook_add(UC_HOOK_INTR, self._on_intr)
         for at in range(0, code_len - 1, 2):
             if code[at:at + 2] == WFI:
                 self.uc.hook_add(UC_HOOK_CODE, self._on_wfi, begin=CODE_BASE + at, end=CODE_BASE + at)
@@ -344,6 +387,17 @@ class Board:
     # Core 0's execution.
 
     def _on_block(self, uc, address, size, _):
+        if self.pending or self.systick_pending:
+            if self.check_after > 0:
+                self.check_after -= 1
+            else:
+                vector = self._deliverable()
+                if vector is not None:
+                    self.irq_due = vector
+                    uc.emu_stop()
+                    return
+                # Masked: look again a few blocks on, not on every block.
+                self.check_after = 16
         key = (address, size)
         count = self.block_sizes.get(key)
         if count is None:
@@ -352,10 +406,101 @@ class Board:
         self.steps += count
         if self.watch[0] <= address < self.watch[1]:
             self.watched += count
+        self.cycles += count
+        if self.cycles >= CORE0_PER_MS:
+            self.cycles -= CORE0_PER_MS
+            self._tick()
 
     def _on_wfi(self, uc, address, size, _):
-        self.stop_at = address
+        vector = self._deliverable()
+        if vector is not None:
+            # A pending interrupt does not let wfi sleep.
+            self.irq_due, self.resume_at = vector, address + 2
+        else:
+            self.stop_at = address
         uc.emu_stop()
+
+    def _on_intr(self, uc, intno, _):
+        if intno == EXCEPTION_EXIT and self.active:
+            self.exception_exit = True
+        else:
+            self.faults.append(f'exception {intno} at pc {uc.reg_read(UC_ARM_REG_PC):#010x}')
+        uc.emu_stop()
+
+    # Interrupts.
+
+    def priority(self, vector):
+        if vector == SYSTICK:
+            return self.word(SCB_SHPR3) >> 24
+        irq = vector - 16
+        return self.word(NVIC_IPR + irq // 4 * 4) >> (irq % 4 * 8) & 0xFF
+
+    def _group(self, priority):
+        return priority >> (self.prigroup + 1)
+
+    def _deliverable(self):
+        """The vector to take now, if any: pending, enabled, and more urgent
+        than what runs (the active exceptions, BASEPRI and PRIMASK)."""
+        uc = self.uc
+        if uc.reg_read(UC_ARM_REG_PRIMASK) & 1:
+            return None
+        running = min((self._group(self.priority(v)) for v, _, _ in self.active), default=1 << 8)
+        basepri = uc.reg_read(UC_ARM_REG_BASEPRI) & 0xFF
+        if basepri:
+            running = min(running, self._group(basepri))
+        candidates = [SYSTICK] if self.systick_pending else []
+        ready = self.pending & self.enabled
+        candidates += [16 + irq for irq in range(32) if ready >> irq & 1]
+        best = min(candidates, key=lambda v: (self.priority(v), v), default=None)
+        if best is not None and self._group(self.priority(best)) < running:
+            return best
+        return None
+
+    def _enter(self, vector, pc):
+        """Exception entry: stack the frame, switch to MSP, jump to the handler."""
+        uc = self.uc
+        control = uc.reg_read(UC_ARM_REG_CONTROL)
+        on_psp = not self.active and control & 2
+        sp_reg = UC_ARM_REG_PSP if on_psp else UC_ARM_REG_MSP
+        sp = uc.reg_read(sp_reg)
+        xpsr = uc.reg_read(UC_ARM_REG_XPSR)
+        frame = sp - 32
+        if frame & 7:
+            frame -= 4
+            xpsr |= 1 << 9
+        words = [uc.reg_read(r) for r in FRAME_REGS] + [pc, xpsr]
+        uc.mem_write(frame, struct.pack('<8I', *words))
+        uc.reg_write(sp_reg, frame)
+        if on_psp:
+            uc.reg_write(UC_ARM_REG_CONTROL, control & ~2)
+        exc_return = 0xFFFFFFF1 if self.active else 0xFFFFFFFD if on_psp else 0xFFFFFFF9
+        uc.reg_write(UC_ARM_REG_LR, exc_return)
+        self.active.append((vector, exc_return, control))
+        if vector == SYSTICK:
+            self.systick_pending = False
+        else:
+            self.pending &= ~(1 << (vector - 16))
+        self.taken[vector] = self.taken.get(vector, 0) + 1
+        return self.word(self.word(VTOR) + 4 * vector) & ~1
+
+    def _exit(self):
+        """Exception return: unstack the frame onto the stack it came from."""
+        uc = self.uc
+        vector, exc_return, control = self.active.pop()
+        on_psp = exc_return == 0xFFFFFFFD
+        if on_psp:
+            uc.reg_write(UC_ARM_REG_CONTROL, control)
+        sp_reg = UC_ARM_REG_PSP if on_psp else UC_ARM_REG_MSP
+        sp = uc.reg_read(sp_reg)
+        words = struct.unpack('<8I', uc.mem_read(sp, 32))
+        for reg, value in zip(FRAME_REGS, words):
+            uc.reg_write(reg, value)
+        xpsr = words[7]
+        uc.reg_write(sp_reg, sp + 32 + (4 if xpsr & 1 << 9 else 0))
+        uc.reg_write(UC_ARM_REG_XPSR, xpsr & ~(1 << 9) & ~0x1FF)
+        if vector == 16 + DMAC_IRQ and self.status_block & self.mask_block:
+            self.pending |= 1 << DMAC_IRQ   # the line is a level: still raised
+        return words[6]
 
     def _on_forbidden(self, uc, access, address, size, value, _):
         kind = 'write' if access == UC_MEM_WRITE else 'read'
@@ -366,14 +511,29 @@ class Board:
         return False
 
     def run_to_wfi(self, start, limit):
-        """Execute from start until the next wfi; return the instructions run before it."""
+        """Execute from start until the next wfi in thread mode, taking
+        interrupts on the way; return the instructions run before it."""
         self.steps, self.stop_at = 0, None
-        try:
-            self.uc.emu_start(start | 1, 0, count=limit)
-        except UcError as err:
-            raise AssertionError(f'{err} at pc {self.uc.reg_read(UC_ARM_REG_PC):#010x}') from None
-        if self.faults:
-            raise AssertionError('; '.join(self.faults[:5]))
+        pc = start
+        while True:
+            self.irq_due, self.exception_exit, self.resume_at = None, False, None
+            try:
+                self.uc.emu_start(pc | 1, 0, count=max(1, limit - self.steps))
+            except UcError as err:
+                raise AssertionError(f'{err} at pc {self.uc.reg_read(UC_ARM_REG_PC):#010x}') from None
+            if self.faults:
+                raise AssertionError('; '.join(self.faults[:5]))
+            if self.irq_due is not None:
+                at = self.resume_at if self.resume_at is not None else self.uc.reg_read(UC_ARM_REG_PC)
+                pc = self._enter(self.irq_due, at)
+            elif self.exception_exit:
+                pc = self._exit()
+            elif self.stop_at is not None and self.active:
+                raise AssertionError(f'wfi at {self.stop_at:#x} inside exception {self.active[-1][0]}')
+            else:
+                break
+            if self.steps >= limit:
+                break
         if self.stop_at is None:
             raise AssertionError(f'no wfi within {limit} instructions')
         return self.steps
@@ -383,12 +543,20 @@ class Board:
         return self.run_to_wfi(self.stop_at + 2, limit)
 
     def tick(self):
+        """Core 0 idles to the end of this millisecond, which then passes."""
+        self.cycles = 0
+        self._tick()
+
+    def _tick(self):
         """One emulated millisecond for everything but core 0: core 1 runs
-        its share and the DMA moves its words."""
+        its share, the DMA moves its words and SysTick fires."""
         self.ms += 1
         if self.core1:
             self.core1.run(CORE1_HZ // 1000)
         self.advance(1, self.ms)
+        self.countflag = True
+        if self.word(SYST_CSR) & 3 == 3:
+            self.systick_pending = True
 
     # Registers.
 
@@ -408,9 +576,19 @@ class Board:
         if page == MBOX:
             return self.mailbox.read(offset)
         if address == SYST_CSR:
-            self.regs[SYST_CSR] = self.word(SYST_CSR) | 1 << 16
-            # A delay poll: a millisecond passes while core 0 waits in it.
-            self.tick()
+            if not self.countflag:
+                # A delay poll: core 0 waits in it for the millisecond to end.
+                self.tick()
+            self.countflag = False
+            return self.word(SYST_CSR) | 1 << 16
+        elif address in (NVIC_ISER, NVIC_ICER):
+            return self.enabled
+        elif address in (NVIC_ISPR, NVIC_ICPR):
+            return self.pending
+        elif address == SCB_ICSR:
+            return self.word(SCB_ICSR) | (PENDSTSET if self.systick_pending else 0)
+        elif address == STATUS_BLOCK:
+            return self.status_block & self.mask_block
         elif address == I2C_IPD:
             return self.ipd
         elif address == CFG5 and self.word(CFG5) & 1 << 8:
@@ -448,6 +626,28 @@ class Board:
                 self.dma = None
         elif address == SARADC_CTRL and value & ADC_START:
             value |= ADC_DONE
+        elif address in (NVIC_ISER, NVIC_ICER, NVIC_ISPR, NVIC_ICPR):
+            if address == NVIC_ISER:
+                self.enabled |= value
+            elif address == NVIC_ICER:
+                self.enabled &= ~value
+            elif address == NVIC_ISPR:
+                self.pending |= value
+            else:
+                self.pending &= ~value
+            return
+        elif address == SCB_ICSR:
+            if value & PENDSTCLR:
+                self.systick_pending = False
+            return
+        elif address == SCB_AIRCR and value >> 16 == 0x05FA:
+            self.prigroup = value >> 8 & 7
+        elif address == MASK_BLOCK:
+            enable = value >> 8 & 0xFF
+            self.mask_block = self.mask_block & ~enable | value & enable
+        elif address == CLEAR_BLOCK:
+            self.status_block &= ~value
+            return
         self.regs[address] = value
 
     def _on_register_write(self, address, value):
@@ -499,8 +699,8 @@ class Board:
     # The DMA and I2S, in emulated time.
 
     def _item(self, address):
-        source, _, following, _, words = struct.unpack('<5I', self.uc.mem_read(address, 20))
-        return [source, words, following]
+        source, _, following, control, words = struct.unpack('<5I', self.uc.mem_read(address, 20))
+        return [source, words, following, control]
 
     def transmitting(self):
         return bool(self.dma) and self.word(I2S_XFER) & 1 and self.word(CH_EN) & CHANNEL5
@@ -530,6 +730,10 @@ class Board:
             dma[0] += 4 * k
             dma[1] -= k
             n -= k
+            if dma[1] == 0 and dma[3] & INT_EN:
+                self.status_block |= CHANNEL5
+                if self.mask_block & CHANNEL5 and self.word(DMA_CFG) & 1:
+                    self.pending |= 1 << DMAC_IRQ
         self.regs[SAR5] = dma[0] if dma[1] else self._item(dma[2])[0]
 
     # Memory.
