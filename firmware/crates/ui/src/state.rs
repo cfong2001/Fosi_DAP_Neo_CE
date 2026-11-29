@@ -1,0 +1,301 @@
+//! What the rest of the firmware tells the interface: the library view,
+//! the track playing and the settings. The interface only reads it and
+//! answers with [`Command`]s; the firmware applies them and updates it.
+
+use core::cmp::Ordering;
+
+pub use neo_playlist::Stats as PlaylistStats;
+pub use neo_theater::Theme;
+
+#[derive(Clone, Copy, Debug)]
+pub struct AppState<'a> {
+    pub theme: Theme,
+    /// Wall clock, when it is set.
+    pub clock: Option<(u8, u8)>,
+    pub battery: Battery,
+    pub headphones: bool,
+    pub bluetooth: bool,
+    pub library: Folder<'a>,
+    pub playing: Option<NowPlaying<'a>>,
+    pub settings: Settings,
+    pub eq_presets: &'a [EqPreset<'a>],
+    pub playlists: &'a [Playlist<'a>],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+/// The folder (or album, or playlist) being browsed, its entries already
+/// ordered by [`sort_entries`].
+#[derive(Clone, Copy, Debug)]
+pub struct Folder<'a> {
+    pub title: &'a str,
+    /// 0 at the music root.
+    pub depth: u8,
+    pub entries: &'a [Entry<'a>],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntryKind {
+    Folder,
+    Track,
+    Playlist,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry<'a> {
+    pub kind: EntryKind,
+    pub file_name: &'a str,
+    /// The title tag, when the file has one.
+    pub title: Option<&'a str>,
+}
+
+impl<'a> Entry<'a> {
+    /// The title tag, or the file name (extension kept) when it is absent
+    /// or empty, as CE's `player_title` does.
+    pub fn label(&self) -> &'a str {
+        label(self.title, self.file_name)
+    }
+}
+
+fn label<'a>(title: Option<&'a str>, file_name: &'a str) -> &'a str {
+    title.filter(|t| !t.trim().is_empty()).unwrap_or(file_name)
+}
+
+/// Folders first, then by label in natural order (`neo_core::sort`: digit
+/// runs compare by value, case and accents fold), ties by file name.
+pub fn sort_entries(entries: &mut [Entry<'_>]) {
+    entries.sort_unstable_by(|a, b| {
+        let folder = |e: &Entry| e.kind != EntryKind::Folder;
+        folder(a)
+            .cmp(&folder(b))
+            .then_with(|| natural(a.label(), b.label()))
+            .then_with(|| natural(a.file_name, b.file_name))
+    });
+}
+
+/// Natural order of two strings through `neo_core::sort` (UTF-16; names
+/// longer than 255 units compare on their first 255).
+pub fn natural(a: &str, b: &str) -> Ordering {
+    let mut ua = [0u16; 255];
+    let mut ub = [0u16; 255];
+    let utf16 = |s: &str, out: &mut [u16; 255]| {
+        let mut n = 0;
+        for (slot, unit) in out.iter_mut().zip(s.encode_utf16()) {
+            *slot = unit;
+            n += 1;
+        }
+        n
+    };
+    let (na, nb) = (utf16(a, &mut ua), utf16(b, &mut ub));
+    neo_core::sort::compare(&ua[..na], &ub[..nb])
+}
+
+/// A decoded cover: native RGB565, row-major.
+#[derive(Clone, Copy, Debug)]
+pub struct Cover<'a> {
+    pub width: u16,
+    pub height: u16,
+    pub pixels: &'a [u16],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NowPlaying<'a> {
+    /// Changes when the track does; restarts the title scroll.
+    pub track: u32,
+    pub file_name: &'a str,
+    pub title: Option<&'a str>,
+    pub artist: Option<&'a str>,
+    pub album: Option<&'a str>,
+    /// Codec label for the badge and track info: "FLAC", "MP3", "Opus"...
+    pub format: &'a str,
+    pub sample_rate: u32,
+    /// Bits per sample; 0 for lossy formats.
+    pub bits: u8,
+    pub bitrate_kbps: u32,
+    pub size_bytes: u64,
+    pub elapsed_ms: u32,
+    pub duration_ms: u32,
+    pub playing: bool,
+    pub cover: Option<Cover<'a>>,
+}
+
+impl<'a> NowPlaying<'a> {
+    pub fn label(&self) -> &'a str {
+        label(self.title, self.file_name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PlayMode {
+    Once,
+    All,
+    One,
+    Shuffle,
+}
+
+/// The CS43198's interpolation filters (DS1156F2 7.5.2), in `neo_hal`'s
+/// `dac::Filter` order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DacFilter {
+    FastLowLatency,
+    FastLinearPhase,
+    SlowLowLatency,
+    SlowLinearPhase,
+    NonOversampling,
+}
+
+impl DacFilter {
+    pub const ALL: [DacFilter; 5] = [
+        DacFilter::FastLowLatency,
+        DacFilter::FastLinearPhase,
+        DacFilter::SlowLowLatency,
+        DacFilter::SlowLinearPhase,
+        DacFilter::NonOversampling,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DacFilter::FastLowLatency => "Fast, low latency",
+            DacFilter::FastLinearPhase => "Fast, linear phase",
+            DacFilter::SlowLowLatency => "Slow, low latency",
+            DacFilter::SlowLinearPhase => "Slow, linear phase",
+            DacFilter::NonOversampling => "Non-oversampling",
+        }
+    }
+
+    pub fn note(self) -> &'static str {
+        match self {
+            DacFilter::FastLowLatency => "Stock: sharp cut-off, no pre-ringing",
+            DacFilter::FastLinearPhase => "Sharp cut-off, symmetric ringing",
+            DacFilter::SlowLowLatency => "Gentle roll-off, least ringing",
+            DacFilter::SlowLinearPhase => "Gentle roll-off, symmetric",
+            DacFilter::NonOversampling => "No filter: images above Nyquist",
+        }
+    }
+}
+
+/// The three values a Power Profile sets (`patches/power/profiles`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PowerValues {
+    pub brightness_percent: u8,
+    pub screen_off_s: u16,
+    /// 0: never.
+    pub power_off_min: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PowerProfile {
+    High,
+    Balanced,
+    Saver,
+}
+
+impl PowerProfile {
+    pub const ALL: [PowerProfile; 3] = [
+        PowerProfile::High,
+        PowerProfile::Balanced,
+        PowerProfile::Saver,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PowerProfile::High => "High",
+            PowerProfile::Balanced => "Balanced",
+            PowerProfile::Saver => "Battery Saver",
+        }
+    }
+
+    pub fn values(self) -> PowerValues {
+        let (brightness_percent, screen_off_s, power_off_min) = match self {
+            PowerProfile::High => (100, 60, 0),
+            PowerProfile::Balanced => (60, 30, 10),
+            PowerProfile::Saver => (20, 10, 5),
+        };
+        PowerValues {
+            brightness_percent,
+            screen_off_s,
+            power_off_min,
+        }
+    }
+
+    /// The profile whose three values all match, if any; a value changed
+    /// by hand leaves none marked.
+    pub fn matching(values: PowerValues) -> Option<PowerProfile> {
+        Self::ALL.into_iter().find(|p| p.values() == values)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BtAutoOff {
+    Min5,
+    Min10,
+    Never,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// Index into [`AppState::eq_presets`].
+    pub eq: usize,
+    pub dac_filter: DacFilter,
+    pub power: PowerValues,
+    pub theater: bool,
+    pub focus: bool,
+    pub play_mode: PlayMode,
+    pub bt_auto_off: BtAutoOff,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EqSource {
+    BuiltIn,
+    /// Fitted from an AutoEQ GraphicEQ file (`neo_eq::fit`), with the fit's
+    /// RMS error in tenths of a dB.
+    AutoEq {
+        rms_tenths: u16,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EqPreset<'a> {
+    pub name: &'a str,
+    pub source: EqSource,
+    /// Tenths of a dB per band, ±`neo_eq::MAX_GAIN`, on `neo_eq::BANDS`.
+    pub gains: [i16; 31],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Playlist<'a> {
+    pub name: &'a str,
+    /// The import's counts (`neo_playlist::import`).
+    pub stats: PlaylistStats,
+}
+
+/// What the interface asks the firmware to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// Open or play `library.entries[index]`.
+    OpenEntry(usize),
+    /// Show the parent of the browsed folder.
+    ParentFolder,
+    /// Browse the music root.
+    BrowseRoot,
+    OpenPlaylist(usize),
+    TogglePause,
+    Next,
+    Prev,
+    /// Seek by this many seconds.
+    Seek(i16),
+    Volume(i8),
+    SetEq(usize),
+    SetDacFilter(DacFilter),
+    SetPower(PowerProfile),
+    SetTheme(Theme),
+    SetTheater(bool),
+    SetFocus(bool),
+    SetPlayMode(PlayMode),
+    SetBtAutoOff(BtAutoOff),
+    ToggleBluetooth,
+}

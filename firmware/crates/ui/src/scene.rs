@@ -1,0 +1,528 @@
+//! The retained widget model.
+//!
+//! Each frame the screens describe what should be on screen as a flat list
+//! of [`Node`]s, back to front: a rectangle and what paints it. [`Retained`]
+//! keeps a hash of every node from the last frame, so only the rectangles
+//! whose nodes changed, appeared or went away are repainted: a cursor move
+//! repaints two rows, a clock tick one label. Painting a damaged rectangle
+//! repaints every node under it, clipped to it, so nodes may overlap.
+
+use core::fmt;
+use core::hash::{Hash, Hasher};
+
+use neo_ui_assets::Icon;
+
+use crate::gfx::{Canvas, Damage, Framebuffer, Rect, blend};
+use crate::state::Cover;
+use crate::text::{Face, Fonts};
+
+/// Text a node owns: a borrowed string, or a short formatted one.
+#[derive(Clone, Copy, Debug, Hash)]
+pub enum Label<'a> {
+    Str(&'a str),
+    Buf(Buf),
+}
+
+impl Label<'_> {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Label::Str(s) => s,
+            Label::Buf(b) => b.as_str(),
+        }
+    }
+}
+
+/// A short string formatted in place; longer text is cut at a character.
+#[derive(Clone, Copy, Debug, Hash)]
+pub struct Buf {
+    bytes: [u8; 40],
+    len: u8,
+}
+
+impl Default for Buf {
+    fn default() -> Self {
+        Self {
+            bytes: [0; 40],
+            len: 0,
+        }
+    }
+}
+
+impl Buf {
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or("")
+    }
+
+    pub fn format(args: fmt::Arguments) -> Self {
+        let mut b = Buf::default();
+        let _ = fmt::write(&mut b, args);
+        b
+    }
+}
+
+impl fmt::Write for Buf {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for c in s.chars() {
+            let mut tmp = [0; 4];
+            let enc = c.encode_utf8(&mut tmp).as_bytes();
+            let at = usize::from(self.len);
+            if at + enc.len() > self.bytes.len() {
+                return Err(fmt::Error);
+            }
+            self.bytes[at..at + enc.len()].copy_from_slice(enc);
+            self.len += enc.len() as u8;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Overflow {
+    Clip,
+    Ellipsis,
+    /// Left-aligned and shifted left by this many pixels when too wide.
+    Scroll(i16),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Paint<'a> {
+    Fill(u16),
+    RoundRect {
+        color: u16,
+        radius: u8,
+    },
+    Outline {
+        color: u16,
+        radius: u8,
+        width: u8,
+    },
+    /// A line of text with its line top at the rectangle's top.
+    Text {
+        text: Label<'a>,
+        face: Face,
+        color: u16,
+        align: Align,
+        overflow: Overflow,
+    },
+    /// An icon mask centred in the rectangle.
+    Icon {
+        icon: Icon,
+        color: u16,
+    },
+    Cover {
+        cover: Cover<'a>,
+        ground: u16,
+        radius: u8,
+    },
+    /// The progress bar: 6-row columns across the rectangle's middle, the
+    /// knob at the played fraction (0..=1000).
+    Progress {
+        fraction: u16,
+        played: [u16; 6],
+        unplayed: [u16; 6],
+        knob: u16,
+        stroke: u16,
+    },
+    Battery {
+        percent: u8,
+        charging: bool,
+        ink: u16,
+        ground: u16,
+    },
+    /// The no-art music note.
+    Note {
+        color: u16,
+    },
+    /// A padlock.
+    Lock {
+        color: u16,
+        ground: u16,
+    },
+    /// 31 band gains in tenths of a dB as bars about a zero line.
+    EqBars {
+        gains: [i16; 31],
+        bar: u16,
+        axis: u16,
+    },
+    /// A radio mark, filled when on.
+    Radio {
+        on: bool,
+        color: u16,
+        ground: u16,
+    },
+    /// A horizontal meter filled to `fraction` (0..=1000).
+    Meter {
+        fraction: u16,
+        fill: u16,
+        track: u16,
+    },
+}
+
+impl Hash for Paint<'_> {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        core::mem::discriminant(self).hash(h);
+        match self {
+            Paint::Fill(c) => c.hash(h),
+            Paint::RoundRect { color, radius } => (color, radius).hash(h),
+            Paint::Outline {
+                color,
+                radius,
+                width,
+            } => (color, radius, width).hash(h),
+            Paint::Text {
+                text,
+                face,
+                color,
+                align,
+                overflow,
+            } => (text.as_str(), face, color, align, overflow).hash(h),
+            Paint::Icon { icon, color } => (icon.offset, icon.width, icon.height, color).hash(h),
+            Paint::Cover {
+                cover,
+                ground,
+                radius,
+            } => {
+                (
+                    cover.pixels.as_ptr() as usize,
+                    cover.pixels.len(),
+                    cover.width,
+                    cover.height,
+                )
+                    .hash(h);
+                (ground, radius).hash(h);
+            }
+            Paint::Progress {
+                fraction,
+                played,
+                unplayed,
+                knob,
+                stroke,
+            } => (fraction, played, unplayed, knob, stroke).hash(h),
+            Paint::Battery {
+                percent,
+                charging,
+                ink,
+                ground,
+            } => (percent, charging, ink, ground).hash(h),
+            Paint::Note { color } => color.hash(h),
+            Paint::Lock { color, ground } => (color, ground).hash(h),
+            Paint::EqBars { gains, bar, axis } => (gains, bar, axis).hash(h),
+            Paint::Radio { on, color, ground } => (on, color, ground).hash(h),
+            Paint::Meter {
+                fraction,
+                fill,
+                track,
+            } => (fraction, fill, track).hash(h),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Node<'a> {
+    pub rect: Rect,
+    pub paint: Paint<'a>,
+}
+
+pub const NODES: usize = 72;
+
+/// One frame's nodes, back to front.
+pub struct Scene<'a> {
+    nodes: [Option<Node<'a>>; NODES],
+    len: usize,
+}
+
+impl Default for Scene<'_> {
+    fn default() -> Self {
+        Self {
+            nodes: [None; NODES],
+            len: 0,
+        }
+    }
+}
+
+impl<'a> Scene<'a> {
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Adds a node; past [`NODES`] the node is dropped (a debug build
+    /// panics, since every screen's count is fixed by its layout).
+    pub fn push(&mut self, rect: Rect, paint: Paint<'a>) {
+        debug_assert!(self.len < NODES, "scene full");
+        if self.len < NODES {
+            self.nodes[self.len] = Some(Node { rect, paint });
+            self.len += 1;
+        }
+    }
+
+    pub fn nodes(&self) -> impl Iterator<Item = &Node<'a>> {
+        self.nodes[..self.len].iter().flatten()
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+/// FNV-1a, so hashes are the same on every build.
+struct Fnv(u64);
+
+impl Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+}
+
+fn node_hash(node: &Node) -> u64 {
+    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+    node.rect.hash(&mut h);
+    node.paint.hash(&mut h);
+    h.finish()
+}
+
+/// The last frame's nodes, as (rectangle, content hash) pairs.
+pub struct Retained {
+    last: [(Rect, u64); NODES],
+    len: usize,
+    fresh: bool,
+}
+
+impl Default for Retained {
+    fn default() -> Self {
+        Self {
+            last: [(Rect::default(), 0); NODES],
+            len: 0,
+            fresh: true,
+        }
+    }
+}
+
+impl Retained {
+    /// Forgets the last frame, so the next one repaints everything.
+    pub fn invalidate(&mut self) {
+        self.fresh = true;
+    }
+
+    /// The rectangles `scene` changed since the last call, which it then
+    /// remembers. Nodes match by rectangle and content, not by position in
+    /// the list, so a node added early does not dirty every node after it;
+    /// the cost is that reordering two unchanged overlapping nodes is not
+    /// seen, which no screen does.
+    pub fn update(&mut self, scene: &Scene) -> Damage {
+        let mut damage = if self.fresh {
+            Damage::full()
+        } else {
+            Damage::default()
+        };
+        self.fresh = false;
+        let mut matched = [false; NODES];
+        let mut next = [(Rect::default(), 0); NODES];
+        let mut n = 0;
+        for node in scene.nodes() {
+            let now = (node.rect, node_hash(node));
+            match (0..self.len).find(|&i| !matched[i] && self.last[i] == now) {
+                Some(i) => matched[i] = true,
+                None => damage.add(node.rect),
+            }
+            next[n] = now;
+            n += 1;
+        }
+        for (i, gone) in self.last[..self.len].iter().enumerate() {
+            if !matched[i] {
+                damage.add(gone.0);
+            }
+        }
+        self.last = next;
+        self.len = n;
+        damage
+    }
+}
+
+/// Repaints `damage` from `scene` into `fb` (the part `fb` holds).
+pub fn render<F: Framebuffer + ?Sized>(scene: &Scene, damage: &Damage, fb: &mut F, fonts: &Fonts) {
+    for &area in damage.rects() {
+        let mut canvas = Canvas::new(fb, area);
+        if canvas.clip().is_empty() {
+            continue;
+        }
+        for node in scene.nodes() {
+            canvas.clipped(node.rect, |c| {
+                if !c.clip().is_empty() {
+                    paint(c, node, fonts);
+                }
+            });
+        }
+    }
+}
+
+fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fonts) {
+    let r = node.rect;
+    match node.paint {
+        Paint::Fill(color) => c.fill(r, color),
+        Paint::RoundRect { color, radius } => c.round_rect(r, i16::from(radius), color),
+        Paint::Outline {
+            color,
+            radius,
+            width,
+        } => c.round_outline(r, i16::from(radius), i16::from(width), color),
+        Paint::Text {
+            text,
+            face,
+            color,
+            align,
+            overflow,
+        } => {
+            let s = text.as_str();
+            let width = fonts.measure(face, s);
+            let fits = width <= r.w;
+            match overflow {
+                Overflow::Ellipsis if !fits => {
+                    let (end, _) = fonts.fit(face, s, r.w);
+                    let x = fonts.draw(c, face, r.x, r.y, &s[..end], color);
+                    fonts.draw(c, face, x, r.y, "…", color);
+                }
+                Overflow::Scroll(offset) if !fits => {
+                    fonts.draw(c, face, r.x - offset, r.y, s, color);
+                }
+                _ => {
+                    let x = match align {
+                        Align::Left => r.x,
+                        Align::Center => r.x + (r.w - width) / 2,
+                        Align::Right => r.right() - width,
+                    };
+                    fonts.draw(c, face, x, r.y, s, color);
+                }
+            }
+        }
+        Paint::Icon { icon, color } => {
+            let x = r.x + (r.w - i16::from(icon.width)) / 2;
+            let y = r.y + (r.h - i16::from(icon.height)) / 2;
+            c.mask(x, y, icon.width, icon.height, icon.data(), color);
+        }
+        Paint::Cover {
+            cover,
+            ground,
+            radius,
+        } => c.cover(r, &cover, i16::from(radius), ground),
+        Paint::Progress {
+            fraction,
+            played,
+            unplayed,
+            knob,
+            stroke,
+        } => {
+            let top = r.y + (r.h - 6) / 2;
+            let span = r.w - 14;
+            let filled = (i32::from(span) * i32::from(fraction.min(1000)) / 1000) as i16;
+            let x0 = r.x + 7;
+            for (row, (&p, &u)) in played.iter().zip(&unplayed).enumerate() {
+                c.fill(Rect::new(x0, top + row as i16, filled, 1), p);
+                c.fill(
+                    Rect::new(x0 + filled, top + row as i16, span - filled, 1),
+                    u,
+                );
+            }
+            let cx = i32::from(x0 + filled) * 16;
+            let cy = i32::from(top) * 16 + 48;
+            c.disc(cx, cy, 7 * 16 + 8, stroke);
+            c.disc(cx, cy, 5 * 16 + 8, knob);
+        }
+        Paint::Battery {
+            percent,
+            charging,
+            ink,
+            ground,
+        } => {
+            let shell = Rect::new(r.x, r.y, r.w - 3, r.h);
+            c.round_rect(shell, 3, ink);
+            c.round_rect(shell.inset(2, 2), 2, ground);
+            c.round_rect(Rect::new(shell.right(), r.y + r.h / 2 - 3, 3, 6), 1, ink);
+            let inner = shell.inset(3, 3);
+            let w = (i32::from(inner.w) * i32::from(percent.min(100)) / 100).max(1) as i16;
+            let fill = if charging {
+                0x3E8A
+            } else if percent <= 15 {
+                0xE8E4
+            } else {
+                ink
+            };
+            c.round_rect(Rect::new(inner.x, inner.y, w, inner.h), 1, fill);
+        }
+        Paint::Note { color } => {
+            // Stem, flag and an elliptical head, after CE's placeholder.
+            let (cx, top) = (r.x + r.w / 2, r.y + r.h / 2 - 24);
+            c.fill(Rect::new(cx + 2, top, 4, 40), color);
+            c.round_rect(Rect::new(cx + 2, top, 16, 6), 2, color);
+            let head = Rect::new(cx - 14, top + 34, 20, 13);
+            c.round_rect(head, 6, color);
+        }
+        Paint::Lock { color, ground } => {
+            let body = Rect::new(r.x, r.y + r.h * 2 / 5, r.w, r.h * 3 / 5);
+            let ring = Rect::new(r.x + r.w / 6, r.y, r.w * 2 / 3, r.h * 4 / 5);
+            c.round_outline(ring, ring.w / 2, 4, color);
+            c.round_rect(body, 5, color);
+            let hole = Rect::new(r.x + r.w / 2 - 3, body.y + body.h / 2 - 5, 6, 10);
+            c.round_rect(hole, 3, ground);
+        }
+        Paint::EqBars { gains, bar, axis } => {
+            let mid = r.y + r.h / 2;
+            c.fill(Rect::new(r.x, mid, r.w, 1), axis);
+            let pitch = r.w / 31;
+            let half = r.h / 2 - 1;
+            for (i, &g) in gains.iter().enumerate() {
+                let len = (i32::from(g) * i32::from(half) / i32::from(neo_eq::MAX_GAIN)) as i16;
+                let x = r.x + i as i16 * pitch;
+                let bar_rect = if len >= 0 {
+                    Rect::new(x, mid - len, pitch - 2, len + 1)
+                } else {
+                    Rect::new(x, mid, pitch - 2, 1 - len)
+                };
+                c.round_rect(bar_rect, 1, bar);
+            }
+        }
+        Paint::Radio { on, color, ground } => {
+            let (cx, cy) = (
+                i32::from(r.x) * 16 + i32::from(r.w) * 8,
+                i32::from(r.y) * 16 + i32::from(r.h) * 8,
+            );
+            c.disc(cx, cy, 8 * 16, color);
+            c.disc(cx, cy, 6 * 16, ground);
+            if on {
+                c.disc(cx, cy, 4 * 16, color);
+            }
+        }
+        Paint::Meter {
+            fraction,
+            fill,
+            track,
+        } => {
+            c.round_rect(r, r.h / 2, track);
+            let w = (i32::from(r.w) * i32::from(fraction.min(1000)) / 1000) as i16;
+            if w > 0 {
+                c.round_rect(Rect::new(r.x, r.y, w.max(r.h), r.h), r.h / 2, fill);
+            }
+        }
+    }
+}
+
+/// `fg` dimmed toward `bg` (alpha 0..=255 of `fg`).
+pub fn dim(bg: u16, fg: u16, alpha: u8) -> u16 {
+    blend(bg, fg, alpha)
+}

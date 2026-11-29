@@ -1,0 +1,513 @@
+//! Navigation, focus-mode and scroll timing, long presses, the lock,
+//! theater colours and the retained model, through the public API.
+
+use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, Raw};
+use neo_ui::scene::{Paint, Retained, Scene, render};
+use neo_ui::screens::{self, ART, HEADER, ROW, palette};
+use neo_ui::state::{
+    AppState, Battery, BtAutoOff, Command, Cover, DacFilter, Entry, EntryKind, EqPreset, EqSource,
+    Folder, NowPlaying, PlayMode, PowerProfile, Settings, Theme, sort_entries,
+};
+use neo_ui::text::{Bitmap, Face, Fonts, GlyphImage, GlyphSource};
+use neo_ui::ui::{DWELL_MS, FOCUS_HIDE_MS, SCROLL_PX_PER_S, Screen, scroll_offset};
+use neo_ui::{Band, Ui};
+
+const RED: [u16; 4] = [0xF800; 4];
+
+fn entries() -> Vec<Entry<'static>> {
+    let track = |n| Entry {
+        kind: EntryKind::Track,
+        file_name: n,
+        title: None,
+    };
+    let mut v: Vec<Entry> = (1..=12)
+        .map(|i| track(Box::leak(format!("Track {i}.mp3").into_boxed_str())))
+        .collect();
+    v.push(Entry {
+        kind: EntryKind::Folder,
+        file_name: "Zebra",
+        title: None,
+    });
+    sort_entries(&mut v);
+    v
+}
+
+const PRESETS: [EqPreset<'static>; 2] = [
+    EqPreset {
+        name: "Flat",
+        source: EqSource::BuiltIn,
+        gains: [0; 31],
+    },
+    EqPreset {
+        name: "HD 600",
+        source: EqSource::AutoEq { rms_tenths: 9 },
+        gains: [10; 31],
+    },
+];
+
+fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> AppState<'a> {
+    AppState {
+        theme: Theme::Dark,
+        clock: Some((9, 41)),
+        battery: Battery {
+            percent: 50,
+            charging: false,
+        },
+        headphones: false,
+        bluetooth: false,
+        library: Folder {
+            title: "Music",
+            depth,
+            entries,
+        },
+        playing: Some(NowPlaying {
+            track: 1,
+            file_name: "a.flac",
+            title: Some("A"),
+            artist: None,
+            album: None,
+            format: "FLAC",
+            sample_rate: 44_100,
+            bits: 16,
+            bitrate_kbps: 900,
+            size_bytes: 1,
+            elapsed_ms: 60_000,
+            duration_ms: 120_000,
+            playing: true,
+            cover,
+        }),
+        settings: Settings {
+            eq: 1,
+            dac_filter: DacFilter::SlowLowLatency,
+            power: PowerProfile::Saver.values(),
+            theater: true,
+            focus: true,
+            play_mode: PlayMode::All,
+            bt_auto_off: BtAutoOff::Min5,
+        },
+        eq_presets: &PRESETS,
+        playlists: &[],
+    }
+}
+
+fn press(ui: &mut Ui, b: Button, now: u32, s: &AppState) -> Option<Command> {
+    assert_eq!(ui.raw(Raw::Down(b), now, s), None);
+    ui.raw(Raw::Up(b), now, s)
+}
+
+/// Home's first row is Now Playing.
+fn open_player(ui: &mut Ui, now: u32, s: &AppState) {
+    press(ui, Button::Ok, now, s);
+    assert_eq!(ui.screen(), Screen::NowPlaying);
+}
+
+#[test]
+fn scroll_dwells_scrolls_dwells_and_restarts() {
+    assert_eq!(scroll_offset(0, 5_000), 0);
+    assert_eq!(scroll_offset(-10, 5_000), 0);
+    let over = 60;
+    let travel = over as u32 * 1000 / SCROLL_PX_PER_S;
+    assert_eq!(scroll_offset(over, 0), 0);
+    assert_eq!(scroll_offset(over, DWELL_MS - 1), 0);
+    assert_eq!(scroll_offset(over, DWELL_MS + 1000), SCROLL_PX_PER_S as i16);
+    assert_eq!(scroll_offset(over, DWELL_MS + travel), over);
+    assert_eq!(scroll_offset(over, DWELL_MS + travel + DWELL_MS - 1), over);
+    assert_eq!(scroll_offset(over, 2 * DWELL_MS + travel), 0);
+}
+
+#[test]
+fn title_scroll_restarts_on_a_new_track() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    open_player(&mut ui, 0, &s);
+    ui.tick(10, &s); // the first track seen restarts the clock
+    ui.tick(3_000, &s);
+    assert_eq!(ui.scroll_elapsed(3_000), 2_990);
+    s.playing.as_mut().unwrap().track = 2;
+    ui.tick(3_010, &s);
+    assert_eq!(ui.scroll_elapsed(3_010), 0);
+}
+
+#[test]
+fn focus_hides_after_five_idle_seconds_and_the_first_press_only_wakes() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    open_player(&mut ui, 1_000, &s);
+    ui.tick(1_000 + FOCUS_HIDE_MS - 10, &s);
+    assert!(!ui.focus_hidden());
+    ui.tick(1_000 + FOCUS_HIDE_MS, &s);
+    assert!(ui.focus_hidden());
+    // The waking press does nothing else; the next one acts.
+    assert_eq!(press(&mut ui, Button::Play, 7_000, &s), None);
+    assert!(!ui.focus_hidden());
+    assert_eq!(
+        press(&mut ui, Button::Play, 7_100, &s),
+        Some(Command::TogglePause)
+    );
+    // The wheel wakes too, and the idle clock restarts from the last input.
+    ui.tick(7_100 + FOCUS_HIDE_MS, &s);
+    assert!(ui.focus_hidden());
+    assert_eq!(ui.raw(Raw::Wheel(3), 13_000, &s), None);
+    ui.tick(13_000 + FOCUS_HIDE_MS - 1, &s);
+    assert!(!ui.focus_hidden());
+}
+
+#[test]
+fn focus_needs_the_setting_and_the_player() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    ui.tick(60_000, &s);
+    assert!(!ui.focus_hidden(), "only the player hides");
+    s.settings.focus = false;
+    open_player(&mut ui, 60_000, &s);
+    ui.tick(120_000, &s);
+    assert!(!ui.focus_hidden());
+}
+
+#[test]
+fn focus_layout_enlarges_the_cover_and_drops_the_controls() {
+    let e = entries();
+    let s = state(
+        &e,
+        0,
+        Some(Cover {
+            width: 2,
+            height: 2,
+            pixels: &RED,
+        }),
+    );
+    let mut ui = Ui::new(0);
+    open_player(&mut ui, 0, &s);
+    let count = |ui: &Ui| {
+        let mut scene = Scene::default();
+        screens::build(ui, &s, 0, &Fonts::NONE, &mut scene);
+        let cover = scene
+            .nodes()
+            .find(|n| matches!(n.paint, Paint::Cover { .. }))
+            .unwrap()
+            .rect;
+        let bars = scene
+            .nodes()
+            .filter(|n| matches!(n.paint, Paint::Progress { .. }))
+            .count();
+        (cover, bars)
+    };
+    assert_eq!(count(&ui), (ART, 1));
+    ui.tick(FOCUS_HIDE_MS, &s);
+    assert_eq!(count(&ui), (screens::ART_FOCUS, 0));
+}
+
+#[test]
+fn wheel_moves_the_cursor_within_the_list_and_keeps_it_visible() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    press(&mut ui, Button::Ok, 0, &s); // Now Playing
+    press(&mut ui, Button::Back, 0, &s);
+    assert_eq!(ui.screen(), Screen::Home);
+    ui.raw(Raw::Wheel(1), 0, &s);
+    assert_eq!(press(&mut ui, Button::Ok, 0, &s), Some(Command::BrowseRoot));
+    assert_eq!(ui.screen(), Screen::Browse);
+    ui.raw(Raw::Wheel(-3), 0, &s);
+    assert_eq!(ui.level().cursor, 0);
+    ui.raw(Raw::Wheel(10), 0, &s);
+    assert_eq!((ui.level().cursor, ui.level().top), (10, 4));
+    ui.raw(Raw::Wheel(50), 0, &s);
+    assert_eq!((ui.level().cursor, ui.level().top), (12, 6));
+    ui.raw(Raw::Wheel(-8), 0, &s);
+    assert_eq!((ui.level().cursor, ui.level().top), (4, 4));
+}
+
+#[test]
+fn folders_open_in_place_and_back_restores_the_cursor() {
+    let e = entries();
+    let root = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    ui.raw(Raw::Wheel(1), 0, &root);
+    press(&mut ui, Button::Ok, 0, &root);
+    // The folder sorts first; a track opens the player.
+    assert_eq!(
+        press(&mut ui, Button::Ok, 0, &root),
+        Some(Command::OpenEntry(0))
+    );
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::Browse, 0));
+    let inside = state(&e, 1, None);
+    ui.raw(Raw::Wheel(2), 0, &inside);
+    assert_eq!(
+        press(&mut ui, Button::Back, 0, &inside),
+        Some(Command::ParentFolder)
+    );
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::Browse, 0));
+    ui.raw(Raw::Wheel(3), 0, &root);
+    assert_eq!(
+        press(&mut ui, Button::Ok, 0, &root),
+        Some(Command::OpenEntry(3))
+    );
+    assert_eq!(ui.screen(), Screen::NowPlaying);
+    // At the root, Back leaves the browser; a long Back goes home.
+    press(&mut ui, Button::Back, 0, &root);
+    press(&mut ui, Button::Back, 0, &root);
+    assert_eq!(ui.screen(), Screen::Home);
+}
+
+#[test]
+fn long_back_returns_home_from_any_depth() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    ui.raw(Raw::Wheel(3), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!(ui.screen(), Screen::Eq);
+    ui.raw(Raw::Down(Button::Back), 100, &s);
+    assert_eq!(ui.tick(100 + LONG_PRESS_MS, &s), None);
+    assert_eq!(ui.raw(Raw::Up(Button::Back), 900, &s), None);
+    assert_eq!(ui.stack().len(), 1);
+    assert_eq!(ui.screen(), Screen::Home);
+}
+
+#[test]
+fn settings_screens_open_on_the_current_choice_and_set_it() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    ui.raw(Raw::Wheel(3), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!(ui.screen(), Screen::Settings);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::Eq, 1));
+    ui.raw(Raw::Wheel(-1), 0, &s);
+    assert_eq!(press(&mut ui, Button::Ok, 0, &s), Some(Command::SetEq(0)));
+    press(&mut ui, Button::Back, 0, &s);
+    ui.raw(Raw::Wheel(1), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::DacFilter, 2));
+    ui.raw(Raw::Wheel(2), 0, &s);
+    let nos = Command::SetDacFilter(DacFilter::NonOversampling);
+    assert_eq!(press(&mut ui, Button::Ok, 0, &s), Some(nos));
+    press(&mut ui, Button::Back, 0, &s);
+    ui.raw(Raw::Wheel(1), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::Power, 2));
+    ui.raw(Raw::Wheel(-2), 0, &s);
+    assert_eq!(
+        press(&mut ui, Button::Ok, 0, &s),
+        Some(Command::SetPower(PowerProfile::High))
+    );
+    press(&mut ui, Button::Back, 0, &s);
+    ui.raw(Raw::Wheel(3), 0, &s); // Theater mode
+    assert_eq!(
+        press(&mut ui, Button::Ok, 0, &s),
+        Some(Command::SetTheater(false))
+    );
+}
+
+#[test]
+fn power_profiles_match_only_all_three_values() {
+    let mut v = PowerProfile::Balanced.values();
+    assert_eq!(
+        (v.brightness_percent, v.screen_off_s, v.power_off_min),
+        (60, 30, 10)
+    );
+    assert_eq!(PowerProfile::matching(v), Some(PowerProfile::Balanced));
+    v.brightness_percent = 61;
+    assert_eq!(PowerProfile::matching(v), None);
+}
+
+#[test]
+fn presses_are_short_until_held_long_enough() {
+    let mut g = Gestures::default();
+    assert_eq!(g.raw(Raw::Down(Button::Ok), 0), None);
+    assert_eq!(
+        g.raw(Raw::Up(Button::Ok), LONG_PRESS_MS - 1),
+        Some(Input::Press(Button::Ok))
+    );
+    g.raw(Raw::Down(Button::Ok), 1_000);
+    assert_eq!(g.tick(1_000 + LONG_PRESS_MS - 1), None);
+    assert_eq!(g.holding(1_000 + 350), Some((Button::Ok, 350)));
+    assert_eq!(g.tick(1_000 + LONG_PRESS_MS), Some(Input::Long(Button::Ok)));
+    assert_eq!(g.tick(1_000 + 2 * LONG_PRESS_MS), None, "fires once");
+    assert_eq!(g.raw(Raw::Up(Button::Ok), 3_000), None, "release is silent");
+    assert_eq!(g.raw(Raw::Wheel(-2), 3_000), Some(Input::Wheel(-2)));
+}
+
+#[test]
+fn power_locks_and_its_long_press_toggles_bluetooth_with_an_indicator() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    press(&mut ui, Button::Power, 0, &s);
+    assert!(ui.locked());
+    assert_eq!(
+        press(&mut ui, Button::Play, 10, &s),
+        None,
+        "keys do nothing while locked"
+    );
+    ui.raw(Raw::Down(Button::Power), 1_000, &s);
+    assert_eq!(ui.power_hold(1_100), None, "a tap shows nothing");
+    assert_eq!(ui.power_hold(1_000 + LONG_PRESS_MS / 2), Some(500));
+    assert_eq!(
+        ui.tick(1_000 + LONG_PRESS_MS, &s),
+        Some(Command::ToggleBluetooth)
+    );
+    assert_eq!(ui.power_hold(1_000 + LONG_PRESS_MS), None);
+    assert_eq!(ui.toast(2_000), Some(neo_ui::ui::Toast::Bluetooth(true)));
+    assert_eq!(ui.raw(Raw::Up(Button::Power), 2_000, &s), None);
+    assert!(ui.locked(), "the long press does not unlock");
+    press(&mut ui, Button::Power, 3_000, &s);
+    assert!(!ui.locked());
+    assert_eq!(ui.toast(10_000), None);
+}
+
+#[test]
+fn entries_sort_naturally_folders_first_with_titles_over_file_names() {
+    let mut v = [
+        Entry {
+            kind: EntryKind::Track,
+            file_name: "b.mp3",
+            title: Some("Track 10"),
+        },
+        Entry {
+            kind: EntryKind::Track,
+            file_name: "a.mp3",
+            title: Some("track 2"),
+        },
+        Entry {
+            kind: EntryKind::Track,
+            file_name: "Track 3.mp3",
+            title: Some("  "),
+        },
+        Entry {
+            kind: EntryKind::Folder,
+            file_name: "Zz",
+            title: None,
+        },
+    ];
+    sort_entries(&mut v);
+    let labels: Vec<&str> = v.iter().map(|e| e.label()).collect();
+    assert_eq!(labels, ["Zz", "track 2", "Track 3.mp3", "Track 10"]);
+}
+
+#[test]
+fn theater_ground_comes_from_the_cover_and_the_bar_inverts_it() {
+    let e = entries();
+    let cover = Cover {
+        width: 2,
+        height: 2,
+        pixels: &RED,
+    };
+    let mut s = state(&e, 0, Some(cover));
+    let ground = neo_theater::ground([255, 0, 0], Theme::Dark);
+    assert_eq!(screens::player_ground(&s), ground);
+    let cols = neo_theater::progress_columns(ground);
+    let mut ui = Ui::new(0);
+    open_player(&mut ui, 0, &s);
+    let mut scene = Scene::default();
+    screens::build(&ui, &s, 0, &Fonts::NONE, &mut scene);
+    let bar = scene
+        .nodes()
+        .find(|n| matches!(n.paint, Paint::Progress { .. }))
+        .unwrap();
+    let Paint::Progress {
+        played,
+        unplayed,
+        fraction,
+        ..
+    } = bar.paint
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (played, unplayed, fraction),
+        (cols.played, cols.unplayed, 500)
+    );
+    // And on screen: the ground behind, the played and unplayed rows.
+    let mut px = vec![0u16; 240 * 320];
+    let mut retained = Retained::default();
+    let damage = retained.update(&scene);
+    render(
+        &scene,
+        &damage,
+        &mut Band {
+            top: 0,
+            pixels: &mut px,
+        },
+        &Fonts::NONE,
+    );
+    let at = |x: usize, y: usize| px[y * 240 + x];
+    assert_eq!(at(5, 200), ground);
+    let row = bar.rect.y as usize + (bar.rect.h as usize - 6) / 2 + 2;
+    assert_eq!(at(bar.rect.x as usize + 10, row), cols.played[2]);
+    assert_eq!(at(bar.rect.right() as usize - 10, row), cols.unplayed[2]);
+    // Theater off, or the light theme with no cover: the theme's ground.
+    s.settings.theater = false;
+    assert_eq!(screens::player_ground(&s), palette(Theme::Dark).ground);
+    s.settings.theater = true;
+    s.theme = Theme::Light;
+    assert_eq!(
+        screens::player_ground(&s),
+        neo_theater::ground([255, 0, 0], Theme::Light)
+    );
+    s.playing.as_mut().unwrap().cover = None;
+    assert_eq!(screens::player_ground(&s), palette(Theme::Light).ground);
+}
+
+#[test]
+fn a_cursor_move_repaints_two_rows_and_a_still_frame_nothing() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    let mut retained = Retained::default();
+    let mut scene = Scene::default();
+    screens::build(&ui, &s, 0, &Fonts::NONE, &mut scene);
+    assert_eq!(retained.update(&scene).rects(), [neo_ui::Rect::SCREEN]);
+    screens::build(&ui, &s, 0, &Fonts::NONE, &mut scene);
+    assert!(retained.update(&scene).is_empty());
+    ui.raw(Raw::Wheel(1), 0, &s);
+    screens::build(&ui, &s, 0, &Fonts::NONE, &mut scene);
+    let damage = retained.update(&scene);
+    let area = damage
+        .rects()
+        .iter()
+        .fold(neo_ui::Rect::default(), |a, r| a.union(r));
+    assert!(
+        area.y >= HEADER && area.bottom() <= HEADER + 2 * ROW,
+        "{area:?}"
+    );
+}
+
+struct Cyrillic;
+
+impl GlyphSource for Cyrillic {
+    fn glyph(&self, ch: char) -> Option<GlyphImage<'_>> {
+        ('\u{400}'..='\u{4FF}').contains(&ch).then_some(GlyphImage {
+            advance: 11,
+            left: 0,
+            top: 0,
+            width: 16,
+            height: 16,
+            bitmap: Bitmap::Mono16([0xFFFF; 16]),
+        })
+    }
+
+    fn baseline(&self) -> i8 {
+        13
+    }
+}
+
+#[test]
+fn text_falls_back_to_the_next_source_then_a_box() {
+    let with = Fonts {
+        fallback: Some(&Cyrillic),
+    };
+    let a = Fonts::NONE.measure(Face::Body, "A");
+    assert_eq!(with.measure(Face::Body, "AЖ"), a + 11);
+    let tofu = Fonts::NONE.measure(Face::Body, "Ж");
+    assert!(tofu > 0 && tofu != 11);
+    assert_eq!(with.measure(Face::Body, "東"), tofu);
+    let (end, cut) = with.fit(Face::Body, "ЖЖЖЖЖЖЖЖ", 40);
+    assert!(cut && end > 0 && end < "ЖЖЖЖЖЖЖЖ".len());
+}

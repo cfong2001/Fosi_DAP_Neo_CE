@@ -14,7 +14,8 @@ pub use generated::*;
 /// One glyph's coverage box, placed relative to the pen and the line top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Glyph {
-    pub code: u32,
+    /// A BMP code point.
+    pub code: u16,
     pub advance: u8,
     /// Box left edge from the pen position.
     pub left: i8,
@@ -38,7 +39,7 @@ pub struct Font {
 
 impl Font {
     pub fn glyph(&self, ch: char) -> Option<&'static Glyph> {
-        let code = ch as u32;
+        let code = u16::try_from(ch as u32).ok()?;
         let glyphs = self.glyphs;
         glyphs
             .binary_search_by_key(&code, |g| g.code)
@@ -81,7 +82,7 @@ mod tests {
             }
             assert!(font.glyph('0').is_some() && font.glyph(':').is_some());
         }
-        assert_eq!(LARGE.glyph(':').unwrap().code, u32::from(b':'));
+        assert_eq!(LARGE.glyph(':').unwrap().code, u16::from(b':'));
         assert!(BODY.glyph('…').is_some() && BODY.glyph('Ł').is_some());
     }
 
