@@ -1,0 +1,8 @@
+[package]
+name = "neo-tags"
+description = "Tag readers: ID3v1, ID3v2.2-2.4, Vorbis comments (FLAC, Ogg), MP4 ilst and APEv2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
