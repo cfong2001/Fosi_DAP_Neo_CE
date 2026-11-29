@@ -11,12 +11,21 @@
 //! key switches off.
 //! The reset path honours the boot contract in DESIGN.md; the drivers are
 //! neo-hal, the engine neo-playback.
+//!
+//! Four contexts share core 0 (`neo_rt`): the DMAC's block interrupt
+//! refills the I2S ring (`output`), the engine runs the player on the
+//! core-1 mailbox's line, SysTick reads the keys (`input`), and the thread
+//! draws the interface, decodes covers, walks the card and writes the
+//! settings. The thread reaches the player only through [`with_player`],
+//! and the handlers run on their own stack (`HANDLER_STACK`), so the
+//! thread's stack peak is what it was.
 
 #![no_std]
 #![no_main]
 
 mod assets;
 mod board;
+mod input;
 mod library;
 mod output;
 mod programs;
@@ -24,32 +33,35 @@ mod update;
 mod view;
 
 use core::arch::naked_asm;
+use core::cell::UnsafeCell;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use neo_hal::adc::{self, Key, Ladder};
 use neo_hal::clock::{self, ClockWords, Clocks};
 use neo_hal::core1::Core1;
 use neo_hal::jack::{self, Jack};
-use neo_hal::keys::{self, PowerKey, Turn};
+use neo_hal::keys;
 use neo_hal::mmc::Source;
 use neo_hal::panel::{self, Panel};
-use neo_hal::{backlight, board as pins};
+use neo_hal::{adc, backlight, board as pins, nvic};
 use neo_hal_regs::mmio::{self, Highram};
-use neo_hal_regs::{Bus, nvic, scb, syst};
-use neo_link::Link;
+use neo_hal_regs::{Bus, nvic as nvic_regs, scb, syst};
+use neo_link::{Format, Link};
 use neo_playback::{Engine, Notice, Player, Queue, Transport};
+use neo_rt::{Spsc, prio};
 
 use assets::FontB;
 use board::{Board, Clock, Slot};
-use library::{Library, SdFile};
+use input::Keyboard;
+use library::{Library, SdFile, Tracks};
 use neo_playback::settings::{Look, Path};
-use neo_ui::input::{Button, Raw};
+use neo_ui::input::Raw;
 use output::Output;
 use programs::Store;
 use view::View;
 
 type Handler = unsafe extern "C" fn() -> !;
+type Isr = extern "C" fn();
 
 unsafe extern "C" {
     static __stack_top: u32;
@@ -64,22 +76,24 @@ struct EntryVector {
     reset: Handler,
 }
 
-/// The ARMv7-M exception table at the start of the code segment.
+/// The ARMv7-M exception table at the start of the code segment, up to
+/// the core-1 mailbox's line (IRQ 9).
 #[repr(C)]
 struct VectorTable {
     initial_sp: *const u32,
     reset: Handler,
-    nmi: Handler,
-    hard_fault: Handler,
-    mem_manage: Handler,
-    bus_fault: Handler,
-    usage_fault: Handler,
+    nmi: Isr,
+    hard_fault: Isr,
+    mem_manage: Isr,
+    bus_fault: Isr,
+    usage_fault: Isr,
     reserved: [usize; 4],
-    sv_call: Handler,
-    debug_monitor: Handler,
+    sv_call: Isr,
+    debug_monitor: Isr,
     reserved_13: usize,
-    pend_sv: Handler,
-    sys_tick: Handler,
+    pend_sv: Isr,
+    sys_tick: Isr,
+    irq: [Isr; 10],
 }
 
 // SAFETY: both tables are immutable and hold only addresses.
@@ -99,18 +113,35 @@ static ENTRY_VECTOR: EntryVector = EntryVector {
 static VECTOR_TABLE: VectorTable = VectorTable {
     initial_sp: &raw const __stack_top,
     reset,
-    nmi: halt,
-    hard_fault: halt,
-    mem_manage: halt,
-    bus_fault: halt,
-    usage_fault: halt,
+    nmi: fault,
+    hard_fault: fault,
+    mem_manage: fault,
+    bus_fault: fault,
+    usage_fault: fault,
     reserved: [0; 4],
-    sv_call: halt,
-    debug_monitor: halt,
+    sv_call: fault,
+    debug_monitor: fault,
     reserved_13: 0,
-    pend_sv: halt,
-    sys_tick: halt,
+    pend_sv: fault,
+    sys_tick,
+    irq: [
+        fault, fault, fault, fault, fault, fault, dmac, fault, fault, engine,
+    ],
 };
+
+/// The handlers' own stack (MSP); the thread keeps the 16 KiB below the
+/// data segment (PSP). Painted with [`PAINT`] at boot, so its peak shows.
+const HANDLER_STACK_BYTES: usize = 6 * 1024;
+const PAINT: u32 = 0x5AA5_5AA5;
+
+#[repr(C, align(8))]
+struct HandlerStack(UnsafeCell<[u32; HANDLER_STACK_BYTES / 4]>);
+
+// SAFETY: only the reset path's painting writes it as data, before any
+// handler runs on it.
+unsafe impl Sync for HandlerStack {}
+
+static HANDLER_STACK: HandlerStack = HandlerStack(UnsafeCell::new([0; HANDLER_STACK_BYTES / 4]));
 
 const AIRCR_VECTCLRACTIVE: u32 = 0x05FA_0002;
 /// Main-loop passes wait for the next 1 ms tick.
@@ -123,20 +154,24 @@ const SAVE_AFTER_MS: u32 = 3000;
 
 static PLAYER: Slot<Play> = Slot::new();
 static VIEW: Slot<View> = Slot::new();
+static KEYBOARD: Slot<Keyboard> = Slot::new();
+/// What the player reported, for the thread.
+static NOTICES: Spsc<Notice, 32> = Spsc::new();
 
 /// What the player is doing, for the emulation (and a debugger) to read:
 /// tagged `NEOPLAY1`, then transport (0 stopped, 1 playing, 2 paused), the
 /// queue position, underruns, tracks that failed, 1 once the queue ended,
 /// 1 while headphones are in, the tracks in the queue, the gain stage
-/// and EQ bands in use, the core-1 programs found, and 1 once the
-/// interface's assets loaded. Written every tick.
+/// and EQ bands in use, the core-1 programs found, 1 once the interface's
+/// assets loaded, and the handlers' stack (address and bytes). Written
+/// every pass of the thread.
 #[repr(C)]
 struct Report {
     magic: [u8; 8],
     words: [u32; WORDS],
 }
 
-const WORDS: usize = 11;
+const WORDS: usize = 13;
 
 impl Report {
     /// Volatile, since nothing in the image reads the report back.
@@ -152,7 +187,49 @@ impl Report {
 
 static REPORT: Slot<Report> = Slot::new();
 
-pub type Play = Player<Engine<Core1<Board, Highram>, SdFile, Store>, Output, Library, Clock>;
+pub type Play = Player<Engine<Core1<Board, Highram>, SdFile, Store>, Output, Tracks, Clock>;
+
+/// Runs `f` on the player inside the engine lock: the thread's and the
+/// keys' only way to it.
+pub fn with_player<R>(f: impl FnOnce(&mut Play) -> R) -> R {
+    // SAFETY: the engine lock holds the engine, the player's owner, off.
+    neo_rt::engine(|| f(unsafe { PLAYER.get() }))
+}
+
+/// The player as the interface shows it, taken inside the lock.
+#[derive(Clone, Copy)]
+pub struct Snap {
+    pub place: usize,
+    pub frame: u64,
+    pub transport: Transport,
+    pub audible: Option<(u32, Option<u32>)>,
+    pub pending_frames: u64,
+    pub format: Option<(Format, bool)>,
+    pub underruns: u32,
+    pub tracks: usize,
+    pub gain: i32,
+    pub active: usize,
+}
+
+impl Snap {
+    pub fn take() -> Self {
+        with_player(|p| {
+            let (place, frame) = p.position();
+            Snap {
+                place,
+                frame,
+                transport: p.transport(),
+                audible: p.audible(),
+                pending_frames: p.sink().pending_frames(),
+                format: p.sink().format(),
+                underruns: p.sink().underruns,
+                tracks: p.queue().tracks(),
+                gain: p.dsp().gain(),
+                active: p.dsp().active(),
+            }
+        })
+    }
+}
 
 /// Runs before anything may touch the stack or a static: it takes the stack
 /// from the linker script rather than trusting the loader's SP, as stock's
@@ -173,29 +250,83 @@ unsafe extern "C" fn reset() -> ! {
         "str r2, [r0], #4",
         "b 1b",
         "2:",
+        // The thread runs on PSP, the same 16 KiB; the handlers on MSP.
+        "ldr r0, ={stack_top}",
+        "msr psp, r0",
+        "movs r0, #2",
+        "msr control, r0",
+        "isb",
+        "ldr r0, ={handlers} + {handler_bytes}",
+        "msr msp, r0",
         "b {start}",
         ".ltorg",
         stack_top = sym __stack_top,
         bss_start = sym __bss_start,
         bss_end = sym __bss_end,
+        handlers = sym HANDLER_STACK,
+        handler_bytes = const HANDLER_STACK_BYTES,
         start = sym start,
     )
 }
 
 /// Leaves the loader's interrupt state behind, in stock's order
-/// (module 0, 0x030556e4..0x0305571a), then runs the player.
+/// (module 0, 0x030556e4..0x0305571a), sets stock's priority grouping and
+/// this image's priorities and lines (`neo_rt::prio`), then runs the
+/// player. Interrupts stay masked until the player is built.
 extern "C" fn start() -> ! {
     let Some(mut bus) = Board::take() else { halt() };
     bus.write(scb::SHCSR, 0);
     bus.write(syst::CSR, 0);
-    for (icer, icpr) in nvic::ICER.into_iter().zip(nvic::ICPR) {
+    for (icer, icpr) in nvic_regs::ICER.into_iter().zip(nvic_regs::ICPR) {
         bus.write(icer, u32::MAX);
         bus.write(icpr, u32::MAX);
     }
     bus.write(scb::VTOR, &raw const VECTOR_TABLE as u32);
     bus.write(scb::AIRCR, AIRCR_VECTCLRACTIVE);
     mmio::barrier();
+    // SAFETY: no handler has run on the stack yet.
+    unsafe { (*HANDLER_STACK.0.get()).fill(PAINT) };
+    nvic::group(&mut bus);
+    nvic::set_priority(&mut bus, nvic::DMAC, u32::from(prio::AUDIO));
+    nvic::set_priority(&mut bus, nvic::MAILBOX, u32::from(prio::ENGINE));
+    nvic::set_priority(&mut bus, nvic::SYS_TICK, u32::from(prio::INPUT));
+    for line in [nvic::DMAC, nvic::MAILBOX] {
+        nvic::clear_pending(&mut bus, line);
+        nvic::enable(&mut bus, line);
+    }
     run(bus)
+}
+
+/// The DMAC's block interrupt.
+extern "C" fn dmac() {
+    output::refill();
+}
+
+/// The engine: core 1's events and input, PCM through the EQ into the
+/// output, and the output's start. Kept off the card while it is walked.
+extern "C" fn engine() {
+    // SAFETY: the engine owns the player; the others take the lock.
+    let player = unsafe { PLAYER.get() };
+    if !library::walking() {
+        player.poll();
+    }
+    player.sink_mut().service();
+    while let Some(notice) = player.event() {
+        NOTICES.push(notice);
+    }
+}
+
+/// Every millisecond: the clock and the keys, then the engine.
+extern "C" fn sys_tick() {
+    let now = board::tick();
+    // SAFETY: the keyboard is SysTick's alone.
+    let keyboard = unsafe { KEYBOARD.get() };
+    keyboard.poll(now);
+    keyboard.pend_engine();
+}
+
+extern "C" fn fault() {
+    halt()
 }
 
 fn run(mut bus: Board) -> ! {
@@ -203,9 +334,9 @@ fn run(mut bus: Board) -> ! {
     pins::run(&mut bus, pins::INIT);
     let clocks = Clocks::from_words(ClockWords::read(&mut bus));
     clock::start_tick(&mut bus, clocks.core_hz);
-    let mut wheel = keys::init(&mut bus);
+    let wheel = keys::init(&mut bus);
     pins::run(&mut bus, jack::INIT);
-    let mut jack = Jack::new(jack::read(&mut bus));
+    let jack = Jack::new(jack::read(&mut bus));
     adc::init(&mut bus);
     let panel = Panel::start(&mut bus);
     panel.fill(&mut bus, 0, 0, panel::WIDTH, panel::HEIGHT, 0);
@@ -216,83 +347,58 @@ fn run(mut bus: Board) -> ! {
     let store = Store::open(bus, source);
     let decoders = store.status().map_or(0, |n| n as u32);
     let view = make_view(&store);
-    let player = make_player(bus, store, clocks.pclk_hz, source);
-    player.queue_mut().mount();
-    start_card(player, view);
+    make_player(bus, store, clocks.pclk_hz, source);
+    KEYBOARD.put_with(|| Keyboard::new(bus, wheel, jack));
+    // SAFETY: the handlers have not run yet.
+    unsafe { PLAYER.get() }.sink_mut().power_up();
+    mmio::enable_interrupts();
+    library::get_mut().mount();
+    start_card(view);
     let report = REPORT.put_with(|| Report {
         magic: *b"NEOPLAY1",
         words: [0; WORDS],
     });
     let mut failed = 0;
     let mut ended = 0;
-    let mut ms: u32 = 0;
-    let mut idle_ms: u32 = 0;
     let mut dark = false;
+    let mut seen: u32 = 0;
+    let mut last = board::now_ms();
+    let mut input_at = last;
 
-    let mut shown = keys::scan(&mut bus);
-    // The press that switched the player on is not an input.
-    let mut power_armed = !shown.power;
-    let mut power = PowerKey::default();
-    let mut ladder = Ladder::default();
-    let mut ladder_key: Option<Key> = None;
     loop {
-        ms = ms.wrapping_add(TICK_MS);
-        let now = keys::scan(&mut bus);
-        let mut raws = [None; 4];
-        if let Some(turn) = keys::poll_wheel(&mut bus, &mut wheel) {
-            raws[0] = Some(Raw::Wheel(if turn == Turn::Rising { 1 } else { -1 }));
-        }
-        if now.ok != shown.ok {
-            raws[1] = Some(edge(Button::Ok, now.ok));
-        }
-        if now.power != shown.power {
-            if power_armed {
-                raws[2] = Some(edge(Button::Power, now.power));
-            }
-            power_armed |= !now.power;
-        }
-        shown = now;
-        if let Some(reading) = ladder.poll(&mut bus)
-            && reading != ladder_key
-        {
-            raws[3] = match (ladder_key, reading) {
-                (Some(old), _) => Some(Raw::Up(view::ladder_button(old))),
-                (None, Some(new)) => Some(Raw::Down(view::ladder_button(new))),
-                (None, None) => None,
-            };
-            ladder_key = if ladder_key.is_some() { None } else { reading };
-        }
-        let plugged = jack.plugged();
-        for raw in raws.into_iter().flatten() {
-            idle_ms = 0;
+        let ms = board::now_ms();
+        let elapsed = ms.wrapping_sub(last);
+        last = ms;
+        let plugged = input::PLUGGED.load(Ordering::Relaxed);
+        while let Some((raw, at)) = input::RAWS.pop() {
+            seen = seen.wrapping_add(1);
+            input_at = at;
             if dark {
                 // The first input after the screen went dark only wakes it.
                 if matches!(raw, Raw::Down(_)) {
-                    (dark, lit) = (false, View::brightness(player));
+                    (dark, lit) = (false, View::brightness());
                     backlight::on(&mut bus, clocks.pclk_hz, lit);
                 }
                 continue;
             }
-            view.input(raw, ms, player, plugged);
+            view.timers(at, plugged);
+            view.input(raw, at, plugged);
         }
-        if let Some(plugged) = jack.update(jack::read(&mut bus), TICK_MS) {
-            if !plugged && player.queue().settings.jack_pause {
-                player.pause();
-            }
+        view.publish(dark, seen);
+        if input::JACK_CHANGED.swap(false, Ordering::AcqRel) {
             view.urgent = true;
         }
-        let changed = player.queue_mut().poll(TICK_MS);
+        let changed = neo_rt::engine(|| library::get_mut().card_change(elapsed));
         if let Some(inserted) = changed {
             (failed, ended) = (0, 0);
-            player.stop();
-            view.card_changed(player);
+            with_player(Play::stop);
+            library::get_mut().follow_card(inserted);
+            view.card_changed();
             if inserted {
-                start_card(player, view);
+                start_card(view);
             }
         }
-        player.sink_mut().service();
-        player.poll();
-        while let Some(notice) = player.event() {
+        while let Some(notice) = NOTICES.pop() {
             match notice {
                 Notice::TrackFailed(..) => failed += 1,
                 Notice::QueueEnded => ended = 1,
@@ -303,82 +409,74 @@ fn run(mut bus: Board) -> ! {
             }
             view.urgent = true;
         }
-        view.follow(player);
-        let transport = match player.transport() {
+        view.follow();
+        let snap = Snap::take();
+        let transport = match snap.transport {
             Transport::Stopped => 0,
             Transport::Playing => 1,
             Transport::Paused => 2,
         };
-        let track = player.position().0 as u32;
         report.set([
             transport,
-            track,
-            player.sink().underruns,
+            snap.place as u32,
+            snap.underruns,
             failed,
             ended,
-            u32::from(jack.plugged()),
-            player.queue().tracks() as u32,
-            player.dsp().gain() as u32,
-            player.dsp().active() as u32,
+            u32::from(plugged),
+            snap.tracks as u32,
+            snap.gain as u32,
+            snap.active as u32,
             decoders,
             u32::from(view.has_assets()),
+            HANDLER_STACK.0.get() as u32,
+            HANDLER_STACK_BYTES as u32,
         ]);
         if !dark {
-            view.tick(ms, player, jack.plugged(), &mut bus, &panel);
-            let level = View::brightness(player);
+            view.tick(ms, plugged, &mut bus, &panel);
+            let level = View::brightness();
             if level != lit {
                 lit = level;
                 backlight::on(&mut bus, clocks.pclk_hz, lit);
             }
         }
-        idle_ms = idle_ms.saturating_add(TICK_MS);
-        let off_ms = View::screen_off_ms(player);
+        // An input can come after `ms` was read: no idle time then.
+        let idle_ms = (board::now_ms().wrapping_sub(input_at) as i32).max(0) as u32;
+        let off_ms = View::screen_off_ms();
         if !dark && off_ms > 0 && idle_ms >= off_ms {
             dark = true;
             backlight::off(&mut bus);
         }
-        tick_settings(player);
-        let power_off_ms = View::power_off_ms(player);
+        tick_settings(ms);
+        let power_off_ms = View::power_off_ms();
         let idle_off =
-            power_off_ms > 0 && idle_ms >= power_off_ms && player.transport() != Transport::Playing;
-        if power.update(now.power, TICK_MS) || idle_off {
-            save(player);
-            player.stop();
-            player.sink_mut().shut_down();
-            player.core1_mut().link.stop();
+            power_off_ms > 0 && idle_ms >= power_off_ms && snap.transport != Transport::Playing;
+        if input::POWER_OFF.load(Ordering::Acquire) || idle_off {
+            with_player(|player| {
+                save(player);
+                player.stop();
+                player.sink_mut().shut_down();
+                player.core1_mut().link.stop();
+            });
             power_off(&mut bus, &panel);
         }
-        wait_tick(&mut bus);
+        mmio::wait_for_interrupt();
     }
 }
 
-fn edge(button: Button, down: bool) -> Raw {
-    if down {
-        Raw::Down(button)
-    } else {
-        Raw::Up(button)
-    }
-}
+/// The millisecond a setting last changed, at least 1; 0 once saved (so
+/// the static starts at zero, in .bss).
+static UNSAVED_SINCE: AtomicU32 = AtomicU32::new(0);
 
-/// One more than the milliseconds since a setting last changed; 0 once
-/// saved (so the static starts at zero, in .bss).
-static UNSAVED_MS: AtomicU32 = AtomicU32::new(0);
-
-/// Something the settings file holds changed: write it soon.
+/// Something the settings file holds changed: write it soon. Any context.
 pub fn settings_changed() {
-    UNSAVED_MS.store(1, Ordering::Relaxed);
+    UNSAVED_SINCE.store(board::now_ms().max(1), Ordering::Relaxed);
 }
 
-fn tick_settings(player: &mut Play) {
-    let ms = UNSAVED_MS.load(Ordering::Relaxed);
-    if ms == 0 {
-        return;
-    }
-    if ms > SAVE_AFTER_MS {
-        UNSAVED_MS.store(0, Ordering::Relaxed);
-        save(player);
-    } else {
-        UNSAVED_MS.store(ms + TICK_MS, Ordering::Relaxed);
+fn tick_settings(now: u32) {
+    let since = UNSAVED_SINCE.load(Ordering::Relaxed);
+    if since != 0 && now.wrapping_sub(since) > SAVE_AFTER_MS {
+        UNSAVED_SINCE.store(0, Ordering::Relaxed);
+        with_player(save);
     }
 }
 
@@ -393,39 +491,41 @@ fn make_view(store: &Store) -> &'static mut View {
 /// The player, built in its static: everything it owns is too large for
 /// the 16 KiB stack twice over. Not inlined, so the temporaries go with it.
 #[inline(never)]
-fn make_player(bus: Board, store: Store, pclk_hz: u32, source: Source) -> &'static mut Play {
-    let library = Library::start(bus, source);
+fn make_player(bus: Board, store: Store, pclk_hz: u32, source: Source) {
+    Library::start(bus, source);
     let Some(ram) = Highram::take() else { halt() };
     let engine = Engine {
         link: Link::new(Core1::new(bus, ram)),
         images: store,
     };
     let output = Output::new(bus, pclk_hz);
-    PLAYER.put_with(|| Player::new(engine, output, library, Clock))
+    PLAYER.put_with(|| Player::new(engine, output, Tracks, Clock));
 }
 
 /// Applies a new card's settings and starts its play order where the
 /// settings left off.
 #[inline(never)]
-fn start_card(player: &mut Play, view: &mut View) {
-    view.card_changed(player);
-    let settings = player.queue().settings;
-    player.set_volume(settings.volume);
-    player.set_eq(settings.eq);
-    player.set_replay_gain(settings.rg);
-    player.set_repeat(settings.repeat);
-    let filter = neo_hal::dac::Filter::ALL[usize::from(settings.look.dac_filter.min(4))];
-    player.sink_mut().set_filter(filter);
-    let seed = (<Clock as neo_playback::Clock>::now(&Clock) / 1000) as u32 ^ 0x9E37_79B9;
-    let (place, frame) = player.queue_mut().arrange(seed);
-    if player.queue().tracks() == 0 {
-        return;
-    }
-    player.jump(place);
-    player.play();
-    if frame > 0 {
-        player.seek(u32::try_from(frame).unwrap_or(u32::MAX));
-    }
+fn start_card(view: &mut View) {
+    view.card_changed();
+    with_player(|player| {
+        let settings = library::get().settings;
+        player.set_volume(settings.volume);
+        player.set_eq(settings.eq);
+        player.set_replay_gain(settings.rg);
+        player.set_repeat(settings.repeat);
+        let filter = neo_hal::dac::Filter::ALL[usize::from(settings.look.dac_filter.min(4))];
+        player.sink_mut().set_filter(filter);
+        let seed = (<Clock as neo_playback::Clock>::now(&Clock) / 1000) as u32 ^ 0x9E37_79B9;
+        let (place, frame) = library::get_mut().arrange(seed);
+        if player.queue().tracks() == 0 {
+            return;
+        }
+        player.jump(place);
+        player.play();
+        if frame > 0 {
+            player.seek(u32::try_from(frame).unwrap_or(u32::MAX));
+        }
+    });
 }
 
 /// Records where playback stands and the volume, and writes the settings
@@ -434,7 +534,7 @@ fn start_card(player: &mut Play, view: &mut View) {
 fn save(player: &mut Play) {
     let (place, frame) = player.position();
     let volume = player.sink().volume().level();
-    let library = player.queue_mut();
+    let library = library::get_mut();
     let mut path = [0u8; 384];
     let last = library.path_of(place, &mut path);
     if !last.is_empty() {
@@ -454,6 +554,7 @@ pub fn step_volume(player: &mut Play, up: bool) {
 /// Darkens the screen, waits for the power key to come up (while it is down
 /// it keeps the rail on by itself), then lets go of the power hold.
 fn power_off(bus: &mut Board, panel: &Panel) -> ! {
+    mmio::disable_interrupts();
     backlight::off(bus);
     panel.sleep(bus);
     let mut released_ms = 0;
@@ -472,12 +573,12 @@ fn power_off(bus: &mut Board, panel: &Panel) -> ! {
     }
 }
 
-/// Sleeps until the next SysTick. Interrupts stay masked; the pending tick
-/// wakes the core and is cleared here, so no handler runs.
+/// Sleeps until the next SysTick, with interrupts masked (at power off):
+/// the pending tick wakes the core and is cleared here, so no handler runs.
 fn wait_tick(bus: &mut Board) {
     clock::clear_tick(bus);
     mmio::wait_for_interrupt();
-    bus.tick();
+    board::tick();
 }
 
 /// Where faults and panics stop. Unlike the main loop it never waits for an

@@ -1,0 +1,231 @@
+//! The keys, the wheel and the headphone jack, read by SysTick's handler
+//! once a millisecond.
+//!
+//! Each change goes to the interface as a raw event with its millisecond
+//! ([`RAWS`], read by the thread). Its audible part does not wait for the
+//! thread, which may be drawing a frame or walking the card: when the
+//! interface is neither locked, hidden by focus mode nor dark, and has
+//! seen every input that could change what a key means, an input that
+//! [`neo_ui::ui::audible`] maps to a command (volume, pause, skip) is
+//! applied here, inside the engine lock, and noted in [`APPLIED`] so the
+//! thread does not apply it again ([`applied`]). Pulling the headphones
+//! out pauses here too.
+
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use neo_hal::adc::{Key, Ladder};
+use neo_hal::jack::{self, Jack};
+use neo_hal::keys::{self, Keys, PowerKey, Turn, Wheel};
+use neo_playback::Transport;
+use neo_rt::Spsc;
+use neo_ui::input::{Button, Gestures, Input, Raw};
+use neo_ui::state::Command;
+use neo_ui::ui::audible;
+
+use crate::board::Board;
+use crate::{Play, view};
+
+/// Raw inputs and their millisecond, for the thread.
+pub static RAWS: Spsc<(Raw, u32), 64> = Spsc::new();
+/// Commands applied here, and the millisecond of the input that gave them.
+static APPLIED: Spsc<(Command, u32), 16> = Spsc::new();
+/// Set once the power key has been held long enough to switch off.
+pub static POWER_OFF: AtomicBool = AtomicBool::new(false);
+/// The jack changed; and whether headphones are in.
+pub static JACK_CHANGED: AtomicBool = AtomicBool::new(false);
+pub static PLUGGED: AtomicBool = AtomicBool::new(false);
+
+const OPEN: u32 = 1;
+const NOW_PLAYING: u32 = 2;
+const JACK_PAUSE: u32 = 4;
+const COUNTING: u32 = 8;
+static MODE: AtomicU32 = AtomicU32::new(0);
+static HIDES_AT: AtomicU32 = AtomicU32::new(0);
+/// Raw inputs the thread has handed to the interface.
+static SEEN: AtomicU32 = AtomicU32::new(0);
+
+/// The interface as of the thread's last raw input.
+pub struct Mode {
+    /// Not locked, not hidden by focus mode, the screen lit.
+    pub open: bool,
+    pub now_playing: bool,
+    pub jack_pause: bool,
+    /// When focus mode would hide the controls.
+    pub hides_at: Option<u32>,
+    /// Raw inputs handed to the interface so far.
+    pub seen: u32,
+}
+
+/// The thread, after the interface took its inputs.
+pub fn publish(mode: Mode) {
+    HIDES_AT.store(mode.hides_at.unwrap_or(0), Ordering::Relaxed);
+    let flag = |on: bool, bit: u32| if on { bit } else { 0 };
+    let bits = flag(mode.open, OPEN)
+        | flag(mode.now_playing, NOW_PLAYING)
+        | flag(mode.jack_pause, JACK_PAUSE)
+        | flag(mode.hides_at.is_some(), COUNTING);
+    MODE.store(bits, Ordering::Release);
+    SEEN.store(mode.seen, Ordering::Release);
+}
+
+/// The thread, before it applies `cmd` from an input at `now`: true if
+/// the handler applied it already. Entries the interface never gave back
+/// (it read an input otherwise) are dropped after a second.
+pub fn applied(cmd: Command, now: u32) -> bool {
+    while let Some((done, at)) = APPLIED.peek() {
+        if done == cmd {
+            APPLIED.pop();
+            return true;
+        }
+        if now.wrapping_sub(at) as i32 <= 1000 {
+            break;
+        }
+        APPLIED.pop();
+    }
+    false
+}
+
+pub struct Keyboard {
+    bus: Board,
+    wheel: Wheel,
+    shown: Keys,
+    /// The press that switched the player on is not an input.
+    power_armed: bool,
+    power: PowerKey,
+    ladder: Ladder,
+    ladder_key: Option<Key>,
+    jack: Jack,
+    gestures: Gestures,
+    /// Raw inputs queued so far, and how many were queued when the last
+    /// input came that the interface may read differently from here.
+    pushed: u32,
+    unsure: u32,
+}
+
+impl Keyboard {
+    pub fn new(mut bus: Board, wheel: Wheel, jack: Jack) -> Self {
+        let shown = keys::scan(&mut bus);
+        PLUGGED.store(jack.plugged(), Ordering::Relaxed);
+        Self {
+            bus,
+            wheel,
+            shown,
+            power_armed: !shown.power,
+            power: PowerKey::default(),
+            ladder: Ladder::default(),
+            ladder_key: None,
+            jack,
+            gestures: Gestures::default(),
+            pushed: 0,
+            unsure: 0,
+        }
+    }
+
+    /// Runs the engine as soon as SysTick returns.
+    pub fn pend_engine(&mut self) {
+        neo_hal::nvic::pend(&mut self.bus, neo_hal::nvic::MAILBOX);
+    }
+
+    /// One millisecond: SysTick's handler.
+    pub fn poll(&mut self, now: u32) {
+        let bus = &mut self.bus;
+        let keys = keys::scan(bus);
+        let mut raws = [None; 4];
+        if let Some(turn) = keys::poll_wheel(bus, &mut self.wheel) {
+            raws[0] = Some(Raw::Wheel(if turn == Turn::Rising { 1 } else { -1 }));
+        }
+        if keys.ok != self.shown.ok {
+            raws[1] = Some(edge(Button::Ok, keys.ok));
+        }
+        if keys.power != self.shown.power {
+            if self.power_armed {
+                raws[2] = Some(edge(Button::Power, keys.power));
+            }
+            self.power_armed |= !keys.power;
+        }
+        self.shown = keys;
+        if let Some(reading) = self.ladder.poll(bus)
+            && reading != self.ladder_key
+        {
+            raws[3] = match (self.ladder_key, reading) {
+                (Some(old), _) => Some(Raw::Up(view::ladder_button(old))),
+                (None, Some(new)) => Some(Raw::Down(view::ladder_button(new))),
+                (None, None) => None,
+            };
+            self.ladder_key = if self.ladder_key.is_some() {
+                None
+            } else {
+                reading
+            };
+        }
+        if let Some(plugged) = self.jack.update(jack::read(bus), 1) {
+            PLUGGED.store(plugged, Ordering::Relaxed);
+            JACK_CHANGED.store(true, Ordering::Release);
+            if !plugged && MODE.load(Ordering::Acquire) & JACK_PAUSE != 0 {
+                crate::with_player(Play::pause);
+            }
+        }
+        if self.power.update(keys.power, 1) {
+            POWER_OFF.store(true, Ordering::Release);
+        }
+        for raw in raws.into_iter().flatten() {
+            if RAWS.push((raw, now)) {
+                self.pushed = self.pushed.wrapping_add(1);
+            }
+            if let Some(input) = self.gestures.raw(raw, now) {
+                self.act(input, now, 0);
+            }
+        }
+        // A long press is read by the interface no earlier than its
+        // button's release, one raw input on.
+        if let Some(input) = self.gestures.tick(now) {
+            self.act(input, now, 1);
+        }
+    }
+
+    /// Applies `input` here if the interface would give the same command.
+    fn act(&mut self, input: Input, now: u32, after: u32) {
+        let seen = SEEN.load(Ordering::Acquire);
+        let mode = MODE.load(Ordering::Acquire);
+        let hides_at = HIDES_AT.load(Ordering::Relaxed);
+        let sure = mode & OPEN != 0
+            && self.unsure.wrapping_sub(seen) as i32 <= 0
+            && (mode & COUNTING == 0 || now.wrapping_sub(hides_at) as i32 + 1 < 0);
+        let cmd = audible(input, mode & NOW_PLAYING != 0).filter(|_| sure);
+        match cmd {
+            Some(cmd) if crate::with_player(|p| fast(cmd, p)) => {
+                APPLIED.push((cmd, now));
+            }
+            _ => self.unsure = self.pushed.wrapping_add(after),
+        }
+    }
+}
+
+/// The audible commands, as the interface's `apply` has them; false for
+/// what only the thread does (a start after the queue ended).
+fn fast(cmd: Command, player: &mut Play) -> bool {
+    match cmd {
+        Command::Volume(steps) => {
+            for _ in 0..steps.unsigned_abs() {
+                crate::step_volume(player, steps > 0);
+            }
+        }
+        Command::Next => player.next(),
+        Command::Prev => player.previous(),
+        Command::TogglePause => match player.transport() {
+            Transport::Playing => player.pause(),
+            Transport::Paused => player.play(),
+            Transport::Stopped => return false,
+        },
+        _ => return false,
+    }
+    true
+}
+
+fn edge(button: Button, down: bool) -> Raw {
+    if down {
+        Raw::Down(button)
+    } else {
+        Raw::Up(button)
+    }
+}

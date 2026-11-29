@@ -1,9 +1,13 @@
 //! The interface on the panel: `neo-ui`'s screens over the player, the
 //! card's library and the settings.
 //!
-//! Each pass of the main loop the keys, the ladder and the wheel go to
-//! [`neo_ui::Ui`] as raw events; the [`Command`]s it answers are applied
-//! to the player and the library here. Every [`FRAME_MS`], and at once
+//! The keys, the ladder and the wheel reach [`neo_ui::Ui`] as raw events,
+//! with the millisecond SysTick saw them (`crate::input`); the [`Command`]s
+//! it answers are applied to the player and the library here, inside the
+//! engine lock, unless the keys' handler applied them already. The screens
+//! read a [`Snap`] of the player taken inside the lock, and the library
+//! directly (`crate::library::get`), so a frame renders with the engine
+//! running. Every [`FRAME_MS`], and at once
 //! after an input, the screen is described again from the app state and
 //! only what changed since the last frame ([`Retained`]) is rendered, a
 //! band of rows at a time into HIGH_RAM, and sent to the panel as those
@@ -30,9 +34,9 @@ use neo_ui::state::{
 use neo_ui::text::{Fonts, GlyphSource};
 use neo_ui::{Assets, Ui};
 
-use crate::Play;
 use crate::assets::FontB;
 use crate::board::Board;
+use crate::{Play, Snap, input, library};
 
 /// The interface redraws at most this often without an input.
 pub const FRAME_MS: u32 = 40;
@@ -315,8 +319,8 @@ impl View {
     }
 
     /// A card went in or out: browse its root, forget what was counted.
-    pub fn card_changed(&mut self, player: &Play) {
-        let library = player.queue();
+    pub fn card_changed(&mut self) {
+        let library = library::get();
         self.m.browser.root(library.index());
         self.m.card_eq = library.settings.eq.gains;
         self.m.now = None;
@@ -333,17 +337,17 @@ impl Model {
         }
     }
 
-    /// The app state the screens read, borrowing the player and the
+    /// The app state the screens read, from the player's snapshot and the
     /// card's index; `scratch` holds the visible entries, the presets and
     /// the playlists it lends.
     fn state<'a>(
         &'a self,
-        player: &'a Play,
+        snap: &Snap,
         headphones: bool,
         top: u16,
         scratch: &'a mut Scratch<'a>,
     ) -> AppState<'a> {
-        let library = player.queue();
+        let library = library::get();
         let index = library.index();
         let s = &library.settings;
         let look = s.look;
@@ -420,7 +424,7 @@ impl Model {
                 first,
                 entries,
             },
-            playing: self.now_playing(player),
+            playing: self.now_playing(snap),
             settings: Settings {
                 eq,
                 dac_filter: DacFilter::ALL[usize::from(look.dac_filter.min(4))],
@@ -443,17 +447,17 @@ impl Model {
         }
     }
 
-    fn now_playing<'a>(&'a self, player: &'a Play) -> Option<NowPlaying<'a>> {
-        let library = player.queue();
+    fn now_playing(&self, snap: &Snap) -> Option<NowPlaying<'_>> {
+        let library = library::get();
         let index = library.index();
-        let (place, frame) = player.position();
+        let (place, frame) = (snap.place, snap.frame);
         let position = index.order(place)?;
         let track = index.track(position)?;
         let (name, title) = index.text(track);
         let album = index.album_of(track).map(|a| index.text(a));
         let codec = index.codec(track);
-        let (rate, frames) = player.audible().unwrap_or((0, None));
-        let heard = frame.saturating_sub(player.sink().pending_frames());
+        let (rate, frames) = snap.audible.unwrap_or((0, None));
+        let heard = frame.saturating_sub(snap.pending_frames);
         let per_s = u64::from(rate.max(1));
         let elapsed_ms = (heard / per_s * 1000) as u32;
         let duration_ms = frames.map_or(0, |f| (u64::from(f) * 1000 / per_s) as u32);
@@ -461,11 +465,11 @@ impl Model {
             .now
             .filter(|n| n.position == position)
             .map_or(0, |n| n.size);
-        let bits = match player.sink().format() {
+        let bits = match snap.format {
             Some((f, _)) if !lossy(codec) => f.bits,
             _ => 0,
         };
-        let text = |b: &'a [u8]| (!b.is_empty()).then(|| utf8(b));
+        let text = |b: &'static [u8]| (!b.is_empty()).then(|| utf8(b));
         Some(NowPlaying {
             track: position as u32,
             file_name: utf8(name),
@@ -483,7 +487,7 @@ impl Model {
             size_bytes: size,
             elapsed_ms,
             duration_ms,
-            playing: player.transport() == Transport::Playing,
+            playing: snap.transport == Transport::Playing,
             cover: self
                 .cover
                 .filter(|_| self.now.is_some_and(|n| n.position == position)),
@@ -492,77 +496,99 @@ impl Model {
 }
 
 impl View {
-    /// One raw input; applies the command it gives. Not inlined, so its
-    /// app state leaves the stack before the main loop goes deeper.
+    /// One raw input, seen by SysTick at `now`; applies the command it
+    /// gives. Not inlined, so its app state leaves the stack before the
+    /// thread goes deeper.
     #[inline(never)]
-    pub fn input(&mut self, raw: Raw, now: u32, player: &mut Play, headphones: bool) {
+    pub fn input(&mut self, raw: Raw, now: u32, headphones: bool) {
         let cmd = {
+            let snap = Snap::take();
             let mut scratch = Scratch::new();
             let state = self
                 .m
-                .state(player, headphones, self.ui.level().top, &mut scratch);
+                .state(&snap, headphones, self.ui.level().top, &mut scratch);
             self.ui.raw(raw, now, &state)
         };
         self.urgent = true;
         if let Some(cmd) = cmd {
-            self.apply(cmd, player);
+            self.run(cmd, now);
         }
+    }
+
+    /// Applies `cmd` inside the engine lock, unless the keys' handler
+    /// already did.
+    fn run(&mut self, cmd: Command, now: u32) {
+        if !input::applied(cmd, now) {
+            crate::with_player(|player| self.apply(cmd, player));
+        }
+    }
+
+    /// What the keys' handler must know of the interface to act on a key
+    /// before it does.
+    pub fn publish(&self, dark: bool, seen: u32) {
+        let s = &library::get().settings;
+        let hides_at = self.ui.hides_at(s.look.focus);
+        input::publish(input::Mode {
+            open: !dark && !self.ui.locked() && !self.ui.focus_hidden(),
+            now_playing: self.ui.screen() == neo_ui::Screen::NowPlaying,
+            jack_pause: s.jack_pause,
+            hides_at,
+            seen,
+        });
     }
 
     /// Long presses and timers; then a frame, if one is due. Each step is
     /// its own call, so their stack frames never add up.
-    pub fn tick(
-        &mut self,
-        now: u32,
-        player: &mut Play,
-        headphones: bool,
-        bus: &mut Board,
-        panel: &Panel,
-    ) {
-        if let Some(cmd) = self.timers(now, player, headphones) {
-            self.urgent = true;
-            self.apply(cmd, player);
-        }
+    pub fn tick(&mut self, now: u32, headphones: bool, bus: &mut Board, panel: &Panel) {
+        self.timers(now, headphones);
         if self.ui.screen() == neo_ui::Screen::Playlists && !self.m.counted {
-            self.count_playlists(player);
+            self.count_playlists();
         }
         if self.urgent || now.wrapping_sub(self.last_frame) >= FRAME_MS {
             self.urgent = false;
             self.last_frame = now;
-            self.frame(now, player, headphones, bus, panel);
+            self.frame(now, headphones, bus, panel);
         }
     }
 
+    /// Long presses and focus mode's timer, as of `now`.
     #[inline(never)]
-    fn timers(&mut self, now: u32, player: &Play, headphones: bool) -> Option<Command> {
-        let mut scratch = Scratch::new();
-        let state = self
-            .m
-            .state(player, headphones, self.ui.level().top, &mut scratch);
-        self.ui.tick(now, &state)
+    pub fn timers(&mut self, now: u32, headphones: bool) {
+        let cmd = {
+            let snap = Snap::take();
+            let mut scratch = Scratch::new();
+            let state = self
+                .m
+                .state(&snap, headphones, self.ui.level().top, &mut scratch);
+            self.ui.tick(now, &state)
+        };
+        if let Some(cmd) = cmd {
+            self.urgent = true;
+            self.run(cmd, now);
+        }
     }
 
     /// What each playlist resolves to, for the Playlists screen: read once
-    /// per card, when the screen first shows.
+    /// per card, when the screen first shows, a playlist per lock.
     #[inline(never)]
-    fn count_playlists(&mut self, player: &mut Play) {
+    fn count_playlists(&mut self) {
         self.m.counted = true;
-        let library = player.queue_mut();
         for k in 0..PLAYLISTS {
-            let Some(record) = library.index().playlists().nth(k) else {
+            let Some(record) = library::get().index().playlists().nth(k) else {
                 break;
             };
-            self.m.stats[k] = library.playlist_stats(record);
+            self.m.stats[k] = neo_rt::engine(|| library::get_mut().playlist_stats(record));
         }
         self.urgent = true;
     }
 
     #[inline(never)]
-    fn frame(&mut self, now: u32, player: &Play, headphones: bool, bus: &mut Board, panel: &Panel) {
+    fn frame(&mut self, now: u32, headphones: bool, bus: &mut Board, panel: &Panel) {
+        let snap = Snap::take();
         let mut scratch = Scratch::new();
         let state = self
             .m
-            .state(player, headphones, self.ui.level().top, &mut scratch);
+            .state(&snap, headphones, self.ui.level().top, &mut scratch);
         let fonts = self.m.fonts();
         // SAFETY: `new` initialised SCENE and this is its only borrow. A
         // Scene's lifetime only bounds what its nodes borrow; it is cleared
@@ -575,11 +601,12 @@ impl View {
     }
 
     /// Notes the track the player stands at, once per track, and decodes
-    /// its cover.
+    /// its cover. The decode runs with the engine on: only its reads of
+    /// the card take the engine lock, one at a time.
     #[inline(never)]
-    pub fn follow(&mut self, player: &mut Play) {
-        let library = player.queue();
-        let Some(position) = library.index().order(player.position().0) else {
+    pub fn follow(&mut self) {
+        let library = library::get();
+        let Some(position) = library.index().order(Snap::take().place) else {
             self.m.now = None;
             return;
         };
@@ -588,11 +615,12 @@ impl View {
         }
         self.m.now = Some(Now {
             position,
-            size: library.file_size(position),
+            size: neo_rt::engine(|| library.file_size(position)),
         });
         self.urgent = true;
         self.m.cover = None;
-        let Some((file, location)) = player.queue_mut().cover_of(position) else {
+        let Some((file, location)) = neo_rt::engine(|| library::get_mut().cover_of(position))
+        else {
             return;
         };
         let (offset, len, unsync) = match location {
@@ -607,7 +635,6 @@ impl View {
             end: offset + len,
             unsync,
             ff: false,
-            player,
         };
         // SAFETY: the only borrows of WORK and COVER: no frame is being
         // drawn, and the last cover's slice went with `self.m.cover`.
@@ -639,7 +666,7 @@ impl View {
         let seed = self.next_seed();
         match cmd {
             Command::OpenEntry(i) => {
-                let index = player.queue().index();
+                let index = library::get().index();
                 let Some((kind, record)) = self.m.browser.entry(index, i) else {
                     return;
                 };
@@ -650,7 +677,7 @@ impl View {
                     }
                     (EntryKind::Playlist, _) => {
                         let depth = self.m.browser.depth + 1;
-                        if let Some(place) = player.queue_mut().play_playlist(record, seed) {
+                        if let Some(place) = library::get_mut().play_playlist(record, seed) {
                             start(player, place);
                         }
                         self.m.browser.place = Place::Queue {
@@ -662,13 +689,13 @@ impl View {
                     (EntryKind::Track, Place::Queue { .. }) => start(player, i),
                     (EntryKind::Track, Place::Folder(_)) => {
                         let position = index.position_of(record);
-                        let place = player.queue_mut().play_folder(position, seed);
+                        let place = library::get_mut().play_folder(position, seed);
                         start(player, place);
                     }
                 }
             }
             Command::ParentFolder => {
-                let index = player.queue().index();
+                let index = library::get().index();
                 match self.m.browser.place {
                     Place::Queue { playlist, depth } => {
                         let folder = index.playlist_folder(playlist);
@@ -680,11 +707,11 @@ impl View {
                     },
                 }
             }
-            Command::BrowseRoot => self.m.browser.root(player.queue().index()),
+            Command::BrowseRoot => self.m.browser.root(library::get().index()),
             Command::OpenPlaylist(i) => {
-                let record = player.queue().index().playlists().take(PLAYLISTS).nth(i);
+                let record = library::get().index().playlists().take(PLAYLISTS).nth(i);
                 if let Some(record) = record {
-                    if let Some(place) = player.queue_mut().play_playlist(record, seed) {
+                    if let Some(place) = library::get_mut().play_playlist(record, seed) {
                         start(player, place);
                     }
                     self.m.browser.place = Place::Queue {
@@ -719,32 +746,32 @@ impl View {
             }
             Command::SetEq(i) => {
                 let gains = [[0; 31], BASS, VOCAL, TREBLE, self.m.card_eq];
-                let mut eq = player.queue().settings.eq;
+                let mut eq = library::get().settings.eq;
                 eq.enabled = i > 0;
                 eq.gains = gains[i.min(PRESETS - 1)];
-                player.queue_mut().settings.eq = eq;
+                library::get_mut().settings.eq = eq;
                 player.set_eq(eq);
             }
             Command::SetDacFilter(f) => {
                 let i = DacFilter::ALL.iter().position(|&g| g == f).unwrap_or(0);
-                player.queue_mut().settings.look.dac_filter = i as u8;
+                library::get_mut().settings.look.dac_filter = i as u8;
                 player.sink_mut().set_filter(Filter::ALL[i]);
             }
             Command::SetPower(p) => {
                 let v = p.values();
-                let look = &mut player.queue_mut().settings.look;
+                let look = &mut library::get_mut().settings.look;
                 look.brightness = v.brightness_percent;
                 look.screen_off_s = v.screen_off_s;
                 look.power_off_min = v.power_off_min;
                 self.urgent = true;
             }
             Command::SetTheme(t) => {
-                player.queue_mut().settings.look.light = t == Theme::Light;
+                library::get_mut().settings.look.light = t == Theme::Light;
             }
-            Command::SetTheater(on) => player.queue_mut().settings.look.theater = on,
-            Command::SetFocus(on) => player.queue_mut().settings.look.focus = on,
+            Command::SetTheater(on) => library::get_mut().settings.look.theater = on,
+            Command::SetFocus(on) => library::get_mut().settings.look.focus = on,
             Command::SetBtAutoOff(v) => {
-                player.queue_mut().settings.look.bt_auto_off = match v {
+                library::get_mut().settings.look.bt_auto_off = match v {
                     BtAutoOff::Min5 => 5,
                     BtAutoOff::Min10 => 10,
                     BtAutoOff::Never => 0,
@@ -758,7 +785,7 @@ impl View {
                     PlayMode::One => (false, Repeat::One),
                     PlayMode::Shuffle => (true, Repeat::All),
                 };
-                let settings = &mut player.queue_mut().settings;
+                let settings = &mut library::get_mut().settings;
                 let reshuffle = settings.shuffle != shuffle;
                 settings.shuffle = shuffle;
                 settings.repeat = repeat;
@@ -766,7 +793,7 @@ impl View {
                 if reshuffle && let Some(position) = self.m.now.map(|n| n.position) {
                     let (_, frame) = player.position();
                     let playing = player.transport() == Transport::Playing;
-                    let place = player.queue_mut().reorder(position, seed);
+                    let place = library::get_mut().reorder(position, seed);
                     player.jump(place);
                     if playing {
                         player.play();
@@ -779,39 +806,41 @@ impl View {
     }
 
     /// The backlight level the settings ask for.
-    pub fn brightness(player: &Play) -> u32 {
-        low_percent(player.queue().settings.look.brightness)
+    pub fn brightness() -> u32 {
+        low_percent(library::get().settings.look.brightness)
     }
 
-    pub fn screen_off_ms(player: &Play) -> u32 {
-        u32::from(player.queue().settings.look.screen_off_s) * 1000
+    pub fn screen_off_ms() -> u32 {
+        u32::from(library::get().settings.look.screen_off_s) * 1000
     }
 
-    pub fn power_off_ms(player: &Play) -> u32 {
-        u32::from(player.queue().settings.look.power_off_min) * 60_000
+    pub fn power_off_ms() -> u32 {
+        u32::from(library::get().settings.look.power_off_min) * 60_000
     }
 }
 
 /// A cover picture's bytes in the track's file, as the decoder reads
-/// them; between rows of blocks the audio output keeps running.
-struct Picture<'p> {
+/// them, each read inside the engine lock.
+struct Picture {
     file: neo_fs::File,
     at: u64,
     end: u64,
     /// ID3v2 unsynchronisation: drop a 0x00 after each 0xFF.
     unsync: bool,
     ff: bool,
-    player: &'p mut Play,
 }
 
-impl neo_cover::Host for Picture<'_> {
+impl neo_cover::Host for Picture {
     fn read(&mut self, buf: &mut [u8]) -> usize {
-        let Some(volume) = crate::library::volume() else {
-            return 0;
-        };
         let want = buf.len().min((self.end - self.at) as usize);
-        self.file.seek(self.at);
-        let Ok(got) = volume.read(&mut self.file, &mut buf[..want]) else {
+        let file = &mut self.file;
+        let at = self.at;
+        let read = neo_rt::engine(|| {
+            let volume = library::volume()?;
+            file.seek(at);
+            volume.read(file, &mut buf[..want]).ok()
+        });
+        let Some(got) = read else {
             return 0;
         };
         self.at += got as u64;
@@ -828,10 +857,6 @@ impl neo_cover::Host for Picture<'_> {
             self.ff = b == 0xFF;
         }
         kept
-    }
-
-    fn idle(&mut self) {
-        self.player.sink_mut().service();
     }
 }
 

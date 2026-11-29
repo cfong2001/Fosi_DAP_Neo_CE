@@ -143,6 +143,22 @@ fn next_auto_off(v: BtAutoOff) -> BtAutoOff {
     }
 }
 
+/// The command `input` gives with the interface neither locked nor hidden
+/// by focus mode, where it is the same on every screen, or on Now Playing
+/// (`now_playing`): the keys' handler acts on it before the interface has
+/// seen the input, so the sound changes at once.
+pub fn audible(input: Input, now_playing: bool) -> Option<Command> {
+    match input {
+        Input::Long(Button::VolUp) => Some(Command::Next),
+        Input::Long(Button::VolDown) => Some(Command::Prev),
+        Input::Press(Button::VolUp) => Some(Command::Volume(1)),
+        Input::Press(Button::VolDown) => Some(Command::Volume(-1)),
+        Input::Wheel(steps) if now_playing => Some(Command::Volume(steps)),
+        Input::Press(Button::Ok) if now_playing => Some(Command::TogglePause),
+        _ => None,
+    }
+}
+
 impl Ui {
     pub fn new(now: u32) -> Self {
         Self {
@@ -175,6 +191,13 @@ impl Ui {
     /// Focus mode has hidden the player's controls.
     pub fn focus_hidden(&self) -> bool {
         self.hidden
+    }
+
+    /// When focus mode (`focus`, the setting) will hide the controls if
+    /// no input comes first, or `None` if it is not counting.
+    pub fn hides_at(&self, focus: bool) -> Option<u32> {
+        (focus && self.screen() == Screen::NowPlaying && !self.hidden && !self.locked)
+            .then(|| self.last_input.wrapping_add(FOCUS_HIDE_MS))
     }
 
     pub fn locked(&self) -> bool {

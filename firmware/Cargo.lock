@@ -81,6 +81,7 @@ dependencies = [
  "neo-link",
  "neo-playback",
  "neo-playlist",
+ "neo-rt",
  "neo-tags",
  "neo-ui",
  "neo-update",

@@ -92,6 +92,12 @@ pub trait Sink {
     /// Drops what is pending.
     fn flush(&mut self);
     fn set_volume(&mut self, volume: u8);
+    /// With `deep`, [`Sink::space`] may offer all the sink holds, not just
+    /// what keeps its latency low: the player asks while it moves core 1's
+    /// PCM out before a program reload, so the output plays on through it.
+    fn reserve(&mut self, deep: bool) {
+        let _ = deep;
+    }
 }
 
 /// The tracks to play, in order.
@@ -517,6 +523,7 @@ where
             }
             _ => {}
         }
+        self.sink.reserve(matches!(self.stage, Stage::Reloading(_)));
         if self.transport == Transport::Playing {
             self.drain();
         }

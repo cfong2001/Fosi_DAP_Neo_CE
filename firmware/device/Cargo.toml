@@ -20,6 +20,7 @@ neo-hal-regs = { path = "../crates/hal-regs" }
 neo-link = { path = "../crates/link" }
 neo-playback = { path = "../crates/playback" }
 neo-playlist = { path = "../crates/playlist" }
+neo-rt = { path = "../crates/rt" }
 neo-tags = { path = "../crates/tags" }
 neo-ui = { path = "../crates/ui" }
 neo-update = { path = "../crates/update" }

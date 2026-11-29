@@ -21,7 +21,11 @@ The image's own underrun count must be zero.
 
 Then OK pauses and resumes a replay without losing a sample, holding Vol+
 skips, the wheel sets the DAC volume, and the long press stops playback
-with stock's mute and power-down bytes before switching off.
+with stock's mute and power-down bytes before switching off. A pause, a
+resume, a skip and a start after a stop ramp the gain over 2 ms
+(neo_playback::output): the words of a ramp must equal the reference
+scaled by exactly the documented ramp, and every other word must equal
+the reference as given (`match_ramped`).
 
 A second card nests its tracks in folders whose directory order is not
 their natural order, and carries /NEOCE.CFG: the EQ on, ReplayGain by
@@ -201,6 +205,92 @@ def match(played, cursor, expected):
     return at, None, f'word {lead + first} is {got[first]:#010x}, reference {body[first]:#010x}'
 
 
+# The output's ramps (crates/playback/src/output.rs): linear in Q15 over
+# RAMP_MS, frame k of a fade-out at UNIT - (k + 1) * step and of a fade-in
+# at (k + 1) * step, clamped, step being UNIT over the ramp's frames.
+RAMP_MS, UNIT = 2, 1 << 15
+
+
+def ramp(rate):
+    """(frames, step) of a ramp at `rate`."""
+    frames = max(1, rate * RAMP_MS // 1000)
+    step = -(-UNIT // frames)
+    return -(-UNIT // step), step
+
+
+def scale(word, bits, gain):
+    signed = lambda v, n: v - (1 << n) if v >> (n - 1) & 1 else v  # noqa: E731
+    if bits == 16:
+        half = lambda h: ((signed(h, 16) * gain) >> 15) & 0xFFFF  # noqa: E731
+        return half(word & 0xFFFF) | half(word >> 16) << 16
+    return (((signed(word, 32) >> 8) * gain >> 15) << 8) & 0xFFFFFFFF
+
+
+def match_ramped(played, cursor, expected, bits, rate):
+    """Like `match`, but the stream may fade in at its start, and fade out
+    and back in (a pause) anywhere, each ramp exactly as documented.
+    Returns (begin, end, error, ramps)."""
+    wpf = 1 if bits == 16 else 2
+    frames, step = ramp(rate)
+    lead = next((i for i, w in enumerate(expected) if w), len(expected)) // wpf * wpf
+    body = expected[lead:]
+    zero = [0] * wpf
+    frame = lambda seq, at: seq[at:at + wpf]  # noqa: E731
+
+    def fits(i, j, gain_of):
+        """Played from i is body from j through the ramp `gain_of(k)`."""
+        for k in range(frames):
+            want = [scale(w, bits, gain_of(k)) for w in frame(body, j + k * wpf)]
+            if frame(played, i + k * wpf) != want or len(want) < wpf:
+                return False
+        return True
+
+    fade_out = lambda k: max(0, UNIT - (k + 1) * step)  # noqa: E731
+    fade_in = lambda k: min(UNIT, (k + 1) * step)  # noqa: E731
+
+    def fade_in_from(i, j):
+        """Where a fade-in of body[j:] ends, if one starts at or a little
+        before played[i] (its first frames may scale to silence)."""
+        for back in range(frames + 1):
+            at = i - back * wpf
+            if at >= 0 and fits(at, j, fade_in):
+                return at + frames * wpf
+        return None
+
+    i = cursor
+    while i < len(played) and played[i] == 0:
+        i += 1
+    i -= (i - cursor) % wpf
+    begin, j, ramps = i, 0, 0
+    if frame(played, i) != frame(body, 0):
+        end = fade_in_from(i, 0)
+        if end is None:
+            return begin, None, 'neither the reference nor a fade-in of it at its start', 0
+        i, j, ramps = end, frames * wpf, 1
+    while j < len(body):
+        if i + wpf > len(played):
+            return begin, None, f'only {j} of {len(body)} words played', ramps
+        if frame(played, i) == frame(body, j):
+            i, j = i + wpf, j + wpf
+            continue
+        # A fade-out starts here, or a few frames back (its first frames
+        # may round to the samples as given).
+        for back in range(frames + 1):
+            if j - back * wpf >= 0 and fits(i - back * wpf, j - back * wpf, fade_out):
+                i, j = i + (frames - back) * wpf, j + (frames - back) * wpf
+                break
+        else:
+            return begin, None, (f'word {lead + j} is {played[i]:#010x}, reference {body[j]:#010x}, '
+                                 'and no ramp explains it'), ramps
+        while i < len(played) and frame(played, i) == zero:
+            i += wpf
+        end = fade_in_from(i, j)
+        if end is None:
+            return begin, None, f'no fade-in after the hold at word {lead + j}', ramps
+        i, j, ramps = end, j + frames * wpf, ramps + 2
+    return begin, i, None, ramps
+
+
 def report(board):
     bss = bytes(board.uc.mem_read(board.bss[0], board.bss[1] - board.bss[0]))
     at = bss.find(b'NEOPLAY1')
@@ -299,37 +389,48 @@ def nonzero_from(board, start):
     return [w for w, _ in board.played[start:] if w]
 
 
+def silent_after(board, start, ms):
+    """The DMA plays on for `ms` from `start` (a word index) with nothing
+    but silence once the fade-out (two halves and a ramp) is through."""
+    for _ in range(ms):
+        board.lap(LAP_LIMIT)
+    words = [w for w, _ in board.played[start:]]
+    fade = 2 * 512 + 2 * 96 * 2
+    return len(words) > fade and not any(words[fade:])
+
+
 def check_controls(clock, refs):
     board = clock.board
+    first_info, first, _ = refs[FILES[1][1]]
     tracks = [refs[v][1] for _, v in FILES if v]
-    first = [w for w in tracks[0] if w]
     # The queue ended: OK on Home opens Now Playing, where OK plays the
-    # queue again from the first file.
+    # queue again from the first file (as given: the rate changed since the
+    # last file, so the output starts afresh).
     assert report(board)[0] == 0, 'still playing after the queue ended'
     press(clock, OK_KEY)
     replay = len(board.played)
     press(clock, OK_KEY)
     clock.until(lambda: len(nonzero_from(board, replay)) > 3000, 3000, 'replay')
-    # OK pauses: the DMA stops at once; OK again resumes where it stopped.
+    # OK pauses: the gain ramps down and the DMA plays silence; OK again
+    # ramps back in where it stopped.
     press(clock, OK_KEY)
     assert report(board)[0] == 2, 'OK did not pause'
-    paused_at = len(board.played)
-    for _ in range(200):
-        clock.lap()
-    assert len(board.played) == paused_at, 'the DMA kept playing while paused'
+    assert silent_after(board, len(board.played), 200), 'sound went on while paused'
     press(clock, OK_KEY)
     assert report(board)[0] == 1, 'OK did not resume'
-    clock.until(lambda: len(nonzero_from(board, replay)) >= len(first), 3000, 'the first file')
-    got = nonzero_from(board, replay)[:len(first)]
-    assert got == first, 'the replayed first file, paused and resumed, differs from emu.py ' \
-        f'at word {next(i for i, (a, b) in enumerate(zip(got, first)) if a != b)}'
+    clock.until(lambda: len(board.played) - replay >= len(first) + 20000, 3000, "the first file")
+    played = [w for w, _ in board.played]
+    _, _, error, ramps = match_ramped(played, replay, first, first_info['bits'], first_info['rate'])
+    assert error is None, f'the replayed first file, paused and resumed: {error}'
+    assert ramps == 2, f'{ramps} ramps, not the pause\'s two'
     # Holding Vol+ (ladder below 50) for the interface's long press skips
     # to the file after the cursor; paused first, so the files (each well
     # under the hold) do not move on by themselves meanwhile.
     press(clock, OK_KEY)
     track = report(board)[1]
     board.ladder = 20
-    for _ in range(710):
+    held = board.ms
+    while board.ms - held < 710:
         clock.lap()
     board.ladder = machine.NO_KEY
     clock.lap()
@@ -337,9 +438,11 @@ def check_controls(clock, refs):
     skip_at = len(board.played)
     press(clock, OK_KEY)
     assert report(board)[0] == 1, 'OK did not resume after the skip'
-    after = [w for w in tracks[track + 1] if w][:2000]
-    clock.until(lambda: len(nonzero_from(board, skip_at)) >= 2 * len(after) + 20000, 3000, 'skip')
-    played = nonzero_from(board, skip_at)
+    # Past its fade-in, the next file plays as given.
+    words = tracks[track + 1]
+    after = words[next(i for i, w in enumerate(words) if w) + 400:][:2000]
+    clock.until(lambda: len(board.played) - skip_at >= 2 * len(after) + 20000, 3000, 'skip')
+    played = [w for w, _ in board.played[skip_at:]]
     starts = [i for i in range(len(played) - len(after) + 1) if played[i:i + len(after)] == after]
     assert starts, f'file {track + 1} did not start after the skip'
     # The wheel steps the DAC volume.
@@ -354,7 +457,8 @@ def check_controls(clock, refs):
     board.pins[POWER_KEY] = 0
     clock.lap()
     board.pins[POWER_KEY] = 1
-    for _ in range(test_boot.POWER_OFF_HOLD_MS + 50):
+    pressed = board.ms
+    while board.ms - pressed < test_boot.POWER_OFF_HOLD_MS + 50:
         clock.lap()
         if board.pwm_ctrl[-1] & 1 == 0:
             break
@@ -363,8 +467,9 @@ def check_controls(clock, refs):
     assert tail == MUTE + down, f'power off did not mute and power down as stock: {tail}'
     assert board.word(machine.SOFTRST3) == machine.CORE1_HOLD, 'core 1 not held at power off'
     print('controls: OK replays the queue; a pause and resume inside the first file loses no '
-          'sample (equal to emu.py); holding Vol+ skips to the next file; the wheel sets the DAC '
-          'volume; the long press mutes, powers the DAC down as stock and holds core 1')
+          'sample (equal to emu.py but for its 2 ms ramps); holding Vol+ skips to the next file; '
+          'the wheel sets the DAC volume; the long press mutes, powers the DAC down as stock and '
+          'holds core 1')
 
 
 # The second card: folders, settings, ReplayGain tags and a playlist.
@@ -467,8 +572,8 @@ def dsp(pcm, bits, channels, bands, gain, state):
     return bytes(out)
 
 
-def play_card(raw, card, what):
-    board, steps, _ = test_boot.boot(raw, card=card, core1=True)
+def play_card(raw, card, what, watch=(0, 0)):
+    board, steps, _ = test_boot.boot(raw, card=card, core1=True, watch=watch)
     clock = Clock(board)
     assert report(board)[6] > 0, f'{what}: nothing queued'
     return board, clock, steps
@@ -494,8 +599,8 @@ def dsp_symbol():
 def check_library(raw, refs):
     cfg = eq_settings()
     playlist = b'#EXTM3U\r\nDISC10\\05OPUS.OPU\r\nnot there.flac\r\n/disc2/b/01flac.fla\r\n'
-    board, clock, steps = play_card(raw, nested_card(refs, cfg, playlist), 'nested card')
-    board.watch = dsp_symbol()
+    board, clock, steps = play_card(raw, nested_card(refs, cfg, playlist), 'nested card',
+                                    watch=dsp_symbol())
     core1_from, ms_from = board.core1.instructions, board.ms
     # Headphones out: with jack-pause off the card keeps playing.
     board.jack_in = 0
@@ -535,20 +640,22 @@ def check_library(raw, refs):
                 2000, 'the first playlist track')
     board.jack_in = 0
     clock.until(lambda: report(board)[0] == 2, 200, 'a pause on unplugging')
-    held = len(board.played)
-    for _ in range(200):
-        clock.lap()
-    assert len(board.played) == held, 'the DMA kept playing with the headphones out'
+    assert silent_after(board, len(board.played), 200), 'sound went on with the headphones out'
     board.jack_in = 1
     press(clock, OK_KEY)  # Home: Now Playing
     press(clock, OK_KEY)
     assert report(board)[0] == 1, 'OK did not resume'
     clock.until(lambda: report(board)[4], PLAY_LIMIT_MS, 'the end of the playlist')
     assert report(board)[3] == 0, f'{report(board)[3]} playlist tracks failed'
-    check_words(board, [(v, refs[v][1]) for v in PLAYLIST_ORDER], 'playlist card')
+    played = [w for w, _ in board.played]
+    cursor = 0
+    for v in PLAYLIST_ORDER:
+        info, words, _ = refs[v]
+        _, cursor, error, _ = match_ramped(played, cursor, words, info['bits'], info['rate'])
+        assert error is None, f'playlist card, {v}: {error}'
     print(f'playlist card: LIST.M3U played {[v.split("_")[0] for v in PLAYLIST_ORDER]} in its order, '
           f'the missing entry skipped; headphones out paused at once, OK resumed, every word equal '
-          f'to emu.py; stack {board.stack_used()} of 16384 bytes used')
+          f'to emu.py but for the pause\'s ramps; stack {board.stack_used()} of 16384 bytes used')
 
 
 if __name__ == '__main__':

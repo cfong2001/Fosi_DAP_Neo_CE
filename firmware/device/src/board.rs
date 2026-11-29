@@ -1,15 +1,17 @@
 //! One way to the registers for every owner, and the millisecond clock.
 //!
 //! The link owns its port and its input files, and reaches the mailbox,
-//! the SD card and the eMMC from inside `poll`, while the main loop drives
-//! the panel and keys between polls. So instead of one `&mut Mmio` passed
-//! down, each owner holds a [`Board`], a copyable handle on the single
-//! `Mmio`. Nothing here runs concurrently: one core, one thread, no
-//! interrupt handlers, and no `Mmio` method calls back into a `Board`, so
-//! no two of its accesses ever overlap.
+//! the SD card and the eMMC from inside `poll`, while the thread drives the
+//! panel between polls and SysTick reads the keys. So instead of one
+//! `&mut Mmio` passed down, each owner holds a [`Board`], a copyable handle
+//! on the single `Mmio`. Interrupt handlers use it too (`neo_rt` lists
+//! them): each access is one volatile load or store, so accesses from
+//! different contexts never tear, and no two contexts read-modify-write
+//! the same register (the DAC and power pins are the engine's, the panel's
+//! the thread's, the keys are only read).
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use neo_hal::clock::MicroDelay;
 use neo_hal::{Bus, Reg};
@@ -18,17 +20,27 @@ use neo_link::Micros;
 
 struct Global {
     mmio: UnsafeCell<Option<Mmio>>,
-    ms: UnsafeCell<u64>,
 }
 
-// SAFETY: one thread and no interrupt handlers touch it (see the module
-// documentation), so no access races another.
+// SAFETY: the Mmio holds no data, and each use of it is one volatile load
+// or store (see the module documentation), so no access races another.
 unsafe impl Sync for Global {}
 
 static GLOBAL: Global = Global {
     mmio: UnsafeCell::new(None),
-    ms: UnsafeCell::new(0),
 };
+
+/// Milliseconds since boot, counted by SysTick's handler.
+static MS: AtomicU32 = AtomicU32::new(0);
+
+/// One more millisecond: SysTick's handler only.
+pub fn tick() -> u32 {
+    MS.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+}
+
+pub fn now_ms() -> u32 {
+    MS.load(Ordering::Relaxed)
+}
 
 /// A handle on the registers.
 #[derive(Clone, Copy, Debug)]
@@ -45,14 +57,8 @@ impl Board {
 
     fn mmio(&mut self) -> &mut Mmio {
         // SAFETY: a Board exists only after `take` stored the Mmio, and the
-        // reference lives for one access, which never overlaps another.
+        // reference lives for one volatile access of a data-less handle.
         unsafe { (*GLOBAL.mmio.get()).as_mut().unwrap_unchecked() }
-    }
-
-    /// Counts one main-loop tick.
-    pub fn tick(&mut self) {
-        // SAFETY: as in `mmio`.
-        unsafe { *GLOBAL.ms.get() += 1 };
     }
 }
 
@@ -83,7 +89,7 @@ pub struct Clock;
 impl neo_playback::Clock for Clock {
     fn now(&self) -> Micros {
         // SAFETY: as in `Board::mmio`.
-        unsafe { *GLOBAL.ms.get() * 1000 }
+        u64::from(now_ms()) * 1000
     }
 }
 
@@ -117,5 +123,19 @@ impl<T> Slot<T> {
         );
         // SAFETY: `taken` makes this the only reference to the contents.
         unsafe { (*self.value.get()).write(make()) }
+    }
+
+    /// The contents, once filled.
+    ///
+    /// # Safety
+    ///
+    /// The caller is the context that owns the contents (see `neo_rt`), or
+    /// holds them from it through the engine lock, and keeps no other
+    /// reference alive across the call.
+    #[allow(clippy::mut_from_ref)]
+    pub unsafe fn get(&'static self) -> &'static mut T {
+        debug_assert!(self.taken.load(Ordering::Relaxed));
+        // SAFETY: filled (`taken`), and exclusive by the caller's contract.
+        unsafe { (*self.value.get()).assume_init_mut() }
     }
 }

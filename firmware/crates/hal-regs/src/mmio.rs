@@ -94,6 +94,12 @@ pub fn disable_interrupts() {
     unsafe { asm!("cpsid i", options(nomem, nostack, preserves_flags)) };
 }
 
+/// Clears PRIMASK: interrupts run from here.
+pub fn enable_interrupts() {
+    // SAFETY: cpsie only changes PRIMASK; the caller has its handlers ready.
+    unsafe { asm!("cpsie i", options(nomem, nostack, preserves_flags)) };
+}
+
 /// Waits for an interrupt. With PRIMASK set a pending exception still wakes
 /// the core without running its handler.
 pub fn wait_for_interrupt() {

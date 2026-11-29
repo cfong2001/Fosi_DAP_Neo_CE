@@ -539,7 +539,11 @@ class Board:
         return self.steps
 
     def lap(self, limit=400):
-        """One wake from wfi: run on to the next wfi."""
+        """One wake from wfi: sleep until an interrupt is due (the next
+        millisecond, unless one is pending already), take it, and run on to
+        the next wfi."""
+        if self._deliverable() is None:
+            self.tick()
         return self.run_to_wfi(self.stop_at + 2, limit)
 
     def tick(self):
@@ -557,6 +561,7 @@ class Board:
         self.countflag = True
         if self.word(SYST_CSR) & 3 == 3:
             self.systick_pending = True
+        self.check_after = 0    # time moved: look at what is pending at once
 
     # Registers.
 
@@ -633,6 +638,7 @@ class Board:
                 self.enabled &= ~value
             elif address == NVIC_ISPR:
                 self.pending |= value
+                self.check_after = 0
             else:
                 self.pending &= ~value
             return
