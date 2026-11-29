@@ -88,9 +88,19 @@
 0x400F000C   PWM0.CTRL                 MODE         2:1    1 = continuous
 0x400F000C   PWM0.CTRL                 SCALE        23:16
 
-0x60070000   VOP.CON                   -            31:0   stock panel controller; this firmware drives the bus on GPIO0
+# The VOP, the MCU-interface panel controller (TRM chapter 15; stock helpers
+# 0x0306d108..0x0306d2fc, analysis/vop_display.md).
+0x60070000   VOP.CON                   -            31:0   stock 0x0306d124 (whole word) and 0x0306d2a0 (split)
+0x60070000   VOP.CON                   SPLIT        2:1    bus writes per DATA word: 0 one byte, 1 two, 3 four
+0x60070000   VOP.CON                   BYPASS       11     1: CMD and DATA go straight to the bus, no FIFO
+0x60070008   VOP.TIMING                -            31:0   stock 0x0306d108, from the core clock by 0x03053e50
+0x60070008   VOP.TIMING                RWCS         4:0    clocks from WR rising to CS rising; 0 counts as 1
+0x60070008   VOP.TIMING                RWPW         10:5   WR low width in clocks; 0 counts as 1
+0x60070008   VOP.TIMING                CSRW         15:12  clocks from CS falling to WR falling; 0 counts as 1
+0x60070024   VOP.STATUS                -            31:0
+0x60070024   VOP.STATUS                WORKING      0      1 while a bus cycle or the FIFO is in progress
 0x60070028   VOP.CMD                   -            31:0   stock panel command write (0x0306d2ec)
-0x6007002C   VOP.DATA                  -            31:0   stock panel data write (0x0306d2da)
+0x6007002C   VOP.DATA                  -            31:0   stock panel data write (0x0306d2da); the DMA destination
 
 # The SARADC (stock driver 0x0305fd2c..0x0305ff2e, analysis/ui_controls.md 1.1).
 0x400D0000   SARADC.DATA               -            31:0   the last conversion, 10 bits; stock ISR 0x0305fe92
@@ -158,6 +168,16 @@
 0x60030064   EMMC.DEBNCE               -            31:0
 0x60030200   EMMC.FIFO                 -            31:0
 
+0x60000000   DMAC.SAR0                 -            31:0   DW AHB DMAC channel 0, the VOP feed (stock DmaGetChannel 0x0305ff48 picks it first)
+0x60000004   DMAC.SAR0_HI              -            31:0
+0x60000008   DMAC.DAR0                 -            31:0
+0x6000000C   DMAC.DAR0_HI              -            31:0
+0x60000010   DMAC.LLP0                 -            31:0
+0x60000014   DMAC.LLP0_HI              -            31:0
+0x60000018   DMAC.CTL0                 -            31:0
+0x6000001C   DMAC.CTL0_HI              -            31:0   block size in transfers
+0x60000040   DMAC.CFG0                 -            31:0
+0x60000044   DMAC.CFG0_HI              -            31:0
 0x600001B8   DMAC.SAR5                 -            31:0   DW AHB DMAC channel 5, the I2S feed (mod33 0x0308a8f6 -> 0x0305ff74)
 0x600001BC   DMAC.SAR5_HI              -            31:0
 0x600001C0   DMAC.DAR5                 -            31:0

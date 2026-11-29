@@ -28,6 +28,7 @@ Routines:
   dac_*, i2c_select, i2s, dma         the audio output path; see stock_audio.py
   sd_*, emmc_init                     the DW-MMC storage driver; see stock_storage.py
   core1_start, core1_mailbox          core 1's reset, start and mailbox; see stock_core1.py
+  vop_timing, lcd_*, vop_dma          the panel through the VOP; see stock_display.py
   nvic                                interrupt priorities and lines; see stock_nvic.py
 
 Usage: stock_oracle.py [--check]   (--check fails if a fixture is stale)
@@ -49,6 +50,7 @@ from rknano_image import Image  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stock_audio  # noqa: E402
 import stock_core1  # noqa: E402
+import stock_display  # noqa: E402
 import stock_nvic  # noqa: E402
 import stock_storage  # noqa: E402
 
@@ -284,7 +286,7 @@ def record():
     fixtures['key_scan'] = key_scan(Stock(image))
     fixtures['wheel'] = wheel(Stock(image))
     fixtures['adc'] = adc(Stock(image))
-    for recorder in (stock_audio, stock_storage, stock_core1, stock_nvic):
+    for recorder in (stock_audio, stock_storage, stock_core1, stock_nvic, stock_display):
         fixtures.update({name: initial_state() + lines
                          for name, lines in recorder.record(Stock, image).items()})
     names = register_names()

@@ -1,22 +1,29 @@
-//! The 240 x 320 panel on its 8080-style bus.
+//! The 240 x 320 panel, a Sitronix ST7789V on the VOP's 8080 bus.
 //!
-//! Stock drives this bus through the SoC's display controller (VOP, pins
-//! muxed to function 1) from module 4's Neo panel driver, 0x0307cd22.
-//! This driver keeps stock's reset timing and command bytes but drives the
-//! bus pins as GPIO0 outputs, as NeoPod does (`board/display.c`): stock
-//! programs the VOP's clock and timing elsewhere in module 0, untraced, and
-//! NeoPod has shown on a Neo that the bit-banged bus brings the panel up from
-//! a cold module 0. Stock bit-bangs the same pins itself to read the panel
-//! ID (0x0307c98a). That probe only stores the ID, so it is left out.
+//! The VOP (TRM chapter 15) owns the bus: GPIO0.16-23 carry the data, 24 WR,
+//! 25 DC and 15 CS, all on pad function 1, with RD (GPIO0.12) held high as
+//! a GPIO and the reset on GPIO2.15. A write to `VOP.CMD` is one command
+//! byte (DC low); a write to `VOP.DATA` is one data byte, or through the
+//! FIFO with a split mode two or four bytes. [`Panel::start`] is stock's Neo
+//! driver init (module 4, 0x0307cd22) access for access, after the bus
+//! timing, and [`Panel::window`] is its SetWindow (0x0307c832). Stock's
+//! panel ID probe (0x0307c98a) bit-bangs the bus to read an ID it only
+//! stores, so it is left out. analysis/vop_display.md has the trace.
 //!
-//! Bus: data GPIO0.16-23, WR GPIO0.24 (latched on its rising edge), DC
-//! GPIO0.25 (high for data), RD GPIO0.12 held high, CS GPIO0.15 held low,
-//! reset GPIO2.15 (analysis/neopod_xref.md A8, A10, B3).
+//! Pixels reach the panel two ways. [`Panel::draw`] and [`Panel::fill`]
+//! write one pixel per `VOP.DATA` word (two bus bytes, high first) from the
+//! CPU, as stock's DMATranfer does row by row. [`Panel::send`] sets the
+//! window once and has DMAC channel 0 feed the VOP's FIFO from RAM, two
+//! pixels a word, with stock's VOP channel setup (DmaStart 0x0305ff74 with
+//! module 0's config at 0x0306e1a4: request line 14, 32-bit bursts of 16).
+//! The channel's priority (0) is below the audio channel's (2) and it
+//! raises no interrupt, so audio keeps the DMAC first.
 //!
-//! Once started the panel owns GPIO0's output register: it writes the whole
-//! word from a shadow, so other GPIO0 outputs must be set before `start`.
+//! The TRM says the VOP takes a command or a new mode only while idle
+//! (`VOP.STATUS` bit 0 clear); every entry point here that starts a bus
+//! sequence waits for that first ([`Panel::idle`]). Stock does not wait.
 
-use neo_hal_regs::Bus;
+use neo_hal_regs::{Bus, dmac, vop};
 
 use crate::board::{PANEL_READ, PANEL_RESET, PANEL_SELECT};
 use crate::gpio::{self, Direction, Function, Level, Pin};
@@ -24,12 +31,6 @@ use crate::gpio::{self, Direction, Function, Level, Pin};
 pub const WIDTH: u16 = 240;
 pub const HEIGHT: u16 = 320;
 
-const DATA_SHIFT: u32 = 16;
-const WR: u32 = 1 << 24;
-const DC: u32 = 1 << 25;
-/// RD 12, CS 15, data 16-23, WR 24, DC 25: the bus outputs on GPIO0.
-const BUS_PINS: u32 = 1 << 12 | 1 << 15 | 0xFF << DATA_SHIFT | WR | DC;
-const RD: u32 = 1 << 12;
 const FIRST_BUS_PIN: u8 = 16;
 const LAST_BUS_PIN: u8 = 25;
 
@@ -49,6 +50,8 @@ const fn cmd(code: u8, params: &'static [u8]) -> Command {
 }
 
 /// Stock's Neo panel init (module 4, 0x0307ce64..0x0307d064), in order.
+/// C6 0x11 is the ST7789V's 57 Hz refresh; with B2's porches of 5 lines
+/// its formula gives 10 MHz / (330 x 522) = 58 Hz.
 pub const INIT: &[Command] = &[
     Command {
         code: 0x11,
@@ -94,14 +97,137 @@ const MEMORY_WRITE: u8 = 0x2C;
 const DISPLAY_OFF: u8 = 0x28;
 const SLEEP_IN: u8 = 0x10;
 
-/// The panel after `start`: the GPIO0 word with every bus pin idle.
-pub struct Panel {
-    shadow: u32,
+/// `VOP.CON` for commands: bus writes straight from the registers.
+const BYPASS: u32 = 0x800;
+/// Split modes: one `VOP.DATA` word as two bus bytes (a pixel, high byte
+/// first) or four (two pixels, the lower halfword first).
+const SPLIT_TWO: u32 = 1;
+const SPLIT_FOUR: u32 = 3;
+
+/// The VOP's write strobe, in VOP clocks (the core clock, as stock counts
+/// it). The VOP treats a zero field as one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    /// CS falling to WR falling.
+    pub csrw: u32,
+    /// WR low.
+    pub rwpw: u32,
+    /// WR rising to CS rising.
+    pub rwcs: u32,
 }
 
+/// The ST7789V's 8080 write limits (datasheet table 4), in ns: chip select
+/// setup, WR low, chip select and data hold, WR high, and the write cycle.
+const TCS_NS: u32 = 15;
+const TWRL_NS: u32 = 15;
+const TCSH_NS: u32 = 10;
+const TWRH_NS: u32 = 15;
+const TWC_NS: u32 = 66;
+
+fn clocks_for(ns: u32, hz: u32) -> u32 {
+    (u64::from(ns) * u64::from(hz)).div_ceil(1_000_000_000) as u32
+}
+
+impl Timing {
+    /// Stock's choice at `hz` (0x03053e50, run after every clock change):
+    /// with q = hz / 8 MHz, CS setup and hold q / 8 and WR low q / 6.
+    pub fn stock(hz: u32) -> Self {
+        let q = hz / 8_000_000;
+        let csrw = if q / 8 > 0x3F { 0xF } else { q / 8 };
+        Self {
+            csrw,
+            rwpw: (q / 6).clamp(1, 0x3F),
+            rwcs: (q / 8).clamp(1, 0x1F),
+        }
+    }
+
+    /// The shortest strobe the ST7789V allows at `hz`: each phase at least
+    /// its limit, and the WR low phase widened until the cycle reaches 66 ns.
+    pub fn datasheet(hz: u32) -> Self {
+        let csrw = clocks_for(TCS_NS, hz).max(1);
+        let rwcs = clocks_for(TCSH_NS, hz)
+            .max(clocks_for(TWRH_NS, hz).saturating_sub(csrw))
+            .max(1);
+        let rwpw = clocks_for(TWRL_NS, hz)
+            .max(clocks_for(TWC_NS, hz).saturating_sub(csrw + rwcs))
+            .max(1);
+        Self { csrw, rwpw, rwcs }
+    }
+
+    /// Whether every phase and the cycle meet the datasheet at `hz`.
+    pub fn meets_datasheet(self, hz: u32) -> bool {
+        let [c, p, s] = self.phases();
+        c >= clocks_for(TCS_NS, hz)
+            && p >= clocks_for(TWRL_NS, hz)
+            && s >= clocks_for(TCSH_NS, hz)
+            && c + s >= clocks_for(TWRH_NS, hz)
+            && self.clocks() >= clocks_for(TWC_NS, hz)
+    }
+
+    /// This firmware's default: stock's own timing where it meets the
+    /// datasheet, otherwise each phase the longer of stock's and the
+    /// datasheet's. Never faster than stock, never under the datasheet.
+    pub fn safe(hz: u32) -> Self {
+        let stock = Self::stock(hz);
+        if stock.meets_datasheet(hz) {
+            return stock;
+        }
+        let floor = Self::datasheet(hz);
+        let [c, p, s] = stock.phases();
+        Self {
+            csrw: c.max(floor.csrw),
+            rwpw: p.max(floor.rwpw),
+            rwcs: s.max(floor.rwcs),
+        }
+    }
+
+    /// The build's choice: [`Timing::safe`], or with the `fast-panel`
+    /// feature [`Timing::datasheet`].
+    pub fn for_clock(hz: u32) -> Self {
+        if cfg!(feature = "fast-panel") {
+            Self::datasheet(hz)
+        } else {
+            Self::safe(hz)
+        }
+    }
+
+    fn phases(self) -> [u32; 3] {
+        [self.csrw.max(1), self.rwpw.max(1), self.rwcs.max(1)]
+    }
+
+    /// VOP clocks per bus write.
+    pub fn clocks(self) -> u32 {
+        self.phases().iter().sum()
+    }
+
+    pub fn word(self) -> u32 {
+        self.csrw << 12 | self.rwpw << 5 | self.rwcs
+    }
+}
+
+/// Stock's VOP channel: control word (32-bit transfers in bursts of 16,
+/// source incrementing, destination fixed, memory to peripheral, source on
+/// AHB master 2, no interrupt) and configuration (priority 0, software
+/// source handshake; request line 14 for the destination).
+const DMA_CONTROL: u32 = 0x0210_D924;
+const DMA_CONFIG: u32 = 0x0000_0800;
+const DMA_CONFIG_HI: u32 = 0x0000_7007;
+const CHANNEL: u32 = 1;
+const WRITE_ENABLE: u32 = CHANNEL << 8;
+/// The block-size field's limit, as for the audio channel.
+pub const MAX_WORDS: u32 = crate::dma::MAX_BLOCK_WORDS;
+/// Polls of [`Panel::idle`]: at a few cycles each, over 10 ms even at
+/// 200 MHz, against 1.2 ms for the largest transfer at the slowest timing.
+pub const IDLE_POLLS: u32 = 200_000;
+
+/// The panel after [`Panel::start`].
+pub struct Panel(());
+
 impl Panel {
-    /// Resets the panel and sends [`INIT`], with stock's timing.
-    pub fn start(bus: &mut impl Bus) -> Self {
+    /// Sets the bus timing, then resets the panel and sends [`INIT`] with
+    /// stock's sequence and waits.
+    pub fn start(bus: &mut impl Bus, timing: Timing) -> Self {
+        bus.write(vop::TIMING, timing.word());
         reset_pin(bus);
         bus.delay_ms(50);
         gpio::drive(bus, PANEL_RESET, Level::Low);
@@ -112,7 +238,10 @@ impl Panel {
         gpio::mux(bus, PANEL_READ, Function::Gpio);
         gpio::direction(bus, PANEL_READ, Direction::Out);
         gpio::drive(bus, PANEL_READ, Level::High);
-        let panel = Self::claim_bus(bus);
+        for index in FIRST_BUS_PIN..=LAST_BUS_PIN {
+            gpio::mux(bus, Pin::new(0, index), Function::Alt1);
+        }
+        gpio::mux(bus, PANEL_SELECT, Function::Alt1);
 
         gpio::mux(bus, PANEL_RESET, Function::Gpio);
         gpio::direction(bus, PANEL_RESET, Direction::Out);
@@ -124,46 +253,56 @@ impl Panel {
         bus.delay_ms(150);
         gpio::drive(bus, PANEL_RESET, Level::High);
         bus.delay_ms(120);
-        // Stock sets the VOP's mode here, then waits 200 ms.
+        bus.write(vop::CON, BYPASS);
         bus.delay_ms(200);
 
+        let panel = Self(());
         for command in INIT {
             panel.command(bus, command.code, command.params);
             if command.delay_ms > 0 {
                 bus.delay_ms(command.delay_ms);
             }
         }
+        split(bus, SPLIT_TWO);
         panel
     }
 
-    /// Where stock muxes the bus pins to the VOP, this muxes them to GPIO,
-    /// idles them (WR and RD high, CS low) and makes them outputs.
-    fn claim_bus(bus: &mut impl Bus) -> Self {
-        for index in FIRST_BUS_PIN..=LAST_BUS_PIN {
-            gpio::mux(bus, Pin::new(0, index), Function::Gpio);
+    /// Waits until DMA channel 0 and the VOP have finished. Stock never
+    /// reads `VOP.STATUS`, so in case the hardware's differs from the TRM's
+    /// the wait gives up after [`IDLE_POLLS`] and goes on as stock would.
+    pub fn idle(&self, bus: &mut impl Bus) {
+        for _ in 0..IDLE_POLLS {
+            if !self.busy(bus) {
+                return;
+            }
         }
-        gpio::mux(bus, PANEL_SELECT, Function::Gpio);
-        let port = PANEL_SELECT.port();
-        let shadow = (bus.read(gpio::data_register(port)) & !BUS_PINS) | RD;
-        bus.write(gpio::data_register(port), shadow | WR);
-        bus.modify(gpio::direction_register(port), |ddr| ddr | BUS_PINS);
-        Self { shadow }
     }
 
-    fn send(&self, bus: &mut impl Bus, byte: u8, data: bool) {
-        let word = self.shadow | (byte as u32) << DATA_SHIFT | if data { DC } else { 0 };
-        let port = gpio::data_register(PANEL_SELECT.port());
-        // Two writes with WR low give the data its setup time; WR rising latches it.
-        bus.write(port, word);
-        bus.write(port, word);
-        bus.write(port, word | WR);
+    /// Whether a transfer is still moving: the channel enabled, or the VOP
+    /// still putting bytes on the bus.
+    pub fn busy(&self, bus: &mut impl Bus) -> bool {
+        bus.read(dmac::CH_EN) & CHANNEL != 0
+            || bus.read(vop::STATUS) & vop::STATUS_WORKING.mask() != 0
     }
 
+    /// One command and its parameter bytes. The VOP must be idle.
     pub fn command(&self, bus: &mut impl Bus, code: u8, params: &[u8]) {
-        self.send(bus, code, false);
+        bus.write(vop::CMD, code.into());
         for &byte in params {
-            self.send(bus, byte, true);
+            bus.write(vop::DATA, byte.into());
         }
+    }
+
+    /// Stock's SetWindow: column and row address, then memory write, with
+    /// the VOP left on its FIFO with two bytes a word. The VOP must be idle.
+    pub fn window(&self, bus: &mut impl Bus, x0: u16, y0: u16, x1: u16, y1: u16) {
+        bus.write(vop::CON, BYPASS);
+        let [a, b] = [x0, x1].map(u16::to_be_bytes);
+        self.command(bus, COLUMNS, &[a[0], a[1], b[0], b[1]]);
+        let [a, b] = [y0, y1].map(u16::to_be_bytes);
+        self.command(bus, ROWS, &[a[0], a[1], b[0], b[1]]);
+        bus.write(vop::CMD, MEMORY_WRITE.into());
+        bus.write(vop::CON, SPLIT_TWO << 1);
     }
 
     /// Fills a rectangle with one RGB565 colour. The rectangle must fit.
@@ -179,8 +318,8 @@ impl Panel {
         );
     }
 
-    /// Writes RGB565 pixels into a rectangle, row by row from its top left.
-    /// The rectangle must fit; `pixels` should cover it.
+    /// Writes RGB565 pixels into a rectangle from the CPU, row by row from
+    /// its top left. The rectangle must fit; `pixels` should cover it.
     pub fn draw(
         &self,
         bus: &mut impl Bus,
@@ -190,29 +329,132 @@ impl Panel {
         height: u16,
         pixels: impl IntoIterator<Item = u16>,
     ) {
-        assert!(width > 0 && height > 0 && x + width <= WIDTH && y + height <= HEIGHT);
-        let [x0, x1] = [x, x + width - 1].map(u16::to_be_bytes);
-        let [y0, y1] = [y, y + height - 1].map(u16::to_be_bytes);
-        self.command(bus, COLUMNS, &[x0[0], x0[1], x1[0], x1[1]]);
-        self.command(bus, ROWS, &[y0[0], y0[1], y1[0], y1[1]]);
-        self.command(bus, MEMORY_WRITE, &[]);
+        self.open(bus, x, y, width, height);
         for colour in pixels {
-            let [high, low] = colour.to_be_bytes();
-            self.send(bus, high, true);
-            self.send(bus, low, true);
+            bus.write(vop::DATA, colour.into());
         }
     }
 
-    /// Turns the display off and puts the panel to sleep, before power off.
+    /// Starts DMA of a rectangle's pixels, rows packed one after another,
+    /// from `address`; returns at once. The memory must stay as it is until
+    /// [`Panel::idle`]. `address` is word-aligned and the pixel count even.
+    pub fn send(&self, bus: &mut impl Bus, x: u16, y: u16, width: u16, height: u16, address: u32) {
+        let count = u32::from(width) * u32::from(height);
+        assert!(address & 3 == 0 && count % 2 == 0 && count / 2 <= MAX_WORDS);
+        self.open(bus, x, y, width, height);
+        split(bus, SPLIT_FOUR);
+        // The pixels' stores come before the channel's start.
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        start_dma(bus, address, count / 2);
+    }
+
+    fn open(&self, bus: &mut impl Bus, x: u16, y: u16, width: u16, height: u16) {
+        assert!(width > 0 && height > 0 && x + width <= WIDTH && y + height <= HEIGHT);
+        self.idle(bus);
+        self.window(bus, x, y, x + width - 1, y + height - 1);
+    }
+
+    /// Stock's Standby (module 4, 0x0307c7b8): display off and sleep in,
+    /// then the 5 ms the panel needs before power goes.
     pub fn sleep(&self, bus: &mut impl Bus) {
-        self.command(bus, DISPLAY_OFF, &[]);
-        self.command(bus, SLEEP_IN, &[]);
+        self.idle(bus);
+        bus.write(vop::CON, BYPASS);
+        bus.write(vop::CMD, DISPLAY_OFF.into());
+        bus.write(vop::CMD, SLEEP_IN.into());
+        split(bus, SPLIT_TWO);
         bus.delay_ms(5);
     }
+}
+
+/// Stock's SetSplit (0x0306d2a0).
+fn split(bus: &mut impl Bus, mode: u32) {
+    bus.modify(vop::CON, |con| {
+        con & !vop::CON_SPLIT.mask() | vop::CON_SPLIT.bits(mode)
+    });
+}
+
+/// Stock's DmaStart (0x0305ff74) for channel 0 in its no-callback form,
+/// with the VOP config: one block of `words` from `address` to `VOP.DATA`.
+pub fn start_dma(bus: &mut impl Bus, address: u32, words: u32) {
+    bus.read(dmac::CH_EN);
+    bus.read(dmac::CH_EN_HI);
+    bus.write(dmac::CLEAR_TFR, CHANNEL);
+    bus.write(dmac::CLEAR_TFR_HI, 0);
+    bus.write(dmac::MASK_TFR, WRITE_ENABLE);
+    bus.write(dmac::MASK_TFR_HI, 0);
+    bus.write(dmac::SAR0, address);
+    bus.write(dmac::SAR0_HI, 0);
+    bus.write(dmac::DAR0, vop::DATA.address());
+    bus.write(dmac::DAR0_HI, 0);
+    bus.write(dmac::CFG0, DMA_CONFIG);
+    bus.write(dmac::CFG0_HI, DMA_CONFIG_HI);
+    bus.write(dmac::CTL0, DMA_CONTROL);
+    bus.write(dmac::CTL0_HI, words);
+    bus.write(dmac::LLP0, 0);
+    bus.write(dmac::LLP0_HI, 0);
+    bus.write(dmac::DMA_CFG, 1);
+    bus.write(dmac::DMA_CFG_HI, 0);
+    let enabled = bus.read(dmac::CH_EN);
+    let enabled_hi = bus.read(dmac::CH_EN_HI);
+    bus.write(dmac::CH_EN, enabled | WRITE_ENABLE | CHANNEL);
+    bus.write(dmac::CH_EN_HI, enabled_hi);
 }
 
 fn reset_pin(bus: &mut impl Bus) {
     gpio::mux(bus, PANEL_RESET, Function::Gpio);
     gpio::direction(bus, PANEL_RESET, Direction::Out);
     gpio::drive(bus, PANEL_RESET, Level::High);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLOCKS: [u32; 7] = [
+        24_000_000,
+        48_000_000,
+        96_000_000,
+        100_000_000,
+        150_000_000,
+        200_000_000,
+        300_000_000,
+    ];
+
+    fn ns(clocks: u32, hz: u32) -> f64 {
+        f64::from(clocks) * 1e9 / f64::from(hz)
+    }
+
+    #[test]
+    fn every_choice_meets_the_datasheet() {
+        for hz in CLOCKS {
+            for t in [
+                Timing::datasheet(hz),
+                Timing::safe(hz),
+                Timing::for_clock(hz),
+            ] {
+                let [c, p, s] = t.phases();
+                assert!(ns(c, hz) >= 15.0 && ns(p, hz) >= 15.0 && ns(s, hz) >= 10.0);
+                assert!(
+                    ns(c + s, hz) >= 15.0 && ns(t.clocks(), hz) >= 66.0,
+                    "{t:?} at {hz}"
+                );
+                assert!(t.meets_datasheet(hz));
+            }
+        }
+    }
+
+    #[test]
+    fn the_default_is_never_faster_than_stock() {
+        for hz in CLOCKS {
+            let (stock, safe) = (Timing::stock(hz), Timing::safe(hz));
+            assert!(safe.clocks() >= stock.clocks());
+            assert!(Timing::datasheet(hz).clocks() <= safe.clocks());
+        }
+        // At the crystal stock already meets the datasheet and is kept.
+        assert_eq!(Timing::safe(24_000_000), Timing::stock(24_000_000));
+        // At 200 MHz stock's 50 ns cycle is under the 66 ns limit.
+        assert_eq!(Timing::stock(200_000_000).clocks(), 10);
+        assert_eq!(Timing::safe(200_000_000).clocks(), 15);
+        assert_eq!(Timing::datasheet(200_000_000).clocks(), 14);
+    }
 }

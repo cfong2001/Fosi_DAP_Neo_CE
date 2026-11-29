@@ -146,6 +146,9 @@ jobs:
       - name: Every screen on the emulated panel equals ui-sim's goldens
         run: python tests/test_ui.py
 
+      - name: Frame times through the VOP and its DMA
+        run: python tests/test_frame.py
+
       - name: SD writes touch only the index and settings sectors
         run: python tests/test_settings_write.py
 
