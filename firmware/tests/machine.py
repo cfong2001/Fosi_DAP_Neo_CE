@@ -26,8 +26,19 @@ The board is modelled only as far as the image needs:
   stack in use (PSP or MSP), the handler runs on MSP, and its EXC_RETURN
   unstacks it.
 - GPIO2's pad levels come from a script (power key, OK key, wheel), as do
-  GPIO0's card detect and headphone jack inputs; GPIO0's output writes are
-  decoded as the panel sees them, a byte per WR edge.
+  GPIO0's card detect and headphone jack inputs.
+- The VOP puts every byte on the panel's bus in `panel` as the panel sees
+  it: a CMD write is a command byte, a DATA write one byte with no split,
+  two (high first) with split two, four (each halfword high first, the
+  lower halfword first) with split four. Each bus byte takes VOP.TIMING's
+  three phases (a zero field counts as one) of the VOP's clock, `vop_hz`,
+  in core-0 time. A register write while the VOP is working, or a DATA
+  write with VOP_FIFO entries queued, holds core 0 until the VOP has room,
+  as an AHB wait would; VOP.STATUS reads working until the last byte is out.
+- DMA channel 0, with stock's VOP control word and request line 14, feeds
+  the VOP's FIFO from RAM: its words reach the bus back to back at the
+  bus's pace, and its enable clears once the last word is in the FIFO. Each
+  run is logged in `vop_runs`.
 - I2C0 completes every stage at once and its transfers are decoded into
   bytes, with a register file standing in for the CS43198.
 - I2S1's FIFO clear self-clears. DMA channel 5 honours its enable's
@@ -81,7 +92,16 @@ STALE = 0xA5
 WFI = b'\x30\xbf'
 VTOR, SYST_CSR = 0xE000ED08, 0xE000E010
 REGISTERS = set(register_names())
-GPIO0_DR, GPIO0_DDR, GPIO0_EXT_PORT = 0x40160000, 0x40160004, 0x40160050
+GPIO0_EXT_PORT = 0x40160050
+CRU_PLL_CON0, CRU_PLL_CON1, CRU_MODE, CRU_CLKSEL1 = 0x40180000, 0x40180004, 0x40180010, 0x40180018
+VOP = 0x60070000
+VOP_CON, VOP_TIMING, VOP_STATUS, VOP_CMD, VOP_DATA = (VOP + o for o in (0, 8, 0x24, 0x28, 0x2C))
+VOP_BYPASS = 1 << 11
+VOP_FIFO = 16               # FIFO entries, one DATA word each (assumed; the TRM's watermarks stop at 31)
+VOP_HZ = 24_000_000         # the VOP's clock: the core clock the CRU words describe (they read 0: the crystal)
+SAR0, DAR0, CTL0, CTL0_HI, CFG0_HI = (0x60000000 + o for o in (0, 8, 0x18, 0x1C, 0x44))
+VOP_CONTROL, VOP_REQUEST = 0x0210D924, 14
+CHANNEL0 = 1
 SDMMC, EMMC = 0x60020000, 0x60030000
 CARD_DETECT = 11
 JACK_SENSE = 13
@@ -112,7 +132,6 @@ MBOX = 0x40110000
 A2B_STATUS, A2B_CMD0, A2B_DAT0 = 0x04, 0x08, 0x0C
 B2A_STATUS, B2A_CMD0, B2A_DAT0 = 0x2C, 0x30, 0x34
 SOFTRST3, CORE1_HOLD, CORE1_RELEASE = 0x401800CC, 0x00040004, 0x00040000
-WR, DC = 1 << 24, 1 << 25
 POWER_HOLD, POWER_KEY, OK_KEY, WHEEL_A, WHEEL_B = 6, 5, 14, 12, 13
 DAC_RESET = 1
 DAC_RATE = bytes([0x01, 0x00, 0x0B])
@@ -288,11 +307,15 @@ def emmc_blocks(image):
 class Board:
     """Core 0 with module 0 loaded, its accesses checked, and the devices."""
 
-    def __init__(self, raw, card=None, emmc=True, core1=False, overlay=None, emmc_blocks_total=None):
+    def __init__(self, raw, card=None, emmc=True, core1=False, overlay=None, emmc_blocks_total=None,
+                 core_hz=None):
         """`emmc` may be a block source in place of the image as fw1; with
         `emmc_blocks_total` the eMMC has that size and takes writes.
         `overlay` is a (start, end) range of HIGH_RAM that may be written,
-        read and run: stock module 8's window, for tests/test_update.py."""
+        read and run: stock module 8's window, for tests/test_update.py.
+        With `core_hz` (a multiple of 8 MHz) the CRU words describe that core
+        clock on the PLL, with pclk a quarter of it, and the VOP runs on it;
+        by default they read 0, the 24 MHz crystal."""
         image = Image(raw)
         record = image.modules[0]
         code_off, code_len = image.module_region(0, 'code')
@@ -344,7 +367,17 @@ class Board:
         self.first_register = None  # (address, whether .bss was cleared then)
         self.pins = {}              # GPIO2 pad levels the script drives
         self.ladder = NO_KEY        # the SARADC channel 1 reading
-        self.panel = []             # ('c' | 'd', byte) per WR rising edge
+        self.panel = []             # ('c' | 'd', byte) per byte the VOP puts on the bus
+        self.vop_hz = core_hz or VOP_HZ
+        if core_hz:
+            assert core_hz % 8_000_000 == 0
+            # 24 MHz x fbdiv / refdiv 3, both post-dividers 1, core divider 1.
+            self.regs.update({CRU_PLL_CON0: core_hz // 8_000_000 | 1 << 12, CRU_PLL_CON1: 3 | 1 << 6,
+                              CRU_MODE: 1, CRU_CLKSEL1: 2 << 8})
+        self.vop_byte = 0.0         # core-0 cycles per bus byte, from VOP.TIMING
+        self.vop_done = 0.0         # core-0 time the last queued byte is out
+        self.vop_fed = 0.0          # core-0 time DMA channel 0 has its last word in the FIFO
+        self.vop_runs = []          # (panel index, core-0 time started, time done, words) per DMA run
         self.gpio2_writes = []      # GPIO2.DR values, in order
         self.panel_at_hold = None   # panel bytes sent when the power hold first went high
         self.pwm_ctrl = []
@@ -425,7 +458,7 @@ class Board:
         if self.watch[0] <= address < self.watch[1]:
             self.watched += count
         self.cycles += count
-        if self.cycles >= CORE0_PER_MS:
+        while self.cycles >= CORE0_PER_MS:
             self.cycles -= CORE0_PER_MS
             self._tick()
 
@@ -635,6 +668,11 @@ class Board:
             return self.word(SCB_ICSR) | (PENDSTSET if self.systick_pending else 0)
         elif address == STATUS_BLOCK:
             return self.status_block & self.mask_block
+        elif address == VOP_STATUS:
+            return int(self.now() < self.vop_done)
+        elif address == CH_EN and self.word(CH_EN) & CHANNEL0 and self.now() >= self.vop_fed:
+            self.regs[CH_EN] &= ~CHANNEL0
+            return self.word(CH_EN)
         elif address == I2C_IPD:
             return self.ipd
         elif address == CFG5 and self.word(CFG5) & 1 << 8:
@@ -660,10 +698,14 @@ class Board:
             self.mailbox.write(offset, value)
             return
         self._on_register_write(address, value)
+        if page == VOP:
+            self._on_vop_write(address, value)
         if address == I2S_CLR:
             value = 0
         elif address == CH_EN:
             enable = value >> 8 & 0xFF
+            if value & enable & CHANNEL0 and not self.word(CH_EN) & CHANNEL0:
+                self._vop_dma()
             value = (self.word(CH_EN) & ~enable | value & enable) & 0xFF
             if value & CHANNEL5 and not self.word(CH_EN) & CHANNEL5:
                 self.dma = self._item(self.word(LLP5))
@@ -700,12 +742,60 @@ class Board:
             return
         self.regs[address] = value
 
+    # The VOP and its DMA channel, in core-0 time.
+
+    def now(self):
+        return self.ms * CORE0_PER_MS + self.cycles
+
+    def _hold(self, until):
+        """Core 0 waits on the bus until `until`."""
+        self.cycles += max(int(until - self.now()) + 1, 0)
+
+    def _vop_bytes(self, value):
+        split = self.word(VOP_CON) >> 1 & 3
+        halves = (value & 0xFFFF, value >> 16 & 0xFFFF)
+        if split == 0:
+            return [value & 0xFF]
+        if split == 1:
+            return [halves[0] >> 8, halves[0] & 0xFF]
+        assert split == 3, f'VOP split mode {split}'
+        return [b for h in halves for b in (h >> 8, h & 0xFF)]
+
+    def _queue(self, kind, data):
+        start = max(self.now(), self.vop_done)
+        self.vop_done = start + len(data) * self.vop_byte
+        self.panel.extend((kind, b) for b in data)
+
+    def _on_vop_write(self, address, value):
+        fifo = address == VOP_DATA and not self.word(VOP_CON) & VOP_BYPASS
+        if not fifo:
+            self._hold(self.vop_done)
+        if address == VOP_TIMING:
+            phases = (max(value >> 12 & 0xF, 1), max(value >> 5 & 0x3F, 1), max(value & 0x1F, 1))
+            self.vop_byte = sum(phases) * CORE0_HZ / self.vop_hz
+        elif address == VOP_CMD:
+            self._queue('c', [value & 0xFF])
+        elif address == VOP_DATA:
+            data = self._vop_bytes(value)
+            if fifo:
+                self._hold(self.vop_done - VOP_FIFO * len(data) * self.vop_byte)
+            self._queue('d', data)
+
+    def _vop_dma(self):
+        """Channel 0 starts: its block goes to the VOP's FIFO."""
+        assert self.word(DAR0) == VOP_DATA and self.word(CTL0) == VOP_CONTROL, 'channel 0 is not the VOP feed'
+        assert self.word(CFG0_HI) >> 11 & 0xF == VOP_REQUEST, 'channel 0 not on the VOP request line'
+        assert not self.word(VOP_CON) & VOP_BYPASS, 'VOP DMA with the FIFO bypassed'
+        words, source = self.word(CTL0_HI) & 0xFFF, self.word(SAR0)
+        at, start = len(self.panel), max(self.now(), self.vop_done)
+        for word in struct.unpack(f'<{words}I', self.uc.mem_read(source, 4 * words)):
+            self._queue('d', self._vop_bytes(word))
+        per_word = (self.vop_done - start) / words
+        self.vop_fed = self.vop_done - min(words, VOP_FIFO) * per_word
+        self.vop_runs.append((at, self.now(), self.vop_done, words))
+
     def _on_register_write(self, address, value):
-        if address == GPIO0_DR:
-            old, ddr = self.word(GPIO0_DR), self.word(GPIO0_DDR)
-            if ddr & WR and not old & WR and value & WR:
-                self.panel.append(('d' if value & DC else 'c', value >> 16 & 0xFF))
-        elif address == GPIO2_DR:
+        if address == GPIO2_DR:
             self.gpio2_writes.append(value)
             if value >> DAC_RESET & 1:
                 self.dac.clear()  # reset returns the CS43198's registers to their defaults

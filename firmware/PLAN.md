@@ -76,7 +76,7 @@ simulator's goldens for the same card and keys pixel for pixel
 ## Release blockers
 
 - **Update path.** Done (unit 3c). At boot the firmware looks for `RKNANOFW.IMG` or the highest `DP3_Vnnn.IMG` on DAP Sys, as stock module 1 does, and runs stock's installer (module 8, byte-identical, its calls relinked). In emulation it makes the same 53,280 eMMC writes as stock's own run, in the same order with the same data. It refuses a damaged file before any write, and it leaves a file that is already installed alone. Stock reinstalls such a file at every boot. Not yet run on hardware.
-- **Module 0 code space.** Solved (unit 3d). With the interface and the interrupt-driven audio (3f), module 0 holds 149,404 of 171,028 bytes. Fonts and icons sit in stock module 61, the voice-recorder overlay, which neither the boot validator nor the installer loads (flash gate rule 5). Font B is read from the package on demand.
+- **Module 0 code space.** Solved (unit 3d). With the interface, the interrupt-driven audio (3f) and the display's DMA path with neo-ui at opt-level "s" (3e), module 0 holds 153,732 of 171,028 bytes. Fonts and icons sit in stock module 61, the voice-recorder overlay, which neither the boot validator nor the installer loads (flash gate rule 5). Font B is read from the package on demand.
 
 Unit 3d status (2026-11-29): done. Every simulator screen runs on the device; 11 of them equal ui-sim's goldens pixel for pixel in dual-core emulation (tests/test_ui.py). Baseline JPEG covers decode on core 0. PNG and progressive JPEG covers show the no-art tile, because a 32 KiB inflate window does not fit. Stack peaks at 14,848 of 16,384 bytes. Not yet run on hardware.
 
@@ -112,6 +112,25 @@ new rate's EQ design); and 31 bands at 96 kHz need 95% of core 0, so the
 output goes silent 11% of the time and the interface stops. Next: the EQ
 on core 1, which has the headroom (7% busy decoding), and storage DMA for
 the program load.
+
+Unit 3e status (2026-11-29): done in emulation, with one miss. The panel
+(an ST7789V) runs on the VOP as stock drives it: stock's init, window and
+standby access for access, its VOP DMA channel (0, request line 14, below
+the audio channel's priority, no interrupt). Each dirty rectangle renders a
+strip at a time straight into the window's packed rows, and DMA sends one
+strip while the next renders; frames come every 16 ms. The bus timing is
+stock's where it meets the datasheet and the datasheet's otherwise (75 ns
+a byte at 200 MHz; `fast-panel` builds 70 ns). `tests/test_frame.py`, core
+0 and the VOP at an assumed 200 MHz: a title scroll frame takes 1.9 ms, a
+list focus move 5.3 ms (6.7 longest), so both reach 60 fps; the 11 screens
+still equal the goldens. Miss: a full-screen redraw takes 23 ms (36
+longest), 43 fps, render-bound on the cover's per-frame resampling; its bus
+time is 11.5 ms. The panel refreshes at 58 Hz and stock wires no tearing
+signal. `tests/test_latency.py` with the display path active: keys
+within 6 ms (8 before), skips within 20 ms (21), no underrun, the DMAC
+interrupt never kept waiting; SysTick's longest wait behind the engine
+is 5.9 ms (5.3 before; a guess, not yet traced: the engine's runs fall
+differently against 16 ms frames). Trace and numbers: `analysis/vop_display.md`.
 
 ## Features this firmware makes possible
 

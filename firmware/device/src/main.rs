@@ -42,7 +42,7 @@ use neo_hal::core1::Core1;
 use neo_hal::jack::{self, Jack};
 use neo_hal::keys;
 use neo_hal::mmc::Source;
-use neo_hal::panel::{self, Panel};
+use neo_hal::panel::{self, Panel, Timing};
 use neo_hal::{adc, backlight, board as pins, nvic};
 use neo_hal_regs::mmio::{self, Highram};
 use neo_hal_regs::{Bus, nvic as nvic_regs, scb, syst};
@@ -338,7 +338,7 @@ fn run(mut bus: Board) -> ! {
     pins::run(&mut bus, jack::INIT);
     let jack = Jack::new(jack::read(&mut bus));
     adc::init(&mut bus);
-    let panel = Panel::start(&mut bus);
+    let panel = Panel::start(&mut bus, Timing::for_clock(clocks.core_hz));
     panel.fill(&mut bus, 0, 0, panel::WIDTH, panel::HEIGHT, 0);
     let mut lit = view::low_percent(Look::default().brightness);
     backlight::on(&mut bus, clocks.pclk_hz, lit);

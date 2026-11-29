@@ -17,3 +17,10 @@ codegen-units = 1
 lto = "fat"
 opt-level = "z"
 debug = false
+
+# The interface's drawing at "s": its per-pixel helpers (cover contrast,
+# blending) inline, which cuts a full-screen frame by a tenth for 4 KB of
+# module 0 (tests/test_frame.py). Generic drawing code instantiated in
+# neo-device stays at "z".
+[profile.release.package.neo-ui]
+opt-level = "s"

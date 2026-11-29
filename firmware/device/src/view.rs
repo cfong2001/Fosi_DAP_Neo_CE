@@ -10,8 +10,9 @@
 //! running. Every [`FRAME_MS`], and at once
 //! after an input, the screen is described again from the app state and
 //! only what changed since the last frame ([`Retained`]) is rendered, a
-//! band of rows at a time into HIGH_RAM, and sent to the panel as those
-//! rectangles. The fonts and icons come from the package (`crate::assets`).
+//! strip of each rectangle at a time into HIGH_RAM, with DMA sending one
+//! strip to the panel's window while the next renders (`flush`). The fonts
+//! and icons come from the package (`crate::assets`).
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
@@ -23,7 +24,7 @@ use neo_link::Codec;
 use neo_playback::library::{Index, Ref};
 use neo_playback::{Queue, Repeat, Transport};
 use neo_tags::Location;
-use neo_ui::gfx::{Band, Damage, Rect};
+use neo_ui::gfx::{Damage, Framebuffer, Rect};
 use neo_ui::input::{Button, Raw};
 use neo_ui::scene::{Retained, Scene, render};
 use neo_ui::state::Cover;
@@ -38,10 +39,11 @@ use crate::assets::FontB;
 use crate::board::Board;
 use crate::{Play, Snap, input, library};
 
-/// The interface redraws at most this often without an input.
-pub const FRAME_MS: u32 = 40;
-/// Rows rendered at a time.
-const BAND_ROWS: usize = 16;
+/// The interface redraws at most this often without an input: 62.5 frames
+/// a second, at or above the panel's own 58 Hz refresh (`panel::INIT`).
+/// Nothing tells the frames from the panel's scan: stock never enables the
+/// ST7789V's tearing signal and wires no pin for it.
+pub const FRAME_MS: u32 = 16;
 /// The browse window: the rows a list shows, and one either side.
 const WINDOW: usize = 9;
 const SUBFOLDERS: usize = 256;
@@ -53,12 +55,14 @@ struct HighRam<T>(UnsafeCell<MaybeUninit<T>>);
 // borrows it, for one call.
 unsafe impl<T> Sync for HighRam<T> {}
 
-/// The cover decoder's memory, which is also the band the frames render
-/// into: a cover is decoded between frames, never during one.
+/// The cover decoder's memory, which is also the two strips the frames
+/// render into: a cover is decoded between frames, never during one.
 #[unsafe(link_section = ".high_ram")]
 static WORK: HighRam<neo_cover::Scratch> = HighRam(UnsafeCell::new(MaybeUninit::uninit()));
 
-const _: () = assert!(core::mem::size_of::<neo_cover::Scratch>() >= 240 * BAND_ROWS * 2);
+/// Pixels in each of WORK's two strips, an even number.
+const STRIP: usize = (core::mem::size_of::<neo_cover::Scratch>() / 4) & !1;
+const _: () = assert!(STRIP >= 240 * 8 && core::mem::align_of::<neo_cover::Scratch>() >= 4);
 
 /// The playing track's cover, decoded to focus mode's art box.
 const COVER_SIDE: u16 = 190;
@@ -875,41 +879,73 @@ fn playlist_refs(index: &Index, out: &mut [Ref; PLAYLISTS]) -> usize {
     n
 }
 
-/// Renders `damage` band by band and sends each rectangle to the panel.
+/// A dirty rectangle's rows packed end to end, as the panel's window takes
+/// them: screen row `y` is the 240 pixels from `(y - top) * width`, so the
+/// rectangle's columns `x..x + width` of consecutive rows are contiguous
+/// from `pixels[x]`. Rows overlap outside those columns, which the
+/// renderer never writes: it clips every pixel to the rectangle.
+struct Strip<'a> {
+    top: i16,
+    rows: i16,
+    width: usize,
+    pixels: &'a mut [u16],
+}
+
+impl Framebuffer for Strip<'_> {
+    fn rows(&self) -> core::ops::Range<i16> {
+        self.top..self.top + self.rows
+    }
+
+    fn row_mut(&mut self, y: i16) -> &mut [u16] {
+        let start = (y - self.top) as usize * self.width;
+        &mut self.pixels[start..start + 240]
+    }
+}
+
+/// Renders `damage` a strip at a time and has the DMA send each strip
+/// straight to the panel's window while the next renders.
 #[inline(never)]
 fn flush(scene: &Scene, damage: &Damage, fonts: &Fonts, bus: &mut Board, panel: &Panel) {
     // SAFETY: the only borrow of WORK, for this call (no cover decodes
-    // during a frame); it is large and aligned enough for the band, and
-    // every pixel sent is written by `fill` first.
-    let band = unsafe {
-        &mut *(*WORK.0.get())
-            .as_mut_ptr()
-            .cast::<[u16; 240 * BAND_ROWS]>()
-    };
+    // during a frame), which waits for the last transfer before it ends;
+    // WORK is word-aligned and holds two strips, and every pixel sent is
+    // written by `fill` first.
+    let work = unsafe { &mut *(*WORK.0.get()).as_mut_ptr().cast::<[u16; 2 * STRIP]>() };
+    let mut strips = work.split_at_mut(STRIP);
     for &r in damage.rects() {
+        // Even columns and widths: two pixels a DMA word, word-aligned.
+        let x = r.x & !1;
+        let width = ((r.right() + 1) & !1).min(240) - x;
+        let (x, width) = (x as usize, width as usize);
+        let most = ((STRIP - 240) / width + 1) as i16;
         let mut top = r.y;
         while top < r.bottom() {
-            let rows = (r.bottom() - top).min(BAND_ROWS as i16);
-            let pixels = &mut band[..rows as usize * 240];
-            pixels.fill(0);
+            let rows = (r.bottom() - top).min(most);
+            let pixels = &mut *strips.0;
+            pixels[x..x + rows as usize * width].fill(0);
             let mut one = Damage::default();
-            one.add(Rect::new(r.x, top, r.w, rows));
-            render(scene, &one, &mut Band { top, pixels }, fonts);
-            let (x, w) = (r.x as usize, r.w as usize);
-            let rows_px = &band[..rows as usize * 240];
-            panel.draw(
+            one.add(Rect::new(x as i16, top, width as i16, rows));
+            let mut strip = Strip {
+                top,
+                rows,
+                width,
+                pixels,
+            };
+            render(scene, &one, &mut strip, fonts);
+            let address = strip.pixels[x..].as_ptr() as u32;
+            panel.send(
                 bus,
-                r.x as u16,
+                x as u16,
                 top as u16,
-                r.w as u16,
+                width as u16,
                 rows as u16,
-                rows_px
-                    .chunks_exact(240)
-                    .flat_map(|row| row[x..x + w].iter().copied()),
+                address,
             );
+            strips = (strips.1, strips.0);
             top += rows;
         }
     }
+    panel.idle(bus);
 }
 
 /// Maps the Neo's keys onto the interface's buttons.

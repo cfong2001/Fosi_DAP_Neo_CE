@@ -28,3 +28,5 @@ neo-update = { path = "../crates/update" }
 [features]
 # Writes the settings file in place on the card (crates/hal sd-write).
 sd-write = ["neo-hal/sd-write"]
+# The panel bus at the ST7789V's datasheet limit (crates/hal fast-panel).
+fast-panel = ["neo-hal/fast-panel"]

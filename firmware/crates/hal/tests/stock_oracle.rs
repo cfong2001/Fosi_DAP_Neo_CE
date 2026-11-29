@@ -3,14 +3,14 @@
 //!
 //! Board init, key init, the key scan, the wheel decoder and the backlight
 //! must match stock access for access: same registers, values and order,
-//! and the same delays. The panel's bus differs by design (GPIO instead of
-//! stock's VOP; see `src/panel.rs`), so its check decodes both recordings
-//! into panel bytes and pin changes, requires those to match, and accounts
-//! for every access left over on either side.
+//! and the same delays. So must the panel's init, window, standby, bus
+//! timing and VOP DMA start; its pixel paths are checked by the panel
+//! memory they leave, against stock's row-by-row DMATranfer.
 
 use std::fs;
 
-use neo_hal::{Bus, Reg, backlight, board, clock::Clocks, keys, panel::Panel};
+use neo_hal::panel::{Panel, Timing};
+use neo_hal::{Bus, Reg, backlight, board, clock::Clocks, keys};
 use neo_hal_regs::fake::{Event, Recorder};
 use neo_hal_regs::gpio2;
 
@@ -129,167 +129,193 @@ fn wheel_matches_stock_step_for_step() {
     }
 }
 
-/// What a panel recording means: pin changes, bus bytes, delays.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Panelled {
-    Mux(u8, u8, u32),
-    Dir(u8, u8, bool),
-    Level(u8, u8, bool),
-    Pull(u8, u8, bool),
-    Command(u8),
-    Data(u8),
-    Delay(u32),
-    Vop(u32, u32),
+fn ours(bus: &mut Recorder, case: String, run: impl FnOnce(&mut Recorder)) -> Vec<String> {
+    bus.events.clear();
+    run(bus);
+    let mut lines = vec![case];
+    lines.extend(events(&bus.text()));
+    lines
 }
 
-const GRF: u32 = 0x5001_0000;
-const GPIO: [u32; 3] = [0x4016_0000, 0x4017_0000, 0x5003_0000];
-const WR: u32 = 1 << 24;
-const DC: u32 = 1 << 25;
-const BUS_SIGNALS: u32 = 0xFF << 16 | WR | DC;
+fn panel() -> Panel {
+    Panel::start(&mut Recorder::new(), Timing::stock(24_000_000))
+}
 
-/// Decodes one recording. A WR rising edge on GPIO0 while WR is an output
-/// latches a byte, as the panel sees it; stock's VOP writes are decoded by
-/// register.
-fn decode(start: &Recorder, lines: &[String]) -> Vec<Panelled> {
-    let mut dr = GPIO.map(|base| start.get(Reg::at(base)));
-    let mut ddr = GPIO.map(|base| start.get(Reg::at(base + 4)));
-    let mut out = Vec::new();
+#[test]
+fn panel_init_is_stocks_after_the_bus_timing() {
+    let mut f = fixture("lcd_init");
+    let timing = Timing::safe(24_000_000);
+    Panel::start(&mut f.recorder, timing);
+    let ours = events(&f.recorder.text());
+    assert_eq!(ours[0], format!("w 0x60070008 {:#010x}", timing.word()));
+    assert_same("lcd_init", &f.lines, &ours[1..]);
+}
+
+#[test]
+fn bus_timing_is_stocks_at_every_clock() {
+    let f = fixture("vop_timing");
+    let mut ours = Vec::new();
+    for hz in [24, 48, 96, 150, 200].map(|mhz| mhz * 1_000_000) {
+        ours.push(format!("case {hz}"));
+        ours.push(format!("w 0x60070008 {:#010x}", Timing::stock(hz).word()));
+    }
+    assert_same("vop_timing", &f.lines, &ours);
+}
+
+#[test]
+fn window_is_stocks_set_window() {
+    let mut f = fixture("lcd_window");
+    let panel = panel();
+    let mut lines = Vec::new();
+    for [x0, y0, x1, y1] in [[0, 0, 239, 319], [16, 40, 223, 63]] {
+        lines.extend(ours(
+            &mut f.recorder,
+            format!("case {x0} {y0} {x1} {y1}"),
+            |bus| panel.window(bus, x0, y0, x1, y1),
+        ));
+    }
+    assert_same("lcd_window", &f.lines, &lines);
+}
+
+#[test]
+fn sleep_is_stocks_standby_once_idle() {
+    let mut f = fixture("lcd_standby");
+    let standby: Vec<String> = f
+        .lines
+        .iter()
+        .skip(1)
+        .take_while(|line| !line.starts_with("case"))
+        .cloned()
+        .collect();
+    let panel = panel();
+    let lines = ours(&mut f.recorder, String::new(), |bus| panel.sleep(bus));
+    // The idle check (the channel, the VOP), stock's standby, the 5 ms.
+    assert!(lines[1].starts_with("r 0x600003a0") && lines[2].starts_with("r 0x60070024"));
+    assert_eq!(lines.last().unwrap(), "d 5");
+    assert_same("lcd_standby", &standby, &lines[3..lines.len() - 1]);
+}
+
+#[test]
+fn display_dma_is_stocks_vop_channel_start() {
+    let mut f = fixture("vop_dma");
+    let mut lines = Vec::new();
+    for words in [1920, 120] {
+        lines.extend(ours(
+            &mut f.recorder,
+            format!("case start 0 0x03010000 {words}"),
+            |bus| neo_hal::panel::start_dma(bus, 0x0301_0000, words),
+        ));
+        // The block done: the controller clears the channel's enable.
+        f.recorder.set(neo_hal_regs::dmac::CH_EN, 0);
+    }
+    assert_same("vop_dma", &f.lines, &lines);
+}
+
+/// The panel's memory after a recording, as the VOP and an ST7789V would
+/// leave it: CMD is a command byte; DATA is one byte with no split, two
+/// (high first) with split two, four (each halfword high first, the lower
+/// one first) with split four; enabling DMA channel 0 sends its block of
+/// words from `memory` as DATA words.
+fn panel_memory(lines: &[String], memory: &[(u32, u16)]) -> Vec<u16> {
+    let mut frame = vec![0u16; 240 * 320];
+    let (mut con, mut sar, mut words) = (0, 0, 0);
+    let (mut code, mut params) = (0u8, Vec::new());
+    let mut window = [0u16, 0, 239, 319];
+    let (mut at, mut high) = ((0u16, 0u16), None);
+    let mut byte = |b: u8, command: bool| {
+        if command {
+            (code, high) = (b, None);
+            params.clear();
+            if b == 0x2C {
+                at = (window[0], window[1]);
+            }
+            return;
+        }
+        match code {
+            0x2A | 0x2B => {
+                params.push(b);
+                if params.len() == 4 {
+                    let i = if code == 0x2A { 0 } else { 1 };
+                    window[i] = u16::from_be_bytes([params[0], params[1]]);
+                    window[i + 2] = u16::from_be_bytes([params[2], params[3]]);
+                }
+            }
+            0x2C => match high.take() {
+                None => high = Some(b),
+                Some(h) => {
+                    frame[at.1 as usize * 240 + at.0 as usize] = u16::from_be_bytes([h, b]);
+                    at = if at.0 < window[2] {
+                        (at.0 + 1, at.1)
+                    } else {
+                        (window[0], at.1 + 1)
+                    };
+                }
+            },
+            _ => {}
+        }
+    };
+    let data = |byte: &mut dyn FnMut(u8, bool), con: u32, value: u32| {
+        let halves = [value as u16, (value >> 16) as u16];
+        match con >> 1 & 3 {
+            0 => byte(value as u8, false),
+            1 => halves[0]
+                .to_be_bytes()
+                .into_iter()
+                .for_each(|b| byte(b, false)),
+            _ => halves
+                .iter()
+                .flat_map(|h| h.to_be_bytes())
+                .for_each(|b| byte(b, false)),
+        }
+    };
     for line in lines {
         let cols: Vec<&str> = line.split_whitespace().collect();
-        match cols[0] {
-            "d" => out.push(Panelled::Delay(cols[1].parse().unwrap())),
-            "w" => {
-                let (address, value) = (hex(cols[1]), hex(cols[2]));
-                let port = GPIO
-                    .iter()
-                    .position(|&base| address & !0xFF == base)
-                    .map(|p| p as u8);
-                match (address, port) {
-                    (0x6007_0000..=0x6007_00FF, _) => match address & 0xFF {
-                        0x28 => out.push(Panelled::Command(value as u8)),
-                        0x2C => out.push(Panelled::Data(value as u8)),
-                        offset => out.push(Panelled::Vop(offset, value)),
-                    },
-                    (GRF..=0x5001_005F, _) => {
-                        let offset = address - GRF;
-                        let (port, group, pull) = (
-                            (offset / 0x20) as u8,
-                            (offset % 0x10 / 4) as u8,
-                            offset % 0x20 >= 0x10,
-                        );
-                        let width = if pull { 1 } else { 2 };
-                        for slot in 0..8u8 {
-                            let shift = width * slot as u32;
-                            let field = ((1 << width) - 1) << shift;
-                            if value >> 16 & field != 0 {
-                                let pin = group * 8 + slot;
-                                let bits = (value & field) >> shift;
-                                out.push(if pull {
-                                    Panelled::Pull(port, pin, bits != 0)
-                                } else {
-                                    Panelled::Mux(port, pin, bits)
-                                });
-                            }
-                        }
-                    }
-                    (_, Some(p)) if address & 0xFF == 4 => {
-                        changed(ddr[p as usize], value, |pin, on| {
-                            out.push(Panelled::Dir(p, pin, on))
-                        });
-                        ddr[p as usize] = value;
-                    }
-                    (_, Some(p)) if address & 0xFF == 0 => {
-                        let old = dr[p as usize];
-                        let signals = if p == 0 { BUS_SIGNALS } else { 0 };
-                        changed(old & !signals, value & !signals, |pin, on| {
-                            out.push(Panelled::Level(p, pin, on))
-                        });
-                        if p == 0 && ddr[0] & WR != 0 && old & WR == 0 && value & WR != 0 {
-                            let byte = (value >> 16) as u8;
-                            out.push(if value & DC != 0 {
-                                Panelled::Data(byte)
-                            } else {
-                                Panelled::Command(byte)
-                            });
-                        }
-                        dr[p as usize] = value;
-                    }
-                    _ => panic!("unexpected panel access {line}"),
+        if cols[0] != "w" {
+            continue;
+        }
+        let (address, value) = (hex(cols[1]), hex(cols[2]));
+        match address {
+            0x6007_0000 => con = value,
+            0x6007_0028 => byte(value as u8, true),
+            0x6007_002C => data(&mut byte, con, value),
+            0x6000_0000 => sar = value,
+            0x6000_001C => words = value,
+            0x6000_03A0 if value & 0x101 == 0x101 => {
+                let pixel = |a: u32| memory.iter().find(|m| m.0 == a).unwrap().1;
+                for i in 0..words {
+                    let a = sar + 4 * i;
+                    let word = u32::from(pixel(a)) | u32::from(pixel(a + 2)) << 16;
+                    data(&mut byte, con, word);
                 }
             }
             _ => {}
         }
     }
-    out
-}
-
-fn changed(old: u32, new: u32, mut report: impl FnMut(u8, bool)) {
-    for pin in 0..32u8 {
-        if (old ^ new) >> pin & 1 != 0 {
-            report(pin, new >> pin & 1 != 0);
-        }
-    }
+    frame
 }
 
 #[test]
-fn panel_init_sends_stocks_bytes_with_stocks_reset_timing() {
-    let f = fixture("lcd_init");
-    let stock = decode(&f.recorder, &f.lines);
-    let mut bus = fixture("lcd_init").recorder;
-    Panel::start(&mut bus);
-    let ours = decode(&fixture("lcd_init").recorder, &events(&bus.text()));
+fn draw_and_send_leave_stocks_pixels() {
+    let f = fixture("lcd_draw");
+    let base = 0x0301_0000;
+    let pixels: Vec<u16> = (0..12u16)
+        .map(|i| 0xF800u16.wrapping_add(0x0841 * i))
+        .collect();
+    let memory: Vec<(u32, u16)> = (0..12u32)
+        .map(|i| (base + 2 * i, pixels[i as usize]))
+        .collect();
+    let stock = panel_memory(&f.lines, &memory);
+    assert_eq!(stock[5 * 240 + 2], 0xF800);
+    assert_eq!(stock.iter().filter(|&&p| p != 0).count(), 12);
 
-    // Reset (GPIO2.15) and RD (GPIO0.12) changes, delays and bytes, in order.
-    let shared = |e: &Panelled| match *e {
-        Panelled::Mux(p, n, _)
-        | Panelled::Dir(p, n, _)
-        | Panelled::Level(p, n, _)
-        | Panelled::Pull(p, n, _) => (p, n) == (2, 15) || (p, n) == (0, 12),
-        Panelled::Vop(..) => false,
-        _ => true,
-    };
-    let (stock_shared, stock_rest): (Vec<_>, Vec<_>) = stock.iter().copied().partition(shared);
-    let (ours_shared, ours_rest): (Vec<_>, Vec<_>) = ours.iter().copied().partition(shared);
-    assert_eq!(stock_shared, ours_shared);
-    assert!(
-        stock_shared
-            .iter()
-            .filter(|e| matches!(e, Panelled::Command(_) | Panelled::Data(_)))
-            .count()
-            >= 60
-    );
+    let panel = panel();
+    let mut bus = Recorder::new();
+    panel.draw(&mut bus, 2, 5, 4, 3, pixels.iter().copied());
+    assert_eq!(panel_memory(&events(&bus.text()), &memory), stock);
 
-    // What is left is the bus itself: stock muxes GPIO0.15-25 to the VOP and
-    // sets the VOP's mode; ours muxes them to GPIO and makes them outputs.
-    let bus_pin = |p: u8, n: u8| p == 0 && (15..=25).contains(&n);
-    for e in &stock_rest {
-        assert!(
-            matches!(*e, Panelled::Mux(p, n, 1) if bus_pin(p, n))
-                || matches!(e, Panelled::Vop(0, _)),
-            "stock only: {e:?}"
-        );
-    }
-    for e in &ours_rest {
-        assert!(
-            matches!(*e, Panelled::Mux(p, n, 0) | Panelled::Dir(p, n, true) if bus_pin(p, n)),
-            "ours only: {e:?}"
-        );
-    }
-    assert_eq!(
-        stock_rest
-            .iter()
-            .filter(|e| matches!(e, Panelled::Mux(..)))
-            .count(),
-        11
-    );
-    assert_eq!(
-        ours_rest
-            .iter()
-            .filter(|e| matches!(e, Panelled::Mux(..)))
-            .count(),
-        11
-    );
+    let mut bus = Recorder::new();
+    panel.send(&mut bus, 2, 5, 4, 3, base);
+    assert_eq!(panel_memory(&events(&bus.text()), &memory), stock);
 }
 
 #[test]

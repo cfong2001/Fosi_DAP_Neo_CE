@@ -11,6 +11,9 @@ publish.workspace = true
 # Block writes to the microSD card. Untested on hardware; the internal
 # eMMC has no write path either way.
 sd-write = []
+# The panel bus at the ST7789V's shortest write cycle instead of the
+# default, which is never faster than stock (src/panel.rs, Timing).
+fast-panel = []
 
 [dependencies]
 neo-fs = { path = "../fs" }
