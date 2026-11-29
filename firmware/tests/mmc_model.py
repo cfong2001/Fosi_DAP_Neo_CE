@@ -1,0 +1,373 @@
+"""A DesignWare MMC host controller with a scripted card behind it.
+
+Used by stock_storage.py to run stock's storage driver under Unicorn and by
+test_boot.py to boot the image with a card in the slot. The controller
+answers the registers stock and the Rust driver use; the card answers the
+SD or eMMC command set and serves 512-byte blocks from a block source.
+
+Timing is not modelled: a command completes as soon as CMD is written, the
+card is never busy, and clock changes take effect at once. The FIFO is 32
+words deep and refills from the card as the host drains it, so the receive
+watermark and data-over interrupts arrive in the order hardware raises them.
+
+Events go to a list shared with the caller: `cmd N ARG` for each command
+the card sees and `block r LBA` / `block w LBA` for each block moved.
+"""
+import struct
+
+# Register offsets.
+CTRL, PWREN, CLKDIV, CLKSRC, CLKENA, TMOUT, CTYPE, BLKSIZ = range(0, 0x20, 4)
+BYTCNT, INTMASK, CMDARG, CMD, RESP0 = 0x20, 0x24, 0x28, 0x2C, 0x30
+MINTSTS, RINTSTS, STATUS, FIFOTH, CDETECT, WRTPRT = 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54
+TCBCNT, TBBCNT, DEBNCE, FIFO = 0x5C, 0x60, 0x64, 0x200
+
+# CMD bits.
+START, UPDATE_CLOCK, INIT, STOP = 1 << 31, 1 << 21, 1 << 15, 1 << 14
+WRITE, DATA, CRC, LONG, RESPONSE = 1 << 10, 1 << 9, 1 << 8, 1 << 7, 1 << 6
+# RINTSTS bits.
+CD, DTO, TXDR, RXDR, RTO = 1 << 2, 1 << 3, 1 << 4, 1 << 5, 1 << 8
+DEPTH = 32
+
+APP_CMD = 1 << 5
+IDLE, READY, IDENT, STBY, TRAN, DATA_STATE, RCV = range(7)
+
+
+class Card:
+    """What every card shares: an R1 status and a block store."""
+
+    rca = 0
+    state = IDLE
+
+    def __init__(self, blocks, total, events):
+        self.blocks = blocks          # lba -> 512 bytes
+        self.total = total            # block count
+        self.events = events
+        self.written = {}
+        self.app = False
+        self.ready_after = 3          # busy answers to the operating-condition query
+
+    def block(self, lba):
+        if lba in self.written:
+            return self.written[lba]
+        return self.blocks(lba) if lba < self.total else bytes(512)
+
+    def r1(self, extra=0):
+        return self.state << 9 | 1 << 8 | (APP_CMD if self.app else 0) | extra
+
+    def receive(self, kind, lba, data):
+        self.write_blocks(lba, data)
+
+    def read_blocks(self, lba, count):
+        for i in range(count):
+            self.events.append(f'block r {lba + i}')
+        return b''.join(self.block(lba + i) for i in range(count))
+
+    def write_blocks(self, lba, data):
+        for i in range(len(data) // 512):
+            self.events.append(f'block w {lba + i}')
+            self.written[lba + i] = data[512 * i:512 * i + 512]
+
+
+def long_response(value):
+    """A 128-bit register as RESP0..RESP3, RESP3 holding bits 127:96."""
+    return [value >> 32 * i & 0xFFFFFFFF for i in range(4)]
+
+
+class SdCard(Card):
+    """A high-capacity SD card (SDHC) with a 4-bit bus and high speed."""
+
+    CID = 0x1D41445344434152_44100000_0123A456 << 8 | 0x01
+    RCA = 0x1234
+
+    def __init__(self, blocks, total, events):
+        super().__init__(blocks, total, events)
+        self.high_speed = False
+        self.width = 1
+
+    def csd(self):
+        c_size = (self.total + 1023) // 1024 - 1
+        csd = 1 << 126 | 0x0E << 112 | 0x32 << 96 | 0x5B5 << 84 | 9 << 80
+        return csd | c_size << 48 | 0x7F << 39 | 0x0A << 22 | 1 << 1
+
+    @staticmethod
+    def scr():
+        return bytes([0x02, 0x35, 0x80, 0, 0, 0, 0, 0])
+
+    def switch_status(self, argument):
+        """CMD6's 64-byte status: groups 2 to 6 offer only their default
+        function, group 1 also high speed; no function is busy."""
+        status = bytearray(64)
+        status[1] = 100                                   # max current, mA
+        status[2:14] = b'\x80\x01' * 5 + b'\x80\x03'      # support, group 6 down to 1
+        group1 = argument & 0xF
+        status[16] = group1 if group1 in (0, 1) else 0xF  # group 1 result, bits 379:376
+        status[17] = 1                                    # data structure version
+        if argument >> 31 and group1 == 1:
+            self.high_speed = True
+        return bytes(status)
+
+    def command(self, index, argument):
+        """Returns (response words or None, read data, write length)."""
+        app, self.app = self.app, False
+        if index == 0:
+            self.state, self.rca = IDLE, 0
+            return None, None, 0
+        if self.state == IDLE and index not in (8, 55) and not (app and index == 41):
+            return None, None, 0
+        if index == 55:
+            self.app = True
+            return [self.r1()], None, 0
+        if app:
+            return self.app_command(index, argument)
+        if index == 8:
+            return [argument & 0xFFF], None, 0
+        if index == 2 and self.state == READY:
+            self.state = IDENT
+            return long_response(self.CID), None, 0
+        if index == 3 and self.state in (IDENT, STBY):
+            self.state, self.rca = STBY, self.RCA
+            return [self.rca << 16 | 0x0500], None, 0
+        if argument >> 16 != self.rca and index in (7, 9, 13):
+            return None, None, 0
+        if index == 9 and self.state == STBY:
+            return long_response(self.csd()), None, 0
+        if index == 7:
+            status = self.r1()
+            self.state = TRAN
+            return [status], None, 0
+        if index == 13:
+            return [self.r1()], None, 0
+        if self.state != TRAN and index not in (12,):
+            return None, None, 0
+        if index == 16:
+            return [self.r1()], None, 0
+        if index == 6:
+            return [self.r1()], self.switch_status(argument), 0
+        if index in (17, 18):
+            if argument >= self.total:
+                return [self.r1(1 << 31)], None, 0
+            return [self.r1()], ('blocks', argument), 0
+        if index == 12:
+            return [self.r1()], None, 0
+        if index in (24, 25):
+            return [self.r1()], None, ('blocks', argument)
+        return None, None, 0
+
+    def app_command(self, index, argument):
+        if index == 41:
+            if self.ready_after:
+                self.ready_after -= 1
+                return [0x00FF8000], None, 0
+            self.state = READY
+            return [0xC0FF8000 if argument & 1 << 30 else 0x80FF8000], None, 0
+        if index == 42:
+            return [self.r1(APP_CMD)], None, 0
+        if index == 6:
+            self.width = 4 if argument & 3 == 2 else 1
+            return [self.r1(APP_CMD)], None, 0
+        if index == 51:
+            return [self.r1(APP_CMD)], self.scr(), 0
+        if index == 13:
+            return [self.r1(APP_CMD)], bytes(64), 0
+        return None, None, 0
+
+
+class Emmc(Card):
+    """An eMMC 4.41 device in sector mode with an 8-bit bus."""
+
+    CID = 0x150100_4D4D433136_10_12345678_A1 << 8 | 0x01
+
+    def __init__(self, blocks, total, events):
+        super().__init__(blocks, total, events)
+        self.ext_csd = bytearray(512)
+        self.ext_csd[192] = 5                         # EXT_CSD_REV 1.5, eMMC 4.41
+        self.ext_csd[196] = 0x03                      # CARD_TYPE: high speed at 26 and 52 MHz
+        self.ext_csd[212:216] = total.to_bytes(4, 'little')
+        self.bus_test = b''
+
+    @staticmethod
+    def csd():
+        # CSD_STRUCTURE 3, SPEC_VERS 4, TRAN_SPEED 26 MHz, C_SIZE 0xFFF (sector mode).
+        return 3 << 126 | 4 << 122 | 0x0E << 112 | 0x32 << 96 | 0x0F5 << 84 | 9 << 80 \
+            | 0xFFF << 62 | 7 << 47 | 1 << 1
+
+    def command(self, index, argument):
+        if index == 0:
+            self.state, self.rca = IDLE, 0
+            return None, None, 0
+        if index == 1 and self.state == IDLE:
+            if self.ready_after:
+                self.ready_after -= 1
+                return [0x00FF8080], None, 0
+            self.state = READY
+            return [0xC0FF8080], None, 0
+        if self.state == IDLE:
+            return None, None, 0
+        if index == 2 and self.state == READY:
+            self.state = IDENT
+            return long_response(self.CID), None, 0
+        if index == 3 and self.state == IDENT:
+            self.state, self.rca = STBY, argument >> 16
+            return [self.r1()], None, 0
+        if argument >> 16 != self.rca and index in (7, 9, 13):
+            return None, None, 0
+        if index == 9:
+            return long_response(self.csd()), None, 0
+        if index == 7:
+            status = self.r1()
+            self.state = TRAN
+            return [status], None, 0
+        if index == 13:
+            return [self.r1()], None, 0
+        if self.state != TRAN and index != 12:
+            return None, None, 0
+        if index == 16:
+            return [self.r1()], None, 0
+        if index == 8:
+            return [self.r1()], bytes(self.ext_csd), 0
+        if index == 6 and argument >> 24 == 3:
+            self.ext_csd[argument >> 16 & 0xFF] = argument >> 8 & 0xFF
+            return [self.r1()], None, 0
+        if index == 19:
+            return [self.r1()], None, ('test', 0)
+        if index == 14:
+            return [self.r1()], bytes(~b & 0xFF for b in self.bus_test), 0
+        if index in (17, 18):
+            return [self.r1()], ('blocks', argument), 0
+        if index == 12:
+            return [self.r1()], None, 0
+        return None, None, 0
+
+    def write_blocks(self, lba, data):
+        raise AssertionError(f'a write reached the internal storage at block {lba}')
+
+    def receive(self, kind, lba, data):
+        if kind == 'test':
+            self.bus_test = data
+        else:
+            self.write_blocks(lba, data)
+
+
+class Controller:
+    """One DW-MMC instance. read() and write() take register offsets."""
+
+    def __init__(self, base, card, events, log_registers=True):
+        self.base = base
+        self.card = card
+        self.events = events
+        self.log_registers = log_registers
+        self.regs = {FIFOTH: 0x00FF0000, STATUS: 0}
+        self.fifo = []                # words the host can read now
+        self.pending = []             # words the card has still to send
+        self.reading = False          # the card has data still to send
+        self.incoming = None          # [kind, lba, bytes left] of a write in progress
+        self.written = bytearray()
+        self.present = True
+
+    # The host's view.
+
+    def read(self, offset):
+        if offset >= FIFO:
+            word = self.fifo.pop(0) if self.fifo else 0
+            self._refill()
+            return word
+        if offset == MINTSTS:
+            value = self.regs.get(RINTSTS, 0) & self.regs.get(INTMASK, 0)
+        elif offset == STATUS:
+            count = len(self.fifo)
+            value = count << 17 | (1 << 2 if count == 0 else 0) | (1 << 3 if count >= DEPTH else 0)
+        elif offset == CDETECT:
+            value = 0 if self.present else 1
+        else:
+            value = self.regs.get(offset, 0)
+        if self.log_registers:
+            self.events.append(f'r {self.base + offset:#010x} {value:#010x}')
+        return value
+
+    def write(self, offset, value):
+        if offset >= FIFO:
+            self._receive(value)
+            return
+        if self.log_registers:
+            self.events.append(f'w {self.base + offset:#010x} {value:#010x}')
+        if offset == RINTSTS:
+            self.regs[RINTSTS] = self.regs.get(RINTSTS, 0) & ~value
+            self._levels()
+            return
+        if offset == CTRL:
+            if value & 2:
+                self.fifo, self.pending, self.reading, self.written = [], [], False, bytearray()
+            value &= ~7               # the reset bits clear themselves
+        if offset == CMD and value & START:
+            value &= ~START
+            if not value & UPDATE_CLOCK:
+                self._command(value)
+        self.regs[offset] = value
+
+    def interrupt_pending(self):
+        enabled = self.regs.get(CTRL, 0) & 1 << 4
+        return bool(enabled and self.regs.get(RINTSTS, 0) & self.regs.get(INTMASK, 0))
+
+    # The card's side.
+
+    def _raise(self, bits):
+        self.regs[RINTSTS] = self.regs.get(RINTSTS, 0) | bits
+
+    def _command(self, cmd):
+        index, argument = cmd & 0x3F, self.regs.get(CMDARG, 0)
+        self.events.append(f'cmd {index} {argument:#010x}')
+        self.fifo, self.pending, self.incoming, self.reading = [], [], None, False
+        response, data, write = self.card.command(index, argument)
+        if cmd & RESPONSE and response is None:
+            self._raise(RTO | CD)
+            return
+        words = (response or []) + [0] * 4
+        for i in range(4):
+            self.regs[RESP0 + 4 * i] = words[i] if cmd & LONG or i == 0 else self.regs.get(RESP0 + 4 * i, 0)
+        self._raise(CD)
+        if not cmd & DATA:
+            return
+        length = self.regs.get(BYTCNT, 0)
+        if cmd & WRITE:
+            kind, lba = write or ('blocks', 0)
+            self.incoming = [kind, lba, length]
+            self._take_written()
+            return
+        if isinstance(data, tuple):
+            data = self.card.read_blocks(data[1], length // 512)
+        data = (data or bytes(length))[:length].ljust(length, b'\0')
+        self.pending = list(struct.unpack(f'<{len(data) // 4}I', data))
+        self.reading = True
+        self._refill()
+
+    def _refill(self):
+        while self.pending and len(self.fifo) < DEPTH:
+            self.fifo.append(self.pending.pop(0))
+        if self.reading and not self.pending:
+            self.reading = False
+            self._raise(DTO)
+        self._levels()
+
+    def _receive(self, word):
+        """Data the host writes; it may arrive before the command, as stock
+        fills the FIFO first (0x0305e4b8)."""
+        self.written += struct.pack('<I', word)
+        self._take_written()
+
+    def _take_written(self):
+        if self.incoming and len(self.written) >= self.incoming[2]:
+            kind, lba, length = self.incoming
+            self.card.receive(kind, lba, bytes(self.written[:length]))
+            self.written, self.incoming = bytearray(), None
+            self._raise(DTO)
+        self._levels()
+
+    def _levels(self):
+        rx = self.regs.get(FIFOTH, 0) >> 16 & 0xFFF
+        tx = self.regs.get(FIFOTH, 0) & 0xFFF
+        status = self.regs.get(RINTSTS, 0) & ~(RXDR | TXDR)
+        if len(self.fifo) > rx:
+            status |= RXDR
+        if self.incoming and len(self.fifo) <= tx:
+            status |= TXDR
+        self.regs[RINTSTS] = status

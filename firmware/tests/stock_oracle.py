@@ -22,6 +22,7 @@ Routines:
   key_scan       module 0 0x030617a0  power and OK key mask
   wheel          module 0 0x03061936  wheel quadrature decoder counters
   dac_*, i2c_select, i2s, dma         the audio output path; see stock_audio.py
+  sd_*, emmc_init                     the DW-MMC storage driver; see stock_storage.py
 
 Usage: stock_oracle.py [--check]   (--check fails if a fixture is stale)
 """
@@ -41,6 +42,7 @@ from rknano_image import Image  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stock_audio  # noqa: E402
+import stock_storage  # noqa: E402
 
 FIXTURES = FIRMWARE / 'crates' / 'hal' / 'tests' / 'stock'
 REGISTERS = FIRMWARE / 'crates' / 'hal-regs' / 'registers.txt'
@@ -75,15 +77,42 @@ def register_names():
     return names
 
 
-class Stock:
-    """Stock modules (0, 1 and 4 by default) loaded at their execution addresses."""
+class Jump(int):
+    """A stub's result that continues at this address, with LR left as the
+    stubbed call's return, instead of returning at once."""
 
-    def __init__(self, image, modules=(0, 1, 4)):
+
+def plain_ranges(devices):
+    """MMIO less the 4 KiB pages that device models answer."""
+    out = []
+    for start, end in MMIO:
+        for page in sorted(base for base in devices if start <= base < end):
+            if start < page:
+                out.append((start, page))
+            start = page + 0x1000
+        if start < end:
+            out.append((start, end))
+    return out
+
+
+class Stock:
+    """Stock modules (0, 1 and 4 by default) loaded at their execution addresses.
+
+    `devices` maps a register page to a model with read(offset) and
+    write(offset, value); its accesses reach the model, not RAM.
+    """
+
+    def __init__(self, image, modules=(0, 1, 4), devices=None):
         self.uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         self.uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M3)
         self.uc.mem_map(0x03000000, 0x000A0000)
-        for start, end in MMIO:
+        devices = devices or {}
+        ranges = plain_ranges(devices)
+        for start, end in ranges:
             self.uc.mem_map(start, end - start)
+        for page, model in devices.items():
+            self.uc.mmio_map(page, 0x1000, lambda uc, offset, size, model: model.read(offset), model,
+                             lambda uc, offset, size, value, model: model.write(offset, value), model)
         for index in modules:
             record = image.modules[index]
             for kind in ('code', 'data'):
@@ -102,8 +131,10 @@ class Stock:
         stubs.update({address: None for address in KEY_INIT_TIMERS})
         self.stubs = stubs
         self.uc.hook_add(UC_HOOK_BLOCK, self._on_block)
-        for start, end in MMIO:
+        for start, end in ranges:
             self.uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, self._on_mmio, begin=start, end=end - 1)
+
+    jump = Jump
 
     def word(self, address, value=None):
         if value is None:
@@ -119,6 +150,9 @@ class Stock:
         elif address in self.stubs:
             action = self.stubs[address]
             result = action() if action else None
+            if isinstance(result, Jump):
+                uc.reg_write(UC_ARM_REG_PC, result | 1)
+                return
             if result is not None:
                 uc.reg_write(UC_ARM_REG_R0, result)
             uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
@@ -143,7 +177,8 @@ class Stock:
         return self.uc.reg_read(UC_ARM_REG_R0)
 
     def take(self):
-        events, self.events = self.events, []
+        events = self.events[:]
+        self.events.clear()  # in place: device models append to the same list
         return events
 
     def set_inputs(self, port, value):
@@ -218,8 +253,9 @@ def record():
         fixtures[name] = sequence(Stock(image), function)
     fixtures['key_scan'] = key_scan(Stock(image))
     fixtures['wheel'] = wheel(Stock(image))
-    fixtures.update({name: initial_state() + lines
-                     for name, lines in stock_audio.record(Stock, image).items()})
+    for recorder in (stock_audio, stock_storage):
+        fixtures.update({name: initial_state() + lines
+                         for name, lines in recorder.record(Stock, image).items()})
     names = register_names()
     out = {}
     for name, lines in fixtures.items():
