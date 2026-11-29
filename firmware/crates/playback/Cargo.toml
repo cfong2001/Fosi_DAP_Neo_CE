@@ -10,3 +10,6 @@ publish.workspace = true
 [dependencies]
 neo-link = { path = "../link" }
 neo-eq = { path = "../eq" }
+
+[dev-dependencies]
+neo-core1-emu = { path = "../core1-emu" }

@@ -640,20 +640,7 @@ impl<P: Port, R: Reader> Link<P, R> {
     /// Returns `None` when there is nothing to copy now: no PCM, `buf`
     /// smaller than a frame, or a command that drops PCM is outstanding.
     pub fn read_pcm(&mut self, buf: &mut [u8]) -> Result<Option<Chunk>, LinkError> {
-        let program = match (self.boot, self.program, self.pending) {
-            (
-                Boot::Ready,
-                Some(program),
-                None
-                | Some(Command::Open {
-                    flush: Flush::Keep, ..
-                }),
-            ) => program,
-            (Boot::Ready, Some(program), Some(Command::Close { flush: Flush::Keep })) => program,
-            _ => return Ok(None),
-        };
-        self.note_played();
-        let Some(stream) = self.streams.front().copied() else {
+        let Some((program, stream)) = self.readable() else {
             return Ok(None);
         };
         let limit = match stream.end {
@@ -688,6 +675,26 @@ impl<P: Port, R: Reader> Link<P, R> {
             format: stream.format,
             bytes: n,
         }))
+    }
+
+    /// The tag and format of the PCM [`Link::read_pcm`] returns next.
+    pub fn front(&mut self) -> Option<(Tag, Format)> {
+        self.readable().map(|(_, s)| (s.tag, s.format))
+    }
+
+    /// The stream at the tail, unless a command that drops PCM is outstanding.
+    fn readable(&mut self) -> Option<(Program, Stream)> {
+        let program = match (self.boot, self.program, self.pending) {
+            (Boot::Ready, Some(program), None) => program,
+            (
+                Boot::Ready,
+                Some(program),
+                Some(Command::Open { flush, .. } | Command::Close { flush }),
+            ) if flush == Flush::Keep => program,
+            _ => return None,
+        };
+        self.note_played();
+        self.streams.front().map(|s| (program, *s))
     }
 
     /// Bytes of PCM in the ring that [`Link::read_pcm`] has not returned.

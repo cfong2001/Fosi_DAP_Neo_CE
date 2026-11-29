@@ -86,6 +86,7 @@ version = "0.0.0"
 name = "neo-playback"
 version = "0.0.0"
 dependencies = [
+ "neo-core1-emu",
  "neo-eq",
  "neo-link",
 ]
