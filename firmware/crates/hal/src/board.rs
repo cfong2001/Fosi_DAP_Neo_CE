@@ -21,6 +21,8 @@ pub const BLUETOOTH_POWER: Pin = Pin::new(2, 7);
 pub const DAC_MUTE: Pin = Pin::new(2, 8);
 pub const DAC_ENABLE_A: Pin = Pin::new(2, 0);
 pub const DAC_ENABLE_B: Pin = Pin::new(2, 2);
+/// High holds the DAC in reset (stock playback overlays, mod33 0x03089e5c).
+pub const DAC_RESET: Pin = Pin::new(2, 1);
 pub const AMP_ENABLE: Pin = Pin::new(1, 4);
 pub const OK_KEY: Pin = Pin::new(2, 14);
 pub const WHEEL_A: Pin = Pin::new(2, 12);

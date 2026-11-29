@@ -16,6 +16,28 @@ pub struct Line(pub u8);
 /// PWM0's clock gate and reset (stock 0x03061078).
 pub const PWM0_GATE: Line = Line(0x90);
 pub const PWM0_RESET: Line = Line(0x17);
+/// I2C0's clock gate and reset (stock bus select 0x0306021c).
+pub const I2C0_GATE: Line = Line(0x83);
+pub const I2C0_RESET: Line = Line(0x1A);
+/// The I2S1 path's clock gates, in stock's order (0x03055dcc), and its reset.
+pub const I2S1_GATES: [Line; 2] = [Line(0x0E), Line(0x96)];
+pub const I2S1_BUS_GATES: [Line; 4] = [Line(0x10), Line(0x12), Line(0x13), Line(0x82)];
+pub const I2S1_RESET: Line = Line(0x04);
+
+/// A wait shorter than a millisecond, which [`Bus`] cannot express.
+pub trait MicroDelay: Bus {
+    /// Waits at least `us` microseconds.
+    fn delay_us(&mut self, us: u32);
+}
+
+/// Rounds up to whole SysTick milliseconds. Every wait here is a minimum
+/// a chip needs, so a longer one is safe.
+#[cfg(target_os = "none")]
+impl MicroDelay for neo_hal_regs::mmio::Mmio {
+    fn delay_us(&mut self, us: u32) {
+        self.delay_ms(us.div_ceil(1000));
+    }
+}
 
 impl Line {
     fn split(self) -> (usize, u32) {
@@ -45,6 +67,14 @@ pub fn reset(bus: &mut impl Bus, line: Line, held: bool) {
         cru::SOFTRST[index],
         masked_write(bit, if held { bit } else { 0 }),
     );
+}
+
+/// [`reset`] and then stock's 5 us settling wait: stock's reset helper
+/// (0x0305261c) ends in it. Milestone 1's PWM reset predates this and
+/// skips the wait.
+pub fn reset_settled(bus: &mut impl MicroDelay, line: Line, held: bool) {
+    reset(bus, line, held);
+    bus.delay_us(5);
 }
 
 /// The CRU words that set the core and peripheral clocks.
