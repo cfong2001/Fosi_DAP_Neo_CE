@@ -541,7 +541,7 @@ def check_library(raw, refs):
     check_words(board, [(v, refs[v][1]) for v in PLAYLIST_ORDER], 'playlist card')
     print(f'playlist card: LIST.M3U played {[v.split("_")[0] for v in PLAYLIST_ORDER]} in its order, '
           f'the missing entry skipped; headphones out paused at once, OK resumed, every word equal '
-          f'to emu.py')
+          f'to emu.py; stack {board.stack_used()} of 16384 bytes used')
 
 
 if __name__ == '__main__':

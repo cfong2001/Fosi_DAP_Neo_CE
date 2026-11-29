@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Rewrite /NEOCE.CFG in place, in emulation, with the sd-write build.
+"""Rewrite /NEOCE.CFG and /NEOCE.IDX in place, in emulation, with the
+sd-write build.
 
 Builds module 0 with `--features sd-write` into its own target directory,
 packs it, and boots it on a FAT32 card (test_play's writer) whose root holds
-a 1 KiB settings file split over two clusters that are not adjacent, a
-directory and a text file. A turn of the wheel changes the volume; 3 s
-later the image must have written exactly the settings file's two sectors,
-with the new volume and every other key as it read them, and the FAT, the
-directories and every other block untouched. The pinned image (without
-the feature) never writes; test_boot.py checks that.
+a 1 KiB settings file split over two clusters that are not adjacent, a text
+file, a 4 KiB index file and a folder with a FLAC track. At boot the image
+indexes the card and writes the index image into the first sectors of
+/NEOCE.IDX. A turn of the wheel changes the volume; 3 s later it must have
+written exactly the settings file's two sectors, with the new volume and
+every other key as it read them. The FAT, the directories and every other
+block stay untouched. Booted again on the card as written, it must load the
+index (the same tracks, fewer block reads, none of the track's) and write
+nothing. The pinned image (without the feature) never writes; test_boot.py
+checks that.
 
-Needs: ./build.sh (target/core1).
+Needs: ./build.sh (target/core1) and the core-1 vectors.
 
 Usage: python3 firmware/tests/test_settings_write.py
 """
@@ -43,43 +48,61 @@ def build():
 
 
 def card():
-    # The settings file's two sectors sit in clusters split by the text
-    # file's: write README first, then move the second half by hand.
+    flac = (test_play.VECTORS / 'flac_44k1_s16_2ch_left.flac').read_bytes()
     source, total = test_play.fat32([
         ('NEOCE   CFG', SETTINGS.ljust(1024, b'\n')),
-        ('MUSIC      ', None),
         ('README  TXT', b'x' * 600),
+        ('NEOCE   IDX', bytes(4096)),
+        ('MUSIC      ', [('A       FLA', flac)]),
     ])
     blocks = {lba: source(lba) for lba in range(total) if any(source(lba))}
-    data = test_play.DATA
-    # NEOCE.CFG has clusters 3 and 4, MUSIC 5, README 6 and 7. Chain the
-    # settings 3 -> 8 instead of 3 -> 4, its second sector at cluster 8.
-    fat_lba = test_play.RESERVED
+    # Clusters: NEOCE.CFG 3 and 4, README 5 and 6, NEOCE.IDX 7 to 14,
+    # MUSIC 15, A.FLA from 16. Chain the settings 3 -> free instead of
+    # 3 -> 4, so its second sector is far from its first.
+    free = 16 + (len(flac) + 511) // 512
     for copy in range(test_play.FATS):
-        lba = fat_lba + copy * test_play.FAT_SECTORS
+        lba = test_play.RESERVED + copy * test_play.FAT_SECTORS
         table = bytearray(blocks[lba])
-        table[3 * 4:3 * 4 + 4] = (8).to_bytes(4, 'little')
+        table[3 * 4:3 * 4 + 4] = free.to_bytes(4, 'little')
         table[4 * 4:4 * 4 + 4] = (0).to_bytes(4, 'little')
-        table[8 * 4:8 * 4 + 4] = test_play.EOC.to_bytes(4, 'little')
+        table[free * 4:free * 4 + 4] = test_play.EOC.to_bytes(4, 'little')
         blocks[lba] = bytes(table)
-    blocks[data + 8 - 2] = blocks.pop(data + 4 - 2)
-    return (lambda lba: blocks.get(lba, bytes(512))), total, blocks
+    blocks[test_play.DATA + free - 2] = blocks.pop(test_play.DATA + 4 - 2)
+    return blocks, total, [test_play.DATA + 3 - 2, test_play.DATA + free - 2]
+
+
+def library_counts(board):
+    """Folders, tracks, playlists, dropped, words: after the listing."""
+    import struct
+    bss = bytes(board.uc.mem_read(board.bss[0], board.bss[1] - board.bss[0]))
+    at = bss.find(test_boot.LISTING_MAGIC)
+    return struct.unpack_from('<5I', bss, at + 24 + 4096)
+
+
+def writes(board):
+    return sorted({int(e.split()[2]) for e in board.sd_events if e.startswith('block w')})
 
 
 def main():
     raw = build()
-    source, total, before = card()
-    board, _, _ = test_boot.boot(raw, card=(source, total))
-    assert not any(e.startswith('block w') for e in board.sd_events), 'wrote at boot'
+    before, total, sectors = card()
+    board, _, _ = test_boot.boot(raw, card=(lambda lba: before.get(lba, bytes(512)), total))
+    counts = library_counts(board)
+    assert counts[1] == 1, f'indexed {counts}'
+    image = 4 * (16 + counts[4])
+    index_at = test_play.DATA + 7 - 2
+    index_sectors = list(range(index_at, index_at + (image + 511) // 512))
+    assert writes(board) == index_sectors, f'boot wrote {writes(board)}, not the index {index_sectors}'
+    assert board.sd.card.block(index_at)[:4] == b'NIX1'
     for a, b in ((0, 1), (1, 1), (1, 0), (0, 0)):
         board.pins.update({WHEEL_A: a, WHEEL_B: b})
         board.lap(test_boot.REDRAW_LIMIT)
     for _ in range(3100):
         board.tick()
         board.lap(test_play.LAP_LIMIT)
-    written = sorted({int(e.split()[2]) for e in board.sd_events if e.startswith('block w')})
-    sectors = [test_play.DATA + 3 - 2, test_play.DATA + 8 - 2]
-    assert written == sectors, f'wrote blocks {written}, not the settings file at {sectors}'
+    written = writes(board)
+    assert written == sorted(index_sectors + sectors), \
+        f'wrote blocks {written}, not the index and the settings file at {sectors}'
     text = b''.join(board.sd.card.block(lba) for lba in sectors)
     lines = text.rstrip(b'\n').decode().splitlines()
     keys = dict(line.split(' ', 1) for line in lines[1:])
@@ -88,11 +111,22 @@ def main():
     assert (keys['eq'], keys['replaygain'], keys['repeat']) == ('on', 'album', 'all'), keys
     assert len(text) == 1024 and text.endswith(b'\n')
     for lba, block in before.items():
-        if lba not in sectors:
+        if lba not in written:
             assert board.sd.card.block(lba) == block, f'block {lba} changed'
-    print(f'test_settings_write: the sd-write build rewrote /NEOCE.CFG in place (blocks {written}, '
-          f'two clusters apart) with volume {keys["volume"]} and every other key kept; nothing else '
-          f'on the card changed')
+    first_reads = sum(1 for e in board.sd_events if e.startswith('block r'))
+
+    after = {**before, **board.sd.card.written}
+    again, _, _ = test_boot.boot(raw, card=(lambda lba: after.get(lba, bytes(512)), total))
+    assert library_counts(again) == counts, f'{library_counts(again)} loaded, {counts} built'
+    reads = [int(e.split()[2]) for e in again.sd_events if e.startswith('block r')]
+    flac_at = test_play.DATA + 16 - 2
+    assert flac_at not in reads, 'the track was read again: the index did not load'
+    assert not writes(again), f'the second boot wrote {writes(again)}'
+    print(f'test_settings_write: the sd-write build wrote its index image into /NEOCE.IDX '
+          f'({len(index_sectors)} sectors) and rewrote /NEOCE.CFG in place (blocks {sectors}, a '
+          f'fragmented chain) with volume {keys["volume"]} and every other key kept; nothing else '
+          f'changed. Booted again, it loaded the index without reading the track, and wrote '
+          f'nothing')
 
 
 if __name__ == '__main__':

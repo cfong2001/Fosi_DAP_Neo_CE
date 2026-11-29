@@ -63,8 +63,9 @@ of the card (natural sort, tags, M3U) in a RAM arena with no track cap,
 plays all tracks, a folder, an album or a playlist, shuffled or repeated,
 as `/NEOCE.CFG` says, applies the 31-band EQ and ReplayGain on core 0
 (bit for bit equal to test_play's model of the chain), and pauses when the
-headphones come out. The `sd-write` build rewrites the settings file in
-place. The index is rebuilt at each insertion, not yet stored on the card.
+headphones come out. An index image in `/NEOCE.IDX` loads when the
+card's folders still match it; the `sd-write` build writes it after a
+rebuild and rewrites the settings file, both in place.
 
 ## Wave 4: the rest of stock
 

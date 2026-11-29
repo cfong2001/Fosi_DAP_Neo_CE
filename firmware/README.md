@@ -17,12 +17,13 @@ What it should do:
 - Read the internal eMMC (read only) and find its ten decoders in the firmware slot it booted from.
   The title row says `Neo CE   10 decoders`, or why it found none: `no eMMC`, `no firmware slot` or `eMMC read failed`.
 - Index the whole card at boot: every folder, every file it can play (by content, whatever its name) with its tags, and every `.m3u` or `.m3u8`.
-  The index is bounded by RAM (176 KiB, about 1,500 tracks at 110 bytes each with long names and titles), not by a track count, and is rebuilt at each insertion.
+  The index is bounded by RAM (176 KiB, about 1,500 tracks at 110 bytes each with long names and titles), not by a track count.
+  If `/NEOCE.IDX` holds an index image whose fingerprint (every folder's names, sizes and kinds) still matches the card, it is loaded instead of reading every file again; else the index is rebuilt.
 - Start playing at boot: all tracks in library order (folders by path, then files by name, both in natural order: `Disc 2` before `Disc 10`), or what `/NEOCE.CFG` asks for.
   It plays FLAC, WAV, ALAC, APE, DSD, MP3, AAC and HE-AAC, Ogg Vorbis, Opus and WMA.
   The screen lists the play order around the current track (title, else file name), highlighted; the row below shows `> 2/5 name`, and the bottom row the volume, the stream's rate and depth, and `no hp` without headphones.
 - Read `/NEOCE.CFG`, a text file (format in `crates/playback/src/settings.rs`), for: the volume; the 31-band EQ in 0.1 dB, its preamp (`auto` or a level); ReplayGain (`off`, `track` or `album`, a preamp, clip protection); the scope (`all`, `folder` or `album` of the last track, or `playlist` with a path); shuffle; repeat (`off`, `all`, `one`); pausing when the headphones come out (`jack-pause`, on by default); the last track and frame, where playback resumes.
-  This image only reads it. Built with `--features sd-write`, it also rewrites it in place, 3 s after a change and at power off: the file must already exist and be at least 1 KiB, since the image never changes the FAT, a directory or a file's size (`tests/test_settings_write.py`). It never writes the internal storage.
+  This image only reads it. Built with `--features sd-write`, it also rewrites it in place, 3 s after a change and at power off, and writes the index image into `/NEOCE.IDX` after a rebuild: both files must already exist and be large enough (1 KiB; the index needs 64 bytes plus its words in use, at most 176 KiB), since the image never changes the FAT, a directory or a file's size (`tests/test_settings_write.py`). It never writes the internal storage.
 - Apply the EQ and ReplayGain on core 0 in fixed point, with 36 dB of headroom inside and the automatic preamp; a flat EQ with no gain is bit for bit the decoded PCM.
 - Pause when the headphones come out (the jack detect of unit 2a, 150 ms filter), unless `jack-pause off`.
 - Join files of one format with no gap, even when the next one needs another decoder.
@@ -103,7 +104,7 @@ The stock updater installs files with those names.
 - `tests/machine.py`: the emulated player both boot tests run on.
 - `tests/test_boot.py`: boots the packed image under Unicorn and drives its inputs.
 - `tests/test_play.py`: plays a card on both cores in emulation and compares the output with `emu.py`.
-- `tests/test_settings_write.py`: builds the `sd-write` variant and checks in emulation that it rewrites `/NEOCE.CFG` in place, only that file's sectors, across a fragmented chain.
+- `tests/test_settings_write.py`: builds the `sd-write` variant and checks in emulation that it writes the index image and rewrites `/NEOCE.CFG` in place, only those files' sectors, across a fragmented chain, and that a second boot loads the index without reading the track.
 - `tests/stock_oracle.py`: records stock's own hardware routines into `crates/hal/tests/stock/`, with the audio routines in `tests/stock_audio.py`.
 - `tests/test_pack.py`: checks that `pack.py` refuses bad inputs.
 - `PINS.txt`: the image hash a build must reproduce.

@@ -13,8 +13,11 @@
 //!
 //! The index lives in `ARENA`, so its size is bounded by that RAM, not by
 //! a track count; on a full arena the walk goes on and counts what it
-//! drops. It is rebuilt at every insertion. With the `sd-write` feature
-//! the settings file is rewritten in place (see [`Library::save`]).
+//! drops. `/NEOCE.IDX` may hold an image of it: when the card's folders
+//! still give the image's fingerprint, it is loaded instead of reading
+//! every file again. With the `sd-write` feature the image (after a
+//! rebuild) and the settings file are rewritten in place, so both files
+//! must exist and be large enough (see [`Library::save`]).
 
 use core::cell::UnsafeCell;
 use core::fmt::Write;
@@ -35,6 +38,8 @@ use crate::board::{Board, Slot};
 const TEXT: usize = 4096;
 /// The settings file, in the card's root.
 pub const SETTINGS: &str = "/NEOCE.CFG";
+/// The index image, in the card's root.
+pub const INDEX: &str = "/NEOCE.IDX";
 /// Words of RAM for the index and the play order: 176 KiB.
 pub const ARENA_WORDS: usize = 44 * 1024;
 
@@ -295,7 +300,17 @@ impl Library {
             };
             self.listing.entries += 1;
         }
-        let built = self.index.build(vol, self.tags, library::inspect);
+        let fingerprint = library::fingerprint(vol);
+        let built = match load_index(&mut self.index, fingerprint) {
+            Some(built) => built,
+            None => {
+                let built = self.index.build(vol, self.tags, library::inspect);
+                if built.dropped == 0 {
+                    self.save_index();
+                }
+                built
+            }
+        };
         self.listing.index = [
             built.folders,
             built.tracks,
@@ -324,8 +339,8 @@ impl Library {
             .flatten()
             .filter(|&r| !self.index.is_folder(r) && !self.index.is_track(r));
         let mut place = match (s.scope, playlist, volume()) {
-            (ScopeKind::Playlist, Some(list), Some(vol)) => {
-                let _ = self.index.import(vol, list);
+            (ScopeKind::Playlist, Some(_), Some(vol)) => {
+                let _ = self.index.import(vol, s.playlist.as_str());
                 last.and_then(|l| {
                     (0..self.index.order_len()).find(|&i| self.index.order(i) == Some(l))
                 })
@@ -344,55 +359,121 @@ impl Library {
         }
     }
 
-    /// Rewrites `/NEOCE.CFG` in place when the settings changed: the
-    /// sectors that hold its bytes, found by reading each one through a
-    /// fresh mount that records the block it fetched. The FAT, the
-    /// directory and the file's size never change, so the file must exist
-    /// and be at least as long as the text; the rest is newlines.
+    /// Rewrites `/NEOCE.CFG` in place when the settings changed.
     #[cfg(feature = "sd-write")]
     #[inline(never)]
     pub fn save(&mut self) -> bool {
         if self.stored == Some(self.settings) {
             return true;
         }
-        let Some(sd) = self.card else {
+        // The text, then newlines; the reader looks at MAX_BYTES at most.
+        let mut text = [b'\n'; MAX_BYTES];
+        let Some(len) = self.settings.write(&mut text) else {
             return false;
         };
-        let last = core::cell::Cell::new(None);
-        let drive = Drive {
-            bus: self.bus,
-            card: sd.0,
-        };
-        let mut text = [b'\n'; MAX_BYTES];
-        let mut bus = self.bus;
-        let settings = self.settings;
-        let saved = (|| {
-            let mut vol = Volume::mount(Recorder { drive, last: &last }).ok()?;
-            let entry = vol.stat(SETTINGS).ok()?;
-            let size = (entry.size() as usize).min(MAX_BYTES);
-            settings.write(&mut text[..size])?;
-            let mut file = vol.open_file(&entry).ok()?;
-            for (k, sector) in text[..size.div_ceil(512) * 512].chunks(512).enumerate() {
-                last.set(None);
-                file.seek(k as u64 * 512);
-                vol.read(&mut file, &mut [0u8; 1]).ok()?;
-                sd.write(&mut bus, last.get()?, sector).ok()?;
-            }
-            Some(())
-        })();
-        if saved.is_some() {
+        let saved = write_in_place(
+            self.bus,
+            self.card,
+            SETTINGS,
+            |size| (size >= len).then_some(size.min(MAX_BYTES)),
+            |sector, out| out.copy_from_slice(&text[sector * 512..sector * 512 + 512]),
+        );
+        if saved {
             self.stored = Some(self.settings);
         }
-        saved.is_some()
+        saved
     }
 
     #[cfg(not(feature = "sd-write"))]
     pub fn save(&mut self) -> bool {
         false
     }
+
+    /// Writes the index image into `/NEOCE.IDX`, if it is large enough.
+    #[cfg(feature = "sd-write")]
+    #[inline(never)]
+    fn save_index(&mut self) {
+        let words = self.index.image_len();
+        let index = &self.index;
+        let _ = write_in_place(
+            self.bus,
+            self.card,
+            INDEX,
+            |size| (size >= words * 4).then_some(words * 4),
+            |sector, out| {
+                for (i, word) in out.chunks_exact_mut(4).enumerate() {
+                    let at = sector * 128 + i;
+                    let w = if at < words { index.image_word(at) } else { 0 };
+                    word.copy_from_slice(&w.to_le_bytes());
+                }
+            },
+        );
+    }
+
+    #[cfg(not(feature = "sd-write"))]
+    fn save_index(&mut self) {}
 }
 
+/// Rewrites the first sectors of the file at `path`: `bytes(size)` says
+/// how many bytes to write, or that the file is too small, and `fill`
+/// gives each sector. The FAT, the directories and the file's size never
+/// change. Each sector is found by reading it through a fresh mount that
+/// records the block it fetched.
+#[cfg(feature = "sd-write")]
+fn write_in_place(
+    mut bus: Board,
+    card: Option<SdCard>,
+    path: &str,
+    bytes: impl FnOnce(usize) -> Option<usize>,
+    mut fill: impl FnMut(usize, &mut [u8; 512]),
+) -> bool {
+    let Some(sd) = card else {
+        return false;
+    };
+    let last = core::cell::Cell::new(None);
+    let drive = Drive { bus, card: sd.0 };
+    (|| {
+        let mut vol = Volume::mount(Recorder { drive, last: &last }).ok()?;
+        let entry = vol.stat(path).ok()?;
+        let size = bytes(entry.size() as usize)?;
+        let mut file = vol.open_file(&entry).ok()?;
+        let mut block = [0u8; 512];
+        for sector in 0..size.div_ceil(512) {
+            fill(sector, &mut block);
+            last.set(None);
+            file.seek(sector as u64 * 512);
+            vol.read(&mut file, &mut [0u8; 1]).ok()?;
+            sd.write(&mut bus, last.get()?, &block).ok()?;
+        }
+        Some(())
+    })()
+    .is_some()
+}
+
+/// Loads `/NEOCE.IDX` if it holds an image with this fingerprint.
 #[inline(never)]
+fn load_index(index: &mut Index<'static>, fingerprint: u64) -> Option<library::Built> {
+    let vol = volume()?;
+    let entry = vol.stat(INDEX).ok()?;
+    let mut file = vol.open_file(&entry).ok()?;
+    index.restore(fingerprint, |at, out| {
+        let mut bytes = [0u8; 512];
+        let mut done = 0;
+        while done < out.len() {
+            let n = (out.len() - done).min(128);
+            file.seek((at + done) as u64 * 4);
+            if vol.read(&mut file, &mut bytes[..n * 4]).ok() != Some(n * 4) {
+                return false;
+            }
+            for (w, b) in out[done..done + n].iter_mut().zip(bytes.chunks_exact(4)) {
+                *w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            }
+            done += n;
+        }
+        true
+    })
+}
+
 fn read_settings() -> Option<Settings> {
     let vol = volume()?;
     let entry = vol.stat(SETTINGS).ok()?;

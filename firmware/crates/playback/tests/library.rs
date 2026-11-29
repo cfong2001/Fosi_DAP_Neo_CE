@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use common::{Planned, Sparse, VOLUMES, expected, manifest, pattern};
 use neo_fs::{DirEntry, Volume};
 use neo_link::Codec;
-use neo_playback::library::{Found, Index, Scope};
+use neo_playback::library::{self, Found, Index, Scope};
 use neo_tags::Tags;
 
 const AUDIO: [(&str, Codec); 4] = [
@@ -262,7 +262,10 @@ fn an_m3u_plays_its_resolved_entries_in_order() {
     let mut tags = Tags::default();
     index.build(&mut volume, &mut tags, inspect);
     let playlist = index.playlists().next().unwrap();
-    let stats = index.import(&mut volume, playlist).unwrap();
+    let mut path = [0u8; 256];
+    let path = index.path(playlist, &mut path).to_string();
+    assert_eq!(path, "/MiXeD.Txt");
+    let stats = index.import(&mut volume, &path).unwrap();
     let mut buf = [0u8; 1024];
     let got: Vec<String> = (0..index.order_len())
         .map(|i| {
@@ -316,5 +319,54 @@ fn the_arena_bounds_the_index_not_a_track_count() {
         "{all} tracks in {} bytes: {} bytes per track",
         used * 4,
         used * 4 / all as usize
+    );
+}
+
+#[test]
+fn an_index_image_restores_when_the_folders_are_unchanged() {
+    let (_, image, text) = VOLUMES[2];
+    let mut volume = mount(image);
+    let mut words = vec![0u32; 64 * 1024];
+    let mut index = Index::new(&mut words);
+    let mut tags = Tags::default();
+    let built = index.build(&mut volume, &mut tags, inspect);
+    assert_eq!(library::fingerprint(&mut volume), built.fingerprint);
+    let file: Vec<u32> = (0..index.image_len())
+        .map(|i| index.image_word(i))
+        .collect();
+    // Into a smaller arena: the table is placed from its end.
+    let mut other = vec![0u32; index.image_len() + 100];
+    let mut restored = Index::new(&mut other);
+    let read = |at: usize, out: &mut [u32]| {
+        out.copy_from_slice(&file[at..at + out.len()]);
+        true
+    };
+    let got = restored
+        .restore(library::fingerprint(&mut volume), read)
+        .unwrap();
+    assert_eq!(got, built);
+    let want = audio_files(text);
+    for (n, (path, ..)) in want.iter().enumerate() {
+        let (a, b) = (index.track(n).unwrap(), restored.track(n).unwrap());
+        let (mut pa, mut pb) = ([0u8; 1024], [0u8; 1024]);
+        assert_eq!(index.path(a, &mut pa), restored.path(b, &mut pb));
+        assert_eq!(restored.find(path), Some(b));
+        assert_eq!(restored.replay_gain(b), index.replay_gain(a));
+        assert!(restored.open(&mut volume, b).is_some());
+    }
+    // Another card's fingerprint, or no room, loads nothing.
+    assert!(restored.restore(built.fingerprint ^ 1, read).is_none());
+    assert_eq!(restored.tracks(), 0);
+    let mut tiny = vec![0u32; 100];
+    assert!(
+        Index::new(&mut tiny)
+            .restore(built.fingerprint, read)
+            .is_none()
+    );
+    // A file changed in size changes the fingerprint.
+    let (_, other_image, _) = VOLUMES[3];
+    assert_ne!(
+        library::fingerprint(&mut mount(other_image)),
+        built.fingerprint
     );
 }

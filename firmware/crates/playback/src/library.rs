@@ -16,6 +16,12 @@
 //! A track is found again on the card by its folder chain and the
 //! ordinal of each entry in its directory, so no file system handle is
 //! kept per track. Playlist entries resolve against the index alone.
+//!
+//! The arena holds plain words, so the index is also a file image
+//! ([`Index::image_word`], [`Index::restore`]): a header with the walk's
+//! [`fingerprint`], then the records and the track table. A card whose
+//! folders still give that fingerprint can load it instead of reading
+//! every file's tags again.
 
 use core::cmp::Ordering;
 
@@ -749,17 +755,89 @@ impl<'a> Index<'a> {
     }
 }
 
+/// Words before the records in an index image.
+pub const HEADER: usize = 16;
+const IMAGE_MAGIC: u32 = u32::from_le_bytes(*b"NIX1");
+const IMAGE_VERSION: u32 = 1;
+
 impl Index<'_> {
-    /// Fills the play order with the playlist's entries that are tracks in
-    /// the index, in its order, as many as fit.
+    /// Words in the index's file image: the header, the records, the
+    /// track table.
+    pub fn image_len(&self) -> usize {
+        HEADER + self.used + self.tracks
+    }
+
+    /// Word `i` of the file image.
+    pub fn image_word(&self, i: usize) -> u32 {
+        let b = self.built;
+        let header = [
+            IMAGE_MAGIC,
+            IMAGE_VERSION,
+            b.fingerprint as u32,
+            (b.fingerprint >> 32) as u32,
+            self.used as u32,
+            self.tracks as u32,
+            b.folders,
+            b.tracks,
+            b.playlists,
+            b.dropped,
+            b.skipped,
+        ];
+        match i {
+            _ if i < HEADER => header.get(i).copied().unwrap_or(0),
+            _ if i < HEADER + self.used => self.words[i - HEADER],
+            _ => self.words[self.words.len() - self.tracks + (i - HEADER - self.used)],
+        }
+    }
+
+    /// Loads a file image read by `read` (which fills a slice of words
+    /// from the image's word offset), if its header is this version, its
+    /// fingerprint is `fingerprint` and it fits. On `None` the index is
+    /// empty.
+    pub fn restore(
+        &mut self,
+        fingerprint: u64,
+        mut read: impl FnMut(usize, &mut [u32]) -> bool,
+    ) -> Option<Built> {
+        self.clear();
+        let mut h = [0u32; HEADER];
+        if !read(0, &mut h)
+            || h[..2] != [IMAGE_MAGIC, IMAGE_VERSION]
+            || u64::from(h[2]) | u64::from(h[3]) << 32 != fingerprint
+        {
+            return None;
+        }
+        let (used, tracks) = (h[4] as usize, h[5] as usize);
+        if used + tracks > self.words.len() {
+            return None;
+        }
+        let start = self.words.len() - tracks;
+        let ok =
+            read(HEADER, &mut self.words[..used]) && read(HEADER + used, &mut self.words[start..]);
+        if !ok {
+            return None;
+        }
+        (self.used, self.tracks) = (used, tracks);
+        self.built = Built {
+            folders: h[6],
+            tracks: h[7],
+            playlists: h[8],
+            dropped: h[9],
+            skipped: h[10],
+            fingerprint,
+        };
+        Some(self.built)
+    }
+
+    /// Fills the play order with the entries of the playlist at `path`
+    /// (absolute) that are tracks in the index, in its order, as many as
+    /// fit.
     #[inline(never)]
     pub fn import<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
-        playlist: Ref,
+        path: &str,
     ) -> Result<neo_playlist::Stats, neo_playlist::ReadError> {
-        let mut path = [0u8; neo_playlist::PATH_CAP];
-        let path_len = self.path(playlist, &mut path).len();
         let (used, tracks) = (self.used, self.tracks);
         let (records, rest) = self.words.split_at_mut(used);
         let room = rest.len() - tracks;
@@ -774,7 +852,6 @@ impl Index<'_> {
             },
             volume,
         };
-        let path = core::str::from_utf8(&path[..path_len]).map_err(|_| neo_playlist::ReadError)?;
         let mut count = 0;
         let stats = neo_playlist::import(&mut lib, path, |t| {
             if count == order.len() {
@@ -837,6 +914,41 @@ impl<D: BlockDevice> neo_playlist::Library for Playlists<'_, '_, D> {
             _ => return None,
         })
     }
+}
+
+/// The fingerprint [`Index::build`] reports for `volume`, from its
+/// directories alone: the same walk, reading no file.
+#[inline(never)]
+pub fn fingerprint<D: BlockDevice>(volume: &mut Volume<D>) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325;
+    let mut stack = [const { None }; DEPTH];
+    stack[0] = Some(volume.root().cursor());
+    let mut depth = 1;
+    let mut name = [0u8; NAME];
+    while depth > 0 {
+        let Some(cursor) = stack[depth - 1].as_mut() else {
+            break;
+        };
+        let entry = match volume.next_entry(cursor) {
+            Ok(Some(entry)) => entry,
+            _ => {
+                depth -= 1;
+                continue;
+            }
+        };
+        let text = entry.name().to_utf8(&mut name).as_bytes();
+        fnv(&mut hash, text);
+        fnv(&mut hash, &entry.size().to_le_bytes());
+        fnv(&mut hash, &[u8::from(entry.is_dir())]);
+        if entry.is_hidden() || text.starts_with(b".") || !entry.is_dir() || depth == DEPTH {
+            continue;
+        }
+        if let Ok(dir) = volume.open_dir(&entry) {
+            stack[depth] = Some(dir.cursor());
+            depth += 1;
+        }
+    }
+    hash
 }
 
 /// Empties `tags` field by field, so no whole `Tags` lands on the stack.
