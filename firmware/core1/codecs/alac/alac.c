@@ -32,8 +32,10 @@
 #define OUT_FRAMES 256
 #define WINDOW 128                          /* packets per table read, 12 s at 44.1 kHz */
 
-_Static_assert(MP4_POOL_BYTES >= 2 * FRAME_MAX * 4 + PACKET_MAX + PAD + OUT_FRAMES * 10 + WINDOW * 8 + 64,
-	       "the stream pool holds an ALAC stream");
+/* The stream pool: what alac_open and mp4_open take, 61008 bytes, and a
+ * margin for their rounding. */
+#define POOL_BYTES (2 * FRAME_MAX * 4 + PACKET_MAX + PAD + OUT_FRAMES * 10 + WINDOW * 8 + 64)
+static _Alignas(8) uint8_t pool[POOL_BYTES];
 
 static struct {
 	mp4_track track;
@@ -340,7 +342,7 @@ static ce_status parse_config(const uint8_t *c, uint32_t *rate)
 static ce_status alac_open(ce_format *format)
 {
 	uint32_t rate;
-	ce_status status = mp4_open(&alac.track, MP4_FORMAT_ALAC, WINDOW);
+	ce_status status = mp4_open(&alac.track, MP4_FORMAT_ALAC, WINDOW, pool, sizeof pool);
 	if (status != CE_OK)
 		return status;
 	status = parse_config(alac.track.config, &rate);

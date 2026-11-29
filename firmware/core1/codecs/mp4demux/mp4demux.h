@@ -11,8 +11,8 @@
  * no edit trims anything) gives the window [trim_start, trim_end) that
  * plays. Packets past the end of a truncated file do not count.
  *
- * Every stream allocates its buffers from one pool that mp4_open empties,
- * so the codecs of a program share the same RAM.
+ * Every stream allocates its buffers from the pool its codec hands to
+ * mp4_open, which empties it, so each program sizes the pool for its codec.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -22,13 +22,6 @@
 #include <stdint.h>
 
 #include "ce_codec.h"
-
-/* Bytes in the shared stream pool. An ALAC stream takes 61008 (alac.c checks
- * it fits), an AAC-LC stream about 34 KiB in stereo, HE-AAC v1 in stereo
- * 125936 and HE-AAC v2 144328 on core 1. FAAD2's structures hold pointers,
- * which are 8 bytes on the host: it gets MP4_POOL_HOST_EXTRA more. */
-#define MP4_POOL_HOST_EXTRA (sizeof(void *) > 4 ? 8 * 1024 : 0)
-#define MP4_POOL_BYTES (144 * 1024 + MP4_POOL_HOST_EXTRA)
 
 #define MP4_FOURCC(a, b, c, d) ((uint32_t)(a) << 24 | (uint32_t)(b) << 16 | (uint32_t)(c) << 8 | (uint32_t)(d))
 #define MP4_FORMAT_MP4A MP4_FOURCC('m', 'p', '4', 'a')
@@ -89,10 +82,11 @@ typedef struct mp4_track {
 	uint32_t run_end_chunk;         /* first chunk of the next entry, or the chunk count */
 } mp4_track;
 
-/* Empty the pool and parse the file. CE_ERR_FORMAT for a malformed file,
+/* Make `pool` (8-byte aligned, `pool_bytes` long) the stream pool, empty,
+ * and parse the file. CE_ERR_FORMAT for a malformed file,
  * CE_ERR_UNSUPPORTED when it has no sound track in `format`. The window
  * holds `window` packets and comes from the pool. */
-ce_status mp4_open(mp4_track *t, uint32_t format, uint32_t window);
+ce_status mp4_open(mp4_track *t, uint32_t format, uint32_t window, uint8_t *pool, uint32_t pool_bytes);
 
 /* Lay out the timeline for packets of `packet_frames` samples at `rate` Hz.
  * CE_ERR_UNSUPPORTED when the track's timescale is not the rate or its

@@ -19,7 +19,8 @@
 #define STTS_BLOCK 32    /* stts entries read at a time in mp4_start */
 #define NO_PACKET 0xFFFFFFFFu
 
-static _Alignas(8) uint8_t pool[MP4_POOL_BYTES];
+static uint8_t *pool;
+static uint32_t pool_size;
 static uint32_t pool_used;
 
 /* Table caches. Each table has its own, so walking them together does not
@@ -62,7 +63,7 @@ void mp4_pool_release(uint32_t mark)
 void *mp4_alloc(uint32_t bytes)
 {
 	uint32_t rounded = (bytes + 7u) & ~7u;
-	if (bytes > MP4_POOL_BYTES || rounded > MP4_POOL_BYTES - pool_used)
+	if (bytes > pool_size || rounded > pool_size - pool_used)
 		return NULL;
 	void *block = pool + pool_used;
 	pool_used += rounded;
@@ -574,11 +575,13 @@ static void cache_init(cache *c, const mp4_table *table, uint32_t entry_bytes)
 	c->count = 0;
 }
 
-ce_status mp4_open(mp4_track *t, uint32_t format, uint32_t window)
+ce_status mp4_open(mp4_track *t, uint32_t format, uint32_t window, uint8_t *stream_pool, uint32_t pool_bytes)
 {
 	uint32_t at = 0;
 	box b;
 	ce_status status;
+	pool = stream_pool;
+	pool_size = pool_bytes;
 	pool_used = 0;
 	memset(t, 0, sizeof *t);
 	while ((status = next_box(&at, ce_in_size(), &b)) == CE_OK) {
