@@ -12,8 +12,9 @@ The board is modelled only as far as the image needs:
 
 - SysTick's COUNTFLAG is set on every read, so a 1 ms delay costs one poll,
   and each such read counts as a millisecond of emulated time.
-- GPIO2's pad levels come from a script (power key, OK key, wheel); GPIO0's
-  output writes are decoded as the panel sees them, a byte per WR edge.
+- GPIO2's pad levels come from a script (power key, OK key, wheel), as do
+  GPIO0's card detect and headphone jack inputs; GPIO0's output writes are
+  decoded as the panel sees them, a byte per WR edge.
 - I2C0 completes every stage at once and its transfers are decoded into
   bytes, with a register file standing in for the CS43198.
 - I2S1's FIFO clear self-clears. DMA channel 5 honours its enable's
@@ -64,6 +65,7 @@ REGISTERS = set(register_names())
 GPIO0_DR, GPIO0_DDR, GPIO0_EXT_PORT = 0x40160000, 0x40160004, 0x40160050
 SDMMC, EMMC = 0x60020000, 0x60030000
 CARD_DETECT = 11
+JACK_SENSE = 13
 GPIO2_DR, GPIO2_EXT_PORT = 0x50030000, 0x50030050
 PWM0_CTRL = 0x400F000C
 I2C0 = 0x40040000
@@ -284,6 +286,7 @@ class Board:
         self.sd = mmc_model.Controller(SDMMC, mmc_model.SdCard(blocks, total, self.sd_events),
                                        self.sd_events, log_registers=False)
         self.card_in = card is not None
+        self.jack_in = 1            # GPIO0.13, high while headphones are in
         self.emmc_events = []
         self.emmc = mmc_model.Controller(EMMC, mmc_model.Emmc(emmc_blocks(raw) if emmc else
                                                              (lambda lba: bytes(512)), EMMC_BLOCKS,
@@ -295,6 +298,8 @@ class Board:
         self.uc.mem_write(ENTRY_VECTOR, self.entry)
 
         self.steps = 0
+        self.watch = (0, 0)         # a code range whose instructions are counted apart
+        self.watched = 0
         self.stop_at = None
         self.faults = []
         self.first_register = None  # (address, whether .bss was cleared then)
@@ -335,6 +340,8 @@ class Board:
             count = len(list(self.cs.disasm(bytes(uc.mem_read(address, size)), address)))
             self.block_sizes[key] = count
         self.steps += count
+        if self.watch[0] <= address < self.watch[1]:
+            self.watched += count
 
     def _on_wfi(self, uc, address, size, _):
         self.stop_at = address
@@ -401,7 +408,7 @@ class Board:
         elif address == GPIO2_EXT_PORT:
             return sum(level << pin for pin, level in self.pins.items())
         elif address == GPIO0_EXT_PORT:
-            return 0 if self.card_in else 1 << CARD_DETECT
+            return (0 if self.card_in else 1 << CARD_DETECT) | (self.jack_in << JACK_SENSE)
         elif address == SARADC_DATA:
             return self.ladder
         return self.word(address)
@@ -529,6 +536,11 @@ class Board:
             self.regs[address] = value
         else:
             self.uc.mem_write(address, struct.pack('<I', value))
+
+    def stack_used(self):
+        """Bytes of the stack ever written: below them it is still stale."""
+        data = bytes(self.uc.mem_read(STACK[0], STACK[1] - STACK[0]))
+        return len(data) - next((i for i, b in enumerate(data) if b != STALE), len(data))
 
     def bss_is_cleared(self):
         """No stale byte is left: reset zeroed it all (Rust may have set some since)."""

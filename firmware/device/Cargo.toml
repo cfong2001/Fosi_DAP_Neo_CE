@@ -15,7 +15,11 @@ bench = false
 [dependencies]
 neo-fs = { path = "../crates/fs" }
 neo-hal = { path = "../crates/hal" }
-neo-eq = { path = "../crates/eq" }
 neo-hal-regs = { path = "../crates/hal-regs" }
 neo-link = { path = "../crates/link" }
 neo-playback = { path = "../crates/playback" }
+neo-tags = { path = "../crates/tags" }
+
+[features]
+# Writes the settings file in place on the card (crates/hal sd-write).
+sd-write = ["neo-hal/sd-write"]

@@ -70,12 +70,12 @@ dependencies = [
 name = "neo-device"
 version = "0.0.0"
 dependencies = [
- "neo-eq",
  "neo-fs",
  "neo-hal",
  "neo-hal-regs",
  "neo-link",
  "neo-playback",
+ "neo-tags",
 ]
 
 [[package]]
@@ -107,9 +107,13 @@ version = "0.0.0"
 name = "neo-playback"
 version = "0.0.0"
 dependencies = [
+ "neo-core",
  "neo-core1-emu",
  "neo-eq",
+ "neo-fs",
  "neo-link",
+ "neo-playlist",
+ "neo-tags",
 ]
 
 [[package]]

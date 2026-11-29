@@ -58,6 +58,15 @@ playlists, EQ, DAC filter, Power Profile, Bluetooth on long press. Fonts and
 icons from CE's antialiased assets, with fallback fonts for other scripts.
 Check: simulator screenshots reviewed against CE's renders, then hardware.
 
+Wave 3 status (2026-11-29): unit 3b done. The image indexes every folder
+of the card (natural sort, tags, M3U) in a RAM arena with no track cap,
+plays all tracks, a folder, an album or a playlist, shuffled or repeated,
+as `/NEOCE.CFG` says, applies the 31-band EQ and ReplayGain on core 0
+(bit for bit equal to test_play's model of the chain), and pauses when the
+headphones come out. An index image in `/NEOCE.IDX` loads when the
+card's folders still match it; the `sd-write` build writes it after a
+rebuild and rewrites the settings file, both in place.
+
 ## Wave 4: the rest of stock
 
 USB mass storage and USB audio, the Bluetooth module, e-books, LRC lyrics,
@@ -99,3 +108,6 @@ reset. Check: battery current measured against patched CE.
 | 2026-11-29 | Core-1 programs in stock's decoder modules 71..80, one gate rule for them | 481 KB fit stock's 629 KB there, so length, mirror and every other module stay stock |
 | 2026-11-29 | The booted slot is the one holding the running module 0 | module 1, which tells stock, does not run; matching the code cannot pick the wrong slot |
 | 2026-11-29 | One copyable register handle in the device crate | the link reaches the mailbox, card and eMMC from inside `poll`; one core, no interrupts |
+| 2026-11-29 | EQ and ReplayGain on core 0, in the player before the sink | core 1 runs the decoders and their ABI stays as is; 35 instructions per sample and band under emulation, core 1 9% busy on the test card |
+| 2026-11-29 | Library index in one lent arena, tracks found again by directory ordinals | no track cap and no file handle per track; neo-fs stays read only |
+| 2026-11-29 | Settings as a text file rewritten in place, never resized | neo-fs cannot allocate; one or two sector writes touch no FAT or directory |

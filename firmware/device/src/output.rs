@@ -17,12 +17,11 @@
 //! 44.1, 48, 88.2, 96, 176.4 and 192 kHz) is consumed without output and
 //! shown on the screen.
 //!
-//! Volume is the DAC's. The EQ bands the player designs are not applied
-//! yet: output is the decoded PCM, bit for bit.
+//! Volume is the DAC's. The player applies the EQ and ReplayGain before
+//! the PCM gets here (`neo_playback::dsp`).
 
 use core::cell::UnsafeCell;
 
-use neo_eq::Biquad;
 use neo_hal::dac::{self, Balance, Settings, Volume};
 use neo_hal::dma::{self, Descriptor};
 use neo_hal::i2s::{self, Rate, Width};
@@ -335,6 +334,4 @@ impl Sink for Output {
             let _ = dac::set_volume(&mut self.bus, volume, Balance::CENTRE);
         }
     }
-
-    fn set_eq(&mut self, _: &[Biquad; 31]) {}
 }
