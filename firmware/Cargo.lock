@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "adler2"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -38,6 +44,15 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "miniz_oxide"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+dependencies = [
+ "adler2",
+]
 
 [[package]]
 name = "neo-core"
@@ -108,6 +123,31 @@ version = "0.0.0"
 [[package]]
 name = "neo-theater"
 version = "0.0.0"
+
+[[package]]
+name = "neo-ui"
+version = "0.0.0"
+dependencies = [
+ "neo-core",
+ "neo-eq",
+ "neo-playlist",
+ "neo-theater",
+ "neo-ui-assets",
+]
+
+[[package]]
+name = "neo-ui-assets"
+version = "0.0.0"
+
+[[package]]
+name = "neo-ui-sim"
+version = "0.0.0"
+dependencies = [
+ "miniz_oxide",
+ "neo-eq",
+ "neo-playlist",
+ "neo-ui",
+]
 
 [[package]]
 name = "pkg-config"

@@ -1,0 +1,28 @@
+# Home and the browser: natural sort, tag titles with the file-name
+# fallback, stock Font B for other scripts, the selection marquee.
+play 0
+shot home
+wheel 1
+press ok                    # Music
+shot browse_root
+wheel 20
+shot browse_scripts         # Cyrillic and CJK through the fallback
+wheel -20
+press ok                    # Horizons
+wheel 3                     # the long title, selected
+wait 1000
+shot browse_marquee_dwell
+wait 3000
+shot browse_marquee_scrolled
+press back                  # parent folder, cursor restored to Horizons
+shot browse_restored
+wheel 1
+press ok                    # Kind of Blue
+shot browse_kind_of_blue
+press back
+press back
+wheel 1
+press ok                    # Playlists
+shot playlists
+press ok                    # Road trip
+shot playlist_road_trip

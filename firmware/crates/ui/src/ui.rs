@@ -1,0 +1,469 @@
+//! The interface's own state: the screen stack, list cursors, focus mode,
+//! the lock, the title scroll clock and the Bluetooth indicator. Inputs go
+//! in, [`Command`]s come out; nothing here touches the framebuffer.
+
+use crate::input::{Button, Gestures, Input, Raw};
+use crate::state::{
+    AppState, BtAutoOff, Command, DacFilter, EntryKind, PlayMode, PowerProfile, Theme,
+};
+
+/// Idle time after which focus mode hides the player's controls.
+pub const FOCUS_HIDE_MS: u32 = 5_000;
+/// Pause before a long title starts to scroll, and again at its end.
+pub const DWELL_MS: u32 = 1_500;
+/// Title scroll speed.
+pub const SCROLL_PX_PER_S: u32 = 30;
+/// How long the Bluetooth toast stays up after the long press.
+pub const TOAST_MS: u32 = 1_500;
+/// Power held this long before the Bluetooth indicator shows.
+pub const HOLD_HINT_MS: u32 = 150;
+
+/// Pixels a title `overflow` px wider than its box has scrolled after
+/// `elapsed_ms`: a dwell at the start, a steady scroll to the end, a dwell
+/// there, then back to the start.
+pub fn scroll_offset(overflow: i16, elapsed_ms: u32) -> i16 {
+    if overflow <= 0 {
+        return 0;
+    }
+    let overflow = overflow as u32;
+    let travel = overflow * 1000 / SCROLL_PX_PER_S;
+    let t = elapsed_ms % (DWELL_MS + travel + DWELL_MS);
+    let px = t.saturating_sub(DWELL_MS) * SCROLL_PX_PER_S / 1000;
+    px.min(overflow) as i16
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Screen {
+    Home,
+    Browse,
+    Playlists,
+    Settings,
+    Eq,
+    DacFilter,
+    Power,
+    NowPlaying,
+    TrackInfo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HomeItem {
+    NowPlaying,
+    Music,
+    Playlists,
+    Settings,
+}
+
+pub const HOME: [HomeItem; 4] = [
+    HomeItem::NowPlaying,
+    HomeItem::Music,
+    HomeItem::Playlists,
+    HomeItem::Settings,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsItem {
+    Eq,
+    DacFilter,
+    Power,
+    Bluetooth,
+    BtAutoOff,
+    Theater,
+    Focus,
+    Theme,
+    PlayMode,
+}
+
+pub const SETTINGS: [SettingsItem; 9] = [
+    SettingsItem::Eq,
+    SettingsItem::DacFilter,
+    SettingsItem::Power,
+    SettingsItem::Bluetooth,
+    SettingsItem::BtAutoOff,
+    SettingsItem::Theater,
+    SettingsItem::Focus,
+    SettingsItem::Theme,
+    SettingsItem::PlayMode,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Level {
+    pub screen: Screen,
+    pub cursor: u16,
+    /// First visible row.
+    pub top: u16,
+}
+
+impl Level {
+    const fn new(screen: Screen) -> Self {
+        Self {
+            screen,
+            cursor: 0,
+            top: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Toast {
+    /// Bluetooth switched on (true) or off.
+    Bluetooth(bool),
+}
+
+const DEPTH: usize = 8;
+
+#[derive(Clone, Debug)]
+pub struct Ui {
+    stack: [Level; DEPTH],
+    depth: usize,
+    /// Browse cursors of the folders above the one shown.
+    folder_cursors: [u16; DEPTH],
+    gestures: Gestures,
+    last_input: u32,
+    hidden: bool,
+    locked: bool,
+    scroll_since: u32,
+    track: Option<u32>,
+    toast: Option<(Toast, u32)>,
+}
+
+pub(crate) fn next_mode(mode: PlayMode) -> PlayMode {
+    match mode {
+        PlayMode::Once => PlayMode::All,
+        PlayMode::All => PlayMode::One,
+        PlayMode::One => PlayMode::Shuffle,
+        PlayMode::Shuffle => PlayMode::Once,
+    }
+}
+
+fn next_auto_off(v: BtAutoOff) -> BtAutoOff {
+    match v {
+        BtAutoOff::Min5 => BtAutoOff::Min10,
+        BtAutoOff::Min10 => BtAutoOff::Never,
+        BtAutoOff::Never => BtAutoOff::Min5,
+    }
+}
+
+impl Ui {
+    pub fn new(now: u32) -> Self {
+        Self {
+            stack: [Level::new(Screen::Home); DEPTH],
+            depth: 1,
+            folder_cursors: [0; DEPTH],
+            gestures: Gestures::default(),
+            last_input: now,
+            hidden: false,
+            locked: false,
+            scroll_since: now,
+            track: None,
+            toast: None,
+        }
+    }
+
+    pub fn level(&self) -> &Level {
+        &self.stack[self.depth - 1]
+    }
+
+    pub fn screen(&self) -> Screen {
+        self.level().screen
+    }
+
+    /// The screens from the bottom of the stack up.
+    pub fn stack(&self) -> &[Level] {
+        &self.stack[..self.depth]
+    }
+
+    /// Focus mode has hidden the player's controls.
+    pub fn focus_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// Milliseconds since the scrolling text last restarted.
+    pub fn scroll_elapsed(&self, now: u32) -> u32 {
+        now.wrapping_sub(self.scroll_since)
+    }
+
+    pub fn toast(&self, now: u32) -> Option<Toast> {
+        self.toast
+            .filter(|&(_, until)| now.wrapping_sub(until) as i32 <= 0)
+            .map(|(t, _)| t)
+    }
+
+    /// How far Power has been held toward its long press (0..=1000), once
+    /// it has been held long enough to mean it.
+    pub fn power_hold(&self, now: u32) -> Option<u16> {
+        match self.gestures.holding(now) {
+            Some((Button::Power, held)) if held >= HOLD_HINT_MS => Some(
+                (held.min(crate::input::LONG_PRESS_MS) * 1000 / crate::input::LONG_PRESS_MS) as u16,
+            ),
+            _ => None,
+        }
+    }
+
+    pub fn raw(&mut self, raw: Raw, now: u32, state: &AppState) -> Option<Command> {
+        let input = self.gestures.raw(raw, now)?;
+        self.input(input, now, state)
+    }
+
+    /// Call every frame: long presses, focus mode's idle hide, the scroll
+    /// clock's restart on a new track.
+    pub fn tick(&mut self, now: u32, state: &AppState) -> Option<Command> {
+        let track = state.playing.map(|p| p.track);
+        if track != self.track {
+            self.track = track;
+            if self.screen() == Screen::NowPlaying {
+                self.scroll_since = now;
+            }
+        }
+        if self.screen() == Screen::NowPlaying
+            && state.settings.focus
+            && !self.hidden
+            && !self.locked
+            && now.wrapping_sub(self.last_input) >= FOCUS_HIDE_MS
+        {
+            self.hidden = true;
+            self.scroll_since = now;
+        }
+        let input = self.gestures.tick(now)?;
+        self.input(input, now, state)
+    }
+
+    pub fn input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
+        match input {
+            Input::Press(Button::Power) => {
+                self.locked = !self.locked;
+                self.last_input = now;
+                return None;
+            }
+            Input::Long(Button::Power) => {
+                self.toast = Some((Toast::Bluetooth(!state.bluetooth), now + TOAST_MS));
+                return Some(Command::ToggleBluetooth);
+            }
+            _ if self.locked => return None,
+            _ => {}
+        }
+        self.last_input = now;
+        if self.hidden {
+            // The first press after focus mode hid the controls only wakes.
+            self.hidden = false;
+            self.scroll_since = now;
+            return None;
+        }
+        match input {
+            Input::Long(Button::Back) => {
+                self.depth = 1;
+                self.scroll_since = now;
+                return None;
+            }
+            Input::Press(Button::Play) => return Some(Command::TogglePause),
+            Input::Press(Button::Next) => return Some(Command::Next),
+            Input::Press(Button::Prev) => return Some(Command::Prev),
+            Input::Long(Button::Next) => return Some(Command::Seek(10)),
+            Input::Long(Button::Prev) => return Some(Command::Seek(-10)),
+            Input::Press(Button::VolUp) => return Some(Command::Volume(1)),
+            Input::Press(Button::VolDown) => return Some(Command::Volume(-1)),
+            _ => {}
+        }
+        match self.screen() {
+            Screen::NowPlaying => match input {
+                Input::Wheel(steps) => Some(Command::Volume(steps)),
+                Input::Press(Button::Ok) => {
+                    self.push(Screen::TrackInfo, now);
+                    None
+                }
+                Input::Long(Button::Ok) => {
+                    Some(Command::SetPlayMode(next_mode(state.settings.play_mode)))
+                }
+                Input::Press(Button::Back) => {
+                    self.pop(now);
+                    None
+                }
+                _ => None,
+            },
+            Screen::TrackInfo => {
+                if matches!(input, Input::Press(Button::Ok | Button::Back)) {
+                    self.pop(now);
+                }
+                None
+            }
+            _ => self.list_input(input, now, state),
+        }
+    }
+
+    fn list_input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
+        let screen = self.screen();
+        match input {
+            Input::Wheel(steps) => {
+                self.move_cursor(i32::from(steps), list_len(screen, state), now);
+                None
+            }
+            Input::Press(Button::Back) => {
+                if screen == Screen::Browse && state.library.depth > 0 {
+                    let depth = usize::from(state.library.depth);
+                    let cursor = self.folder_cursors[(depth - 1).min(DEPTH - 1)];
+                    self.set_cursor(
+                        cursor,
+                        list_len(screen, state).max(usize::from(cursor) + 1),
+                        now,
+                    );
+                    return Some(Command::ParentFolder);
+                }
+                self.pop(now);
+                None
+            }
+            Input::Press(Button::Ok) => self.activate(state, now),
+            _ => None,
+        }
+    }
+
+    fn activate(&mut self, state: &AppState, now: u32) -> Option<Command> {
+        let cursor = usize::from(self.level().cursor);
+        let s = &state.settings;
+        match self.screen() {
+            Screen::Home => match HOME[cursor] {
+                HomeItem::NowPlaying => {
+                    if state.playing.is_some() {
+                        self.push(Screen::NowPlaying, now);
+                    }
+                    None
+                }
+                HomeItem::Music => {
+                    self.push(Screen::Browse, now);
+                    Some(Command::BrowseRoot)
+                }
+                HomeItem::Playlists => {
+                    self.push(Screen::Playlists, now);
+                    None
+                }
+                HomeItem::Settings => {
+                    self.push(Screen::Settings, now);
+                    None
+                }
+            },
+            Screen::Browse => {
+                let entry = state.library.entries.get(cursor)?;
+                if entry.kind == EntryKind::Track {
+                    self.push(Screen::NowPlaying, now);
+                } else {
+                    let depth = usize::from(state.library.depth).min(DEPTH - 1);
+                    self.folder_cursors[depth] = cursor as u16;
+                    self.set_cursor(0, 1, now);
+                }
+                Some(Command::OpenEntry(cursor))
+            }
+            Screen::Playlists => {
+                state.playlists.get(cursor)?;
+                self.push(Screen::Browse, now);
+                Some(Command::OpenPlaylist(cursor))
+            }
+            Screen::Settings => match SETTINGS[cursor] {
+                SettingsItem::Eq => {
+                    self.push(Screen::Eq, now);
+                    let n = state.eq_presets.len();
+                    self.set_cursor(s.eq as u16, n, now);
+                    None
+                }
+                SettingsItem::DacFilter => {
+                    self.push(Screen::DacFilter, now);
+                    let i = DacFilter::ALL
+                        .iter()
+                        .position(|&f| f == s.dac_filter)
+                        .unwrap_or(0);
+                    self.set_cursor(i as u16, DacFilter::ALL.len(), now);
+                    None
+                }
+                SettingsItem::Power => {
+                    self.push(Screen::Power, now);
+                    let i = PowerProfile::matching(s.power)
+                        .and_then(|p| PowerProfile::ALL.iter().position(|&q| q == p))
+                        .unwrap_or(0);
+                    self.set_cursor(i as u16, PowerProfile::ALL.len(), now);
+                    None
+                }
+                SettingsItem::Bluetooth => {
+                    self.toast = Some((Toast::Bluetooth(!state.bluetooth), now + TOAST_MS));
+                    Some(Command::ToggleBluetooth)
+                }
+                SettingsItem::BtAutoOff => {
+                    Some(Command::SetBtAutoOff(next_auto_off(s.bt_auto_off)))
+                }
+                SettingsItem::Theater => Some(Command::SetTheater(!s.theater)),
+                SettingsItem::Focus => Some(Command::SetFocus(!s.focus)),
+                SettingsItem::Theme => Some(Command::SetTheme(match state.theme {
+                    Theme::Dark => Theme::Light,
+                    Theme::Light => Theme::Dark,
+                })),
+                SettingsItem::PlayMode => Some(Command::SetPlayMode(next_mode(s.play_mode))),
+            },
+            Screen::Eq => (cursor < state.eq_presets.len()).then_some(Command::SetEq(cursor)),
+            Screen::DacFilter => Some(Command::SetDacFilter(DacFilter::ALL[cursor])),
+            Screen::Power => Some(Command::SetPower(PowerProfile::ALL[cursor])),
+            Screen::NowPlaying | Screen::TrackInfo => None,
+        }
+    }
+
+    fn push(&mut self, screen: Screen, now: u32) {
+        if self.depth < DEPTH {
+            self.depth += 1;
+        }
+        self.stack[self.depth - 1] = Level::new(screen);
+        self.scroll_since = now;
+        self.last_input = now;
+        self.hidden = false;
+    }
+
+    fn pop(&mut self, now: u32) {
+        if self.depth > 1 {
+            self.depth -= 1;
+        }
+        self.scroll_since = now;
+        self.hidden = false;
+    }
+
+    fn move_cursor(&mut self, steps: i32, len: usize, now: u32) {
+        if len == 0 {
+            return;
+        }
+        let cursor = (i32::from(self.level().cursor) + steps).clamp(0, len as i32 - 1) as u16;
+        self.set_cursor(cursor, len, now);
+    }
+
+    fn set_cursor(&mut self, cursor: u16, len: usize, now: u32) {
+        let rows = visible_rows(self.screen());
+        let level = &mut self.stack[self.depth - 1];
+        let cursor = cursor.min(len.saturating_sub(1) as u16);
+        if cursor != level.cursor {
+            self.scroll_since = now;
+        }
+        level.cursor = cursor;
+        if cursor < level.top {
+            level.top = cursor;
+        } else if cursor >= level.top + rows {
+            level.top = cursor + 1 - rows;
+        }
+    }
+}
+
+/// Rows a list screen shows at once.
+pub fn visible_rows(screen: Screen) -> u16 {
+    match screen {
+        Screen::Eq => 4,
+        _ => 7,
+    }
+}
+
+pub fn list_len(screen: Screen, state: &AppState) -> usize {
+    match screen {
+        Screen::Home => HOME.len(),
+        Screen::Browse => state.library.entries.len(),
+        Screen::Playlists => state.playlists.len(),
+        Screen::Settings => SETTINGS.len(),
+        Screen::Eq => state.eq_presets.len(),
+        Screen::DacFilter => DacFilter::ALL.len(),
+        Screen::Power => PowerProfile::ALL.len(),
+        Screen::NowPlaying | Screen::TrackInfo => 0,
+    }
+}
