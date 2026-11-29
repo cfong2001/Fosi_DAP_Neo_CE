@@ -28,7 +28,7 @@ image from its low alias at `0x00000000` while core 0 writes it at
 |---|---|---|---|---|
 | Code | `0x01000000` (core 1: `0x00000000`) | 128 KiB | core 0, before reset release | image: vectors, header, code, read-only data, `.data` image |
 | Core-0 block | `0x01020000` | 4 KiB page | core 0 | commands, input producer counters, PCM consumer counter |
-| Core-1 block | `0x01021000` | 4 KiB page | core 1 | identity, state, results, stream format, input requests, PCM producer counter |
+| Core-1 block | `0x01021000` | 4 KiB page | core 1 | identity, state, results, stream format, input requests, PCM producer counter; after it the EQ's working memory and state ([EQ](#eq)) |
 | Program RAM | `0x01022000` | `ram_bytes` | core 1 | `.data`, `.bss`, arena, stack (top at the input ring) |
 | Input ring | `0x01022000 + ram_bytes` | `in_ring_bytes` | core 0 | stream bytes |
 | PCM ring | input ring + `in_ring_bytes` | `out_ring_bytes` | core 1 | interleaved PCM |
@@ -124,7 +124,9 @@ Core 0 does these steps in order.
    routine does (module 0, 0x0306cb2c): clock gate 2 on, reset line 0x32
    held (`firmware/crates/hal/src/core1.rs`).
 3. Copy the image to `0x01000000`.
-4. Zero both control blocks.
+4. Zero both control blocks, all but the EQ's state at `CE_EQ_STATE`
+   (`CE_EQ_STATE_BYTES` at the end of the core-1 page), which runs on into
+   the next program.
 5. Clear the B2A channel-0 status bit, then release core 1 from reset
    (stock waits 5 ms after the load first).
 6. Wait for the B2A channel-0 status bit. Check that the command word is
@@ -154,7 +156,7 @@ input ring, because OPEN and SEEK read input.
 
 | Command | Arguments | Valid in | Effect |
 |---|---|---|---|
-| `CE_CMD_OPEN` (1) | `open_codec`, `open_size` | any state | Closes any open stream. Asks for input from offset 0 and parses the header. On `CE_OK`, publishes the format, starts a segment at frame 0 and enters `DECODING`. On an error, the state is `IDLE` and no segment starts. |
+| `CE_CMD_OPEN` (1) | `open_codec`, `open_size`, `open_flags` | any state | Closes any open stream. Asks for input from offset 0 and parses the header. On `CE_OK`, publishes the format, starts a segment at frame 0 and enters `DECODING`. On an error, the state is `IDLE` and no segment starts. |
 | `CE_CMD_SEEK` (2) | `seek_frame` | a stream is open | Starts a new segment whose first frame is exactly `seek_frame`. On `CE_OK` the state is `DECODING`. On an error the new segment is empty, `seg_status` holds the error and the state is `FAILED`. `seek_frame` past `total_frames` gives `CE_ERR_RANGE`. Seeking to `total_frames` gives an empty segment that ends at once. |
 | `CE_CMD_CLOSE` (3) | none | any state | Closes the stream. The state is `IDLE`. Closing twice is fine. |
 
@@ -251,6 +253,43 @@ After a SEEK acknowledgement, core 0 discards PCM by setting `out_tail =
 seg_start`. While a SEEK is outstanding, core 0 consumes nothing. While an
 OPEN is outstanding, it consumes only up to the previous stream's end.
 
+## EQ
+
+An OPEN with `CE_OPEN_EQ` in `open_flags` puts the stream's PCM through a
+gain stage and up to `CE_EQ_BANDS_MAX` (31) biquads on core 1, before it
+enters the PCM ring. Core 0 designs them; the arithmetic, and the model
+core 1 must equal bit for bit, is `firmware/crates/playback/src/dsp.rs`.
+Samples run at 24-bit scale in 32 bits (16-bit input shifted up 8), the
+gain is Q4.28, the bands are Direct Form I in Q2.30 with `b0 b1 b2 a1 a2`
+(feedback added), each band's input history is the previous band's output
+history, the remainders of each band's last two shifts are fed back with
+weights 2 and -1, every stage saturates at `CE_EQ_LIMIT` (2^29), and the
+output rounds to the stream's depth. No bands and a unity gain pass the
+PCM as given and leave the state alone.
+
+Every segment of such a stream waits for its parameters: core 1 writes no
+frame of it until the core-0 block's EQ fields name it.
+
+1. Core 0 writes `eq_seq + 1` (odd), a barrier, then `eq_seg` (the
+   segment's `seg_id`), `eq_flags`, `eq_gain`, `eq_bands` and
+   `eq_coef`, a barrier, then `eq_seq + 2` (even). It does so for the
+   segment core 1 writes now, once OPEN or SEEK is acknowledged and
+   before it posts another command, and again whenever the EQ or the
+   gain changes.
+2. Core 1 takes a copy when `eq_seq` is even and has changed, and keeps
+   it only if `eq_seq` is the same after the copy. The first copy for a
+   new `eq_seg` with `CE_EQ_RESET` clears the filter state; later copies
+   for the same segment change the parameters from the next block on.
+
+The filter state, `x1 x2` of the first band and then `y1 y2 e1 e2` of each
+band, per channel, lives at `CE_EQ_STATE` in the core-1 page. Core 0 does
+not zero it at a load, so a stream that follows another of the same format
+across a program reload filters on from where the last one stopped, as one
+program would; core 0 sets `CE_EQ_RESET` for a start, a seek and a change
+of format. The rest of the core-1 page after the block is core 1's own
+(`runtime/eq.h`). Hosts that never set `CE_OPEN_EQ`, such as the harnesses,
+see no change.
+
 ## Errors
 
 | Code | Name | Meaning | Reported in |
@@ -294,6 +333,8 @@ words, so single reads and writes of them are atomic.
 
 ## Versions
 
+- 2, with the EQ: `open_flags` and the EQ fields extend the core-0 block
+  from 40 to 684 bytes; an OPEN without `CE_OPEN_EQ` behaves as before.
 - 2: each program declares its split of HIGHRAM1 in the image header, which
   grows from 32 to 44 bytes. Version 1 fixed 120 KiB of program RAM and two
   64 KiB rings, too little RAM for HE-AAC and WMA.

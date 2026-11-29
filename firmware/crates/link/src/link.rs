@@ -4,10 +4,10 @@
 use crate::abi::{
     CE_ABI_VERSION, CE_BLOCK_SIZE, CE_CMD_CLOSE, CE_CMD_OPEN, CE_CMD_SEEK, CE_CODE_LOAD,
     CE_DSP_BLOCK, CE_DSP_MAGIC, CE_EQ_BANDS_MAX, CE_EQ_COEFS, CE_EQ_RESET, CE_EQ_STATE,
-    CE_EQ_STATE_BYTES, CE_ERR_IO, CE_FRAMES_UNKNOWN, CE_HOST_BLOCK, CE_MB_A2B_CMD0,
-    CE_MB_A2B_DAT0, CE_MB_B2A_CMD0, CE_MB_B2A_DAT0, CE_MB_B2A_STATUS, CE_MB_BASE, CE_MB_CHANNEL0,
-    CE_MB_KICK, CE_MB_READY, CE_OK, CE_OPEN_EQ, CE_STATE_FAULT, CE_STATE_IDLE, Codec, Format,
-    Status, dsp, host,
+    CE_EQ_STATE_BYTES, CE_ERR_IO, CE_FRAMES_UNKNOWN, CE_HOST_BLOCK, CE_MB_A2B_CMD0, CE_MB_A2B_DAT0,
+    CE_MB_B2A_CMD0, CE_MB_B2A_DAT0, CE_MB_B2A_STATUS, CE_MB_BASE, CE_MB_CHANNEL0, CE_MB_KICK,
+    CE_MB_READY, CE_OK, CE_OPEN_EQ, CE_STATE_FAULT, CE_STATE_IDLE, Codec, Format, Status, dsp,
+    host,
 };
 use crate::image::{CRC_FIELD, Crc32, HEADER_END, ImageError, Program};
 use crate::{Fifo, Micros, Port, Reader};
@@ -261,9 +261,16 @@ impl<P: Port, R: Reader> Link<P, R> {
 
     /// Publishes the EQ for the segment core 1 writes now: the OPEN or
     /// SEEK acknowledged last, while it lasts and no command is posted
-    /// after it. False, and nothing written, when there is none.
+    /// after it; or, while an OPEN or SEEK waits for its acknowledgement,
+    /// for the segment it starts, so core 1 need not wait for it. False,
+    /// and nothing written, when there is neither.
     pub fn set_eq(&mut self, eq: &Eq<'_>) -> bool {
-        let (Some(seg), Boot::Ready) = (self.live, self.boot) else {
+        let seg = match self.pending {
+            Some(Command::Open { .. } | Command::Seek { .. }) => Some(self.cmd_seq),
+            Some(Command::Close { .. }) => None,
+            None => self.live,
+        };
+        let (Some(seg), Boot::Ready) = (seg, self.boot) else {
             return false;
         };
         let bands = &eq.bands[..eq.bands.len().min(EQ_BANDS)];

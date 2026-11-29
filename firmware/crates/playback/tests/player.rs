@@ -73,9 +73,11 @@ struct Fake {
     loads: Vec<Codec>,
     opens: Vec<(Tag, Flush)>,
     closes: Vec<Flush>,
-    /// Segments started, the one the EQ is set for, and the EQ: core 1's
-    /// filter, whose state outlives a reload as core 1's does.
-    segments: u32,
+    /// Commands posted, the one that started the live segment, the one
+    /// the EQ is set for, and the EQ: core 1's filter, whose state
+    /// outlives a reload as core 1's does.
+    seq: u32,
+    seg: u32,
     eq_for: Option<u32>,
     dsp: Dsp,
 }
@@ -113,17 +115,20 @@ impl Core1 for Fake {
     fn open(&mut self, codec: Codec, t: Track, tag: Tag, flush: Flush) -> Result<(), LinkError> {
         assert!(self.ready && self.pending.is_none());
         self.opens.push((tag, flush));
+        self.seq += 1;
         self.pending = Some(Cmd::Open(codec, t, tag, flush));
         Ok(())
     }
     fn seek(&mut self, frame: u32) -> Result<(), LinkError> {
         assert!(self.pending.is_none() && self.open.is_some());
+        self.seq += 1;
         self.pending = Some(Cmd::Seek(frame));
         Ok(())
     }
     fn close(&mut self, flush: Flush) -> Result<(), LinkError> {
         assert!(self.pending.is_none());
         self.closes.push(flush);
+        self.seq += 1;
         self.pending = Some(Cmd::Close(flush));
         Ok(())
     }
@@ -149,7 +154,7 @@ impl Core1 for Fake {
                     self.open = None;
                     self.events.push_back(Event::OpenFailed { tag, status });
                 } else {
-                    self.segments += 1;
+                    self.seg = self.seq;
                     self.live = Some((tag, t, 0));
                     self.open = Some((tag, t));
                     let (format, total_frames) = (t.format, Some(t.frames));
@@ -168,7 +173,7 @@ impl Core1 for Fake {
                     let status = Status::Range;
                     self.events.push_back(Event::SeekFailed { tag, status });
                 } else {
-                    self.segments += 1;
+                    self.seg = self.seq;
                     self.live = Some((tag, t, frame));
                     self.events.push_back(Event::Seeked { tag, frame });
                 }
@@ -188,7 +193,7 @@ impl Core1 for Fake {
                 };
                 let room = ((RING - held) / 4) as u32;
                 let n = room.min(t.end.1 - *next).min(100);
-                if n > 0 && self.eq_for != Some(self.segments) {
+                if n > 0 && self.eq_for != Some(self.seg) {
                     // No frame before the segment's EQ.
                     return Ok(());
                 }
@@ -255,13 +260,18 @@ impl Core1 for Fake {
         self.ring.clear();
     }
     fn set_eq(&mut self, eq: &Eq<'_>) -> bool {
-        if self.live.is_none() || self.pending.is_some() {
-            return false;
-        }
-        if self.eq_for != Some(self.segments) && eq.reset {
+        // As the link: the segment an OPEN or SEEK posted starts, else the
+        // live one.
+        let target = match self.pending {
+            Some(Cmd::Open(..) | Cmd::Seek(_)) => self.seq,
+            Some(Cmd::Close(_)) => return false,
+            None if self.live.is_some() => self.seg,
+            None => return false,
+        };
+        if self.eq_for != Some(target) && eq.reset {
             self.dsp.reset();
         }
-        self.eq_for = Some(self.segments);
+        self.eq_for = Some(target);
         self.dsp.set_coefs(eq.bands);
         self.dsp.set_gain(eq.gain);
         true
@@ -640,6 +650,60 @@ fn eq_and_replay_gain_change_at_the_exact_track_boundary() {
     );
 }
 
+/// Core 1 keeps the EQ's state across a program reload, so a join of one
+/// format runs on through it; a seek starts afresh.
+#[test]
+fn the_eq_state_runs_on_across_a_reload_and_starts_afresh_at_a_seek() {
+    let ts = [
+        track(1, Codec::Wav, F44, 1200),
+        track(2, Codec::Mp3, F44, 800),
+    ];
+    let mut p = player(ts.iter().copied().map(Some).collect());
+    let mut gains = [0; 31];
+    gains[2] = 90;
+    gains[17] = -70;
+    let eq = EqSettings {
+        enabled: true,
+        gains,
+        preamp: Preamp::Auto,
+    };
+    p.set_eq(eq);
+    run(&mut p);
+    assert_eq!(p.core1_mut().loads, [Codec::Wav, Codec::Mp3]);
+    let design = Design::new(&eq, F44.rate);
+    let mut dsp = Dsp::new();
+    dsp.set_bands(&design);
+    dsp.set_gain(to_q28(design.preamp));
+    let mut want = Vec::new();
+    for t in &ts {
+        let mut pcm = pcm(t, 0..t.frames);
+        dsp.process(&mut pcm, t.format);
+        want.extend(pcm);
+    }
+    assert!(
+        p.sink().played == want,
+        "the join through the reload is not the chain's"
+    );
+
+    // A seek: the segment from frame 500 starts from silence.
+    let mut p = player(vec![Some(ts[0])]);
+    p.set_eq(eq);
+    let mut notices = Vec::new();
+    p.play();
+    run_until(&mut p, &mut notices, |p| p.sink().played.len() >= 4 * 300);
+    p.seek(500);
+    run_until(&mut p, &mut notices, |_| false);
+    let mut dsp = Dsp::new();
+    dsp.set_bands(&design);
+    dsp.set_gain(to_q28(design.preamp));
+    let mut tail = pcm(&ts[0], 500..ts[0].frames);
+    dsp.process(&mut tail, F44);
+    assert!(
+        p.sink().played.ends_with(&tail),
+        "the seek did not start afresh"
+    );
+}
+
 fn started(notices: &[Notice]) -> Vec<usize> {
     notices
         .iter()
@@ -722,5 +786,43 @@ fn deferred_designs_are_asked_for_and_waited_for() {
     }
     assert_eq!(p.sink().played, now.sink().played);
     asked.dedup();
-    assert_eq!(asked, [F44.rate, F8K.rate]);
+    // 48 kHz is asked for ahead, once 44.1 kHz is in: the other family.
+    assert_eq!(asked, [F44.rate, 48_000, F8K.rate]);
+}
+
+/// The other rate family's design is made ahead, so a change from 44.1 to
+/// 48 kHz finds its design waiting.
+#[test]
+fn a_change_of_rate_family_finds_its_design_ready() {
+    let f48 = Format {
+        rate: 48_000,
+        ..F44
+    };
+    let ts = [
+        track(1, Codec::Wav, F44, 1500),
+        track(2, Codec::Mp3, f48, 900),
+    ];
+    let mut gains = [0; 31];
+    gains[8] = 50;
+    let eq = EqSettings {
+        enabled: true,
+        gains,
+        preamp: Preamp::Auto,
+    };
+    let mut p = player(ts.iter().copied().map(Some).collect());
+    p.defer_designs();
+    p.set_eq(eq);
+    let mut notices = Vec::new();
+    let mut asked = Vec::new();
+    p.play();
+    while notices.last() != Some(&Notice::QueueEnded) {
+        step(&mut p, &mut notices);
+        if let Some((e, rate)) = p.wanted_design() {
+            asked.push(rate);
+            p.install_design(e, rate, &Design::new(&e, rate));
+        }
+    }
+    // Each asked for once: 48 kHz before its stream opened.
+    assert_eq!(asked, [F44.rate, f48.rate]);
+    assert_eq!(started(&notices), [0, 1]);
 }

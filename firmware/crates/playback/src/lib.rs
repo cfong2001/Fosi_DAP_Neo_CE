@@ -35,7 +35,10 @@
 //! ([`Player::wanted_design`]), as soon as it knows a stream's rate, and
 //! another context hands it over ([`Player::install_design`]); a segment
 //! of a new rate waits for its design, so its first sample is filtered as
-//! the ones after. [`Repeat`] decides what follows the last track, or
+//! the ones after. Once a rate's design is in, the player asks for the
+//! other rate family's (48 kHz for 44.1, and their multiples) and keeps the
+//! design it replaced, so a change between the two waits for no design.
+//! [`Repeat`] decides what follows the last track, or
 //! whether a track follows itself.
 
 #![no_std]
@@ -60,6 +63,16 @@ pub const RESTART_THRESHOLD_US: u64 = 3_000_000;
 const COPY_BYTES: usize = 1024;
 /// The most copies into the sink one poll makes.
 const DRAIN_CHUNKS: usize = 16;
+
+/// The rate of the other family at the same multiple: 44.1 kHz and 48 kHz,
+/// 88.2 and 96, 176.4 and 192.
+fn sibling(rate: u32) -> Option<u32> {
+    match rate {
+        44_100 | 88_200 | 176_400 => Some(rate / 147 * 160),
+        48_000 | 96_000 | 192_000 => Some(rate / 160 * 147),
+        _ => None,
+    }
+}
 
 /// A band as the link carries it.
 fn coefs(b: &Biquad) -> [i32; 5] {
@@ -478,7 +491,14 @@ where
             match self.core1.seek(frame) {
                 Ok(()) => {
                     self.sink.flush();
-                    self.segment = None;
+                    // The stream keeps its format: its EQ goes out with
+                    // the SEEK, so core 1 need not wait for it.
+                    if let Some(s) = self.segment.take()
+                        && self.designed == Some((self.eq, s.format.rate))
+                    {
+                        let design = self.design;
+                        self.publish(s.tag, true, &design);
+                    }
                     self.stage = Stage::Seeking(track, frame);
                 }
                 Err(e) => self.recover(e),
@@ -574,9 +594,22 @@ where
     }
 
     fn install(&mut self, key: (EqSettings, u32), design: &Design) {
+        // The design it replaces waits, for a change back.
+        if let Some(old) = self.designed.filter(|&k| k != key)
+            && self.ready.is_none()
+        {
+            self.ready = Some((old, self.design));
+        }
         self.design = *design;
         self.designed = Some(key);
         self.apply_gain();
+        // Albums move between the two rate families most: have the other
+        // one's design ready, so a change between them waits for none.
+        if self.wanted.is_none()
+            && let Some(rate) = sibling(key.1)
+        {
+            self.prefetch(rate);
+        }
     }
 
     /// Hands core 1 the EQ for its segment: the bands designed for its
@@ -589,15 +622,21 @@ where
         if self.designed != Some((self.eq, s.format.rate)) {
             return;
         }
-        let tags = self.queue.replay_gain(track_of(s.tag));
-        let gain = to_q28(times(self.design.preamp, replay_gain(self.rg, tags)));
-        let active = &self.design.bands[..self.design.active];
+        let design = self.design;
+        self.publish(s.tag, s.reset, &design);
+    }
+
+    /// Hands core 1 `design` and the gain stage for the stream `tag`.
+    fn publish(&mut self, tag: Tag, reset: bool, design: &Design) {
+        let tags = self.queue.replay_gain(track_of(tag));
+        let gain = to_q28(times(design.preamp, replay_gain(self.rg, tags)));
+        let active = &design.bands[..design.active];
         let mut bands = [[0i32; 5]; neo_link::EQ_BANDS];
         for (out, b) in bands.iter_mut().zip(active) {
             *out = coefs(b);
         }
         let eq = Eq {
-            reset: s.reset,
+            reset,
             gain,
             bands: &bands[..active.len()],
         };
@@ -610,11 +649,7 @@ where
     fn begin_segment(&mut self, tag: Tag, format: Format, reset: bool) {
         let reset = reset || self.last_format != Some(format);
         self.last_format = Some(format);
-        self.segment = Some(Segment {
-            tag,
-            format,
-            reset,
-        });
+        self.segment = Some(Segment { tag, format, reset });
         let key = (self.eq, format.rate);
         if self.designed == Some(key) {
             self.apply_gain();
@@ -753,6 +788,11 @@ where
             Ok(()) => {
                 self.opened = Some(tag);
                 self.stage = Stage::Opening(track, flush);
+                // A start with the EQ off needs no rate for its EQ: it goes
+                // out with the OPEN, so core 1 need not wait for it.
+                if self.fresh && !self.eq.enabled {
+                    self.publish(tag, true, &Design::FLAT);
+                }
             }
             Err(e) => self.recover(e),
         }
@@ -931,8 +971,10 @@ where
     }
 }
 
-/// The program bytes one [`Engine`] poll copies to core 1 while it loads.
-pub const LOAD_PER_POLL: usize = 16 * 1024;
+/// The program bytes one [`Engine`] poll copies to core 1 while it loads:
+/// read from the eMMC by the CPU, about 2.3 ms at 200 MHz, the longest
+/// any engine run keeps SysTick waiting.
+pub const LOAD_PER_POLL: usize = 8 * 1024;
 
 /// The real [`Core1`]: the link and the program images. A program loads
 /// [`LOAD_PER_POLL`] at a time, one part per poll, so no poll runs long.

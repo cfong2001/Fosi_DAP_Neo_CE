@@ -623,7 +623,11 @@ fn a_fitted_cover_draws_as_the_cover_it_came_from() {
             fitted: Some(ART),
             ..decoded
         };
-        for clip in [Rect::SCREEN, Rect::new(0, 60, 240, 16), Rect::new(50, 170, 30, 20)] {
+        for clip in [
+            Rect::SCREEN,
+            Rect::new(0, 60, 240, 16),
+            Rect::new(50, 170, 30, 20),
+        ] {
             assert!(
                 draw(&decoded, clip) == draw(&fitted, clip),
                 "{w} x {h} cover, clip {clip:?}"

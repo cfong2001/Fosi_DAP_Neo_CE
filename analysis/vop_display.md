@@ -181,3 +181,39 @@ two thirds of a full frame spent in `flush`) and given CE's contrast pixel
 by pixel (another third, before neo-ui moved to opt-level "s") on every
 redraw. Keeping the resampled, contrasted cover from its decode is the next
 lever; it is a change in `crates/ui`.
+
+## 8. Every frame at 60 fps (unit 3g)
+
+Profiled per frame under the same walk, the 23 ms median had two causes:
+
+- The two frames with the cover (Now Playing and the lock screen) spent
+  4.6 million of their 7.1 million instructions resampling and
+  contrasting it. With focus mode off the cover only ever shows in the
+  144 px box, so the device now scales and contrasts it for that box once,
+  after its decode, in place in the decode buffer (`gfx::fit_cover`; each
+  output pixel's footprint lies at or after its own index, so a forward
+  pass in place is safe), and a frame copies it. Focus mode's 190 px box
+  needs the decoded pixels, so with focus on the cover stays as decoded and
+  is resampled per frame as before; turning focus on decodes it again. No
+  RAM is added: a separate 144 px cache (41,472 bytes) does not fit beside
+  the 190 px decode (72,200 bytes) in the 30 KB left (`.bss`, `.high_ram`
+  and stock module 8's 20 KB installer window together).
+- The other screen changes were "full screen" only because `Damage` kept
+  overlapping rectangles: a union that grew into a neighbour stayed beside
+  it, so most of the panel was rendered and sent twice (one frame: the
+  whole screen and 87% of it again, 24.8 ms). A merged rectangle now
+  absorbs every other it meets.
+
+Smaller changes: glyph lookups compare codes before decoding a record,
+coverage masks write straight into the row, and the device's strips fill
+eight pixels a store multiple (`Strip::fill_span`).
+
+| Frame | Median | Longest |
+|---|---|---|
+| full screen (3 in the walk) | 12.6 ms | 13.3 ms |
+| title scroll | 1.4 ms | 1.4 ms |
+| list focus move | 3.8 ms | 4.7 ms |
+| other partial updates (screen changes) | 10.9 ms | 15.4 ms |
+
+`tests/test_frame.py` now requires every frame under 16.67 ms, and the
+11 screens still equal the goldens.

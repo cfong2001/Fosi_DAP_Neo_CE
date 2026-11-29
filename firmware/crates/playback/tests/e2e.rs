@@ -271,7 +271,11 @@ fn a_mixed_queue_plays_with_exact_joins() {
             f(96000, 2, 24)
         ]
     );
-    assert_eq!(p.eq_in_use(), (UNITY, 0), "a flat EQ hands core 1 nothing to do");
+    assert_eq!(
+        p.eq_in_use(),
+        (UNITY, 0),
+        "a flat EQ hands core 1 nothing to do"
+    );
 
     let started: Vec<usize> = notices
         .iter()
@@ -428,7 +432,10 @@ fn core_1_filters_as_the_model_does() {
         "PCM differs from the model at byte {:?}",
         got.iter().zip(&want).position(|(a, b)| a != b)
     );
-    assert!(full_scale > 0, "the settings never drove the chain to full scale");
+    assert!(
+        full_scale > 0,
+        "the settings never drove the chain to full scale"
+    );
     eprintln!(
         "{} bytes through the EQ on core 1 equal the model; {full_scale} samples at full scale",
         got.len()
