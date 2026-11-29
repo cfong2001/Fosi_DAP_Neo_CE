@@ -30,6 +30,8 @@
 #![no_std]
 
 pub mod dsp;
+pub mod library;
+pub mod settings;
 
 use dsp::{Design, Dsp, EqSettings, ReplayGain, RgSettings, replay_gain, to_q28};
 use neo_link::{

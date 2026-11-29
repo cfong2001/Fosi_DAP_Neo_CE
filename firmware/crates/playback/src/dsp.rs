@@ -13,8 +13,8 @@
 //! depth and saturates there.
 //!
 //! The preamp keeps the EQ from clipping: [`Preamp::Auto`] attenuates by
-//! the peak of the realised response of the designed bands, evaluated on a
-//! 1/12-octave grid and at every band centre. ReplayGain's clip protection
+//! the peak of the realised response of the designed bands, evaluated at
+//! every band centre and between each pair. ReplayGain's clip protection
 //! limits the gain so that the tagged peak stays at or below full scale.
 //!
 //! A flat EQ with no preamp and no ReplayGain gain is the identity, and
@@ -119,41 +119,45 @@ pub fn replay_gain(settings: RgSettings, tags: ReplayGain) -> f64 {
     }
 }
 
-/// The largest power gain of a cascade, over a 1/12-octave grid from
-/// 20 Hz to Nyquist and every band centre below it.
+/// The largest power gain of a cascade, at every band centre below
+/// Nyquist and the geometric midpoint of each pair of neighbours (1/6
+/// octave apart), where the peaks of these bands lie.
 pub fn peak_power(bands: &[Biquad], rate: u32) -> f64 {
+    // |H|^2 of each band as quadratics in cos w: numerator n0 + n1 cos w
+    // + n2 cos 2w over 1 + a1^2 + a2^2 + d1 cos w + d2 cos 2w.
+    let mut forms = [[0.0; 6]; BANDS_N];
+    for (form, band) in forms.iter_mut().zip(bands) {
+        let [b0, b1, b2, a1, a2] = band.to_f64();
+        *form = [
+            b0 * b0 + b1 * b1 + b2 * b2,
+            2.0 * (b0 * b1 + b1 * b2),
+            2.0 * b0 * b2,
+            1.0 + a1 * a1 + a2 * a2,
+            2.0 * (a1 * a2 - a1),
+            -2.0 * a2,
+        ];
+    }
+    let forms = &forms[..bands.len()];
     let nyquist = f64::from(rate) / 2.0;
     let mut peak: f64 = 0.0;
-    let mut at = |freq: f64| {
-        let (_, cos) = fmath::sin_cos(2.0 * core::f64::consts::PI * freq / f64::from(rate));
-        let cos2 = 2.0 * cos * cos - 1.0;
-        let mut power = 1.0;
-        for band in bands {
-            let [b0, b1, b2, a1, a2] = band.to_f64();
-            let num = b0 * b0
-                + b1 * b1
-                + b2 * b2
-                + 2.0 * (b0 * b1 + b1 * b2) * cos
-                + 2.0 * b0 * b2 * cos2;
-            let den = 1.0 + a1 * a1 + a2 * a2 + 2.0 * (a1 * a2 - a1) * cos - 2.0 * a2 * cos2;
-            power *= num / den;
-        }
-        if power > peak {
-            peak = power;
-        }
-    };
-    let mut i = 0;
-    loop {
-        let freq = 20.0 * fmath::exp(f64::from(i) / 12.0 * core::f64::consts::LN_2);
-        if freq >= nyquist {
-            break;
-        }
-        at(freq);
-        i += 1;
-    }
-    for band in &BANDS {
-        if band.centre_hz() < nyquist {
-            at(band.centre_hz());
+    for (i, band) in BANDS.iter().enumerate() {
+        let centre = band.centre_hz();
+        let next = BANDS
+            .get(i + 1)
+            .map(|b| fmath::sqrt(centre * b.centre_hz()));
+        for freq in [Some(centre), next].into_iter().flatten() {
+            if freq >= nyquist {
+                continue;
+            }
+            let (_, cos) = fmath::sin_cos(2.0 * core::f64::consts::PI * freq / f64::from(rate));
+            let cos2 = 2.0 * cos * cos - 1.0;
+            let mut power = 1.0;
+            for f in forms {
+                power *= (f[0] + f[1] * cos + f[2] * cos2) / (f[3] + f[4] * cos + f[5] * cos2);
+            }
+            if power > peak {
+                peak = power;
+            }
         }
     }
     peak
@@ -208,16 +212,32 @@ impl Design {
     }
 }
 
+/// One band's state on one channel: its last two outputs and the
+/// remainders of its last two shifts.
+#[derive(Clone, Copy, Default)]
+struct State {
+    y1: i32,
+    y2: i32,
+    e1: i32,
+    e2: i32,
+}
+
+const QUIET: State = State {
+    y1: 0,
+    y2: 0,
+    e1: 0,
+    e2: 0,
+};
+
 /// The filter chain and its state for two channels.
 pub struct Dsp {
     bands: [Biquad; BANDS_N],
     active: usize,
     gain: i32,
-    /// Per channel: the first band's input history, then each band's
-    /// output history, two samples each.
-    history: [[i32; 2 + 2 * BANDS_N]; 2],
-    /// Per channel and band: the remainders of the last two shifts.
-    error: [[[i32; 2]; BANDS_N]; 2],
+    /// Per channel: the first band's last two inputs.
+    input: [[i32; 2]; 2],
+    /// Per channel and band. A band's outputs are the next one's inputs.
+    state: [[State; BANDS_N]; 2],
 }
 
 impl Default for Dsp {
@@ -232,8 +252,8 @@ impl Dsp {
             bands: [Biquad::IDENTITY; BANDS_N],
             active: 0,
             gain: UNITY,
-            history: [[0; 2 + 2 * BANDS_N]; 2],
-            error: [[[0; 2]; BANDS_N]; 2],
+            input: [[0; 2]; 2],
+            state: [[QUIET; BANDS_N]; 2],
         }
     }
 
@@ -263,8 +283,8 @@ impl Dsp {
 
     /// Forgets the past signal, as after a seek or a new start.
     pub fn reset(&mut self) {
-        self.history = [[0; 2 + 2 * BANDS_N]; 2];
-        self.error = [[[0; 2]; BANDS_N]; 2];
+        self.input = [[0; 2]; 2];
+        self.state = [[QUIET; BANDS_N]; 2];
     }
 
     /// Filters interleaved PCM in place: 16-bit or packed 24-bit little
@@ -284,18 +304,23 @@ impl Dsp {
                     i32::from_le_bytes([0, sample[0], sample[1], sample[2]]) >> 8
                 };
                 let y = self.sample(ch, x);
+                // Byte stores: a two- or three-byte copy would be a call.
                 if bytes == 2 {
                     let y = ((y + 128) >> 8).clamp(i32::from(i16::MIN), i32::from(i16::MAX));
-                    sample.copy_from_slice(&(y as i16).to_le_bytes());
+                    sample[0] = y as u8;
+                    sample[1] = (y >> 8) as u8;
                 } else {
                     let y = y.clamp(-(1 << 23), (1 << 23) - 1);
-                    sample.copy_from_slice(&y.to_le_bytes()[..3]);
+                    sample[0] = y as u8;
+                    sample[1] = (y >> 8) as u8;
+                    sample[2] = (y >> 16) as u8;
                 }
             }
         }
     }
 
     /// One sample of channel `ch` at 24-bit scale through the chain.
+    #[inline(always)]
     fn sample(&mut self, ch: usize, x: i32) -> i32 {
         let mut x = if self.gain == UNITY {
             x
@@ -304,34 +329,39 @@ impl Dsp {
                 (i64::from(x) * i64::from(self.gain) + (1 << (GAIN_SHIFT - 1))) >> GAIN_SHIFT;
             saturate(scaled)
         };
-        let history = &mut self.history[ch];
-        let error = &mut self.error[ch];
-        let (mut x1, mut x2) = (history[0], history[1]);
-        history[0] = x;
-        history[1] = x1;
-        for ((band, pair), e) in self.bands[..self.active]
+        let input = &mut self.input[ch];
+        let (mut x1, mut x2) = (input[0], input[1]);
+        *input = [x, x1];
+        for (band, st) in self.bands[..self.active]
             .iter()
-            .zip(history[2..].chunks_exact_mut(2))
-            .zip(error.iter_mut())
+            .zip(self.state[ch].iter_mut())
         {
-            let (y1, y2) = (pair[0], pair[1]);
+            // Both remainders are below 2^30, so this fits an i32.
+            let feedback = 2 * st.e1 - st.e2;
             let acc = i64::from(band.b0) * i64::from(x)
                 + i64::from(band.b1) * i64::from(x1)
                 + i64::from(band.b2) * i64::from(x2)
-                + i64::from(band.a1) * i64::from(y1)
-                + i64::from(band.a2) * i64::from(y2)
-                + 2 * i64::from(e[0])
-                - i64::from(e[1]);
+                + i64::from(band.a1) * i64::from(st.y1)
+                + i64::from(band.a2) * i64::from(st.y2)
+                + i64::from(feedback);
             let y = saturate(acc >> COEFF_SHIFT);
-            *e = [(acc & MASK) as i32, e[0]];
-            pair[0] = y;
-            pair[1] = y1;
-            (x, x1, x2) = (y, y1, y2);
+            (st.e2, st.e1) = (st.e1, (acc & MASK) as i32);
+            (x1, x2) = (st.y1, st.y2);
+            (st.y2, st.y1) = (st.y1, y);
+            x = y;
         }
         x
     }
 }
 
+/// Clamps to `-LIMIT..LIMIT`: an `i32` clamp (one `ssat`) when `v` fits.
 fn saturate(v: i64) -> i32 {
-    v.clamp(-i64::from(LIMIT), i64::from(LIMIT) - 1) as i32
+    let low = v as i32;
+    if i64::from(low) == v {
+        low.clamp(-LIMIT, LIMIT - 1)
+    } else if v < 0 {
+        -LIMIT
+    } else {
+        LIMIT - 1
+    }
 }
