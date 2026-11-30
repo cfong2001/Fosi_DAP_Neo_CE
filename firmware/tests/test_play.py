@@ -355,7 +355,8 @@ def main():
     want = [f'F {n[:8].rstrip()}.{n[8:].rstrip()}' if n[8:].strip() else f'D {n.rstrip()}'
             for n, _ in entries]
     assert [' '.join(line.split()[:2]) for line in lines] == want, f'root listed as {lines}'
-    print(f'boot: {len(lines)} root entries listed; main loop after {steps} instructions')
+    print(f'boot: {len(lines)} root entries listed; main loop after {steps} instructions, the '
+          f'library up {board.up_ms} ms later')
 
     clock.until(lambda: report(board)[4], PLAY_LIMIT_MS, 'the end of the queue')
     transport, track, underruns, failed = report(board)[:4]

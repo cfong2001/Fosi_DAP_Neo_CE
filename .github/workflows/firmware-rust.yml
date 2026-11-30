@@ -82,13 +82,15 @@ jobs:
       - name: Clippy, host crates
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Clippy, device crate
-        run: cargo clippy --locked --release -p neo-device --target thumbv7m-none-eabi -- -D warnings
-
-      - name: Clippy and tests, SD write path
+      - name: Clippy, device crate (card writes, and the read-only build)
         run: |
-          cargo clippy --locked --all-targets --features neo-hal/sd-write -- -D warnings
-          cargo test --locked --features neo-hal/sd-write
+          cargo clippy --locked --release -p neo-device --target thumbv7m-none-eabi -- -D warnings
+          cargo clippy --locked --release -p neo-device --target thumbv7m-none-eabi --features read-only -- -D warnings
+
+      - name: Clippy and tests, HAL without card writes
+        run: |
+          cargo clippy --locked --all-targets -p neo-hal --no-default-features -- -D warnings
+          cargo test --locked -p neo-hal --no-default-features
 
       - name: Host tests (with the ui-sim goldens)
         run: cargo test --locked
@@ -117,7 +119,7 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Play every codec on both cores in emulation
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -127,11 +129,11 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install the emulator, arm-none-eabi-gcc 13.2.1 and ffmpeg
+      - name: Install the emulator, arm-none-eabi-gcc 13.2.1, ffmpeg and dosfstools
         run: |
           python -m pip install unicorn==2.1.4 capstone==5.0.7
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi ffmpeg
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi ffmpeg dosfstools mtools
           rustup toolchain install
 
       - name: Build the image
@@ -149,8 +151,11 @@ jobs:
       - name: Frame times through the VOP and its DMA
         run: python tests/test_frame.py
 
-      - name: SD writes touch only the index and settings sectors
+      - name: Card writes leave a volume fsck accepts after every block
         run: python tests/test_settings_write.py
+
+      - name: A 20,000-track library, rebuilt and reused, timed
+        run: python tests/test_library.py
 
   update:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft

@@ -58,6 +58,8 @@ REDRAW_LIMIT = 20_000_000
 CARD_LIMIT = 20_000_000
 SETTLE_LAPS = 50
 POWER_OFF_HOLD_MS = 2000
+UP_LIMIT_MS = 20_000
+UP_SETTLE_MS = 150
 
 
 def stock_panel_bytes():
@@ -113,7 +115,39 @@ def boot(raw, initial_sp=None, volume=VOLUME, card=None, core1=False, watch=(0, 
     pixel_bytes = sum(1 for kind, _ in board.panel[len(init):] if kind == 'd')
     assert pixel_bytes >= 2 * PIXELS, f'the screen got {pixel_bytes} data bytes, under one frame'
     assert board.pwm_ctrl[-1] == 0x00010003, 'backlight PWM did not start'
+    board.up_ms = wait_up(board)
     return board, steps, len(init)
+
+
+def library_how(board):
+    """How the library came up: 0 not yet, 1 loaded from /NEOCE.IDX, 2
+    built and written there, 3 built in RAM (library.rs, Listing)."""
+    bss = bytes(board.uc.mem_read(board.bss[0], board.bss[1] - board.bss[0]))
+    at = bss.find(LISTING_MAGIC)
+    state = struct.unpack_from('<I', bss, at + 8)[0]
+    return state, struct.unpack_from('<I', bss, at + 24 + 4096 + 20)[0]
+
+
+def wait_up(board, limit_ms=UP_LIMIT_MS):
+    """Runs the machine a millisecond at a time until a listed card's
+    library is up (it comes up in slices after the first pass): the
+    milliseconds it took, 0 without a listed card."""
+    start = board.ms
+    while True:
+        state, how = library_how(board)
+        if state != 1 or how:
+            break
+        assert board.ms - start < limit_ms, f'the library is not up within {limit_ms} ms'
+        board.tick()
+        board.lap(BOOT_LIMIT)
+    took = board.ms - start
+    # The play order takes over from a resumed track once its decoder has
+    # opened it, and the interface then decodes the track's cover in one
+    # go: as the old image did in its first pass.
+    for _ in range(UP_SETTLE_MS if state == 1 else 0):
+        board.tick()
+        board.lap(BOOT_LIMIT)
+    return took
 
 
 def settle(board):
@@ -198,9 +232,14 @@ def check_storage(board):
         if listing(board)[0] == 1:
             break
     again = listing(board)
-    assert again == (1, 0, lines), 'reinserted card not listed again'
+    # The image wrote /NEOCE.IDX into the root meanwhile.
+    index = [line for line in again[2] if line.startswith('F NEOCE.IDX ')]
+    assert len(index) == 1, f'no /NEOCE.IDX after the build: {again[2]}'
+    assert again[:2] == (1, 0) and [line for line in again[2] if line not in index] == lines, \
+        'reinserted card not listed again'
     assert any(e == 'cmd 0 0x00000000' for e in board.sd_events[sent:]), 'reinserted card not reset'
-    assert not any(e.startswith('block w') for e in board.sd_events), 'the image wrote to the card'
+    writes = sorted({int(e.split()[2]) for e in board.sd_events if e.startswith('block w')})
+    assert writes and library_how(board)[1] != 3, 'the library was not built into /NEOCE.IDX'
     return len(lines), len(commands), blocks, laps
 
 

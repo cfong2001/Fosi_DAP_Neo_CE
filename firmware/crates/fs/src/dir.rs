@@ -63,6 +63,13 @@ pub struct DirCursor {
     done: bool,
 }
 
+impl DirCursor {
+    /// Back to the directory's first entry.
+    pub fn rewind(&mut self) {
+        *self = self.dir.cursor();
+    }
+}
+
 impl Dir {
     pub fn cursor(&self) -> DirCursor {
         DirCursor {

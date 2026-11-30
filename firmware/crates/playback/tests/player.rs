@@ -826,3 +826,74 @@ fn a_change_of_rate_family_finds_its_design_ready() {
     assert_eq!(asked, [F44.rate, f48.rate]);
     assert_eq!(started(&notices), [0, 1]);
 }
+
+#[test]
+fn a_rebuilt_queue_renumbers_the_playing_track_without_a_break() {
+    // A queue of the one resumed track, while the library is rebuilt.
+    let resumed = track(7, Codec::Flac, F44, 4000);
+    let mut p = player(vec![Some(resumed)]);
+    let mut notices = Vec::new();
+    p.play();
+    run_until(&mut p, &mut notices, |p| {
+        p.stage() == Stage::Decoding(0) && p.sink().played.len() > 2000
+    });
+    // The rebuilt library has it at place 2, then two more tracks.
+    let after = track(8, Codec::Flac, F44, 500);
+    let last = track(9, Codec::Flac, F44, 300);
+    let first = track(1, Codec::Flac, F44, 100);
+    p.queue_mut().0 = vec![
+        Some(first),
+        Some(first),
+        Some(resumed),
+        Some(after),
+        Some(last),
+    ];
+    assert!(p.requeue(2));
+    assert_eq!(p.position().0, 2);
+    run_until(&mut p, &mut notices, |_| false);
+    let want: Vec<u8> = [resumed, after, last]
+        .iter()
+        .flat_map(|t| pcm(t, 0..t.frames))
+        .collect();
+    assert_eq!(
+        p.sink().played,
+        want,
+        "one stream, gapless into the new queue"
+    );
+    use Notice::*;
+    assert_eq!(
+        notices,
+        [
+            TrackStarted(0),
+            TrackStarted(3),
+            TrackStarted(4),
+            QueueEnded
+        ]
+    );
+    // Under repeat one, the renumbered track plays again as itself.
+    let mut p = player(vec![Some(resumed)]);
+    p.set_repeat(Repeat::One);
+    let mut notices = Vec::new();
+    p.play();
+    run_until(&mut p, &mut notices, |p| {
+        p.stage() == Stage::Decoding(0) && p.sink().played.len() > 2000
+    });
+    p.queue_mut().0 = vec![Some(first), Some(resumed), Some(after)];
+    assert!(p.requeue(1));
+    let want: Vec<u8> = [resumed, resumed]
+        .iter()
+        .flat_map(|t| pcm(t, 0..t.frames))
+        .collect();
+    run_until(&mut p, &mut notices, |p| {
+        p.sink().played.len() >= want.len()
+    });
+    assert_eq!(p.sink().played[..want.len()], want[..]);
+    assert_eq!(p.position().0, 1);
+    assert_eq!(notices, [Notice::TrackStarted(0), Notice::TrackStarted(1)]);
+    // While a start waits, nothing changes.
+    let mut p = player(vec![Some(resumed)]);
+    p.play();
+    p.queue_mut().0 = vec![Some(first), Some(resumed)];
+    assert!(!p.requeue(1));
+    assert_eq!(p.position().0, 0);
+}

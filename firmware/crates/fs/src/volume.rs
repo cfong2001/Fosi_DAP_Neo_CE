@@ -30,8 +30,8 @@ pub(crate) enum Extent {
 /// A remembered chain position, so sequential access never rewalks.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Walk {
-    cluster: u32,
-    index: u64,
+    pub(crate) cluster: u32,
+    pub(crate) index: u64,
 }
 
 /// A directory to list or search.
@@ -41,20 +41,59 @@ pub struct Dir {
     pub(crate) exfat: bool,
 }
 
+impl Dir {
+    /// Where a subdirectory is, for [`Volume::dir_at`]: its first cluster,
+    /// then exFAT's run flag (bit 31) and length (bit 30 and the length in
+    /// bytes, at most 256 MiB). `None` for a FAT12/16 root.
+    pub fn location(&self) -> Option<[u32; 2]> {
+        match self.extent {
+            Extent::Chain {
+                first,
+                contiguous,
+                len,
+            } => Some([
+                first,
+                u32::from(contiguous) << 31
+                    | len.map_or(0, |l| 1 << 30 | l.min(EXFAT_DIR_MAX) as u32),
+            ]),
+            Extent::Fixed { .. } => None,
+        }
+    }
+}
+
 /// An open file: a position over its clusters. Reads go through the
 /// [`Volume`] it came from.
 #[derive(Clone, Debug)]
 pub struct File {
-    extent: Extent,
+    pub(crate) extent: Extent,
     size: u64,
     valid: u64,
     pos: u64,
-    walk: Walk,
+    pub(crate) walk: Walk,
 }
 
 impl File {
     pub fn size(&self) -> u64 {
         self.size
+    }
+
+    /// Where the file is, for [`Volume::file_at`]: its first cluster, its
+    /// size's low 32 bits, then its high 8 bits with bit 8 set for an
+    /// exFAT run the FAT does not describe. `None` for an exFAT file whose
+    /// valid length stops short of its size, or a FAT12/16 root extent.
+    pub fn location(&self) -> Option<[u32; 3]> {
+        match self.extent {
+            Extent::Chain {
+                first,
+                contiguous,
+                len: None,
+            } if self.valid == self.size && self.size >> 40 == 0 => Some([
+                first,
+                self.size as u32,
+                (self.size >> 32) as u32 | u32::from(contiguous) << 8,
+            ]),
+            _ => None,
+        }
     }
 
     pub fn position(&self) -> u64 {
@@ -69,9 +108,9 @@ impl File {
 }
 
 #[derive(Clone)]
-struct Cache {
-    lba: u64,
-    block: [u8; BLOCK],
+pub(crate) struct Cache {
+    pub(crate) lba: u64,
+    pub(crate) block: [u8; BLOCK],
 }
 
 impl Cache {
@@ -82,7 +121,7 @@ impl Cache {
         }
     }
 
-    fn load<D: BlockDevice>(
+    pub(crate) fn load<D: BlockDevice>(
         &mut self,
         dev: &mut D,
         lba: u64,
@@ -98,15 +137,22 @@ impl Cache {
 
 /// The layout a boot sector describes, in bytes from the volume start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Geometry {
-    kind: Kind,
-    base: u64,
-    cluster_shift: u32,
-    fat: u64,
-    fat_len: u64,
-    heap: u64,
-    clusters: u32,
-    root: Extent,
+pub(crate) struct Geometry {
+    pub(crate) kind: Kind,
+    pub(crate) base: u64,
+    pub(crate) cluster_shift: u32,
+    pub(crate) fat: u64,
+    pub(crate) fat_len: u64,
+    pub(crate) heap: u64,
+    pub(crate) clusters: u32,
+    pub(crate) root: Extent,
+    /// The FAT copies a write keeps equal: from `fat`, `copies` of
+    /// `stride` bytes (one, the active FAT, when FAT32 mirroring is off).
+    /// 0 on exFAT, which this crate never writes.
+    pub(crate) copies: u8,
+    pub(crate) stride: u64,
+    /// The FAT32 FSInfo sector's byte offset, 0 for none.
+    pub(crate) fsinfo: u64,
 }
 
 /// Largest directory: FAT's 65,536 entries, exFAT's 256 MiB.
@@ -117,10 +163,15 @@ const EXFAT_DIR_MAX: u64 = 256 << 20;
 /// so each open file can have its own, caches included.
 #[derive(Clone)]
 pub struct Volume<D> {
-    dev: D,
-    g: Geometry,
-    fat_cache: Cache,
-    data_cache: Cache,
+    pub(crate) dev: D,
+    pub(crate) g: Geometry,
+    pub(crate) fat_cache: Cache,
+    pub(crate) data_cache: Cache,
+    /// The FAT sector the writer changes (crate::write), apart from the
+    /// readers' cache so that reading other files between two writes
+    /// never drops a change; `fat_dirty` while it is not on the card.
+    pub(crate) fat_write: Cache,
+    pub(crate) fat_dirty: bool,
 }
 
 impl<D: BlockDevice> Volume<D> {
@@ -142,6 +193,8 @@ impl<D: BlockDevice> Volume<D> {
             g,
             fat_cache: Cache::new(),
             data_cache: Cache::new(),
+            fat_write: Cache::new(),
+            fat_dirty: false,
         })
     }
 
@@ -200,6 +253,74 @@ impl<D: BlockDevice> Volume<D> {
             valid: entry.valid_size.min(entry.size),
             pos: 0,
             walk: Walk::default(),
+        })
+    }
+
+    /// A file again from what [`File::location`] gave, without its
+    /// directory: `Corrupt` if the cluster is outside the volume.
+    pub fn file_at(&self, location: [u32; 3]) -> Result<File, Error<D::Error>> {
+        let [first, low, high] = location;
+        let size = u64::from(low) | u64::from(high & 0xFF) << 32;
+        let end = u64::from(self.g.clusters) + 2;
+        if (first != 0 || size != 0) && (first < 2 || u64::from(first) >= end) {
+            return Err(Error::Corrupt);
+        }
+        Ok(File {
+            extent: Extent::Chain {
+                first,
+                contiguous: high & 0x100 != 0,
+                len: None,
+            },
+            size,
+            valid: size,
+            pos: 0,
+            walk: Walk::default(),
+        })
+    }
+
+    /// Marks `file` as one run of clusters when its chain is one, so a
+    /// read anywhere in it finds its cluster without walking the FAT.
+    /// Walks the chain once.
+    pub fn straighten(&mut self, file: &mut File) -> Result<(), Error<D::Error>> {
+        let Extent::Chain {
+            first,
+            contiguous: false,
+            len,
+        } = file.extent
+        else {
+            return Ok(());
+        };
+        let count = file.size.div_ceil(self.cluster_size());
+        let mut cluster = first;
+        for _ in 1..count {
+            match self.next_cluster(cluster)? {
+                Some(next) if next == cluster + 1 => cluster = next,
+                _ => return Ok(()),
+            }
+        }
+        if count > 0 {
+            file.extent = Extent::Chain {
+                first,
+                contiguous: true,
+                len,
+            };
+        }
+        Ok(())
+    }
+
+    /// A directory again from what [`Dir::location`] gave.
+    pub fn dir_at(&self, location: [u32; 2]) -> Result<Dir, Error<D::Error>> {
+        let [first, meta] = location;
+        if first < 2 || u64::from(first) >= u64::from(self.g.clusters) + 2 {
+            return Err(Error::Corrupt);
+        }
+        Ok(Dir {
+            extent: Extent::Chain {
+                first,
+                contiguous: meta & 1 << 31 != 0,
+                len: (meta & 1 << 30 != 0).then_some(u64::from(meta & 0x3FFF_FFFF)),
+            },
+            exfat: self.g.kind == Kind::ExFat,
         })
     }
 
@@ -326,7 +447,7 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     /// The FAT's successor of `cluster`; `None` at the end of the chain.
-    fn next_cluster(&mut self, cluster: u32) -> Result<Option<u32>, Error<D::Error>> {
+    pub(crate) fn next_cluster(&mut self, cluster: u32) -> Result<Option<u32>, Error<D::Error>> {
         let c = u64::from(cluster);
         let (value, end) = match self.g.kind {
             Kind::Fat12 => {
@@ -371,7 +492,7 @@ impl<D: BlockDevice> Volume<D> {
         Ok(out)
     }
 
-    fn lba(&self, at: u64) -> Result<u64, Error<D::Error>> {
+    pub(crate) fn lba(&self, at: u64) -> Result<u64, Error<D::Error>> {
         self.g
             .base
             .checked_add(at / BLOCK as u64)
@@ -454,10 +575,17 @@ fn parse_fat(b: &[u8; BLOCK], base: u64) -> Option<Geometry> {
     };
     let fat_len = fat_size * bps;
     let mut active = 0;
+    let mut copies = fats;
+    let mut fsinfo = 0;
     let root = if kind == Kind::Fat32 {
         let flags = le16(b, 40);
         if flags & 0x80 != 0 {
             active = u64::from(flags & 0x0F);
+            copies = 1;
+        }
+        let sector = u64::from(le16(b, 48));
+        if sector != 0 && sector < reserved {
+            fsinfo = sector * bps;
         }
         Extent::Chain {
             first: le32(b, 44),
@@ -491,6 +619,9 @@ fn parse_fat(b: &[u8; BLOCK], base: u64) -> Option<Geometry> {
         heap: meta * bps,
         clusters,
         root,
+        copies: copies.min(4) as u8,
+        stride: fat_len,
+        fsinfo,
     };
     root_ok(&g).then_some(g)
 }
@@ -529,6 +660,9 @@ fn parse_exfat(b: &[u8; BLOCK], base: u64) -> Option<Geometry> {
             contiguous: false,
             len: None,
         },
+        copies: 0,
+        stride: 0,
+        fsinfo: 0,
     };
     root_ok(&g).then_some(g)
 }

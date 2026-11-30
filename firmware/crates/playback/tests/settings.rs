@@ -25,6 +25,8 @@ fn every_setting_reads_back_and_the_file_keeps_its_length() {
     s.jack_pause = false;
     s.last = Path::new("/Music/Artist Ä/日本語/02 - Café.flac");
     s.last_frame = 1_234_567;
+    s.order_seed = 0xDEAD_BEEF;
+    s.order_first = Path::new("/Music/First.flac");
     let mut file = [b'#'; 1024];
     let len = s.write(&mut file).unwrap();
     assert!(file[len..].iter().all(|&b| b == b'\n'));
@@ -34,6 +36,7 @@ fn every_setting_reads_back_and_the_file_keeps_its_length() {
     // Paths at the limit, and the longest text, fit MAX_BYTES.
     s.last = Path::new(&"é".repeat(400));
     s.playlist = s.last;
+    s.order_first = s.last;
     s.eq.gains = [-120; 31];
     let mut big = [0u8; MAX_BYTES];
     assert!(s.write(&mut big).is_some());

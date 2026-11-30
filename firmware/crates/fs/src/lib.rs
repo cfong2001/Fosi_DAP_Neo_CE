@@ -1,4 +1,5 @@
-//! A read-only FAT12, FAT16, FAT32 and exFAT reader over 512-byte blocks.
+//! A FAT12, FAT16, FAT32 and exFAT reader over 512-byte blocks, with a
+//! writer for root files on FAT16 and FAT32 ([`NewFile`], `write.rs`).
 //!
 //! [`Volume::mount`] finds the file system: a boot sector at block 0, or
 //! the first MBR or GPT partition that holds one. Directories are read with
@@ -18,10 +19,12 @@ mod dir;
 mod name;
 mod part;
 mod volume;
+mod write;
 
 pub use dir::{DirCursor, DirEntry};
 pub use name::Name;
 pub use volume::{Dir, File, Kind, Volume};
+pub use write::{BlockWrite, NewFile};
 
 /// Bytes per device block.
 pub const BLOCK: usize = 512;
@@ -43,6 +46,11 @@ pub enum Error<E> {
     NotFound,
     NotADirectory,
     NotAFile,
+    /// No free cluster or directory record is left, or a write falls
+    /// outside the file.
+    Full,
+    /// Writes need FAT16 or FAT32.
+    Unsupported,
 }
 
 /// Attribute bits of a directory entry.

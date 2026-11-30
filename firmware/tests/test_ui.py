@@ -381,7 +381,8 @@ def main():
             break
     else:
         raise AssertionError('nothing played within 4 s')
-    print(f'boot: main loop after {dev.steps} instructions; Ember playing after {dev.board.ms} ms')
+    first = next(ms for w, ms in dev.board.played if w)
+    print(f'boot: main loop after {dev.steps} instructions; Ember playing after {first} ms')
     out = Path('/tmp/neo-ui-shots')
     failures, shots = [], 0
     for line in STEPS.splitlines():

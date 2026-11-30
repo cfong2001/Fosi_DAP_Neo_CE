@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""A library of 20,000 tracks with long names and tags, in emulation.
+
+The card is a real FAT32 volume (mkfs.fat, then mcopy of a tree built
+here): /Big holds 1,000 FLAC tracks with audio, and /Library 19 artists of
+10 albums of 100 tracks each, every name about 90 characters and every
+track tagged with a title, album, artist and track number. /NEOCE.CFG
+resumes the first track of /Big.
+
+1. Rebuild: booted without /NEOCE.IDX (core 1 off, so the build has core
+   0 to itself but for the interface), the image builds the index in
+   slices of the thread's time and writes /NEOCE.IDX. Measured: the time
+   from the first pass to the library being up, the RAM it takes, the
+   index file's size, and the thread's longest pass meanwhile.
+2. Reuse: booted again on the card as written (both cores), the census
+   finds the fingerprint unchanged and loads the index. Measured, core 0
+   at an assumed 200 MHz and the card model's timing, each from the key
+   that asks for it to the last byte of the frame that shows it:
+   - browse a folder: OK on /Big in the root list until its first rows
+     are drawn;
+   - scroll a 1,000-entry list: every detent of 999 down /Big, each until
+     its frame is drawn;
+   - start a track: OK on the last row until its first sample plays;
+   - show Now Playing: the same OK until Now Playing is drawn with the
+     track's title.
+   Each has a bound below; a miss fails the test.
+
+Needs: ./build.sh (out/neo.img, target/core1), the core-1 vectors,
+mkfs.fat and mcopy. With NEO_LIBRARY_CACHE set to a folder, the card and
+the index the rebuild wrote are kept there, and a later run times the
+reuse alone.
+
+Usage: python3 firmware/tests/test_library.py
+"""
+import mmap
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+FIRMWARE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(FIRMWARE / 'tests'))
+sys.path.insert(0, str(FIRMWARE / 'core1' / 'harness'))
+import machine  # noqa: E402
+import test_boot  # noqa: E402
+import test_ui  # noqa: E402
+from machine import CORE0_HZ, OK_KEY, POWER_KEY  # noqa: E402
+
+ARTISTS, ALBUMS, TRACKS, BIG = 19, 10, 100, 1000
+VOLUME_MB = 256
+# Bounds, in emulated ms: a folder opens and a track starts within the
+# interface's 100 ms; a scroll detent is drawn within a 16 ms frame
+# period and the millisecond laps this test counts in (20); the index
+# loads within 2.5 s of the first pass, and rebuilds within a minute.
+BROWSE_MS, DETENT_MS, START_MS, NOW_MS = 100, 20, 100, 100
+LOAD_MS, REBUILD_MS = 2500, 60_000
+LAP = 40_000_000
+
+
+def big_name(i):
+    return f'Big Band Session Recording Number {i:04d} - A Rather Long Track Title For Testing.flac'
+
+
+def lib_name(a, b, t):
+    return f'{t:03d} - Track Title {t:03d} Of Album {b:02d} By Artist {a:02d} With Long Names.flac'
+
+
+def tags(title, album, artist, number):
+    return [f'TITLE={title}', f'ALBUM={album}', f'ARTIST={artist}', f'TRACKNUMBER={number}']
+
+
+def minimal_flac(comments):
+    """STREAMINFO and VORBIS_COMMENT only: a track the probe and the tag
+    reader take, with no audio."""
+    full = test_ui.flac(test_ui.SHORT, comments)
+    at = 4
+    while True:
+        head, length = full[at], int.from_bytes(full[at + 1:at + 4], 'big')
+        at += 4 + length
+        if head & 0x80:
+            return full[:at]
+
+
+def tree(root):
+    big = root / 'Big'
+    big.mkdir()
+    for i in range(BIG):
+        title = f'Session Recording {i:04d}, a rather long title for the list'
+        (big / big_name(i)).write_bytes(test_ui.flac(
+            test_ui.SHORT, tags(title, 'The Big Band Sessions Collection', 'The Big Band', i + 1)))
+    for a in range(ARTISTS):
+        artist = f'Artist {a:02d} With A Long Artist Name'
+        for b in range(ALBUMS):
+            album = f'Album {b:02d} - A Long Album Title Here'
+            folder = root / 'Library' / artist / album
+            folder.mkdir(parents=True)
+            for t in range(TRACKS):
+                title = f'Track Title {t:03d} of an album with long track titles'
+                (folder / lib_name(a, b, t)).write_bytes(minimal_flac(tags(title, album, artist, t + 1)))
+    (root / 'NEOCE.CFG').write_bytes(
+        f'neo-settings 1\nlast /Big/{big_name(0)}\nfocus off\n'.encode().ljust(2048, b'\n'))
+
+
+def make_card(path):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        tree(root)
+        subprocess.run(['mkfs.fat', '-F', '32', '-s', '4', '-C', str(path), str(VOLUME_MB * 1024)],
+                       check=True, capture_output=True)
+        subprocess.run(['mcopy', '-s', '-i', str(path)] + [str(p) for p in root.iterdir()] + ['::/'],
+                       check=True, capture_output=True, env=dict(os.environ, MTOOLS_SKIP_CHECK='1'))
+
+
+class Card:
+    """The image file as the card's blocks, writes kept apart."""
+
+    def __init__(self, path):
+        self.file = open(path, 'rb')
+        self.map = mmap.mmap(self.file.fileno(), 0, access=mmap.ACCESS_READ)
+        self.total = len(self.map) // 512
+        self.written = {}
+
+    def block(self, lba):
+        if lba in self.written:
+            return self.written[lba]
+        return self.map[lba * 512:lba * 512 + 512]
+
+    def source(self):
+        return (self.block, self.total)
+
+
+def report(board):
+    bss = bytes(board.uc.mem_read(board.bss[0], board.bss[1] - board.bss[0]))
+    at = bss.find(b'NEOPLAY1')
+    return struct.unpack_from('<13I', bss, at + 8)
+
+
+def library_counts(board):
+    bss = bytes(board.uc.mem_read(board.bss[0], board.bss[1] - board.bss[0]))
+    at = bss.find(test_boot.LISTING_MAGIC)
+    return struct.unpack_from('<6I', bss, at + 24 + 4096)
+
+
+def rebuild(raw, card):
+    test_boot.BOOT_LIMIT = 400_000_000
+    started = time.monotonic()
+    board = machine.Board(raw, card=card.source())
+    board.pins = {POWER_KEY: 1, OK_KEY: 1, machine.WHEEL_A: 0, machine.WHEEL_B: 0}
+    board.start(None, test_boot.BOOT_LIMIT)
+    first = board.ms
+    longest = 0
+    while test_boot.library_how(board) == (1, 0):
+        assert board.ms - first < REBUILD_MS, f'no index within {REBUILD_MS} ms'
+        board.tick()
+        longest = max(longest, board.lap(LAP))
+    took = board.ms - first
+    counts = library_counts(board)
+    assert test_boot.library_how(board) == (1, 2), \
+        f'library {test_boot.library_how(board)} after {took} ms: {counts}'
+    assert counts[1] == BIG + ARTISTS * ALBUMS * TRACKS and counts[3] == 0, f'indexed {counts}'
+    card.written.update(board.sd.card.written)
+    idx = sum(1 for e in board.sd_events if e.startswith('block w'))
+    print(f'rebuild: {counts[1]:,} tracks in {counts[0]:,} folders indexed {took:,} ms after the first '
+          f'pass (core 1 off), {counts[4] * 2:,} bytes of RAM ({counts[4] * 2 / counts[1]:.1f} a '
+          f'track, before the play order\'s 2 a place); {idx:,} block writes for /NEOCE.IDX; longest pass '
+          f'{longest:,} instructions ({longest * 1000 // CORE0_HZ} ms); {time.monotonic() - started:.0f} s')
+    return took
+
+
+class Device(test_ui.Device):
+    """test_ui's device, timing what follows each input."""
+
+    def drawn(self):
+        return len(self.board.panel)
+
+    def until_drawn(self, since, limit_ms, quiet=12):
+        """Laps until `quiet` ms pass without a byte for the panel; the ms of
+        the last byte after mark `since` (ms, panel length)."""
+        start_ms, start_len = since
+        length, idle = self.drawn(), 0
+        # The lap that took the input may have drawn already.
+        last = self.board.ms if length > start_len else None
+        while idle < quiet:
+            assert self.board.ms - start_ms < limit_ms * 20, 'the screen never settled'
+            self.lap()
+            if self.drawn() != length:
+                length, last, idle = self.drawn(), self.board.ms, 0
+            else:
+                idle += 1
+        assert last is not None and length > start_len, 'nothing was drawn'
+        return last - start_ms
+
+    def press(self):
+        """OK down for 60 ms; returns (ms, panel length) as it comes up."""
+        self.board.pins[OK_KEY] = 0
+        self.laps(60)
+        self.board.pins[OK_KEY] = 1
+        mark = (self.board.ms, self.drawn())
+        return mark
+
+    def detent(self, sign):
+        """One wheel detent; returns (ms, panel length) at the phase change
+        that completed it."""
+        while True:
+            a, b = self.board.pins[test_ui.WHEEL_A], self.board.pins[test_ui.WHEEL_B]
+            phase = {(1, 0): 0, (1, 1): 1, (0, 1): 2, (0, 0): 3}[(b, a)]
+            a, b = test_ui.LEVELS[(phase + sign) % 4]
+            mark = (self.board.ms, self.drawn())
+            self.board.pins.update({test_ui.WHEEL_A: a, test_ui.WHEEL_B: b})
+            self.lap()
+            if self.mirror.poll(a, b):
+                return mark
+
+
+def reuse(raw, card):
+    started = time.monotonic()
+    test_boot.BOOT_LIMIT = test_ui.BOOT_LIMIT
+    dev = Device(raw, card.source())
+    board = dev.board
+    assert test_boot.library_how(board) == (1, 1), f'library {test_boot.library_how(board)}'
+    load = board.up_ms
+    assert load <= LOAD_MS, f'the index loaded in {load} ms'
+    dev.laps(200)
+    # Home: Music is the second row.
+    dev.wheel(1)
+    dev.until_drawn(dev.press(), BROWSE_MS)
+    # The root lists Big, then Library.
+    browse = dev.until_drawn(dev.press(), BROWSE_MS)
+    assert browse <= BROWSE_MS, f'/Big drew in {browse} ms'
+    detents = []
+    for _ in range(BIG - 1):
+        detents.append(dev.until_drawn(dev.detent(1), DETENT_MS, quiet=3))
+    worst = max(detents)
+    assert worst <= DETENT_MS, f'a scroll detent drew in {worst} ms'
+    mark = dev.press()
+    sent = len(board.played)
+    now = dev.until_drawn(mark, NOW_MS)
+
+    def first_sample():
+        # The resumed track plays on until the start flushes the output:
+        # the new track's first sample is the first after that silence.
+        words = board.played[sent:]
+        gap = next((i for i, (w, _) in enumerate(words) if not w), None)
+        if gap is None:
+            return None
+        return next((ms for w, ms in words[gap:] if w), None)
+
+    first = first_sample()
+    while first is None:
+        assert board.ms - mark[0] < 1000, 'the track did not start'
+        dev.lap()
+        first = first_sample()
+    start = first - mark[0]
+    assert start <= START_MS, f'the track started in {start} ms'
+    assert now <= NOW_MS, f'Now Playing drew in {now} ms'
+    assert report(board)[1] == BIG - 1, f'place {report(board)[1]} plays, not the last of /Big'
+    out = Path('/tmp/neo-ui-shots')
+    out.mkdir(exist_ok=True)
+    (out / 'library_now_playing.png').write_bytes(test_ui.panel.to_png(dev.frame()))
+    print(f'reuse: the index loaded {load} ms after the first pass; browse /Big {browse} ms; '
+          f'scroll 999 rows of 1,000: every detent drawn within {worst} ms (median '
+          f'{sorted(detents)[len(detents) // 2]}); start the last track {start} ms; Now Playing '
+          f'{now} ms; stack {board.stack_used()} of 16384 bytes; {time.monotonic() - started:.0f} s')
+    return load, browse, worst, start, now
+
+
+def main():
+    raw = (FIRMWARE / 'out' / 'neo.img').read_bytes()
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'card.img'
+        made = time.monotonic()
+        make_card(path)
+        print(f'card: {BIG + ARTISTS * ALBUMS * TRACKS:,} tracks in '
+              f'{1 + 1 + ARTISTS * (1 + ALBUMS) + 1:,} folders on a {VOLUME_MB} MiB FAT32 volume, '
+              f'made in {time.monotonic() - made:.0f} s')
+        card = Card(path)
+        cache = os.environ.get('NEO_LIBRARY_CACHE')
+        if cache and (Path(cache) / 'written.pickle').exists():
+            # A card this test built and indexed before, to time the reuse alone.
+            import pickle
+            import shutil
+            shutil.copy(Path(cache) / 'card.img', path)
+            card = Card(path)
+            card.written = pickle.loads((Path(cache) / 'written.pickle').read_bytes())
+            took = 0
+        else:
+            took = rebuild(raw, card)
+            if cache:
+                import pickle
+                import shutil
+                Path(cache).mkdir(parents=True, exist_ok=True)
+                shutil.copy(path, Path(cache) / 'card.img')
+                (Path(cache) / 'written.pickle').write_bytes(pickle.dumps(card.written))
+        load, browse, worst, start, now = reuse(raw, card)
+    print(f'test_library: 20,000 tracks; rebuild {took:,} ms, reuse {load} ms, browse {browse} ms, '
+          f'scroll detents within {worst} ms, start {start} ms, Now Playing {now} ms')
+
+
+if __name__ == '__main__':
+    main()

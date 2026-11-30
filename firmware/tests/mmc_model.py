@@ -43,6 +43,7 @@ class Card:
         self.total = total            # block count
         self.events = events
         self.written = {}
+        self.log = []                 # (lba, bytes) of every block written, in order
         self.app = False
         self.ready_after = 3          # busy answers to the operating-condition query
 
@@ -66,6 +67,7 @@ class Card:
         for i in range(len(data) // 512):
             self.events.append(f'block w {lba + i}')
             self.written[lba + i] = data[512 * i:512 * i + 512]
+            self.log.append((lba + i, self.written[lba + i]))
 
 
 def long_response(value):

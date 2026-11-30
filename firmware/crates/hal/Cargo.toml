@@ -8,8 +8,10 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# Block writes to the microSD card. Untested on hardware; the internal
-# eMMC has no write path either way.
+default = ["sd-write"]
+# Block writes to the microSD card (neo_fs::BlockWrite for a card's
+# Drive). Untested on hardware; the internal eMMC has no write path but
+# FirmwareArea either way.
 sd-write = []
 # The panel bus at the ST7789V's shortest write cycle instead of the
 # default, which is never faster than stock (src/panel.rs, Timing).
