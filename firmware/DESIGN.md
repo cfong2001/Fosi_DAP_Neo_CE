@@ -36,6 +36,7 @@ The RKNanoD has two Cortex-M3 cores ([platform_architecture.md](../analysis/plat
 ## Crates
 
 - `crates/core` holds logic that touches no hardware. It is `no_std`, and every module builds and tests on the host. Today it holds the natural sort.
+- `crates/fs` reads FAT12, FAT16, FAT32 and exFAT, and writes root files on FAT16 and FAT32 in the order "Card writes" gives.
 - Other host-testable crates sit beside it under `crates/`, one per domain (for example the FAT reader, tags, playlists, EQ). The workspace picks up every directory in `crates/` without an edit to `Cargo.toml`.
 - `crates/hal-regs` holds the register map, generated from one table (`registers.txt`), and the only `unsafe` MMIO code. It also provides a recording fake bus for host tests.
 - `crates/hal` holds the drivers (GPIO, board init, clock, backlight, panel, keys and wheel, jack detect, I2C0, the CS43198 DAC, I2S1, DMA channel 5, and the DW-MMC hosts with the SD card and internal eMMC behind them). Its tests replay stock module 0's own init routines, recorded under emulation, and require the same register writes in the same order (`tests/stock_oracle.py`).
@@ -71,6 +72,67 @@ Only module 0's code, data and module record change, and the CRC is recomputed.
 The header mirror stays at `0xC94000`.
 `tests/test_boot.py` loads the packed image the way module 1 does and checks every memory access the reset path makes.
 
+## Card writes
+
+The image writes the microSD card by default: two files in its root, `/NEOCE.CFG` (the settings) and `/NEOCE.IDX` (the library index).
+It writes nothing else on the card, and it writes the internal eMMC only through `card::FirmwareArea`, the installer's path.
+`neo_fs::BlockWrite` exists only for a microSD drive; a drive over the eMMC refuses it (`crates/hal/src/card.rs`).
+The `read-only` feature compiles every card write out: the settings are only read, and an index that is not on the card is built in RAM, as before this unit.
+`tests/test_settings_write.py` checks the read-only image's symbols for the writer and boots it without a single block written.
+
+The writer (`crates/fs/src/write.rs`) works on FAT16 and FAT32.
+It never changes a file's clusters in place: a new version of a root file goes to a fresh chain, and one directory sector swaps it in.
+A settings file that is already large enough is the exception: its sectors are rewritten in place, which changes no FAT or directory sector.
+exFAT cards are only read, but for that in-place rewrite; their index lives in RAM.
+
+### Write order
+
+A new `/NEOCE.IDX` or `/NEOCE.CFG` is written in this order:
+
+1. FSInfo's free count is set to unknown (0xFFFFFFFF), before the first FAT change.
+2. Free clusters are taken and chained, with an end mark on the last, in every FAT copy, and the file's data is written into them. A FAT sector goes to the first copy, then to the others, before any other FAT sector is read.
+3. One sector write points the root's directory entry at the new chain, with the new size. A new entry takes a free record; a FAT32 root with none grows by a cluster that is zeroed before it is chained to the root.
+4. The old chain is freed, in every copy, the first copy first.
+5. FSInfo gets the true free count back.
+
+### Why a power cut leaves a volume fsck accepts
+
+- Before step 3, the new chain belongs to no directory entry. A cut leaves it as lost clusters, which fsck reclaims, and the old file whole.
+- Step 3 is one sector. The entry names either the old chain and size or the new ones, and each is complete and as long as its size, since the chain and the data were written before.
+- After step 3, the old chain belongs to no entry: a cut leaves it as lost clusters.
+- A cluster is never in two chains: the new chain takes only clusters the FAT shows free, and it reaches an entry only after the old chain left it.
+- The FAT copies differ only while a sector is between them, and the first copy is the newer. Each copy on its own describes one of the states above, so fsck finds the copies different but each intact, and uses the first.
+- From step 1 to step 5, FSInfo says its count is unknown. fsck.fat accepts that ("uninitialized") and counts for itself; a count that was wrong would be an error.
+- A cluster that joins the root is zero before it is chained, so the root never holds records that are not free.
+- A cut during an in-place rewrite of the settings leaves the file whole in the file system. Its text can mix old and new sectors; the reader keeps the default for any line it cannot parse.
+
+The argument assumes the card writes a 512-byte block whole or not at all.
+SD cards' controllers aim for that, but the SD specification does not promise it.
+A cut during a rebuild leaves the new index's clusters lost until a computer checks the card; a rebuild that fails, or a switch-off during one, gives them back first.
+
+`tests/test_settings_write.py` runs fsck.fat on the emulated card after every block the image writes, for a file created, a file grown, and a root grown by a cluster (`crates/fs/tests/write.rs` checks the same on the host, for both FAT copies).
+
+## Library
+
+RAM holds what browsing, the play order and shuffle need, in a lent arena of 16-bit words (`crates/playback/src/library.rs`): per folder its parent, its run of tracks and where its name is in the index file (6 words), per playlist its folder and its place among the folder's tracks (4), per track its album (1), and the play order (1 a place).
+A track is its library position: folders by path, then files by name, both in natural order.
+So a track costs 2 bytes of RAM and 2 more per place in the play order, whatever its names and tags; the device's 160 KiB arena holds about 36,000 tracks.
+Tracks, folders and playlists are counted in 16 bits, so a card holds at most 65,534 of each.
+
+Names, tags and where each file is live in `/NEOCE.IDX`: a header with the card's fingerprint, the RAM image, a table of each position's entry, and a heap of entries.
+A track's entry holds its first cluster, size, codec, disc and track number, ReplayGain, file name, title, album and artist.
+The player opens a track from its entry, with no directory walk.
+The interface reads names through a cache of four sectors of the file, inside the engine lock, only when the visible rows or the playing track change; a frame draws from RAM (`device/src/view.rs`, `Window`).
+
+At power-on and at card insertion, the settings' last track starts at once, found by its path, at the frame last heard.
+Meanwhile the library comes up in slices, each inside the engine lock, at most six slices or 8 ms of each main-loop pass:
+
+1. A census walks the directories alone, hashing every entry's name, size, first cluster and kind, but for the two files the image writes. It also counts folders, files and playlists.
+2. If `/NEOCE.IDX` carries that fingerprint, its RAM image loads.
+3. Else a build walks the card depth first. In each folder it counts the entries, inspects each file (probe and tags) and writes its entry to the heap, sorts the files by name, gives the tracks the next positions, then lists, sorts and walks the subfolders. Each folder's names sit in scratch past the RAM image only while it is sorted; a folder too large for whole names is sorted on the first units that fit, at least 8.
+
+Then the play order is arranged as the settings say, the shuffle made again from its saved seed and first track, and the player renumbers the resumed track into it (`Player::requeue`): the sound goes on without a break, and what follows comes from the new order.
+
 ## Milestones
 
 Each milestone ends in a check that a script reruns.
@@ -103,4 +165,6 @@ These come from CE's analysis, from NeoPod and from building this skeleton.
 - **A new image starts at the next power cycle.** A warm reboot does not work on this hardware (NeoPod `docs/architecture.md`, USB).
 - **Unicorn 2.1.4 breaks IT blocks under memory hooks.** A load or store inside an IT block, at an address a memory hook covers, leaves the IT state live after the block. The next instructions then run as predicated, or a conditional branch faults as invalid. `test_boot.py` therefore models registers with `mmio_map` callbacks and hooks only memory where any access is already a fault.
 - **Stock's reset helper waits 5 µs.** 0x0305261c ends in a 5 µs busy wait. The audio drivers use `clock::reset_settled`, which keeps it. Milestone 1's PWM reset predates this and skips the wait.
+- **The index's fingerprint leaves out the files the image writes.** It hashes every entry's name, size and first cluster; writing `/NEOCE.IDX` or `/NEOCE.CFG` changes theirs, so with them in it every boot would find the index stale and build it again.
+- **A sector of the FAT goes to every copy before the next is read.** The writer keeps one changed FAT sector in the volume's FAT cache; reading another one through the cache first would drop the change (`crates/fs/src/write.rs`, `fat_sector`).
 - **Unicorn 2.1.4 rejects `yield` in M-profile mode.** `core::hint::spin_loop` emits `yield`, and `halt` uses it. A fault under emulation therefore stops `test_boot.py` with an invalid-instruction error at `halt`, not with a spin.

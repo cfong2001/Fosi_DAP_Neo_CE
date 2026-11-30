@@ -21,7 +21,7 @@ use neo_hal::backlight;
 use neo_hal::dac::Filter;
 use neo_hal::panel::Panel;
 use neo_link::Codec;
-use neo_playback::library::{Index, Ref};
+use neo_playback::library::{Index, Item};
 use neo_playback::{Queue, Repeat, Transport};
 use neo_tags::Location;
 use neo_ui::gfx::{Damage, Framebuffer, Rect};
@@ -93,16 +93,16 @@ const PRESETS: usize = 5;
 /// a playlist was chosen.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
-    Folder(Ref),
-    Queue { playlist: Ref, depth: u8 },
+    Folder(u32),
+    Queue { playlist: u32, depth: u8 },
 }
 
 struct Browser {
     place: Place,
     depth: u8,
-    subfolders: [Ref; SUBFOLDERS],
+    subfolders: [u32; SUBFOLDERS],
     folders: usize,
-    playlists: [Ref; PLAYLISTS],
+    playlists: [u32; PLAYLISTS],
     /// Each playlist's place among the folder's tracks.
     before: [u32; PLAYLISTS],
     lists: usize,
@@ -124,15 +124,14 @@ impl Browser {
     }
 
     /// Lists `folder` at `depth`.
-    fn enter(&mut self, index: &Index, folder: Ref, depth: u8) {
+    fn enter(&mut self, index: &Index, folder: u32, depth: u8) {
         self.place = Place::Folder(folder);
         self.depth = depth;
         self.folders = index.subfolders(folder, &mut self.subfolders).len();
         self.lists = index.playlists_in(folder, &mut self.playlists).len();
         self.tracks = index.tracks_in(folder);
         for k in 0..self.lists {
-            let name = index.text(self.playlists[k]).0;
-            self.before[k] = index.tracks_before(self.tracks.clone(), name) as u32;
+            self.before[k] = index.playlist_place(self.playlists[k]) as u32;
         }
     }
 
@@ -154,43 +153,215 @@ impl Browser {
     }
 
     /// Entry `i`: a folder, a playlist, or a track's library position.
-    fn entry(&self, index: &Index, i: usize) -> Option<(EntryKind, Ref)> {
+    fn entry(&self, index: &Index, i: usize) -> Option<(EntryKind, Item)> {
         if let Place::Queue { .. } = self.place {
-            let position = index.order(i)?;
-            return Some((EntryKind::Track, index.track(position)?));
+            return Some((EntryKind::Track, Item::Track(index.order(i)?)));
         }
         if i < self.folders {
-            return Some((EntryKind::Folder, self.subfolders[i]));
+            return Some((EntryKind::Folder, Item::Folder(self.subfolders[i])));
         }
         let j = i - self.folders;
         let mut lists_before = 0;
         for k in 0..self.lists {
             let at = self.before[k] as usize + k;
             if at == j {
-                return Some((EntryKind::Playlist, self.playlists[k]));
+                return Some((EntryKind::Playlist, Item::Playlist(self.playlists[k])));
             }
             if at < j {
                 lists_before += 1;
             }
         }
         let position = self.tracks.start + j - lists_before;
-        (position < self.tracks.end)
-            .then(|| index.track(position))?
-            .map(|t| (EntryKind::Track, t))
+        (position < self.tracks.end).then_some((EntryKind::Track, Item::Track(position)))
     }
 
-    fn title<'a>(&self, index: &'a Index) -> &'a str {
-        let name = match self.place {
-            Place::Folder(f) if self.depth == 0 => return if f == 0 { "Music" } else { "" },
-            Place::Folder(f) => index.text(f).0,
-            Place::Queue { playlist, .. } => {
-                let n = index.text(playlist).0;
-                n.iter()
-                    .rposition(|&b| b == b'.')
-                    .map_or(n, |dot| &n[..dot])
+    /// The list's title: "Music" at the root, else the folder's or the
+    /// playlist's name (without its extension), as the window read it.
+    fn title<'a>(&self, window: &'a Window) -> &'a str {
+        match self.place {
+            Place::Folder(f) if self.depth == 0 => {
+                if f == 0 {
+                    "Music"
+                } else {
+                    ""
+                }
             }
+            _ => utf8(window.title.get(0)),
+        }
+    }
+
+    /// What names the list: its folder or playlist.
+    fn named(&self) -> Option<Item> {
+        match self.place {
+            Place::Folder(f) => (self.depth > 0).then_some(Item::Folder(f)),
+            Place::Queue { playlist, .. } => Some(Item::Playlist(playlist)),
+        }
+    }
+}
+
+/// Text cut to fit the window: whole names of 255 single-byte
+/// characters, and every interface field.
+const CUT: usize = 255;
+
+/// A playlist's name on the Playlists screen.
+const LIST_CUT: usize = 64;
+
+/// Up to four strings read from the index file, each cut to `L` bytes.
+#[derive(Clone, Copy)]
+struct Texts<const N: usize, const L: usize = CUT> {
+    lens: [u16; N],
+    bytes: [[u8; L]; N],
+}
+
+impl<const N: usize, const L: usize> Texts<N, L> {
+    const EMPTY: Self = Texts {
+        lens: [0; N],
+        bytes: [[0; L]; N],
+    };
+
+    fn get(&self, i: usize) -> &[u8] {
+        &self.bytes[i][..usize::from(self.lens[i])]
+    }
+
+    /// Reads `item`'s first N strings (a folder's or playlist's name
+    /// only), a playlist's without its extension when `bare`.
+    fn fill(&mut self, item: Item, bare: bool) {
+        let library = library::get();
+        for i in 0..N {
+            let mut n = library.text(item, i, &mut self.bytes[i]).len();
+            if let (Item::Playlist(_), 0, true) = (item, i, bare) {
+                let name = &self.bytes[0][..n];
+                n = name.iter().rposition(|&b| b == b'.').unwrap_or(n);
+            }
+            self.lens[i] = n as u16;
+            if !matches!(item, Item::Track(_)) {
+                break;
+            }
+        }
+    }
+}
+
+/// What the screens show from the card, read through the index file's
+/// cache inside the engine lock when the list or the track changes, so a
+/// frame draws from RAM: the visible rows, the list's title, the
+/// playlists' names and the playing track's strings. All zero when
+/// empty, so it lives in .bss ([`WINDOW_RAM`]).
+struct Window {
+    /// What the rows hold, 0 for nothing yet: the list, its depth, its
+    /// first row and the count of changes it was read at.
+    key: [u32; 5],
+    /// Each row's kind (`EntryKind` as 0, 1, 2) and strings.
+    rows: [(u8, Texts<2>); WINDOW],
+    count: usize,
+    title: Texts<1>,
+    lists_read: bool,
+    lists: usize,
+    list_names: [Texts<1, LIST_CUT>; PLAYLISTS],
+    /// The playing track's position plus one (0 for none), its strings
+    /// and its codec's index.
+    now: usize,
+    now_text: Texts<4>,
+    codec: u8,
+}
+
+struct WindowRam(UnsafeCell<Window>);
+
+// SAFETY: the view, in the thread, is its only user.
+unsafe impl Sync for WindowRam {}
+
+static WINDOW_RAM: WindowRam = WindowRam(UnsafeCell::new(Window {
+    key: [0; 5],
+    rows: [(0, Texts::EMPTY); WINDOW],
+    count: 0,
+    title: Texts::EMPTY,
+    lists_read: false,
+    lists: 0,
+    list_names: [Texts::EMPTY; PLAYLISTS],
+    now: 0,
+    now_text: Texts::EMPTY,
+    codec: 0,
+}));
+
+const KINDS: [EntryKind; 3] = [EntryKind::Folder, EntryKind::Track, EntryKind::Playlist];
+
+impl Window {
+    fn forget(&mut self) {
+        self.key[0] = 0;
+        self.lists_read = false;
+        self.now = 0;
+    }
+
+    fn first(&self) -> Option<usize> {
+        (self.key[0] != 0).then_some(self.key[3] as usize)
+    }
+
+    fn kind(&self, row: usize) -> EntryKind {
+        KINDS[usize::from(self.rows[row].0) % 3]
+    }
+
+    fn codec(&self) -> Codec {
+        Codec::ALL[usize::from(self.codec) % Codec::ALL.len()]
+    }
+
+    fn playing(&self) -> Option<usize> {
+        self.now.checked_sub(1)
+    }
+
+    /// Reads what changed since the last call, inside the engine lock.
+    #[inline(never)]
+    fn refresh(&mut self, browser: &Browser, top: u16, serial: u32, playing: Option<usize>) {
+        let first = usize::from(top).saturating_sub(1);
+        let (place, value) = match browser.place {
+            Place::Folder(f) => (1, f),
+            Place::Queue { playlist, depth } => (2 + u32::from(depth), playlist),
         };
-        utf8(name)
+        let key = [place, value, u32::from(browser.depth), first as u32, serial];
+        let now = playing.map_or(0, |p| p + 1);
+        if self.key == key && self.now == now && self.lists_read {
+            return;
+        }
+        neo_rt::engine(|| {
+            let index = library::get().index();
+            if self.key != key {
+                self.key = key;
+                self.count = 0;
+                for (i, row) in self.rows.iter_mut().enumerate() {
+                    let Some((kind, item)) = browser.entry(index, first + i) else {
+                        break;
+                    };
+                    row.0 = KINDS.iter().position(|&k| k == kind).unwrap_or(0) as u8;
+                    row.1.fill(item, false);
+                    self.count += 1;
+                }
+                self.title.lens = [0];
+                if let Some(item) = browser.named() {
+                    self.title.fill(item, true);
+                }
+            }
+            if !self.lists_read {
+                self.lists_read = true;
+                self.lists = 0;
+                for (slot, p) in self.list_names.iter_mut().zip(index.playlists()) {
+                    slot.fill(Item::Playlist(p), true);
+                    self.lists += 1;
+                }
+            }
+            if self.now != now {
+                self.now = now;
+                self.now_text.lens = [0; 4];
+                if playing == Some(library::RESUMED) {
+                    let t = &mut self.now_text;
+                    for i in 0..4 {
+                        let (text, codec) = library::get().resumed_text(i, &mut t.bytes[i]);
+                        (t.lens[i], self.codec) = (text.len() as u16, codec);
+                    }
+                } else if let Some(p) = playing {
+                    self.now_text.fill(Item::Track(p), false);
+                    let entry = index.entry(&mut library::IdxCard, p);
+                    self.codec = entry.map_or(0, |e| e.codec_index);
+                }
+            }
+        });
     }
 }
 
@@ -291,6 +462,10 @@ struct Model {
     /// The cover of `now`, its theater average taken once.
     cover: Option<Cover<'static>>,
     serial: u32,
+    /// What the screens show from the card, and the count of commands
+    /// that may have changed it.
+    window: &'static mut Window,
+    changes: u32,
 }
 
 impl View {
@@ -311,6 +486,9 @@ impl View {
                 bluetooth: false,
                 cover: None,
                 serial: 0,
+                // SAFETY: made once, with the view; this is its only reference.
+                window: unsafe { &mut *WINDOW_RAM.0.get() },
+                changes: 0,
             },
             last_frame: 0,
             urgent: true,
@@ -329,7 +507,16 @@ impl View {
         self.m.card_eq = library.settings.eq.gains;
         self.m.now = None;
         self.m.counted = false;
+        self.m.window.forget();
         self.urgent = true;
+    }
+
+    /// Reads what the next app state shows from the card.
+    fn refresh(&mut self, snap: &Snap) {
+        let playing = library::get().position_at(snap.place);
+        let top = self.ui.level().top;
+        let m = &mut self.m;
+        m.window.refresh(&m.browser, top, m.changes, playing);
     }
 }
 
@@ -356,18 +543,15 @@ impl Model {
         let s = &library.settings;
         let look = s.look;
         let first = usize::from(top).saturating_sub(1);
-        let mut n = 0;
-        for (i, slot) in scratch.entries.iter_mut().enumerate() {
-            let Some((kind, record)) = self.browser.entry(index, first + i) else {
-                break;
-            };
-            let (name, title) = index.text(record);
+        let w = &*self.window;
+        let n = if w.first() == Some(first) { w.count } else { 0 };
+        for (i, (slot, (_, row))) in scratch.entries.iter_mut().zip(&w.rows[..n]).enumerate() {
+            let title = row.get(1);
             *slot = Entry {
-                kind,
-                file_name: utf8(name),
+                kind: w.kind(i),
+                file_name: utf8(row.get(0)),
                 title: (!title.is_empty()).then(|| utf8(title)),
             };
-            n += 1;
         }
         let names = ["Flat", "Bass boost", "Vocal", "Treble lift", "Card EQ"];
         let gains = [[0; 31], BASS, VOCAL, TREBLE, self.card_eq];
@@ -378,16 +562,15 @@ impl Model {
                 gains,
             };
         }
-        let mut refs = [0; PLAYLISTS];
-        let lists = playlist_refs(index, &mut refs);
-        for (k, (slot, &r)) in scratch.lists.iter_mut().zip(&refs[..lists]).enumerate() {
-            let name = index.text(r).0;
-            let name = name
-                .iter()
-                .rposition(|&b| b == b'.')
-                .map_or(name, |dot| &name[..dot]);
+        let lists = w.lists;
+        for (k, (slot, name)) in scratch
+            .lists
+            .iter_mut()
+            .zip(&w.list_names[..lists])
+            .enumerate()
+        {
             *slot = Playlist {
-                name: utf8(name),
+                name: utf8(name.get(0)),
                 stats: if self.counted {
                     self.stats[k]
                 } else {
@@ -422,7 +605,7 @@ impl Model {
             headphones,
             bluetooth: self.bluetooth,
             library: Folder {
-                title: self.browser.title(index),
+                title: self.browser.title(self.window),
                 depth: self.browser.depth,
                 len: self.browser.len(index),
                 first,
@@ -452,14 +635,11 @@ impl Model {
     }
 
     fn now_playing(&self, snap: &Snap) -> Option<NowPlaying<'_>> {
-        let library = library::get();
-        let index = library.index();
         let (place, frame) = (snap.place, snap.frame);
-        let position = index.order(place)?;
-        let track = index.track(position)?;
-        let (name, title) = index.text(track);
-        let album = index.album_of(track).map(|a| index.text(a));
-        let codec = index.codec(track);
+        let position = library::get().position_at(place)?;
+        let w = &*self.window;
+        let t = (w.playing() == Some(position)).then_some(&w.now_text)?;
+        let codec = w.codec();
         let (rate, frames) = snap.audible.unwrap_or((0, None));
         let heard = frame.saturating_sub(snap.pending_frames);
         let per_s = u64::from(rate.max(1));
@@ -473,13 +653,13 @@ impl Model {
             Some((f, _)) if !lossy(codec) => f.bits,
             _ => 0,
         };
-        let text = |b: &'static [u8]| (!b.is_empty()).then(|| utf8(b));
+        let text = |i: usize| Some(t.get(i)).filter(|b| !b.is_empty()).map(utf8);
         Some(NowPlaying {
             track: position as u32,
-            file_name: utf8(name),
-            title: text(title),
-            artist: album.and_then(|a| text(a.1)),
-            album: album.and_then(|a| text(a.0)),
+            file_name: utf8(t.get(0)),
+            title: text(1),
+            artist: text(3),
+            album: text(2),
             format: codec_name(codec),
             sample_rate: rate,
             bits,
@@ -507,6 +687,7 @@ impl View {
     pub fn input(&mut self, raw: Raw, now: u32, headphones: bool) {
         let cmd = {
             let snap = Snap::take();
+            self.refresh(&snap);
             let mut scratch = Scratch::new();
             let state = self
                 .m
@@ -560,6 +741,7 @@ impl View {
     pub fn timers(&mut self, now: u32, headphones: bool) {
         let cmd = {
             let snap = Snap::take();
+            self.refresh(&snap);
             let mut scratch = Scratch::new();
             let state = self
                 .m
@@ -589,6 +771,7 @@ impl View {
     #[inline(never)]
     fn frame(&mut self, now: u32, headphones: bool, bus: &mut Board, panel: &Panel) {
         let snap = Snap::take();
+        self.refresh(&snap);
         let mut scratch = Scratch::new();
         let state = self
             .m
@@ -616,7 +799,7 @@ impl View {
         if focus && self.m.cover.is_some_and(|c| c.fitted.is_some()) {
             self.m.now = None;
         }
-        let Some(position) = library.index().order(Snap::take().place) else {
+        let Some(position) = library.position_at(Snap::take().place) else {
             self.m.now = None;
             return;
         };
@@ -721,29 +904,26 @@ impl View {
                 let Some((kind, record)) = self.m.browser.entry(index, i) else {
                     return;
                 };
-                match (kind, self.m.browser.place) {
-                    (EntryKind::Folder, _) => {
+                match (record, self.m.browser.place) {
+                    (Item::Folder(f), _) => {
                         let depth = self.m.browser.depth + 1;
-                        self.m.browser.enter(index, record, depth);
+                        self.m.browser.enter(index, f, depth);
                     }
-                    (EntryKind::Playlist, _) => {
+                    (Item::Playlist(p), _) => {
                         let depth = self.m.browser.depth + 1;
-                        if let Some(place) = library::get_mut().play_playlist(record, seed) {
+                        if let Some(place) = library::get_mut().play_playlist(p, seed) {
                             start(player, place);
                         }
-                        self.m.browser.place = Place::Queue {
-                            playlist: record,
-                            depth,
-                        };
+                        self.m.browser.place = Place::Queue { playlist: p, depth };
                         self.m.browser.depth = depth;
                     }
-                    (EntryKind::Track, Place::Queue { .. }) => start(player, i),
-                    (EntryKind::Track, Place::Folder(_)) => {
-                        let position = index.position_of(record);
+                    (Item::Track(_), Place::Queue { .. }) => start(player, i),
+                    (Item::Track(position), Place::Folder(_)) => {
                         let place = library::get_mut().play_folder(position, seed);
                         start(player, place);
                     }
                 }
+                let _ = kind;
             }
             Command::ParentFolder => {
                 let index = library::get().index();
@@ -853,6 +1033,7 @@ impl View {
                 }
             }
         }
+        self.m.changes = self.m.changes.wrapping_add(1);
         crate::settings_changed();
     }
 
@@ -914,16 +1095,6 @@ impl neo_cover::Host for Picture {
 fn start(player: &mut Play, place: usize) {
     player.jump(place);
     player.play();
-}
-
-/// Up to [`PLAYLISTS`] playlists of the card, in arena order.
-fn playlist_refs(index: &Index, out: &mut [Ref; PLAYLISTS]) -> usize {
-    let mut n = 0;
-    for (slot, r) in out.iter_mut().zip(index.playlists()) {
-        *slot = r;
-        n += 1;
-    }
-    n
 }
 
 /// A dirty rectangle's rows packed end to end, as the panel's window takes

@@ -235,7 +235,7 @@ struct Prepared<I> {
 /// follows itself, so the two streams stay apart in the ring.
 const LAP: Tag = 1 << 31;
 
-fn track_of(tag: Tag) -> usize {
+fn plain_track(tag: Tag) -> usize {
     (tag & !LAP) as usize
 }
 
@@ -305,6 +305,8 @@ pub struct Player<C: Core1, S, Q, K> {
     gain: i32,
     bands: usize,
     notices: Fifo<Notice, 32>,
+    /// A stream tag that names another track since [`Player::requeue`].
+    alias: Option<(Tag, usize)>,
     /// The frame counts of the last two streams opened (the playing one
     /// and the one queued to follow it), when their containers said.
     lengths: [(Tag, u32); 2],
@@ -351,6 +353,7 @@ where
             gain: UNITY,
             bands: 0,
             notices: Fifo::new(),
+            alias: None,
             lengths: [(LAP, 0); 2],
             buf: [0; COPY_BYTES],
         }
@@ -454,6 +457,47 @@ where
         if self.transport != Transport::Stopped {
             self.failures = 0;
             self.restart = Some((track, 0));
+        }
+    }
+
+    /// The queue was rebuilt under the track at the cursor, which is now
+    /// track `place` of it: renumbers it without touching the sound, and
+    /// opens what follows it in the new queue. Returns false, changing
+    /// nothing, while a start, a seek or a change of stream is under way;
+    /// try again later.
+    pub fn requeue(&mut self, place: usize) -> bool {
+        let old = self.cursor;
+        let current = self.opened.filter(|_| self.stage == Stage::Decoding(old));
+        let settled = match self.stage {
+            Stage::Idle => true,
+            Stage::Decoding(_) => {
+                current.is_some_and(|tag| self.audible.is_none_or(|a| a.tag == tag))
+            }
+            _ => false,
+        };
+        if !settled || self.restart.is_some() || place >= self.queue.tracks() {
+            return false;
+        }
+        self.alias = current.map(|tag| (tag, place));
+        self.cursor = place;
+        if let Some(a) = &mut self.audible {
+            a.track = place;
+        }
+        if let Some((track, frame)) = self.seek_base {
+            self.seek_base = Some((if track == old { place } else { track }, frame));
+        }
+        self.prepared = None;
+        if current.is_some() {
+            self.stage = Stage::Decoding(place);
+            self.prepared = self.prepare_after(place);
+        }
+        true
+    }
+
+    fn track_of(&self, tag: Tag) -> usize {
+        match self.alias {
+            Some((t, place)) if t == tag => place,
+            _ => plain_track(tag),
         }
     }
 
@@ -628,7 +672,7 @@ where
 
     /// Hands core 1 `design` and the gain stage for the stream `tag`.
     fn publish(&mut self, tag: Tag, reset: bool, design: &Design) {
-        let tags = self.queue.replay_gain(track_of(tag));
+        let tags = self.queue.replay_gain(self.track_of(tag));
         let gain = to_q28(times(design.preamp, replay_gain(self.rg, tags)));
         let active = &design.bands[..design.active];
         let mut bands = [[0i32; 5]; neo_link::EQ_BANDS];
@@ -716,6 +760,7 @@ where
         self.audible = None;
         self.started = None;
         self.opened = None;
+        self.alias = None;
         self.close_wanted = false;
         let ready = self.prepared.take().filter(|p| p.track == track);
         self.seek_base = None;
@@ -781,8 +826,14 @@ where
     fn post_open(&mut self, p: Prepared<C::Input>, flush: Flush) {
         let track = p.track;
         let mut tag = track as Tag;
-        if self.opened.is_some_and(|last| track_of(last) == track) {
-            tag = self.opened.unwrap_or(0) ^ LAP;
+        if let Some(last) = self.opened.filter(|&last| self.track_of(last) == track) {
+            // The same track again: the other lap's tag. Its own number,
+            // not the last tag's, which a requeue may have renumbered.
+            tag |= (last & LAP) ^ LAP;
+        }
+        // The renumbered stream keeps its tag until it has played out.
+        if self.alias.is_some_and(|(t, _)| t == tag) {
+            tag ^= LAP;
         }
         match self.core1.open(p.codec, p.input, tag, flush) {
             Ok(()) => {
@@ -868,7 +919,7 @@ where
                 if let Some(format) = self.last_format {
                     self.begin_segment(tag, format, true);
                 }
-                let track = track_of(tag);
+                let track = self.track_of(tag);
                 if stage == Stage::Seeking(track, frame) {
                     self.stage = Stage::Decoding(track);
                     self.audible = None;
@@ -883,7 +934,7 @@ where
                 }
             }
             Event::Ended { tag, status } => {
-                let track = track_of(tag);
+                let track = self.track_of(tag);
                 if stage != Stage::Decoding(track) {
                     return;
                 }
@@ -933,7 +984,7 @@ where
             let Some((tag, format)) = self.core1.front() else {
                 return;
             };
-            let track = track_of(tag);
+            let track = self.track_of(tag);
             if self.sink_format != Some(format) {
                 if self.sink.pending() > 0 {
                     return;
@@ -942,6 +993,11 @@ where
                 self.sink_format = Some(format);
             }
             if self.audible.is_none_or(|a| a.tag != tag) {
+                // The ring plays in order: a renumbered stream that came
+                // before this one has played out.
+                if self.alias.is_some_and(|(t, _)| t != tag) {
+                    self.alias = None;
+                }
                 let base = self.seek_base.take().filter(|&(t, _)| t == track);
                 let frame = base.map_or(0, |(_, f)| f);
                 self.audible = Some(Audible {

@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use neo_fs::BlockDevice;
+use neo_fs::{BlockDevice, BlockWrite};
 
 pub const VOLUMES: [(&str, &[u8], &str); 6] = [
     (
@@ -69,6 +69,8 @@ pub struct Sparse {
     blocks: HashMap<u64, Block>,
     pub total: u64,
     pub reads: u64,
+    /// Every block written, in order.
+    pub log: Vec<(u64, [u8; 512])>,
 }
 
 impl Sparse {
@@ -100,6 +102,7 @@ impl Sparse {
             blocks,
             total,
             reads: 0,
+            log: Vec::new(),
         }
     }
 
@@ -221,4 +224,20 @@ pub fn expected(size: u64, seed: u64, valid: Option<u64>) -> Vec<u8> {
         out[valid as usize..].fill(0);
     }
     out
+}
+
+impl BlockWrite for Sparse {
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), OutOfRange> {
+        assert_eq!(buf.len() % 512, 0);
+        for (i, chunk) in buf.chunks_exact(512).enumerate() {
+            let lba = lba + i as u64;
+            if lba >= self.total {
+                return Err(OutOfRange);
+            }
+            let block: [u8; 512] = chunk.try_into().unwrap();
+            self.log.push((lba, block));
+            self.set(lba, block);
+        }
+        Ok(())
+    }
 }

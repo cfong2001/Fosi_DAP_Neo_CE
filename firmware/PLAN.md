@@ -76,7 +76,7 @@ simulator's goldens for the same card and keys pixel for pixel
 ## Release blockers
 
 - **Update path.** Done (unit 3c). At boot the firmware looks for `RKNANOFW.IMG` or the highest `DP3_Vnnn.IMG` on DAP Sys, as stock module 1 does, and runs stock's installer (module 8, byte-identical, its calls relinked). In emulation it makes the same 53,280 eMMC writes as stock's own run, in the same order with the same data. It refuses a damaged file before any write, and it leaves a file that is already installed alone. Stock reinstalls such a file at every boot. Not yet run on hardware.
-- **Module 0 code space.** Solved (unit 3d). With the interface, the interrupt-driven audio (3f), the display's DMA path with neo-ui at opt-level "s" (3e) and the EQ on core 1 with the cached cover (3g), module 0 holds 156,316 of 171,028 bytes. Fonts and icons sit in stock module 61, the voice-recorder overlay, which neither the boot validator nor the installer loads (flash gate rule 5). Font B is read from the package on demand.
+- **Module 0 code space.** Solved (unit 3d). With the interface, the interrupt-driven audio (3f), the display's DMA path with neo-ui at opt-level "s" (3e) and the EQ on core 1 with the cached cover (3g), module 0 holds 156,316 of 171,028 bytes. Unit 4a (card writes, the index on the card, resume) brings it to 170,816: 212 bytes are left. Fonts and icons sit in stock module 61, the voice-recorder overlay, which neither the boot validator nor the installer loads (flash gate rule 5). Font B is read from the package on demand.
 
 Unit 3d status (2026-11-29): done. Every simulator screen runs on the device; 11 of them equal ui-sim's goldens pixel for pixel in dual-core emulation (tests/test_ui.py). Baseline JPEG covers decode on core 0. PNG and progressive JPEG covers show the no-art tile, because a 32 KiB inflate window does not fit. Stack peaks at 14,848 of 16,384 bytes. Not yet run on hardware.
 
@@ -146,6 +146,35 @@ run. Stock has no live storage DMA path (the helper at 0x0305e824 is never
 called and the controller's DMA enable bit is never set), so the program
 load stays on the CPU.
 
+## Wave 4: the library and the card
+
+Unit 4a status (2026-11-29): done in emulation. The default image writes
+the microSD card: `/NEOCE.CFG` and `/NEOCE.IDX` in its root, created or
+grown through fresh clusters and swapped in by one directory sector, so
+fsck.fat accepts the card after every block written (DESIGN.md, "Card
+writes"; `tests/test_settings_write.py`). The `read-only` feature compiles
+every card write out. The library keeps 2 bytes a track in RAM and its
+names and tags in `/NEOCE.IDX`, read through a four-sector cache when a
+screen shows them; it comes up in slices of the main loop while the last
+track resumes at the frame last heard, and the play order (scope,
+playlist, the saved shuffle) takes over from it without a break. A
+low-battery switch-off writes the settings first. `tests/test_library.py`,
+core 0 at an assumed 200 MHz and the card model's timing, on 20,000
+tracks with names of about 90 characters and four tags each: the rebuild
+takes 19.4 s with core 1 off (its longest main-loop pass 21 ms), RAM holds
+2.1 bytes a track before the play order, the index loads 2.3 s after the
+first pass, /Big's 1,000 rows open in 16 ms, each of 999 scroll detents is
+drawn within 18 ms (median 15), the last track sounds 13 ms after OK and
+Now Playing is drawn in 24 ms. In `tests/test_latency.py` a rebuild of
+the card while its last track plays keeps every Vol+ tap within 0 ms and
+plays with no underrun. Module 0 holds 170,816 of 171,028 bytes. Misses:
+the index's reuse (2.3 s) is bound by the census of every directory entry;
+on the small test cards, the first sample comes 3 ms (test_play) later, a
+skip within one decoder 1 to 4 ms later and SysTick's longest wait 0.3 to
+0.8 ms longer than before (card writes and slices inside the engine lock),
+all still inside 3f's targets; exFAT cards keep their index in RAM. Not
+yet run on hardware.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
@@ -153,7 +182,7 @@ candidate for wave 4 or later, in rough order of value for effort.
 
 - Sample-exact gapless for every format (done) and optional crossfade, since core 0 now mixes PCM.
 - ReplayGain (done) and a true-peak limiter instead of clipping.
-- Instant resume: last track, position and queue restored at power-on.
+- Instant resume: last track, position and queue restored at power-on (done, unit 4a).
 - Queue editing: add next, add to end, reorder, save as M3U.
 - Search and fast-scroll by letter over the library index.
 - Smooth scrolling lists, Cover Flow and animated transitions, once 3e lands.
@@ -180,10 +209,12 @@ reset. Check: battery current measured against patched CE.
 | Stock or CE limit | New firmware |
 |---|---|
 | WMA dropped for Opus; no HE-AAC | WMA v1/v2, HE-AAC v1/v2 and Opus together (done) |
-| M3U up to 150 tracks from 32 folders (CE code space) | bounded by RAM only |
+| M3U up to 150 tracks from 32 folders (CE code space) | the play order's RAM only: 2 bytes a place |
 | EQ presets use 5 of 31 bands; AutoEQ only at build time | 31-band presets and AutoEQ files chosen in the menu |
 | Gapless only between same-format files, not sample-exact | sample-exact for every format with delay and padding data |
-| Library near 20,000 tracks in V162 slots | one library sized by card capacity |
+| Library near 20,000 tracks in V162 slots | 2 bytes of RAM a track, names and tags in `/NEOCE.IDX` on the card: about 36,000 tracks (65,534 at most), 20,000 measured (unit 4a) |
+| Settings and library written to internal storage, rebuilt with the screen held | settings and index on the card, written so a power cut leaves a sound volume; the index reused while the card is unchanged and rebuilt in slices, the last track playing meanwhile (unit 4a) |
+| Resume only to the last folder | last track, frame last heard, play order and shuffle restored with no audible jump (unit 4a) |
 | DAC filter fixed in stock menus | selectable |
 | Bluetooth auto-off fixed at 5 minutes | configurable |
 | Vorbis decoded at about 40 dB SNR | full precision, 85 to 97 dB |
@@ -214,5 +245,9 @@ reset. Check: battery current measured against patched CE.
 | 2026-11-29 | Interface fonts and icons in stock module 61, one gate rule for it | the voice recorder overlay; module 1 loads only modules 2 and 4, module 8 none; 37 KB out of module 0 |
 | 2026-11-29 | Non-Latin text from stock's Font B in the package, 33 bytes a glyph on demand | 2.1 MB stays stock in the resources; a 64-glyph cache in RAM |
 | 2026-11-29 | Neo keys: hold OK is Back, OK on Now Playing pauses, hold Vol+/Vol- skips | the Neo has no Back or Play key; every screen stays reachable |
+| 2026-11-29 | Card writes by default, a `read-only` feature to compile them out | the owner's choice; every write goes through one writer whose order is argued in DESIGN.md and checked by fsck.fat after each block |
+| 2026-11-29 | Root files replaced through a fresh chain and one directory sector, never resized in place | a cut leaves at worst lost clusters, never a cross-link or a chain shorter than its size |
+| 2026-11-29 | Library names and tags in `/NEOCE.IDX`, RAM 2 bytes a track | 20,000 tracks with long names would need about 2 MB of RAM; the card has room, a four-sector cache serves the screens |
+| 2026-11-29 | Resume by path first, then renumber the playing track into the rebuilt order (`Player::requeue`) | a rebuild of a large card takes seconds; the sound starts at once and never restarts |
 | 2026-11-29 | Covers: own baseline JPEG decoder, no PNG | JPEG fits 13 KB of RAM and 5 KB of code; PNG's 32 KB inflate window does not fit beside the 190 px cover |
 | 2026-11-29 | Release profile at opt-level z | 15.5 KB smaller; the DSP runs faster, drawing about 40% more instructions |

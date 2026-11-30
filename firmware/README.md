@@ -17,13 +17,18 @@ What it should do:
 - Read the internal eMMC (read only) and find its ten decoders, the interface's fonts and icons (a blob in stock module 61, `tools/ui_assets.py`) and stock's Font B in the firmware slot it booted from.
 - Show the interface of `crates/ui` (Home, Music, Playlists, Settings with the EQ, DAC filter and Power Profile, Now Playing with the theater ground and the cover, track info, the lock screen): the screens of `crates/ui-sim`'s goldens, drawn into a 16-row band in HIGH_RAM and sent to the panel as the rectangles that changed.
   Text other than Latin comes from stock's Font B, read from the package. A track's cover is read from its tags and decoded once per track (baseline JPEG, `crates/cover`); progressive JPEG, PNG and Ogg covers show the no-art tile.
-- Index the whole card at boot: every folder, every file it can play (by content, whatever its name) with its tags, and every `.m3u` or `.m3u8`.
-  The index is bounded by RAM (176 KiB, about 1,500 tracks at 110 bytes each with long names and titles), not by a track count.
-  If `/NEOCE.IDX` holds an index image whose fingerprint (every folder's names, sizes and kinds) still matches the card, it is loaded instead of reading every file again; else the index is rebuilt.
-- Start playing at boot: all tracks in library order (folders by path, then files by name, both in natural order: `Disc 2` before `Disc 10`), or what `/NEOCE.CFG` asks for.
+- Index the whole card: every folder, every file it can play (by content, whatever its name) with its tags, and every `.m3u` or `.m3u8`.
+  RAM keeps 2 bytes a track and 2 a place in the play order (a 160 KiB arena, about 36,000 tracks; 65,534 at most); names and tags stay in `/NEOCE.IDX` on the card and are read through a small cache when a screen shows them.
+  If `/NEOCE.IDX` holds an index whose fingerprint (every entry's name, size, first cluster and kind) still matches the card, it is loaded; else the index is built again and the file rewritten.
+  Either way the library comes up in slices of the main loop, so the interface, the keys and the sound go on meanwhile.
+- Resume at power-on: the last track starts at once at the frame last heard, found by its path while the library comes up; then the play order (scope, playlist and the same shuffle) takes over from it without a break.
+  Without a last track it plays all tracks in library order (folders by path, then files by name, both in natural order: `Disc 2` before `Disc 10`), or what `/NEOCE.CFG` asks for.
   It plays FLAC, WAV, ALAC, APE, DSD, MP3, AAC and HE-AAC, Ogg Vorbis, Opus and WMA.
 - Read `/NEOCE.CFG`, a text file (format in `crates/playback/src/settings.rs`), for: the volume; the 31-band EQ in 0.1 dB, its preamp (`auto` or a level); ReplayGain (`off`, `track` or `album`, a preamp, clip protection); the scope (`all`, `folder` or `album` of the last track, or `playlist` with a path); shuffle; repeat (`off`, `all`, `one`); pausing when the headphones come out (`jack-pause`, on by default); the last track and frame, where playback resumes; and the interface's theme, theater and focus mode, DAC filter, brightness, screen-off and power-off times and Bluetooth auto-off.
-  This image only reads it. Built with `--features sd-write`, it also rewrites it in place, 3 s after a change and at power off, and writes the index image into `/NEOCE.IDX` after a rebuild: both files must already exist and be large enough (1 KiB; the index needs 64 bytes plus its words in use, at most 176 KiB), since the image never changes the FAT, a directory or a file's size (`tests/test_settings_write.py`). It never writes the internal storage.
+  The image writes it 3 s after a change and before it switches off (the low-battery switch-off too): in place when the file is large enough, else as a new 2 KiB file.
+- Write the card, by default: only `/NEOCE.CFG` and `/NEOCE.IDX`, in its root, on FAT16 and FAT32 cards (exFAT cards get the settings rewritten in place, if the file is there and large enough, and the index kept in RAM).
+  A file is created or grown through fresh clusters and swapped in by one directory sector, so a power cut at any write leaves a volume fsck accepts, at worst with lost clusters (firmware/DESIGN.md, "Card writes"; `tests/test_settings_write.py`).
+  It never writes the internal storage, but for the update path. Built with `--features read-only`, it has no card write at all, and the index lives in RAM, bounded by it.
 - Apply the EQ and ReplayGain in fixed point, the EQ's filtering on core 1 (31 bands fit at 96 kHz), with 36 dB of headroom inside and the automatic preamp; a flat EQ with no gain is bit for bit the decoded PCM.
 - Pause when the headphones come out (the jack detect of unit 2a, 150 ms filter), unless `jack-pause off`.
 - Join files of one format with no gap, even when the next one needs another decoder.
@@ -66,7 +71,7 @@ Deliberate differences from stock, each explained in its module:
 - Stock learns its firmware slot from module 1, which this image does not run, so it finds the slot that holds its own module 0 (`crates/hal/src/package.rs`).
 - Stock reads its SARADC in an interrupt; this image polls it once per millisecond (`crates/hal/src/adc.rs`).
 
-Known limits of this candidate: the index walk runs in one go at boot and insertion, so a large card holds the screen until it ends (the keys stay live, and volume steps reach the DAC within a millisecond); a cover is decoded in one go when its track starts, so a large one holds the screen (3.3 s for a 1200 x 1200 JPEG at an assumed 200 MHz; the sound, the keys and core 1 go on meanwhile); there is no battery reading or clock yet, so neither shows; Bluetooth is only an indicator; the EQ menu offers four built-in curves and the card's own `eq-gains`; 31 active EQ bands need about 88 million core-0 instructions a second at 44.1 kHz stereo (32 per sample and band, measured in emulation) and 190 million at 96 kHz, which core 0 does not have at 200 MHz (`tests/test_latency.py`: the output goes silent for 11% of the time and the interface stops): listen for dropouts with the EQ on at 88.2 kHz and above; and a skip to a track that needs another decoder takes about 90 ms (the program loads from the eMMC), one at another rate about 240 ms (the DAC's 80 ms settle and, with the EQ on, the new rate's design).
+Known limits of this candidate: a card that changed builds its index again, about 20 s for 20,000 tracks at an assumed 200 MHz (the screen, the keys and the resumed track go on meanwhile, but the lists stay empty until it ends; tests/test_library.py); a cover is decoded in one go when its track starts, so a large one holds the screen (3.3 s for a 1200 x 1200 JPEG at an assumed 200 MHz; the sound, the keys and core 1 go on meanwhile); there is no battery reading or clock yet, so neither shows; Bluetooth is only an indicator; the EQ menu offers four built-in curves and the card's own `eq-gains`; 31 active EQ bands need about 88 million core-0 instructions a second at 44.1 kHz stereo (32 per sample and band, measured in emulation) and 190 million at 96 kHz, which core 0 does not have at 200 MHz (`tests/test_latency.py`: the output goes silent for 11% of the time and the interface stops): listen for dropouts with the EQ on at 88.2 kHz and above; and a skip to a track that needs another decoder takes about 90 ms (the program loads from the eMMC), one at another rate about 240 ms (the DAC's 80 ms settle and, with the EQ on, the new rate's design).
 
 Latency (`tests/test_latency.py`, both cores emulated, core 0 at an assumed 200 MHz with one instruction per cycle, 31 EQ bands at 44.1 kHz, a 977 KiB cover decoding and full redraws): a volume step reaches the DAC within 1 ms of the key; a pause is silent 6 to 8 ms after OK comes up (the 2 ms fade-out starts before) and a resume sounds within 6 ms; a skip to the next file of the same decoder plays its first sample 21 ms after the hold counts as long; no underrun. The highlighted track now runs ahead of what you hear by the staged 20 ms and the 6 ms ring, not 0.37 s.
 
@@ -112,7 +117,8 @@ The stock updater installs files with those names.
 - `tests/test_boot.py`: boots the packed image under Unicorn and drives its inputs.
 - `tests/test_play.py`: plays a card on both cores in emulation and compares the output with `emu.py`.
 - `tests/test_latency.py`: times the keys, the skips and the underruns under the worst load the interface and the card make, on both cores in emulation.
-- `tests/test_settings_write.py`: builds the `sd-write` variant and checks in emulation that it writes the index image and rewrites `/NEOCE.CFG` in place, only those files' sectors, across a fragmented chain, and that a second boot loads the index without reading the track.
+- `tests/test_settings_write.py`: checks in emulation that the image creates `/NEOCE.IDX` and `/NEOCE.CFG`, grows the index file and rewrites the settings in place, that fsck.fat accepts the card after every block written, that the low-battery switch-off saves first, that a second boot loads the index, and that the `read-only` build writes nothing.
+- `tests/test_library.py`: a 20,000-track card with long names and tags: the rebuild, then the index's reuse, browsing a folder, scrolling a 1,000-entry list, starting a track and Now Playing, each timed in emulation.
 - `tests/stock_oracle.py`: records stock's own hardware routines into `crates/hal/tests/stock/`, with the audio routines in `tests/stock_audio.py` and the interrupt controller in `tests/stock_nvic.py`.
 - `tests/test_pack.py`: checks that `pack.py` refuses bad inputs.
 - `PINS.txt`: the image hash a build must reproduce.
@@ -128,7 +134,9 @@ cd firmware
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo clippy --release -p neo-device --target thumbv7m-none-eabi -- -D warnings
+cargo clippy --release -p neo-device --target thumbv7m-none-eabi --features read-only -- -D warnings
 cargo test
+cargo test -p neo-hal --no-default-features
 ./build.sh --check
 python3 tools/gen_sort_fixture.py --check
 python3 tests/test_pack.py
@@ -137,6 +145,8 @@ python3 tests/test_boot.py
 make -C core1 vectors
 python3 tests/test_play.py
 python3 tests/test_latency.py
+python3 tests/test_settings_write.py
+python3 tests/test_library.py
 ```
 
 `build.sh` prints the image's SHA-256.

@@ -1,35 +1,44 @@
 //! The card's library: every folder, audio file and playlist on a volume,
-//! with the tags the player needs, and the play order built from it.
+//! and the play order built from it.
 //!
-//! Everything lives in one arena of `u32` words that the caller lends, so
-//! the library is as large as the RAM given to it, not a track count.
-//! Records grow up from the start; the table of track records grows down
-//! from the end; the play order sits in the free words between them.
+//! The library lives in two places. RAM holds what browse order, the play
+//! order and shuffle need, in an arena of `u16` the caller lends: per
+//! folder its parent, its run of tracks and where its name is (6 words),
+//! per playlist its folder and place (4 words), per track its album (1
+//! word), and the play order (1 word a place). A track is its library
+//! position. Names, tags and where each file is go to the index file on
+//! the card (`/NEOCE.IDX` on the device), read through [`Card`] when a
+//! screen or the player needs them. So the RAM cost is 2 bytes a track
+//! and 2 a place in the order, whatever the names and tags.
 //!
-//! [`Index::build`] walks the volume depth first (at most [`DEPTH`]
-//! folders deep) and asks an inspector what each file is: [`inspect`]
-//! probes it with `neo-link` and reads its tags with `neo-tags`. Then the
-//! tracks are sorted into library order: folders by path and files by
-//! name, both with `neo-core`'s natural sort. A folder's tracks are then
-//! one run of that order.
+//! The index file:
 //!
-//! A track is found again on the card by its folder chain and the
-//! ordinal of each entry in its directory, so no file system handle is
-//! kept per track. Playlist entries resolve against the index alone.
+//! - bytes 0..512: the header ([`HEADER`] words: magic, version, the
+//!   card's [`Census`] fingerprint, the counts and the region offsets);
+//! - from 512: the RAM image, the arena's regions as RAM holds them;
+//! - the track table: per library position, its entry's heap offset;
+//! - the heap: per track its location (first cluster, size), codec,
+//!   numbers, ReplayGain, file name, title, album and artist; per folder
+//!   and playlist its name (and a playlist's location).
 //!
-//! The arena holds plain words, so the index is also a file image
-//! ([`Index::image_word`], [`Index::restore`]): a header with the walk's
-//! [`fingerprint`], then the records and the track table. A card whose
-//! folders still give that fingerprint can load it instead of reading
-//! every file's tags again.
+//! [`Census`] walks the directories alone (names, sizes, first clusters)
+//! for the fingerprint and the counts that size the regions. A card whose
+//! fingerprint matches the file's loads its RAM image ([`Index::restore`]).
+//! Otherwise [`Builder`] walks the card depth first, a bounded slice at a
+//! time ([`Builder::step`]), so the interface and the sound go on: each
+//! folder's files are probed and their entries written to the heap, then
+//! sorted by name in natural order (`neo-core`), and given the next
+//! library positions; then its subfolders, sorted the same way, in turn.
+//! Library order is therefore folders by path, then files by name, and a
+//! folder's tracks are one run of it.
 
 use core::cmp::Ordering;
 
 #[cfg(not(target_endian = "little"))]
-compile_error!("Index::text borrows packed strings: little-endian targets only");
+compile_error!("the arena is written as bytes: little-endian targets only");
 
 use neo_core::sort;
-use neo_fs::{BlockDevice, DirEntry, File, Volume};
+use neo_fs::{BlockDevice, DirCursor, DirEntry, File, Volume};
 use neo_link::Codec;
 use neo_link::probe::probe;
 use neo_tags::{Source, Tags};
@@ -38,14 +47,24 @@ use crate::dsp::ReplayGain;
 
 /// Folders deeper than this are not walked.
 pub const DEPTH: usize = 24;
-const NONE: u32 = u32::MAX;
-const FOLDER: u32 = 1;
-const TRACK: u32 = 2;
-const ALBUM: u32 = 3;
-const PLAYLIST: u32 = 4;
-/// Name bytes kept, and units compared.
-const NAME: usize = 255 * 3;
-const UNITS: usize = 256;
+const NONE: u16 = u16::MAX;
+/// Tracks, folders and playlists are counted in `u16`.
+pub const MOST: usize = NONE as usize - 1;
+/// Name bytes kept: 255 UTF-16 units as UTF-8.
+pub const NAME: usize = 255 * 3;
+/// Units of a name the sort compares at most.
+const UNITS: usize = 255;
+/// Words before the RAM image in the index file, and its byte offset.
+pub const HEADER: usize = 32;
+const IMAGE_AT: u64 = 512;
+const MAGIC: u32 = u32::from_le_bytes(*b"NIX2");
+const VERSION: u32 = 2;
+/// A track entry's fixed part on the heap, before its four strings.
+const TRACK_HEAD: usize = 40;
+/// A playlist entry's: its location and its name's length.
+const LIST_HEAD: usize = 16;
+/// The root files the device writes, left out of the fingerprint.
+const OWN: [&str; 2] = ["NEOCE.IDX", "NEOCE.CFG"];
 
 /// What an inspector says a file is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,17 +75,17 @@ pub enum Found {
     Playlist,
 }
 
-/// What [`Index::build`] did.
+/// What a build found.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Built {
     pub folders: u32,
     pub tracks: u32,
     pub playlists: u32,
-    /// Entries dropped because the arena was full.
+    /// Entries dropped because RAM or a count was full.
     pub dropped: u32,
     /// Folders not walked: too deep, or unreadable.
     pub skipped: u32,
-    /// FNV-1a over every entry walked: names, sizes and kinds in order.
+    /// [`Census::fingerprint`] of the card it was built from.
     pub fingerprint: u64,
 }
 
@@ -79,23 +98,121 @@ pub enum Scope {
     Folder,
     /// The current track's album, by disc and track number.
     Album,
-    /// A playlist's entries, in its order.
+}
+
+/// Something the library holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Folder(u32),
+    /// A library position.
+    Track(usize),
     Playlist(u32),
 }
 
-/// A record's place in the arena.
-pub type Ref = u32;
-
-pub struct Index<'a> {
-    words: &'a mut [u32],
-    used: usize,
-    tracks: usize,
-    order: usize,
-    built: Built,
+/// The index file, for reading.
+pub trait Card {
+    /// Fills `buf` from byte `at`; false if it cannot.
+    fn read(&mut self, at: u64, buf: &mut [u8]) -> bool;
 }
 
-fn header(kind: u32, words: usize) -> u32 {
-    kind | (words as u32) << 8
+/// The index file, for writing during a build: each `stream` writes its
+/// bytes in order, never going back (0 the heap, 1 the track table, 2 the
+/// header and the RAM image). A heap write that fails drops its entry; a
+/// table or header write that fails fails the build.
+pub trait Out {
+    fn put(&mut self, stream: usize, at: u64, data: &[u8]) -> bool;
+}
+
+/// A track's entry on the heap, all but its strings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Entry {
+    /// For [`Volume::file_at`].
+    pub location: [u32; 3],
+    pub codec_index: u8,
+    pub disc: u8,
+    pub number: u16,
+    /// File name, title, album and artist, in bytes.
+    pub lens: [u16; 4],
+    pub rg: ReplayGain,
+    at: u64,
+}
+
+impl Entry {
+    pub fn codec(&self) -> Codec {
+        Codec::ALL[usize::from(self.codec_index) % Codec::ALL.len()]
+    }
+
+    fn parse(b: &[u8; TRACK_HEAD], at: u64) -> Self {
+        let w = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        let h = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+        let gain = |i| Some(w(i) as i32).filter(|&g| g != i32::MIN);
+        let peak = |i| Some(w(i)).filter(|&p| p != u32::MAX);
+        Entry {
+            location: [w(0), w(4), w(8)],
+            codec_index: b[12],
+            disc: b[13],
+            number: h(14),
+            lens: [h(16), h(18), h(20), h(22)],
+            rg: ReplayGain {
+                track_gain: gain(24),
+                track_peak: peak(28),
+                album_gain: gain(32),
+                album_peak: peak(36),
+            },
+            at,
+        }
+    }
+}
+
+/// The counts and offsets the header carries.
+#[derive(Clone, Copy, Debug, Default)]
+struct Head {
+    built: Built,
+    /// Room for folders, playlists and tracks in RAM and in the file.
+    cap: [usize; 3],
+    table: u64,
+    heap: u64,
+}
+
+impl Head {
+    fn lists_at(&self) -> usize {
+        6 * self.cap[0]
+    }
+
+    fn albums_at(&self) -> usize {
+        self.lists_at() + 4 * self.cap[1]
+    }
+
+    /// Words of the RAM image: the order starts after it.
+    fn fixed(&self) -> usize {
+        self.albums_at() + self.cap[2]
+    }
+
+    fn words(&self) -> [u32; 16] {
+        let b = self.built;
+        [
+            MAGIC,
+            VERSION,
+            b.fingerprint as u32,
+            (b.fingerprint >> 32) as u32,
+            b.folders,
+            b.tracks,
+            b.playlists,
+            b.dropped,
+            b.skipped,
+            self.cap[0] as u32,
+            self.cap[1] as u32,
+            self.cap[2] as u32,
+            self.table as u32,
+            self.heap as u32,
+            0,
+            0,
+        ]
+    }
+}
+
+fn align(at: u64) -> u64 {
+    at.next_multiple_of(512)
 }
 
 fn fnv(hash: &mut u64, bytes: &[u8]) {
@@ -105,15 +222,34 @@ fn fnv(hash: &mut u64, bytes: &[u8]) {
     }
 }
 
-/// UTF-8 into UTF-16 units, cut at [`UNITS`].
-fn units<'b>(text: &[u8], out: &'b mut [u16; UNITS]) -> &'b [u16] {
-    let text = core::str::from_utf8(text).unwrap_or("");
-    let mut n = 0;
+/// A UTF-8 name's natural sort key (`neo_core::sort::key`), cut at `n`
+/// key units: the build sorts on these, so a binary search must too.
+fn sort_key<'b>(text: &[u8], n: usize, out: &'b mut [u16; UNITS]) -> &'b [u16] {
+    let text = match core::str::from_utf8(text) {
+        Ok(t) => t,
+        Err(e) => core::str::from_utf8(&text[..e.valid_up_to()]).unwrap_or(""),
+    };
+    let mut units = [0u16; UNITS];
+    let mut len = 0;
     for unit in text.encode_utf16().take(UNITS) {
-        out[n] = unit;
+        units[len] = unit;
+        len += 1;
+    }
+    let n = key_units(&units[..len], &mut out[..n.min(UNITS)]);
+    &out[..n]
+}
+
+/// Writes the natural sort key of `name` into `out`, as many units as fit:
+/// key units are a name's folded units, digit-run marks and counts, all
+/// below 0x10000, so comparing two cut keys as slices orders as
+/// `neo_core::sort::compare` does on their names.
+fn key_units(name: &[u16], out: &mut [u16]) -> usize {
+    let mut n = 0;
+    for (slot, unit) in out.iter_mut().zip(sort::key(name)) {
+        *slot = unit as u16;
         n += 1;
     }
-    &out[..n]
+    n
 }
 
 /// Names equal as FAT compares them: letter case ignored.
@@ -124,566 +260,393 @@ fn same_name(a: &[u8], b: &str) -> bool {
         .eq(b.chars().flat_map(char::to_uppercase))
 }
 
-/// Heapsort over `order`, a total order. One routine behind a `dyn`
-/// comparator for every sort here: `sort_unstable_by` would build a
-/// quicksort per call site (4.8 KB each on the device).
-#[inline(never)]
-fn sort_words(words: &mut [u32], order: &mut dyn FnMut(u32, u32) -> Ordering) {
-    let mut sift = |words: &mut [u32], mut root: usize, end: usize| {
-        loop {
-            let mut child = 2 * root + 1;
-            if child >= end {
-                return;
-            }
-            if child + 1 < end && order(words[child], words[child + 1]) == Ordering::Less {
-                child += 1;
-            }
-            if order(words[root], words[child]) != Ordering::Less {
-                return;
-            }
-            words.swap(root, child);
-            root = child;
+fn bytes(words: &[u16]) -> &[u8] {
+    // SAFETY: u16 has no padding and any byte is a valid u8; the slice
+    // covers exactly the words' memory.
+    unsafe { core::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 2) }
+}
+
+fn bytes_mut(words: &mut [u16]) -> &mut [u8] {
+    // SAFETY: as in `bytes`; any bytes are valid u16s.
+    unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast(), words.len() * 2) }
+}
+
+/// One heapsort, a few sifts a call: `done` once `words` is in `order`.
+#[derive(Clone, Copy, Debug, Default)]
+struct Sort {
+    /// The next root to sift while the heap is built, plus one.
+    root: usize,
+    /// The end of the heap once it is built.
+    end: usize,
+    built: bool,
+}
+
+impl Sort {
+    fn new(n: usize) -> Self {
+        Sort {
+            root: n / 2,
+            end: n,
+            built: false,
         }
-    };
-    let n = words.len();
-    for root in (0..n / 2).rev() {
-        sift(words, root, n);
     }
-    for end in (1..n).rev() {
-        words.swap(0, end);
-        sift(words, 0, end);
+
+    /// Up to `sifts` sifts; true once sorted.
+    #[inline(never)]
+    fn run(
+        &mut self,
+        words: &mut [u16],
+        sifts: usize,
+        order: &mut dyn FnMut(u16, u16) -> Ordering,
+    ) -> bool {
+        let mut sift = |words: &mut [u16], mut root: usize, end: usize| {
+            loop {
+                let mut child = 2 * root + 1;
+                if child >= end {
+                    return;
+                }
+                if child + 1 < end && order(words[child], words[child + 1]) == Ordering::Less {
+                    child += 1;
+                }
+                if order(words[root], words[child]) != Ordering::Less {
+                    return;
+                }
+                words.swap(root, child);
+                root = child;
+            }
+        };
+        for _ in 0..sifts {
+            if !self.built {
+                if self.root == 0 {
+                    self.built = true;
+                    continue;
+                }
+                self.root -= 1;
+                sift(words, self.root, self.end);
+            } else if self.end > 1 {
+                self.end -= 1;
+                words.swap(0, self.end);
+                sift(words, 0, self.end);
+            } else {
+                return true;
+            }
+        }
+        self.built && self.end <= 1
     }
 }
 
-fn natural(a: &[u8], b: &[u8]) -> Ordering {
-    let (mut ua, mut ub) = ([0; UNITS], [0; UNITS]);
-    sort::compare(units(a, &mut ua), units(b, &mut ub))
+pub struct Index<'a> {
+    a: &'a mut [u16],
+    h: Head,
+    order: usize,
 }
 
 impl<'a> Index<'a> {
-    pub fn new(words: &'a mut [u32]) -> Self {
+    pub fn new(a: &'a mut [u16]) -> Self {
         Index {
-            words,
-            used: 0,
-            tracks: 0,
+            a,
+            h: Head::default(),
             order: 0,
-            built: Built::default(),
         }
     }
 
     pub fn built(&self) -> Built {
-        self.built
+        self.h.built
     }
 
     pub fn tracks(&self) -> usize {
-        self.tracks
+        self.h.built.tracks as usize
     }
 
-    /// Words in use for records and the track table.
+    /// Words of the arena in use, the play order's included.
     pub fn words_used(&self) -> usize {
-        self.used + self.tracks
+        self.h.fixed() + self.order
     }
 
     pub fn clear(&mut self) {
-        (self.used, self.tracks, self.order) = (0, 0, 0);
-        self.built = Built::default();
+        self.h = Head::default();
+        self.order = 0;
     }
 
-    fn kind(&self, at: Ref) -> u32 {
-        self.words[at as usize] & 0xFF
+    /// Where the track table starts in the index file: the header and the
+    /// RAM image come before it.
+    pub fn file_start(&self) -> u64 {
+        self.h.table
     }
 
-    fn len(&self, at: Ref) -> usize {
-        (self.words[at as usize] >> 8) as usize
+    fn folder(&self, f: u32, k: usize) -> u16 {
+        self.a[6 * f as usize + k]
     }
 
-    fn word(&self, at: Ref, i: usize) -> u32 {
-        self.words[at as usize + i]
+    fn text_at(&self, word: usize) -> u64 {
+        self.h.heap + (u64::from(self.a[word]) | u64::from(self.a[word + 1]) << 16)
     }
 
-    fn free(&self) -> usize {
-        self.words.len() - self.tracks - self.used
-    }
-
-    /// Appends a record of `fields` and up to two strings, or `None` when
-    /// it does not fit beside `reserve` more words.
-    fn push(
-        &mut self,
-        kind: u32,
-        fields: &[u32],
-        strings: [&[u8]; 2],
-        reserve: usize,
-    ) -> Option<Ref> {
-        let bytes = strings[0].len() + strings[1].len();
-        let words = 1 + fields.len() + 1 + bytes.div_ceil(4);
-        if words + reserve > self.free() {
-            return None;
-        }
-        let at = self.used;
-        self.words[at] = header(kind, words);
-        self.words[at + 1..at + 1 + fields.len()].copy_from_slice(fields);
-        let lens = at + 1 + fields.len();
-        self.words[lens] = strings[0].len() as u32 | (strings[1].len() as u32) << 16;
-        let text = &mut self.words[lens + 1..at + words];
-        text.fill(0);
-        for (i, &b) in strings[0].iter().chain(strings[1]).enumerate() {
-            text[i / 4] |= u32::from(b) << (8 * (i % 4));
-        }
-        self.used += words;
-        Some(at as Ref)
-    }
-
-    /// String `which` (0 or 1) of the record at `at`, whose fields are
-    /// `fields` words.
-    fn string<'b>(&self, at: Ref, fields: usize, which: usize, out: &'b mut [u8]) -> &'b [u8] {
-        let lens = self.word(at, 1 + fields);
-        let (l0, l1) = ((lens & 0xFFFF) as usize, (lens >> 16) as usize);
-        let (from, n) = if which == 0 { (0, l0) } else { (l0, l1) };
-        let n = n.min(out.len());
-        let base = at as usize + 2 + fields;
-        for (i, o) in out[..n].iter_mut().enumerate() {
-            let k = from + i;
-            *o = (self.words[base + k / 4] >> (8 * (k % 4))) as u8;
-        }
-        &out[..n]
-    }
-
-    fn records(&self) -> impl Iterator<Item = Ref> + '_ {
-        let mut at = 0;
-        core::iter::from_fn(move || {
-            (at < self.used).then(|| {
-                let r = at as Ref;
-                at += self.len(r).max(1);
-                r
-            })
-        })
-    }
-
-    fn table(&self, i: usize) -> usize {
-        self.words.len() - 1 - i
-    }
-
-    /// The record of track `n` in library order.
-    pub fn track(&self, n: usize) -> Option<Ref> {
-        (n < self.tracks).then(|| self.words[self.table(n)])
-    }
-
-    // Folders: [parent, ordinal, rank], name.
-
-    pub fn parent(&self, folder: Ref) -> Option<Ref> {
-        Some(self.word(folder, 1)).filter(|&p| p != NONE)
-    }
-
-    fn depth(&self, mut folder: Ref) -> usize {
-        let mut depth = 0;
-        while let Some(p) = self.parent(folder) {
-            folder = p;
-            depth += 1;
-        }
-        depth
-    }
-
-    fn ancestor(&self, mut folder: Ref, up: usize) -> Ref {
-        for _ in 0..up {
-            folder = self.parent(folder).unwrap_or(folder);
-        }
-        folder
-    }
-
-    pub fn folder_name<'b>(&self, folder: Ref, out: &'b mut [u8]) -> &'b [u8] {
-        self.string(folder, 3, 0, out)
-    }
-
-    /// Orders folders by path, comparing names with the natural sort.
-    #[inline(never)]
-    fn compare_folders(&self, a: Ref, b: Ref) -> Ordering {
-        let (da, db) = (self.depth(a), self.depth(b));
-        let (mut x, mut y) = (a, b);
-        if da > db {
-            x = self.ancestor(a, da - db);
-            if x == b {
-                return Ordering::Greater;
-            }
-        } else if db > da {
-            y = self.ancestor(b, db - da);
-            if y == a {
-                return Ordering::Less;
-            }
-        }
-        if x == y {
-            return Ordering::Equal;
-        }
-        while self.parent(x) != self.parent(y) {
-            x = self.parent(x).unwrap_or(x);
-            y = self.parent(y).unwrap_or(y);
-        }
-        let (mut na, mut nb) = ([0; NAME], [0; NAME]);
-        natural(self.folder_name(x, &mut na), self.folder_name(y, &mut nb))
-            .then(self.word(x, 2).cmp(&self.word(y, 2)))
-    }
-
-    // Tracks: [folder, ordinal, album, tg, tp, ag, ap, number | disc << 16
-    // | codec << 24, library position], name, title.
-
-    pub fn folder_of(&self, track: Ref) -> Ref {
-        self.word(track, 1)
-    }
-
-    pub fn ordinal(&self, record: Ref) -> u32 {
-        self.word(record, 2)
-    }
-
-    pub fn album_of(&self, track: Ref) -> Option<Ref> {
-        Some(self.word(track, 3)).filter(|&a| a != NONE)
-    }
-
-    pub fn codec(&self, track: Ref) -> Codec {
-        Codec::ALL[(self.word(track, 8) >> 24) as usize % Codec::ALL.len()]
-    }
-
-    /// Disc and track number, 0 when untagged.
-    pub fn numbers(&self, track: Ref) -> (u32, u32) {
-        let w = self.word(track, 8);
-        ((w >> 16) & 0xFF, w & 0xFFFF)
-    }
-
-    pub fn replay_gain(&self, track: Ref) -> ReplayGain {
-        let gain = |i| Some(self.word(track, i) as i32).filter(|&g| g != i32::MIN);
-        let peak = |i| Some(self.word(track, i)).filter(|&p| p != NONE);
-        ReplayGain {
-            track_gain: gain(4),
-            track_peak: peak(5),
-            album_gain: gain(6),
-            album_peak: peak(7),
-        }
-    }
-
-    pub fn name<'b>(&self, track: Ref, out: &'b mut [u8]) -> &'b [u8] {
-        self.string(track, 9, 0, out)
-    }
-
-    pub fn title<'b>(&self, track: Ref, out: &'b mut [u8]) -> &'b [u8] {
-        self.string(track, 9, 1, out)
-    }
-
-    /// The library position of a track record.
-    pub fn position_of(&self, track: Ref) -> usize {
-        self.word(track, 9) as usize
-    }
-
-    // Albums: name, artist. Playlists: [folder, ordinal], name.
-
-    pub fn album_name<'b>(&self, album: Ref, out: &'b mut [u8]) -> &'b [u8] {
-        self.string(album, 0, 0, out)
-    }
-
-    pub fn album_artist<'b>(&self, album: Ref, out: &'b mut [u8]) -> &'b [u8] {
-        self.string(album, 0, 1, out)
-    }
-
-    pub fn playlists(&self) -> impl Iterator<Item = Ref> + '_ {
-        self.records().filter(|&r| self.kind(r) == PLAYLIST)
-    }
-
-    pub fn playlist_name<'b>(&self, playlist: Ref, out: &'b mut [u8]) -> &'b [u8] {
-        self.string(playlist, 2, 0, out)
-    }
-
-    // Browsing: a folder's subfolders, playlists and run of tracks.
+    // Browsing.
 
     /// The root folder, once something is indexed.
-    pub fn root(&self) -> Option<Ref> {
-        (self.used > 0 && self.kind(0) == FOLDER).then_some(0)
+    pub fn root(&self) -> Option<u32> {
+        (self.h.built.folders > 0).then_some(0)
     }
 
-    /// The folder a playlist is in.
-    pub fn playlist_folder(&self, playlist: Ref) -> Ref {
-        self.word(playlist, 1)
+    pub fn parent(&self, folder: u32) -> Option<u32> {
+        Some(self.folder(folder, 0))
+            .filter(|&p| p != NONE)
+            .map(u32::from)
     }
 
-    pub fn is_playlist(&self, record: Ref) -> bool {
-        (record as usize) < self.used && self.kind(record) == PLAYLIST
+    /// The library positions of the tracks directly in `folder`, in name
+    /// order.
+    pub fn tracks_in(&self, folder: u32) -> core::ops::Range<usize> {
+        let first = usize::from(self.folder(folder, 1));
+        first..first + usize::from(self.folder(folder, 2))
     }
 
     /// The folders directly in `folder`, in path order.
-    pub fn subfolders<'b>(&self, folder: Ref, out: &'b mut [Ref]) -> &'b [Ref] {
+    pub fn subfolders<'b>(&self, folder: u32, out: &'b mut [u32]) -> &'b [u32] {
         let mut n = 0;
-        for r in self.records() {
-            if n < out.len() && self.kind(r) == FOLDER && self.parent(r) == Some(folder) {
-                out[n] = r;
+        for f in folder + 1..self.h.built.folders {
+            if n < out.len() && self.parent(f) == Some(folder) {
+                out[n] = f;
                 n += 1;
             }
         }
-        let rank = |r: Ref| self.word(r, 3);
-        sort_words(&mut out[..n], &mut |a, b| rank(a).cmp(&rank(b)));
         &out[..n]
+    }
+
+    /// Every playlist.
+    pub fn playlists(&self) -> core::ops::Range<u32> {
+        0..self.h.built.playlists
+    }
+
+    fn list(&self, p: u32, k: usize) -> u16 {
+        self.a[self.h.lists_at() + 4 * p as usize + k]
+    }
+
+    pub fn playlist_folder(&self, playlist: u32) -> u32 {
+        u32::from(self.list(playlist, 0))
+    }
+
+    /// How many of its folder's tracks sort before the playlist's name.
+    pub fn playlist_place(&self, playlist: u32) -> usize {
+        usize::from(self.list(playlist, 1))
     }
 
     /// The playlists directly in `folder`, by name in natural order.
-    pub fn playlists_in<'b>(&self, folder: Ref, out: &'b mut [Ref]) -> &'b [Ref] {
+    pub fn playlists_in<'b>(&self, folder: u32, out: &'b mut [u32]) -> &'b [u32] {
         let mut n = 0;
-        for r in self.records() {
-            if n < out.len() && self.kind(r) == PLAYLIST && self.word(r, 1) == folder {
-                out[n] = r;
+        for p in self.playlists() {
+            if n < out.len() && self.playlist_folder(p) == folder {
+                out[n] = p;
                 n += 1;
             }
         }
-        sort_words(&mut out[..n], &mut |a, b| {
-            natural(self.text(a).0, self.text(b).0)
-        });
         &out[..n]
     }
 
-    /// The library positions of the tracks directly in `folder`: one run,
-    /// in name order.
-    pub fn tracks_in(&self, folder: Ref) -> core::ops::Range<usize> {
-        let of = |n: usize| self.track(n).map(|t| self.folder_of(t));
-        let start = (0..self.tracks).find(|&n| of(n) == Some(folder));
-        let Some(start) = start else {
-            return 0..0;
-        };
-        let end = (start..self.tracks)
-            .find(|&n| of(n) != Some(folder))
-            .unwrap_or(self.tracks);
-        start..end
+    pub fn album_of(&self, position: usize) -> Option<u16> {
+        (position < self.tracks())
+            .then(|| self.a[self.h.albums_at() + position])
+            .filter(|&a| a != NONE)
     }
 
-    /// How many tracks of `run` sort before `name` (natural order).
-    pub fn tracks_before(&self, run: core::ops::Range<usize>, name: &[u8]) -> usize {
+    // The card side.
+
+    /// The heap entry of the track at `position`.
+    pub fn entry(&self, card: &mut dyn Card, position: usize) -> Option<Entry> {
+        if position >= self.tracks() {
+            return None;
+        }
+        let mut w = [0u8; 4];
+        if !card.read(self.h.table + 4 * position as u64, &mut w) {
+            return None;
+        }
+        let at = self.h.heap + u64::from(u32::from_le_bytes(w));
+        let mut head = [0u8; TRACK_HEAD];
+        card.read(at, &mut head).then(|| Entry::parse(&head, at))
+    }
+
+    /// String `which` of a track (0 its file name, 1 title, 2 album, 3
+    /// artist), or a folder's or playlist's name, cut to `out`.
+    pub fn text<'b>(
+        &self,
+        card: &mut dyn Card,
+        item: Item,
+        which: usize,
+        out: &'b mut [u8],
+    ) -> &'b [u8] {
+        let (at, len) = match item {
+            Item::Track(position) => match self.entry(card, position) {
+                Some(e) => {
+                    let skip: u16 = e.lens[..which.min(3)].iter().sum();
+                    (
+                        e.at + (TRACK_HEAD + usize::from(skip)) as u64,
+                        e.lens[which.min(3)],
+                    )
+                }
+                None => return &out[..0],
+            },
+            Item::Folder(f) => {
+                let at = self.text_at(6 * f as usize + 4);
+                let mut l = [0u8; 2];
+                if f == 0 || !card.read(at, &mut l) {
+                    return &out[..0];
+                }
+                (at + 2, u16::from_le_bytes(l))
+            }
+            Item::Playlist(p) => {
+                let at = self.text_at(self.h.lists_at() + 4 * p as usize + 2);
+                let mut head = [0u8; LIST_HEAD];
+                if !card.read(at, &mut head) {
+                    return &out[..0];
+                }
+                (
+                    at + LIST_HEAD as u64,
+                    u16::from_le_bytes([head[12], head[13]]),
+                )
+            }
+        };
+        let n = usize::from(len).min(out.len());
+        if card.read(at, &mut out[..n]) {
+            &out[..n]
+        } else {
+            &out[..0]
+        }
+    }
+
+    /// A playlist file's location, for [`Volume::file_at`].
+    fn list_location(&self, card: &mut dyn Card, p: u32) -> Option<[u32; 3]> {
+        let at = self.text_at(self.h.lists_at() + 4 * p as usize + 2);
+        let mut head = [0u8; LIST_HEAD];
+        card.read(at, &mut head).then(|| {
+            let w = |i: usize| u32::from_le_bytes(head[i..i + 4].try_into().unwrap_or_default());
+            [w(0), w(4), w(8)]
+        })
+    }
+
+    /// Opens a track or playlist file.
+    pub fn open<D: BlockDevice>(
+        &self,
+        card: &mut dyn Card,
+        volume: &Volume<D>,
+        item: Item,
+    ) -> Option<File> {
+        let location = match item {
+            Item::Track(position) => self.entry(card, position)?.location,
+            Item::Playlist(p) => self.list_location(card, p)?,
+            Item::Folder(_) => return None,
+        };
+        volume.file_at(location).ok()
+    }
+
+    /// The absolute path of `item`, written into `out`.
+    #[inline(never)]
+    pub fn path<'b>(&self, card: &mut dyn Card, item: Item, out: &'b mut [u8]) -> &'b str {
+        let folder = match item {
+            Item::Folder(f) => f,
+            Item::Playlist(p) => self.playlist_folder(p),
+            Item::Track(position) => {
+                let Some(f) = self.folder_of(position) else {
+                    return "";
+                };
+                f
+            }
+        };
+        let mut chain = [0u32; DEPTH + 1];
+        let mut depth = 0;
+        let mut f = folder;
+        while let Some(p) = self.parent(f).filter(|_| depth < DEPTH) {
+            chain[depth] = f;
+            depth += 1;
+            f = p;
+        }
+        let mut len = 0;
+        let mut put = |card: &mut dyn Card, item: Option<Item>, out: &mut [u8]| {
+            if len < out.len() {
+                out[len] = b'/';
+                len += 1;
+            }
+            if let Some(item) = item {
+                len += self.text(card, item, 0, &mut out[len..]).len();
+            }
+        };
+        for &f in chain[..depth].iter().rev() {
+            put(card, Some(Item::Folder(f)), out);
+        }
+        match item {
+            Item::Folder(_) if depth == 0 => put(card, None, out),
+            Item::Folder(_) => {}
+            other => put(card, Some(other), out),
+        }
+        match core::str::from_utf8(&out[..len]) {
+            Ok(s) => s,
+            Err(e) => core::str::from_utf8(&out[..e.valid_up_to()]).unwrap_or(""),
+        }
+    }
+
+    /// The folder whose run holds `position`.
+    pub fn folder_of(&self, position: usize) -> Option<u32> {
+        (0..self.h.built.folders).find(|&f| self.tracks_in(f).contains(&position))
+    }
+
+    /// The item at `path` (absolute, `/`-separated, case ignored).
+    #[inline(never)]
+    pub fn find(&self, card: &mut dyn Card, path: &str) -> Option<Item> {
+        let mut folder = self.root()?;
+        let mut parts = path.split('/').filter(|p| !p.is_empty()).peekable();
+        let mut buf = [0u8; NAME];
+        while let Some(part) = parts.next() {
+            let last = parts.peek().is_none();
+            let sub = (folder + 1..self.h.built.folders).find(|&f| {
+                self.parent(f) == Some(folder)
+                    && same_name(self.text(card, Item::Folder(f), 0, &mut buf), part)
+            });
+            if let Some(f) = sub {
+                folder = f;
+                continue;
+            }
+            if !last {
+                return None;
+            }
+            if let Some(position) = self.find_track(card, folder, part) {
+                return Some(Item::Track(position));
+            }
+            return self
+                .playlists()
+                .find(|&p| {
+                    self.playlist_folder(p) == folder
+                        && same_name(self.text(card, Item::Playlist(p), 0, &mut buf), part)
+                })
+                .map(Item::Playlist);
+        }
+        Some(Item::Folder(folder))
+    }
+
+    /// The track named `name` in `folder`: a binary search over the run by
+    /// the key the build sorted it on, then a look at every name of it.
+    fn find_track(&self, card: &mut dyn Card, folder: u32, name: &str) -> Option<usize> {
+        let run = self.tracks_in(folder);
+        let keyed = usize::from(self.folder(folder, 3));
+        let (mut want, mut got) = ([0u16; UNITS], [0u16; UNITS]);
+        let want = sort_key(name.as_bytes(), keyed, &mut want);
+        let mut buf = [0u8; NAME];
         let (mut lo, mut hi) = (run.start, run.end);
         while lo < hi {
             let mid = (lo + hi) / 2;
-            let t = self.track(mid).map_or(&[][..], |t| self.text(t).0);
-            if natural(t, name) == Ordering::Less {
+            let n = self.text(card, Item::Track(mid), 0, &mut buf);
+            if sort_key(n, keyed, &mut got) < want {
                 lo = mid + 1;
             } else {
                 hi = mid;
             }
         }
-        lo - run.start
+        let mut is = |p: usize| same_name(self.text(card, Item::Track(p), 0, &mut buf), name);
+        (lo..run.end)
+            .take(4)
+            .find(|&p| is(p))
+            .or_else(|| run.clone().find(|&p| is(p)))
     }
 
-    /// A folder's, track's or playlist's name and its second string (a
-    /// track's title, else empty), borrowed from the arena.
-    pub fn text(&self, record: Ref) -> (&[u8], &[u8]) {
-        let fields = match self.kind(record) {
-            FOLDER => 3,
-            TRACK => 9,
-            PLAYLIST => 2,
-            _ => 0,
-        };
-        let lens = self.word(record, 1 + fields);
-        let (l0, l1) = ((lens & 0xFFFF) as usize, (lens >> 16) as usize);
-        let base = record as usize + 2 + fields;
-        let words = &self.words[base..record as usize + self.len(record)];
-        // SAFETY: the string bytes are packed little end first into these
-        // words (`push`), so on a little-endian target their memory is the
-        // string; the slice stays inside `words`.
-        let bytes =
-            unsafe { core::slice::from_raw_parts(words.as_ptr().cast::<u8>(), words.len() * 4) };
-        (&bytes[..l0], &bytes[l0..l0 + l1])
-    }
-
-    /// The album record for (name, artist), added if new.
-    #[inline(never)]
-    fn album(&mut self, last: &mut Option<Ref>, name: &[u8], artist: &[u8]) -> Option<Ref> {
-        let same = |index: &Self, a: Ref| {
-            let (mut n, mut r) = ([0; 512], [0; 512]);
-            index.album_name(a, &mut n) == name && index.album_artist(a, &mut r) == artist
-        };
-        if let Some(a) = *last
-            && same(self, a)
-        {
-            return Some(a);
-        }
-        let found = self
-            .records()
-            .find(|&r| self.kind(r) == ALBUM && same(self, r));
-        let album = found.or_else(|| self.push(ALBUM, &[], [name, artist], 1))?;
-        *last = Some(album);
-        Some(album)
-    }
-
-    /// Walks `volume` and indexes what `inspect` recognises, then sorts the
-    /// tracks into library order.
-    #[inline(never)]
-    pub fn build<D: BlockDevice>(
-        &mut self,
-        volume: &mut Volume<D>,
-        tags: &mut Tags,
-        mut inspect: impl FnMut(&mut Volume<D>, &DirEntry, &mut Tags) -> Found,
-    ) -> Built {
-        self.clear();
-        let mut built = Built {
-            fingerprint: 0xcbf2_9ce4_8422_2325,
-            ..Built::default()
-        };
-        let Some(root) = self.push(FOLDER, &[NONE, 0, 0], [b"", b""], 0) else {
-            return built;
-        };
-        built.folders = 1;
-        let mut stack = [const { None }; DEPTH];
-        stack[0] = Some((volume.root().cursor(), root, 0u32));
-        let mut depth = 1;
-        let mut last_album = None;
-        let mut name = [0u8; NAME];
-        while depth > 0 {
-            let Some((cursor, folder, ordinal)) = stack[depth - 1].as_mut() else {
-                break;
-            };
-            let folder = *folder;
-            let entry = match volume.next_entry(cursor) {
-                Ok(Some(entry)) => entry,
-                Ok(None) => {
-                    depth -= 1;
-                    continue;
-                }
-                Err(_) => {
-                    built.skipped += 1;
-                    depth -= 1;
-                    continue;
-                }
-            };
-            let at = *ordinal;
-            *ordinal += 1;
-            let text = entry.name().to_utf8(&mut name).as_bytes();
-            fnv(&mut built.fingerprint, text);
-            fnv(&mut built.fingerprint, &entry.size().to_le_bytes());
-            fnv(&mut built.fingerprint, &[u8::from(entry.is_dir())]);
-            if entry.is_hidden() || text.starts_with(b".") {
-                continue;
-            }
-            let text_len = text.len();
-            if entry.is_dir() {
-                let child = self.push(FOLDER, &[folder, at, 0], [&name[..text_len], b""], 0);
-                match (child, volume.open_dir(&entry)) {
-                    (None, _) => built.dropped += 1,
-                    (Some(_), _) if depth == DEPTH => built.skipped += 1,
-                    (Some(child), Ok(dir)) => {
-                        built.folders += 1;
-                        stack[depth] = Some((dir.cursor(), child, 0));
-                        depth += 1;
-                    }
-                    (Some(_), Err(_)) => built.skipped += 1,
-                }
-                continue;
-            }
-            clear(tags);
-            match inspect(volume, &entry, tags) {
-                Found::Other => {}
-                Found::Playlist => {
-                    match self.push(PLAYLIST, &[folder, at], [&name[..text_len], b""], 0) {
-                        Some(_) => built.playlists += 1,
-                        None => built.dropped += 1,
-                    }
-                }
-                Found::Track(codec) => {
-                    let artist = if tags.album_artist.is_empty() {
-                        tags.artist.as_str()
-                    } else {
-                        tags.album_artist.as_str()
-                    };
-                    let album = if tags.album.is_empty() {
-                        Some(NONE)
-                    } else {
-                        self.album(
-                            &mut last_album,
-                            tags.album.as_str().as_bytes(),
-                            artist.as_bytes(),
-                        )
-                    };
-                    let codec_index = Codec::ALL.iter().position(|&c| c == codec).unwrap_or(0);
-                    let fields = [
-                        folder,
-                        at,
-                        album.unwrap_or(NONE),
-                        tags.track_gain.map_or(i32::MIN, |g| g.max(i32::MIN + 1)) as u32,
-                        tags.track_peak.map_or(NONE, |p| p.min(NONE - 1)),
-                        tags.album_gain.map_or(i32::MIN, |g| g.max(i32::MIN + 1)) as u32,
-                        tags.album_peak.map_or(NONE, |p| p.min(NONE - 1)),
-                        tags.track.unwrap_or(0).min(0xFFFF)
-                            | tags.disc.unwrap_or(0).min(0xFF) << 16
-                            | (codec_index as u32) << 24,
-                        0,
-                    ];
-                    let title = tags.title.as_str().as_bytes();
-                    match album
-                        .and_then(|_| self.push(TRACK, &fields, [&name[..text_len], title], 1))
-                    {
-                        Some(track) => {
-                            self.tracks += 1;
-                            let slot = self.table(self.tracks - 1);
-                            self.words[slot] = track;
-                            built.tracks += 1;
-                        }
-                        None => built.dropped += 1,
-                    }
-                }
-            }
-        }
-        self.sort();
-        self.built = built;
-        built
-    }
-
-    /// Ranks folders by path, then sorts the track table by folder rank
-    /// and name.
-    #[inline(never)]
-    fn sort(&mut self) {
-        // The folder records' refs, in the free words, sorted by path.
-        let base = self.used;
-        let mut count = 0;
-        let mut at = 0;
-        while at < self.used {
-            if self.kind(at as Ref) == FOLDER && base + count < self.words.len() - self.tracks {
-                self.words[base + count] = at as Ref;
-                count += 1;
-            }
-            at += self.len(at as Ref).max(1);
-        }
-        {
-            let (records, rest) = self.words.split_at_mut(base);
-            let index = Index {
-                words: records,
-                used: base,
-                tracks: 0,
-                order: 0,
-                built: Built::default(),
-            };
-            sort_words(&mut rest[..count], &mut |a, b| index.compare_folders(a, b));
-            for (rank, &folder) in rest[..count].iter().enumerate() {
-                records[folder as usize + 3] = rank as u32;
-            }
-        }
-        let tracks = self.tracks;
-        let start = self.words.len() - tracks;
-        let (records, table) = self.words.split_at_mut(start);
-        let index = Index {
-            words: records,
-            used: base,
-            tracks: 0,
-            order: 0,
-            built: Built::default(),
-        };
-        // The table runs from the end down: reverse it so that index 0,
-        // the last word, is the first track.
-        sort_words(table, &mut |a, b| index.compare_tracks(a, b).reverse());
-        for (i, &track) in table.iter().enumerate() {
-            records[track as usize + 9] = (tracks - 1 - i) as u32;
-        }
-    }
-
-    #[inline(never)]
-    fn compare_tracks(&self, a: Ref, b: Ref) -> Ordering {
-        let rank = |t: Ref| self.word(self.folder_of(t), 3);
-        let (mut na, mut nb) = ([0; NAME], [0; NAME]);
-        rank(a)
-            .cmp(&rank(b))
-            .then_with(|| natural(self.name(a, &mut na), self.name(b, &mut nb)))
-            .then(self.ordinal(a).cmp(&self.ordinal(b)))
-    }
-
-    // The play order: library positions in the free words.
+    // The play order: library positions after the RAM image.
 
     pub fn order_len(&self) -> usize {
         self.order
@@ -691,88 +654,74 @@ impl<'a> Index<'a> {
 
     /// The library position at place `i` of the play order.
     pub fn order(&self, i: usize) -> Option<usize> {
-        (i < self.order).then(|| self.words[self.used + i] as usize)
+        (i < self.order).then(|| usize::from(self.a[self.h.fixed() + i]))
     }
 
-    fn order_room(&self) -> usize {
-        self.free()
-    }
-
-    fn order_push(&mut self, position: usize) -> bool {
-        if self.order >= self.order_room() {
+    /// Adds a library position to the play order.
+    pub fn push_order(&mut self, position: usize) -> bool {
+        let at = self.h.fixed() + self.order;
+        if position >= self.tracks() || at >= self.a.len() {
             return false;
         }
-        self.words[self.used + self.order] = position as u32;
+        self.a[at] = position as u16;
         self.order += 1;
         true
     }
 
     /// Fills the play order with `scope`, around library position
-    /// `current` (for a folder or an album). Returns where `current` is
-    /// in it.
+    /// `current` (for a folder or an album). Returns where `current` is.
     #[inline(never)]
-    pub fn set_scope(&mut self, scope: Scope, current: Option<usize>) -> Option<usize> {
+    pub fn set_scope(
+        &mut self,
+        card: &mut dyn Card,
+        scope: Scope,
+        current: Option<usize>,
+    ) -> Option<usize> {
         self.order = 0;
-        let current_ref = current.and_then(|n| self.track(n));
-        match scope {
-            Scope::All => {
-                for n in 0..self.tracks {
-                    self.order_push(n);
-                }
+        let current = current.filter(|&c| c < self.tracks());
+        let run = match (scope, current) {
+            (Scope::Folder, Some(c)) => self.folder_of(c).map(|f| self.tracks_in(f)),
+            _ => None,
+        }
+        .unwrap_or(0..self.tracks());
+        let album = current.and_then(|c| self.album_of(c));
+        for n in run {
+            let keep = match (scope, current) {
+                (Scope::Album, Some(c)) => match album {
+                    Some(a) => self.album_of(n) == Some(a),
+                    None => n == c,
+                },
+                _ => true,
+            };
+            if keep {
+                self.push_order(n);
             }
-            Scope::Folder => {
-                let folder = current_ref.map(|t| self.folder_of(t));
-                for n in 0..self.tracks {
-                    if folder.is_none() || self.track(n).map(|t| self.folder_of(t)) == folder {
-                        self.order_push(n);
-                    }
-                }
-            }
-            Scope::Album => {
-                let album = current_ref.and_then(|t| self.album_of(t));
-                for n in 0..self.tracks {
-                    let t = self.track(n).map(|t| self.album_of(t));
-                    let keep = match (album, current_ref) {
-                        (Some(a), _) => t == Some(Some(a)),
-                        (None, Some(c)) => self.track(n) == Some(c),
-                        (None, None) => true,
-                    };
-                    if keep {
-                        self.order_push(n);
-                    }
-                }
-                let (used, order) = (self.used, self.order);
-                let (records, rest) = self.words.split_at_mut(used);
-                let tracks = self.tracks;
-                let table_start = rest.len() - tracks;
-                let (order_words, table) = rest.split_at_mut(table_start);
-                let index = Index {
-                    words: records,
-                    used,
-                    tracks: 0,
-                    order: 0,
-                    built: Built::default(),
-                };
-                let track_at = |n: u32| table[tracks - 1 - n as usize];
-                sort_words(&mut order_words[..order], &mut |a, b| {
-                    let (ta, tb) = (track_at(a), track_at(b));
-                    index.numbers(ta).cmp(&index.numbers(tb)).then(a.cmp(&b))
-                });
-            }
-            Scope::Playlist(_) => {}
+        }
+        if scope == Scope::Album {
+            let h = self.h;
+            let (head, order) = self.a.split_at_mut(h.fixed());
+            let index = Index {
+                a: head,
+                h,
+                order: 0,
+            };
+            let numbers = |card: &mut dyn Card, p: u16| {
+                index
+                    .entry(card, usize::from(p))
+                    .map_or((0, 0), |e| (e.disc, e.number))
+            };
+            let mut sort = Sort::new(self.order);
+            sort.run(&mut order[..self.order], usize::MAX, &mut |a, b| {
+                numbers(card, a).cmp(&numbers(card, b)).then(a.cmp(&b))
+            });
         }
         current.and_then(|c| (0..self.order).find(|&i| self.order(i) == Some(c)))
     }
 
-    /// Adds a resolved playlist entry to the play order.
-    pub fn push_order(&mut self, position: usize) -> bool {
-        position < self.tracks && self.order_push(position)
-    }
-
     /// Shuffles the play order with `seed`, keeping place `first` first.
     pub fn shuffle(&mut self, seed: u32, first: Option<usize>) {
-        let base = self.used;
-        let order = &mut self.words[base..base + self.order];
+        let base = self.h.fixed();
+        let order = &mut self.a[base..base + self.order];
         if let Some(f) = first.filter(|&f| f < order.len()) {
             order.swap(0, f);
         }
@@ -787,218 +736,69 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// The record of the entry at `path` (absolute, `/`-separated, case
-    /// ignored): a folder, a track or a playlist.
-    #[inline(never)]
-    pub fn find(&self, path: &str) -> Option<Ref> {
-        let mut folder = self.records().next().filter(|&r| self.kind(r) == FOLDER)?;
-        let mut parts = path.split('/').filter(|p| !p.is_empty()).peekable();
-        let mut buf = [0u8; NAME];
-        while let Some(part) = parts.next() {
-            let last = parts.peek().is_none();
-            let found = self.records().find(|&r| match self.kind(r) {
-                FOLDER => {
-                    self.parent(r) == Some(folder) && same_name(self.folder_name(r, &mut buf), part)
-                }
-                TRACK if last => {
-                    self.folder_of(r) == folder && same_name(self.name(r, &mut buf), part)
-                }
-                PLAYLIST if last => {
-                    self.word(r, 1) == folder && same_name(self.playlist_name(r, &mut buf), part)
-                }
-                _ => false,
-            })?;
-            if last {
-                return Some(found);
-            }
-            if self.kind(found) != FOLDER {
-                return None;
-            }
-            folder = found;
-        }
-        Some(folder)
-    }
-
-    pub fn is_folder(&self, record: Ref) -> bool {
-        self.kind(record) == FOLDER
-    }
-
-    pub fn is_track(&self, record: Ref) -> bool {
-        self.kind(record) == TRACK
-    }
-
-    /// Writes the absolute path of a track, folder or playlist into `out`.
-    #[inline(never)]
-    pub fn path<'b>(&self, record: Ref, out: &'b mut [u8]) -> &'b str {
-        let (folder, name_fields) = match self.kind(record) {
-            TRACK => (Some(self.folder_of(record)), Some(9)),
-            PLAYLIST => (Some(self.word(record, 1)), Some(2)),
-            _ => (Some(record), None),
-        };
-        fn put(bytes: &[u8], out: &mut [u8], len: &mut usize) {
-            let n = bytes.len().min(out.len() - *len);
-            out[*len..*len + n].copy_from_slice(&bytes[..n]);
-            *len += n;
-        }
-        let mut len = 0;
-        if let Some(f) = folder {
-            let depth = self.depth(f);
-            for up in (0..depth).rev() {
-                let mut name = [0u8; NAME];
-                put(b"/", out, &mut len);
-                put(
-                    self.folder_name(self.ancestor(f, up), &mut name),
-                    out,
-                    &mut len,
-                );
-            }
-        }
-        if let Some(fields) = name_fields {
-            let mut name = [0u8; NAME];
-            put(b"/", out, &mut len);
-            put(self.string(record, fields, 0, &mut name), out, &mut len);
-        }
-        if len == 0 {
-            put(b"/", out, &mut len);
-        }
-        core::str::from_utf8(&out[..len]).unwrap_or("")
-    }
-
-    /// Opens a track or playlist file: its folder chain, then its entry,
-    /// each by ordinal.
-    #[inline(never)]
-    pub fn open<D: BlockDevice>(&self, volume: &mut Volume<D>, record: Ref) -> Option<File> {
-        let folder = match self.kind(record) {
-            TRACK => self.folder_of(record),
-            PLAYLIST => self.word(record, 1),
-            _ => return None,
-        };
-        let depth = self.depth(folder);
-        let mut dir = volume.root();
-        for up in (0..depth).rev() {
-            let entry = nth(volume, &dir, self.ordinal(self.ancestor(folder, up)))?;
-            dir = volume.open_dir(&entry).ok()?;
-        }
-        let entry = nth(volume, &dir, self.ordinal(record))?;
-        volume.open_file(&entry).ok()
-    }
-}
-
-/// Words before the records in an index image.
-pub const HEADER: usize = 16;
-const IMAGE_MAGIC: u32 = u32::from_le_bytes(*b"NIX1");
-const IMAGE_VERSION: u32 = 1;
-
-impl Index<'_> {
-    /// Words in the index's file image: the header, the records, the
-    /// track table.
-    pub fn image_len(&self) -> usize {
-        HEADER + self.used + self.tracks
-    }
-
-    /// Word `i` of the file image.
-    pub fn image_word(&self, i: usize) -> u32 {
-        let b = self.built;
-        let header = [
-            IMAGE_MAGIC,
-            IMAGE_VERSION,
-            b.fingerprint as u32,
-            (b.fingerprint >> 32) as u32,
-            self.used as u32,
-            self.tracks as u32,
-            b.folders,
-            b.tracks,
-            b.playlists,
-            b.dropped,
-            b.skipped,
-        ];
-        match i {
-            _ if i < HEADER => header.get(i).copied().unwrap_or(0),
-            _ if i < HEADER + self.used => self.words[i - HEADER],
-            _ => self.words[self.words.len() - self.tracks + (i - HEADER - self.used)],
-        }
-    }
-
-    /// Loads a file image read by `read` (which fills a slice of words
-    /// from the image's word offset), if its header is this version, its
-    /// fingerprint is `fingerprint` and it fits. On `None` the index is
+    /// Loads the index file's RAM image if its header is this version and
+    /// its fingerprint `fingerprint`, and it fits. On `None` the index is
     /// empty.
-    pub fn restore(
-        &mut self,
-        fingerprint: u64,
-        mut read: impl FnMut(usize, &mut [u32]) -> bool,
-    ) -> Option<Built> {
+    #[inline(never)]
+    pub fn restore(&mut self, card: &mut dyn Card, fingerprint: u64) -> Option<Built> {
         self.clear();
-        let mut h = [0u32; HEADER];
-        if !read(0, &mut h)
-            || h[..2] != [IMAGE_MAGIC, IMAGE_VERSION]
-            || u64::from(h[2]) | u64::from(h[3]) << 32 != fingerprint
+        let mut b = [0u8; 4 * 16];
+        if !card.read(0, &mut b) {
+            return None;
+        }
+        let w = |i: usize| u32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]);
+        if w(0) != MAGIC
+            || w(1) != VERSION
+            || u64::from(w(2)) | u64::from(w(3)) << 32 != fingerprint
         {
             return None;
         }
-        let (used, tracks) = (h[4] as usize, h[5] as usize);
-        if used + tracks > self.words.len() {
-            return None;
-        }
-        let start = self.words.len() - tracks;
-        let ok =
-            read(HEADER, &mut self.words[..used]) && read(HEADER + used, &mut self.words[start..]);
-        if !ok {
-            return None;
-        }
-        (self.used, self.tracks) = (used, tracks);
-        self.built = Built {
-            folders: h[6],
-            tracks: h[7],
-            playlists: h[8],
-            dropped: h[9],
-            skipped: h[10],
-            fingerprint,
+        let h = Head {
+            built: Built {
+                folders: w(4),
+                tracks: w(5),
+                playlists: w(6),
+                dropped: w(7),
+                skipped: w(8),
+                fingerprint,
+            },
+            cap: [w(9) as usize, w(10) as usize, w(11) as usize],
+            table: u64::from(w(12)),
+            heap: u64::from(w(13)),
         };
-        Some(self.built)
+        let b = h.built;
+        let fits = h.fixed() <= self.a.len()
+            && b.folders as usize <= h.cap[0]
+            && b.playlists as usize <= h.cap[1]
+            && b.tracks as usize <= h.cap[2];
+        if !fits || !card.read(IMAGE_AT, bytes_mut(&mut self.a[..h.fixed()])) {
+            return None;
+        }
+        self.h = h;
+        Some(b)
     }
 
     /// Fills the play order with the entries of the playlist at `path`
     /// (absolute) that are tracks in the index, in its order, as many as
-    /// fit.
+    /// fit; with `keep` false it only counts them.
     #[inline(never)]
     pub fn import<D: BlockDevice>(
         &mut self,
-        volume: &mut Volume<D>,
-        path: &str,
-    ) -> Result<neo_playlist::Stats, neo_playlist::ReadError> {
-        self.import_as(volume, path, true)
-    }
-
-    /// What importing the playlist at `path` would give, leaving the play
-    /// order as it is.
-    pub fn count_playlist<D: BlockDevice>(
-        &mut self,
-        volume: &mut Volume<D>,
-        path: &str,
-    ) -> Result<neo_playlist::Stats, neo_playlist::ReadError> {
-        self.import_as(volume, path, false)
-    }
-
-    #[inline(never)]
-    fn import_as<D: BlockDevice>(
-        &mut self,
+        card: &mut dyn Card,
         volume: &mut Volume<D>,
         path: &str,
         keep: bool,
     ) -> Result<neo_playlist::Stats, neo_playlist::ReadError> {
-        let (used, tracks) = (self.used, self.tracks);
-        let (records, rest) = self.words.split_at_mut(used);
-        let room = rest.len() - tracks;
-        let order = &mut rest[..room];
+        let base = self.h.fixed();
+        let h = self.h;
+        let (head, order) = self.a.split_at_mut(base);
         let mut lib = Playlists {
             index: Index {
-                words: records,
-                used,
-                tracks: 0,
+                a: head,
+                h,
                 order: 0,
-                built: Built::default(),
             },
+            card,
             volume,
         };
         let mut count = 0;
@@ -1020,20 +820,21 @@ impl Index<'_> {
     }
 }
 
-/// The index as `neo-playlist` sees the card: lookups in RAM, the playlist
-/// file itself read from the volume.
-struct Playlists<'r, 'v, D> {
+/// The index as `neo-playlist` sees the card: lookups through the index
+/// file, the playlist itself read from the volume.
+struct Playlists<'r, 'c, 'v, D> {
     index: Index<'r>,
+    card: &'c mut dyn Card,
     volume: &'v mut Volume<D>,
 }
 
-impl<D: BlockDevice> neo_playlist::Library for Playlists<'_, '_, D> {
-    type Id = u32;
+impl<D: BlockDevice> neo_playlist::Library for Playlists<'_, '_, '_, D> {
+    type Id = u16;
     type File = File;
 
     fn open(&mut self, path: &str) -> Option<File> {
-        let record = self.index.find(path)?;
-        self.index.open(self.volume, record)
+        let item = self.index.find(self.card, path)?;
+        self.index.open(self.card, self.volume, item)
     }
 
     fn size(&mut self, file: &File) -> u64 {
@@ -1054,55 +855,714 @@ impl<D: BlockDevice> neo_playlist::Library for Playlists<'_, '_, D> {
 
     fn close(&mut self, _: File) {}
 
-    fn stat(&mut self, path: &str) -> Option<neo_playlist::Entry<u32>> {
-        let record = self.index.find(path)?;
-        Some(match self.index.kind(record) {
-            TRACK => neo_playlist::Entry {
-                id: self.index.position_of(record) as u32,
+    fn stat(&mut self, path: &str) -> Option<neo_playlist::Entry<u16>> {
+        Some(match self.index.find(self.card, path)? {
+            Item::Track(position) => neo_playlist::Entry {
+                id: position as u16,
                 is_dir: false,
             },
-            FOLDER => neo_playlist::Entry {
+            Item::Folder(_) => neo_playlist::Entry {
                 id: NONE,
                 is_dir: true,
             },
-            _ => return None,
+            Item::Playlist(_) => return None,
         })
     }
 }
 
-/// The fingerprint [`Index::build`] reports for `volume`, from its
-/// directories alone: the same walk, reading no file.
-#[inline(never)]
-pub fn fingerprint<D: BlockDevice>(volume: &mut Volume<D>) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325;
-    let mut stack = [const { None }; DEPTH];
-    stack[0] = Some(volume.root().cursor());
-    let mut depth = 1;
-    let mut name = [0u8; NAME];
-    while depth > 0 {
-        let Some(cursor) = stack[depth - 1].as_mut() else {
-            break;
-        };
-        let entry = match volume.next_entry(cursor) {
-            Ok(Some(entry)) => entry,
-            _ => {
-                depth -= 1;
-                continue;
-            }
-        };
-        let text = entry.name().to_utf8(&mut name).as_bytes();
-        fnv(&mut hash, text);
-        fnv(&mut hash, &entry.size().to_le_bytes());
-        fnv(&mut hash, &[u8::from(entry.is_dir())]);
-        if entry.is_hidden() || text.starts_with(b".") || !entry.is_dir() || depth == DEPTH {
-            continue;
-        }
-        if let Ok(dir) = volume.open_dir(&entry) {
-            stack[depth] = Some(dir.cursor());
-            depth += 1;
+fn is_playlist_name(units: &[u16]) -> bool {
+    let ends = |ext: &[u8]| {
+        units.len() > ext.len()
+            && units[units.len() - ext.len() - 1] == u16::from(b'.')
+            && units[units.len() - ext.len()..]
+                .iter()
+                .zip(ext)
+                .all(|(&u, &e)| u8::try_from(u).is_ok_and(|u| u.eq_ignore_ascii_case(&e)))
+    };
+    ends(b"m3u") || ends(b"m3u8")
+}
+
+/// A root file the device writes: left out of the fingerprint, since
+/// writing it must not make the index stale.
+fn own(entry: &DirEntry) -> bool {
+    OWN.iter().any(|own| entry.name().eq_ignore_case(own))
+}
+
+/// Hidden, or a dot name: not walked.
+fn hidden(entry: &DirEntry) -> bool {
+    entry.is_hidden() || entry.name().units().first() == Some(&u16::from(b'.'))
+}
+
+/// The directory walk that decides whether an index file still fits the
+/// card: every entry's name (as UTF-16), size, first cluster and kind,
+/// and the counts that size a build. A few entries a step.
+pub struct Census {
+    stack: [Option<DirCursor>; DEPTH],
+    depth: usize,
+    hash: u64,
+    /// Folders below the root, files, and files named as playlists.
+    pub folders: u32,
+    pub files: u32,
+    pub lists: u32,
+}
+
+impl Census {
+    pub fn new<D: BlockDevice>(volume: &Volume<D>) -> Self {
+        let mut stack = [const { None }; DEPTH];
+        stack[0] = Some(volume.root().cursor());
+        Census {
+            stack,
+            depth: 1,
+            hash: 0xcbf2_9ce4_8422_2325,
+            folders: 0,
+            files: 0,
+            lists: 0,
         }
     }
-    hash
+
+    /// Walks up to `entries` entries; true once the walk is done.
+    #[inline(never)]
+    pub fn step<D: BlockDevice>(&mut self, volume: &mut Volume<D>, entries: usize) -> bool {
+        for _ in 0..entries {
+            let Some(cursor) = self
+                .depth
+                .checked_sub(1)
+                .and_then(|d| self.stack[d].as_mut())
+            else {
+                return true;
+            };
+            let entry = match volume.next_entry(cursor) {
+                Ok(Some(entry)) => entry,
+                _ => {
+                    self.depth -= 1;
+                    continue;
+                }
+            };
+            if self.depth == 1 && own(&entry) {
+                continue;
+            }
+            for &unit in entry.name().units() {
+                self.hash = (self.hash ^ u64::from(unit)).wrapping_mul(0x100_0000_01b3);
+            }
+            fnv(&mut self.hash, &entry.size().to_le_bytes());
+            fnv(&mut self.hash, &entry.first_cluster().to_le_bytes());
+            fnv(&mut self.hash, &[u8::from(entry.is_dir())]);
+            if hidden(&entry) {
+                continue;
+            }
+            if !entry.is_dir() {
+                self.files += 1;
+                self.lists += u32::from(is_playlist_name(entry.name().units()));
+            } else if self.depth < DEPTH
+                && let Ok(dir) = volume.open_dir(&entry)
+            {
+                self.folders += 1;
+                self.stack[self.depth] = Some(dir.cursor());
+                self.depth += 1;
+            }
+        }
+        self.depth == 0
+    }
+
+    pub fn fingerprint(&self) -> u64 {
+        self.hash
+    }
+
+    pub fn counts(&self) -> Counts {
+        Counts {
+            folders: self.folders,
+            files: self.files,
+            lists: self.lists,
+            fingerprint: self.hash,
+        }
+    }
+}
+
+/// What a [`Census`] found, for sizing a [`Builder`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub folders: u32,
+    pub files: u32,
+    pub lists: u32,
+    pub fingerprint: u64,
+}
+
+/// Where a build stands in the folder at the top of its stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// Counting the files and subfolders, to size their scratch.
+    Count,
+    /// Inspecting each file and writing its entry.
+    Files,
+    SortFiles,
+    /// Listing the subfolders and writing their names.
+    Dirs,
+    SortDirs,
+    /// Walking the sorted subfolders, one at a time.
+    Descend,
+}
+
+/// Scratch for `cap` items of `words` each, after an order of `cap`
+/// words, from `at`; `n` of them filled.
+#[derive(Clone, Copy, Debug, Default)]
+struct Items {
+    at: usize,
+    n: usize,
+    cap: usize,
+    words: usize,
+}
+
+impl Items {
+    fn item(&self, i: usize) -> usize {
+        self.at + self.cap + i * self.words
+    }
+
+    fn end(&self) -> usize {
+        self.at + self.cap * (self.words + 1)
+    }
+}
+
+/// A folder on the build's stack: its record and its sorted subfolders.
+#[derive(Clone, Copy, Debug, Default)]
+struct Level {
+    folder: u16,
+    /// The scratch top before this folder took any.
+    mark: usize,
+    kids: Items,
+    next: usize,
+}
+
+/// A key: its length, then its units.
+fn key(a: &[u16], at: usize) -> &[u16] {
+    &a[at + 1..at + 1 + usize::from(a[at])]
+}
+
+/// Stores `name`'s natural sort key, cut to `room` units, at `at`.
+fn put_key(a: &mut [u16], at: usize, room: usize, name: &[u16]) {
+    let n = key_units(name, &mut a[at + 1..at + 1 + room]);
+    a[at] = n as u16;
+}
+
+fn get32(a: &[u16], at: usize) -> u32 {
+    u32::from(a[at]) | u32::from(a[at + 1]) << 16
+}
+
+fn set32(a: &mut [u16], at: usize, v: u32) {
+    a[at] = v as u16;
+    a[at + 1] = (v >> 16) as u16;
+}
+
+/// A file item: heap offset (2 words), ordinal (2), kind, album, key. A
+/// subfolder item: location (4), name's heap offset (2), ordinal (2), key.
+const FILE_FIXED: usize = 6;
+const KID_FIXED: usize = 8;
+const TRACK_KIND: u16 = 1;
+/// Key units an item keeps at least when scratch runs short.
+const MIN_KEY: usize = 8;
+
+/// What a step did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Working,
+    /// The index is in RAM and the index file written: commit the file.
+    Done(Built),
+    /// The index file could not be written.
+    Failed,
+}
+
+/// A build of the index, run a slice at a time ([`Builder::step`]) into
+/// an [`Index`]'s arena and the index file ([`Out`]). Scratch is the
+/// arena past the RAM image: the album table grows up from there, the
+/// folders' items down from the end.
+pub struct Builder {
+    cursor: Option<DirCursor>,
+    phase: Phase,
+    levels: [Level; DEPTH],
+    depth: usize,
+    /// The folder being read: its counts, its files and the ordinal.
+    counts: (usize, usize),
+    files: Items,
+    ordinal: u32,
+    sort: Sort,
+    h: Head,
+    /// Heap bytes written.
+    heap: u64,
+    albums: usize,
+    album_count: usize,
+    last_album: Option<u16>,
+    top: usize,
+}
+
+impl Builder {
+    /// A build for the card a census counted, into `index`'s arena.
+    pub fn new<D: BlockDevice>(volume: &Volume<D>, census: &Counts, index: &mut Index) -> Self {
+        index.clear();
+        let len = index.a.len();
+        let f = (census.folders as usize + 1).min(MOST).min(len / 12);
+        // Room for playlists an inspector finds by content, not by name.
+        let p = (census.lists as usize + 16)
+            .min(MOST)
+            .min((len - 6 * f) / 8);
+        // Room for a play order of every track beside the RAM image.
+        let t = (census.files as usize)
+            .min(MOST)
+            .min((len - 6 * f - 4 * p) / 2);
+        let mut h = Head {
+            cap: [f, p, t],
+            ..Head::default()
+        };
+        h.table = align(IMAGE_AT + 2 * h.fixed() as u64);
+        h.heap = align(h.table + 4 * t as u64);
+        h.built.fingerprint = census.fingerprint;
+        h.built.folders = 1;
+        index.h = h;
+        index.a[..6].copy_from_slice(&[NONE, 0, 0, 0, 0, 0]);
+        let mut levels = [Level::default(); DEPTH];
+        levels[0].mark = len;
+        Builder {
+            cursor: Some(volume.root().cursor()),
+            phase: Phase::Count,
+            levels,
+            depth: 1,
+            counts: (0, 0),
+            files: Items::default(),
+            ordinal: 0,
+            sort: Sort::default(),
+            h,
+            heap: 0,
+            albums: h.fixed(),
+            album_count: 0,
+            last_album: None,
+            top: len,
+        }
+    }
+
+    /// Writes `parts` as one heap entry: its offset in the heap.
+    fn heap_put(&mut self, out: &mut dyn Out, parts: &[&[u8]]) -> Option<u32> {
+        let at = u32::try_from(self.heap).ok()?;
+        for part in parts {
+            if !out.put(0, self.h.heap + self.heap, part) {
+                return None;
+            }
+            self.heap += part.len() as u64;
+        }
+        Some(at)
+    }
+
+    /// The album of (name, artist), added if new; `NONE` when full.
+    fn album(&mut self, a: &mut [u16], name: &[u8], artist: &[u8]) -> u16 {
+        let mut hash = 0xcbf2_9ce4_8422_2325;
+        fnv(&mut hash, name);
+        fnv(&mut hash, &[0xFF]);
+        fnv(&mut hash, artist);
+        let words = [
+            hash as u16,
+            (hash >> 16) as u16,
+            (hash >> 32) as u16,
+            (hash >> 48) as u16,
+        ];
+        let base = self.albums;
+        let same = |a: &[u16], i: usize| a[base + 4 * i..base + 4 * i + 4] == words;
+        if let Some(last) = self.last_album
+            && same(a, usize::from(last))
+        {
+            return last;
+        }
+        let id = match (0..self.album_count).rev().find(|&i| same(a, i)) {
+            Some(i) => i,
+            None => {
+                let i = self.album_count;
+                let at = base + 4 * i;
+                if i >= MOST || at + 4 > self.top {
+                    return NONE;
+                }
+                a[at..at + 4].copy_from_slice(&words);
+                self.album_count += 1;
+                i
+            }
+        } as u16;
+        self.last_album = Some(id);
+        id
+    }
+
+    /// Scratch for `n` items of `fixed` words and a key, sized so that
+    /// `share` items of the same size fit; fewer key units when it is
+    /// short, fewer items when even [`MIN_KEY`] units do not fit.
+    fn items(&mut self, n: usize, fixed: usize, share: usize) -> Items {
+        // Leave the album table room for an album a file.
+        let floor = self.albums + 4 * (self.album_count + self.counts.0) + 64;
+        let free = self.top.saturating_sub(floor);
+        let words = (free / share.max(1))
+            .saturating_sub(1)
+            .clamp(fixed + 1 + MIN_KEY, fixed + 1 + UNITS);
+        let cap = n.min(free / (words + 1));
+        let at = self.top - cap * (words + 1);
+        self.top = at;
+        Items {
+            at,
+            n: 0,
+            cap,
+            words,
+        }
+    }
+
+    /// Runs the build for about `budget` units of work: an inspected file
+    /// is 4, a directory entry or two sifts of a sort 1.
+    #[inline(never)]
+    pub fn step<D: BlockDevice>(
+        &mut self,
+        index: &mut Index,
+        volume: &mut Volume<D>,
+        tags: &mut Tags,
+        out: &mut dyn Out,
+        budget: usize,
+        mut inspect: impl FnMut(&mut Volume<D>, &DirEntry, &mut Tags) -> Found,
+    ) -> Step {
+        let mut work = 0;
+        let mut name = [0u8; NAME];
+        while work < budget {
+            if self.depth == 0 {
+                return self.finish(index, out);
+            }
+            let level = self.depth - 1;
+            match self.phase {
+                Phase::Count | Phase::Files | Phase::Dirs => {
+                    let next = match self.cursor.as_mut() {
+                        Some(cursor) => volume.next_entry(cursor),
+                        None => Err(neo_fs::Error::Corrupt),
+                    };
+                    let entry = match next {
+                        Ok(Some(entry)) => entry,
+                        Ok(None) => {
+                            self.end_pass();
+                            continue;
+                        }
+                        Err(_) => {
+                            // An unreadable folder: what it has so far.
+                            index.h.built.skipped += 1;
+                            self.files.n = 0;
+                            self.emit(index, out);
+                            self.levels[level].kids.n = 0;
+                            self.phase = Phase::Descend;
+                            continue;
+                        }
+                    };
+                    work += 1;
+                    self.ordinal += 1;
+                    if hidden(&entry) || (self.depth == 1 && own(&entry)) {
+                        continue;
+                    }
+                    let ok = match (self.phase, entry.is_dir()) {
+                        (Phase::Count, true) => {
+                            self.counts.1 += 1;
+                            true
+                        }
+                        (Phase::Count, false) => {
+                            self.counts.0 += 1;
+                            true
+                        }
+                        (Phase::Files, false) => {
+                            work += 3;
+                            self.file(index, volume, tags, out, &entry, &mut name, &mut inspect)
+                        }
+                        (Phase::Dirs, true) => self.kid(index, volume, out, &entry, &mut name),
+                        _ => true,
+                    };
+                    if !ok {
+                        return Step::Failed;
+                    }
+                }
+                Phase::SortFiles | Phase::SortDirs => {
+                    work += 1;
+                    let (items, fixed, ordinal) = if self.phase == Phase::SortFiles {
+                        (self.files, FILE_FIXED, 2)
+                    } else {
+                        (self.levels[level].kids, KID_FIXED, 6)
+                    };
+                    let (order, rest) = index.a[items.at..].split_at_mut(items.cap);
+                    let rest = &*rest;
+                    let done = self.sort.run(&mut order[..items.n], 2, &mut |x, y| {
+                        let (x, y) = (usize::from(x) * items.words, usize::from(y) * items.words);
+                        key(rest, x + fixed)
+                            .cmp(key(rest, y + fixed))
+                            .then(get32(rest, x + ordinal).cmp(&get32(rest, y + ordinal)))
+                    });
+                    if done && self.phase == Phase::SortFiles {
+                        if !self.emit(index, out) {
+                            return Step::Failed;
+                        }
+                        self.phase = Phase::Dirs;
+                    } else if done {
+                        self.phase = Phase::Descend;
+                    }
+                }
+                Phase::Descend => {
+                    work += 1;
+                    self.descend(index, volume);
+                }
+            }
+        }
+        Step::Working
+    }
+
+    /// A pass over the folder's directory ended: on to the next.
+    fn end_pass(&mut self) {
+        let level = self.depth - 1;
+        self.ordinal = 0;
+        if let Some(c) = self.cursor.as_mut() {
+            c.rewind();
+        }
+        match self.phase {
+            Phase::Count => {
+                let (files, mut dirs) = self.counts;
+                if self.depth == DEPTH {
+                    dirs = 0;
+                }
+                let share = files + dirs;
+                self.levels[level].kids = self.items(dirs, KID_FIXED, share);
+                self.files = self.items(files, FILE_FIXED, files);
+                self.phase = Phase::Files;
+            }
+            Phase::Files => {
+                self.sort = Sort::new(self.files.n);
+                self.phase = Phase::SortFiles;
+            }
+            Phase::Dirs => {
+                self.sort = Sort::new(self.levels[level].kids.n);
+                self.phase = Phase::SortDirs;
+            }
+            _ => {}
+        }
+    }
+
+    /// Inspects a file of the folder and writes its heap entry.
+    #[allow(clippy::too_many_arguments)]
+    fn file<D: BlockDevice>(
+        &mut self,
+        index: &mut Index,
+        volume: &mut Volume<D>,
+        tags: &mut Tags,
+        out: &mut dyn Out,
+        entry: &DirEntry,
+        name: &mut [u8; NAME],
+        inspect: &mut impl FnMut(&mut Volume<D>, &DirEntry, &mut Tags) -> Found,
+    ) -> bool {
+        let f = self.files;
+        let b = index.h.built;
+        if f.n >= f.cap {
+            index.h.built.dropped += 1;
+            return true;
+        }
+        clear(tags);
+        let found = inspect(volume, entry, tags);
+        let location = volume.open_file(entry).ok().and_then(|f| f.location());
+        let text = entry.name().to_utf8(name).as_bytes();
+        let (kind, album, at) = match (found, location) {
+            (Found::Other, _) => return true,
+            (Found::Track(codec), Some(loc)) if b.tracks as usize + f.n < self.h.cap[2] => {
+                let has_album = !tags.album.is_empty();
+                let artist = match (has_album, tags.album_artist.is_empty()) {
+                    (false, _) => "",
+                    (true, true) => tags.artist.as_str(),
+                    (true, false) => tags.album_artist.as_str(),
+                };
+                let (title, album_name) = (tags.title.as_str(), tags.album.as_str());
+                let album = if has_album {
+                    self.album(index.a, album_name.as_bytes(), artist.as_bytes())
+                } else {
+                    NONE
+                };
+                let codec_index = Codec::ALL.iter().position(|&c| c == codec).unwrap_or(0);
+                let words = [
+                    loc[0],
+                    loc[1],
+                    loc[2],
+                    codec_index as u32
+                        | tags.disc.unwrap_or(0).min(0xFF) << 8
+                        | tags.track.unwrap_or(0).min(0xFFFF) << 16,
+                    text.len() as u32 | (title.len() as u32) << 16,
+                    album_name.len() as u32 | (artist.len() as u32) << 16,
+                    tags.track_gain.map_or(i32::MIN, |g| g.max(i32::MIN + 1)) as u32,
+                    tags.track_peak.map_or(u32::MAX, |p| p.min(u32::MAX - 1)),
+                    tags.album_gain.map_or(i32::MIN, |g| g.max(i32::MIN + 1)) as u32,
+                    tags.album_peak.map_or(u32::MAX, |p| p.min(u32::MAX - 1)),
+                ];
+                let mut head = [0u8; TRACK_HEAD];
+                for (chunk, w) in head.chunks_exact_mut(4).zip(words) {
+                    chunk.copy_from_slice(&w.to_le_bytes());
+                }
+                let parts = [
+                    &head[..],
+                    text,
+                    title.as_bytes(),
+                    album_name.as_bytes(),
+                    artist.as_bytes(),
+                ];
+                let Some(at) = self.heap_put(out, &parts) else {
+                    index.h.built.dropped += 1;
+                    return true;
+                };
+                (TRACK_KIND, album, at)
+            }
+            (Found::Playlist, Some(loc)) if (b.playlists as usize) < self.h.cap[1] => {
+                let mut head = [0u8; LIST_HEAD];
+                let words = [loc[0], loc[1], loc[2], text.len() as u32];
+                for (chunk, w) in head.chunks_exact_mut(4).zip(words) {
+                    chunk.copy_from_slice(&w.to_le_bytes());
+                }
+                let Some(at) = self.heap_put(out, &[&head, text]) else {
+                    index.h.built.dropped += 1;
+                    return true;
+                };
+                (0, NONE, at)
+            }
+            _ => {
+                index.h.built.dropped += 1;
+                return true;
+            }
+        };
+        let i = f.item(f.n);
+        let a = &mut *index.a;
+        a[f.at + f.n] = f.n as u16;
+        set32(a, i, at);
+        set32(a, i + 2, self.ordinal);
+        a[i + 4] = kind;
+        a[i + 5] = album;
+        put_key(
+            a,
+            i + FILE_FIXED,
+            f.words - FILE_FIXED - 1,
+            entry.name().units(),
+        );
+        self.files.n += 1;
+        true
+    }
+
+    /// Notes a subfolder and writes its name to the heap.
+    fn kid<D: BlockDevice>(
+        &mut self,
+        index: &mut Index,
+        volume: &Volume<D>,
+        out: &mut dyn Out,
+        entry: &DirEntry,
+        name: &mut [u8; NAME],
+    ) -> bool {
+        let level = self.depth - 1;
+        let k = self.levels[level].kids;
+        let location = volume.open_dir(entry).ok().and_then(|d| d.location());
+        let (true, Some(location)) = (k.n < k.cap, location) else {
+            index.h.built.dropped += 1;
+            return true;
+        };
+        let text = entry.name().to_utf8(name).as_bytes();
+        let len = (text.len() as u16).to_le_bytes();
+        let Some(at) = self.heap_put(out, &[&len, text]) else {
+            index.h.built.dropped += 1;
+            return true;
+        };
+        let i = k.item(k.n);
+        let a = &mut *index.a;
+        a[k.at + k.n] = k.n as u16;
+        set32(a, i, location[0]);
+        set32(a, i + 2, location[1]);
+        set32(a, i + 4, at);
+        set32(a, i + 6, self.ordinal);
+        put_key(
+            a,
+            i + KID_FIXED,
+            k.words - KID_FIXED - 1,
+            entry.name().units(),
+        );
+        self.levels[level].kids.n += 1;
+        true
+    }
+
+    /// Gives the folder's sorted files their library positions, and
+    /// frees their scratch.
+    fn emit(&mut self, index: &mut Index, out: &mut dyn Out) -> bool {
+        let folder = usize::from(self.levels[self.depth - 1].folder);
+        let f = self.files;
+        let first = index.h.built.tracks as usize;
+        let mut tracks = 0;
+        for k in 0..f.n {
+            let i = f.item(usize::from(index.a[f.at + k]));
+            let at = get32(index.a, i);
+            if index.a[i + 4] == TRACK_KIND {
+                let position = first + tracks;
+                if !out.put(1, self.h.table + 4 * position as u64, &at.to_le_bytes()) {
+                    return false;
+                }
+                index.a[self.h.albums_at() + position] = index.a[i + 5];
+                tracks += 1;
+            } else {
+                let r = self.h.lists_at() + 4 * index.h.built.playlists as usize;
+                index.a[r] = folder as u16;
+                index.a[r + 1] = tracks as u16;
+                set32(index.a, r + 2, at);
+                index.h.built.playlists += 1;
+            }
+        }
+        index.h.built.tracks += tracks as u32;
+        let r = 6 * folder;
+        index.a[r + 1] = first as u16;
+        index.a[r + 2] = tracks as u16;
+        index.a[r + 3] = f.words.saturating_sub(FILE_FIXED + 1) as u16;
+        if f.cap > 0 {
+            self.top = f.end();
+        }
+        self.files = Items::default();
+        true
+    }
+
+    /// Opens the next sorted subfolder, or leaves the folder.
+    fn descend<D: BlockDevice>(&mut self, index: &mut Index, volume: &mut Volume<D>) {
+        let level = self.depth - 1;
+        let l = self.levels[level];
+        if l.next >= l.kids.n {
+            self.top = l.mark;
+            self.depth -= 1;
+            return;
+        }
+        self.levels[level].next += 1;
+        let i = l.kids.item(usize::from(index.a[l.kids.at + l.next]));
+        let dir = volume.dir_at([get32(index.a, i), get32(index.a, i + 2)]);
+        let folder = index.h.built.folders as usize;
+        let Ok(dir) = dir else {
+            index.h.built.skipped += 1;
+            return;
+        };
+        if folder >= self.h.cap[0] {
+            index.h.built.dropped += 1;
+            return;
+        }
+        let r = 6 * folder;
+        index.a[r..r + 4].copy_from_slice(&[l.folder, 0, 0, 0]);
+        set32(index.a, r + 4, get32(index.a, i + 4));
+        index.h.built.folders += 1;
+        self.levels[self.depth] = Level {
+            folder: folder as u16,
+            mark: self.top,
+            ..Level::default()
+        };
+        self.depth += 1;
+        self.cursor = Some(dir.cursor());
+        self.phase = Phase::Count;
+        self.counts = (0, 0);
+        self.ordinal = 0;
+    }
+
+    /// Writes the header and the RAM image.
+    fn finish(&mut self, index: &mut Index, out: &mut dyn Out) -> Step {
+        let h = index.h;
+        let mut head = [0u8; 512];
+        for (chunk, w) in head.chunks_exact_mut(4).zip(h.words()) {
+            chunk.copy_from_slice(&w.to_le_bytes());
+        }
+        if !out.put(2, 0, &head) || !out.put(2, IMAGE_AT, bytes(&index.a[..h.fixed()])) {
+            return Step::Failed;
+        }
+        Step::Done(h.built)
+    }
 }
 
 /// Empties `tags` field by field, so no whole `Tags` lands on the stack.
@@ -1116,19 +1576,6 @@ pub fn clear(tags: &mut Tags) {
     (tags.track_gain, tags.track_peak) = (None, None);
     (tags.album_gain, tags.album_peak) = (None, None);
     tags.cover = None;
-}
-
-/// Entry `ordinal` of `dir`, counting as the walk does.
-fn nth<D: BlockDevice>(
-    volume: &mut Volume<D>,
-    dir: &neo_fs::Dir,
-    ordinal: u32,
-) -> Option<DirEntry> {
-    let mut cursor = dir.cursor();
-    for _ in 0..ordinal {
-        volume.next_entry(&mut cursor).ok()??;
-    }
-    volume.next_entry(&mut cursor).ok()?
 }
 
 /// A file read through its volume, for the probe and the tag readers.
@@ -1168,16 +1615,7 @@ impl<D: BlockDevice> Source for VolumeFile<'_, D> {
 /// file that `neo-link` recognises by content is a track, with its tags.
 #[inline(never)]
 pub fn inspect<D: BlockDevice>(volume: &mut Volume<D>, entry: &DirEntry, tags: &mut Tags) -> Found {
-    let units = entry.name().units();
-    let ends = |ext: &[u8]| {
-        units.len() > ext.len()
-            && units[units.len() - ext.len() - 1] == u16::from(b'.')
-            && units[units.len() - ext.len()..]
-                .iter()
-                .zip(ext)
-                .all(|(&u, &e)| u8::try_from(u).is_ok_and(|u| u.eq_ignore_ascii_case(&e)))
-    };
-    if ends(b"m3u") || ends(b"m3u8") {
+    if is_playlist_name(entry.name().units()) {
         return Found::Playlist;
     }
     let Ok(file) = volume.open_file(entry) else {

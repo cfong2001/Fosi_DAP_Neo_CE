@@ -76,9 +76,13 @@ pub struct Settings {
     pub repeat: Repeat,
     /// Pause when the headphones come out.
     pub jack_pause: bool,
-    /// Where playback stood: the track's path and its frame.
+    /// Where playback stood: the track's path and the frame last heard.
     pub last: Path,
     pub last_frame: u64,
+    /// How the shuffled order was made: its seed and the track it put
+    /// first, so the same order comes back at power-on.
+    pub order_seed: u32,
+    pub order_first: Path,
     pub look: Look,
 }
 
@@ -129,6 +133,8 @@ impl Default for Settings {
             jack_pause: true,
             last: Path::EMPTY,
             last_frame: 0,
+            order_seed: 0,
+            order_first: Path::EMPTY,
             look: Look::default(),
         }
     }
@@ -221,6 +227,8 @@ impl Settings {
                 "jack-pause" => s.jack_pause = on_off(value).unwrap_or(s.jack_pause),
                 "last" => s.last = Path::new(value),
                 "last-frame" => s.last_frame = value.parse().unwrap_or(0),
+                "order-seed" => s.order_seed = value.parse::<u64>().unwrap_or(0) as u32,
+                "order-first" => s.order_first = Path::new(value),
                 "theme" => s.look.light = value == "light",
                 "theater" => s.look.theater = on_off(value).unwrap_or(s.look.theater),
                 "focus" => s.look.focus = on_off(value).unwrap_or(s.look.focus),
@@ -249,83 +257,139 @@ impl Settings {
     }
 
     /// Writes every key into `out`, then newlines to its end. Returns the
-    /// text's length, or `None` if it does not fit.
+    /// text's length, or `None` if it does not fit. One line per key, a
+    /// value a call, with no formatting machinery: it is module 0 code.
+    #[inline(never)]
     pub fn write(&self, out: &mut [u8]) -> Option<usize> {
-        use core::fmt::Write;
-        let mut w = Cursor { out, len: 0 };
+        let mut w = Cursor {
+            out,
+            len: 0,
+            ok: true,
+        };
         let on = |b: bool| if b { "on" } else { "off" };
-        let r = (|| -> core::fmt::Result {
-            writeln!(w, "{MAGIC} {VERSION}")?;
-            writeln!(w, "volume {}", self.volume)?;
-            writeln!(w, "eq {}", on(self.eq.enabled))?;
-            w.write_str("eq-gains")?;
-            for g in self.eq.gains {
-                write!(w, " {g}")?;
-            }
-            w.write_str("\n")?;
+        let l = &self.look;
+        w.line(MAGIC, Value::Number(VERSION.into()));
+        w.line("volume", Value::Number(self.volume.into()));
+        w.line("eq", Value::Text(on(self.eq.enabled)));
+        w.put("eq-gains");
+        for g in self.eq.gains {
+            w.put(" ");
+            w.number(g.into());
+        }
+        w.put("\n");
+        w.line(
+            "eq-preamp",
             match self.eq.preamp {
-                Preamp::Auto => writeln!(w, "eq-preamp auto")?,
-                Preamp::Fixed(t) => writeln!(w, "eq-preamp {t}")?,
-            }
-            let mode = match self.rg.mode {
-                RgMode::Off => "off",
-                RgMode::Track => "track",
-                RgMode::Album => "album",
-            };
-            writeln!(w, "replaygain {mode}")?;
-            writeln!(w, "rg-preamp {}", self.rg.preamp)?;
-            writeln!(w, "clip-protect {}", on(self.rg.clip_protect))?;
-            let scope = match self.scope {
-                ScopeKind::All => "all",
-                ScopeKind::Folder => "folder",
-                ScopeKind::Album => "album",
-                ScopeKind::Playlist => "playlist",
-            };
-            writeln!(w, "scope {scope}")?;
-            writeln!(w, "playlist {}", self.playlist.as_str())?;
-            writeln!(w, "shuffle {}", on(self.shuffle))?;
-            let repeat = match self.repeat {
-                Repeat::Off => "off",
-                Repeat::All => "all",
-                Repeat::One => "one",
-            };
-            writeln!(w, "repeat {repeat}")?;
-            writeln!(w, "jack-pause {}", on(self.jack_pause))?;
-            writeln!(w, "last {}", self.last.as_str())?;
-            writeln!(w, "last-frame {}", self.last_frame)?;
-            let l = &self.look;
-            writeln!(w, "theme {}", if l.light { "light" } else { "dark" })?;
-            writeln!(w, "theater {}", on(l.theater))?;
-            writeln!(w, "focus {}", on(l.focus))?;
-            writeln!(w, "dac-filter {}", l.dac_filter)?;
-            writeln!(w, "brightness {}", l.brightness)?;
-            writeln!(w, "screen-off {}", l.screen_off_s)?;
-            writeln!(w, "power-off {}", l.power_off_min)?;
-            match l.bt_auto_off {
-                0 => writeln!(w, "bt-auto-off never"),
-                m => writeln!(w, "bt-auto-off {m}"),
-            }
-        })();
-        r.ok()?;
+                Preamp::Auto => Value::Text("auto"),
+                Preamp::Fixed(t) => Value::Number(t.into()),
+            },
+        );
+        let mode = match self.rg.mode {
+            RgMode::Off => "off",
+            RgMode::Track => "track",
+            RgMode::Album => "album",
+        };
+        let scope = match self.scope {
+            ScopeKind::All => "all",
+            ScopeKind::Folder => "folder",
+            ScopeKind::Album => "album",
+            ScopeKind::Playlist => "playlist",
+        };
+        let repeat = match self.repeat {
+            Repeat::Off => "off",
+            Repeat::All => "all",
+            Repeat::One => "one",
+        };
+        let lines = [
+            ("replaygain", Value::Text(mode)),
+            ("rg-preamp", Value::Number(self.rg.preamp.into())),
+            ("clip-protect", Value::Text(on(self.rg.clip_protect))),
+            ("scope", Value::Text(scope)),
+            ("playlist", Value::Text(self.playlist.as_str())),
+            ("shuffle", Value::Text(on(self.shuffle))),
+            ("repeat", Value::Text(repeat)),
+            ("jack-pause", Value::Text(on(self.jack_pause))),
+            ("last", Value::Text(self.last.as_str())),
+            ("last-frame", Value::Number(self.last_frame as i64)),
+            ("order-seed", Value::Number(self.order_seed.into())),
+            ("order-first", Value::Text(self.order_first.as_str())),
+            ("theme", Value::Text(if l.light { "light" } else { "dark" })),
+            ("theater", Value::Text(on(l.theater))),
+            ("focus", Value::Text(on(l.focus))),
+            ("dac-filter", Value::Number(l.dac_filter.into())),
+            ("brightness", Value::Number(l.brightness.into())),
+            ("screen-off", Value::Number(l.screen_off_s.into())),
+            ("power-off", Value::Number(l.power_off_min.into())),
+            (
+                "bt-auto-off",
+                match l.bt_auto_off {
+                    0 => Value::Text("never"),
+                    m => Value::Number(m.into()),
+                },
+            ),
+        ];
+        for (key, value) in lines {
+            w.line(key, value);
+        }
         let len = w.len;
+        if !w.ok {
+            return None;
+        }
         w.out[len..].fill(b'\n');
         Some(len)
     }
 }
 
+#[derive(Clone, Copy)]
+enum Value<'a> {
+    Text(&'a str),
+    Number(i64),
+}
+
 struct Cursor<'a> {
     out: &'a mut [u8],
     len: usize,
+    /// Everything fitted.
+    ok: bool,
 }
 
-impl core::fmt::Write for Cursor<'_> {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+impl Cursor<'_> {
+    fn put(&mut self, s: &str) {
         let end = self.len + s.len();
-        if end > self.out.len() {
-            return Err(core::fmt::Error);
+        match self.out.get_mut(self.len..end) {
+            Some(dst) if self.ok => {
+                dst.copy_from_slice(s.as_bytes());
+                self.len = end;
+            }
+            _ => self.ok = false,
         }
-        self.out[self.len..end].copy_from_slice(s.as_bytes());
-        self.len = end;
-        Ok(())
+    }
+
+    fn number(&mut self, v: i64) {
+        let mut digits = [0u8; 20];
+        let mut n = v.unsigned_abs();
+        let mut at = digits.len();
+        loop {
+            at -= 1;
+            digits[at] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        if v < 0 {
+            self.put("-");
+        }
+        self.put(core::str::from_utf8(&digits[at..]).unwrap_or("0"));
+    }
+
+    fn line(&mut self, key: &str, value: Value) {
+        self.put(key);
+        self.put(" ");
+        match value {
+            Value::Text(t) => self.put(t),
+            Value::Number(n) => self.number(n),
+        }
+        self.put("\n");
     }
 }

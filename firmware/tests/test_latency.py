@@ -28,7 +28,8 @@ redraws of the cover and the theater ground) and presses keys:
   DAC's 80 ms settle and, with the EQ on, the new rate's design come
   first. Only the first is held to the target: loading another program
   from the eMMC takes longer (reported);
-- a re-index: the card out and back in, its walk running in the thread,
+- a re-index: the card out and back in without its index file, the
+  rebuild running in the thread's slices while the last track plays on,
   with Vol+ tapped through it.
 
 Times are emulated milliseconds, to the millisecond. It also reports the
@@ -419,28 +420,38 @@ def plain_96k(raw, cover):
 
 
 def reindex(raw, cover):
-    """Vol+ through a walk of the card the thread makes after it goes back in."""
-    p = Player(raw, card(eq_cfg(False), [('flac_44k1_s16_2ch', None)], filler=120), 're-index')
+    """Vol+ through a rebuild of the index: the card goes back in without
+    its index file, and its last track plays on while the library comes
+    up in the thread's slices."""
+    cfg = tp.settings(jack_pause='off', focus='off', repeat='one', last='/00TRACK.FLA')
+    p = Player(raw, card(cfg, [('flac_44k1_s16_2ch', None)], filler=120), 're-index')
     p.until(lambda: any(w for w, _ in p.board.played), 4000, 'the first sound')
     p.board.card_in = False
     p.run(400)
+    # Back in as it was before the image wrote it: no /NEOCE.IDX.
+    p.board.sd.card.written.clear()
     p.board.card_in = True
     inserted = p.board.ms
-    taps, walk_end = [], None
-    while p.board.ms - inserted < 4000:
-        up = p.tap(VOL_UP)
+    played_from, under = len(p.board.played), p.underruns()
+    p.thread_pass = 0
+    taps, up = [], None
+    while p.board.ms - inserted < 8000:
+        tap = p.tap(VOL_UP)
         p.run(20)
-        state = test_boot.listing(p.board)[0]
-        taps.append((up, p.volume_write_after(up)))
-        if state == 1:
-            walk_end = p.board.ms
+        taps.append((tap, p.volume_write_after(tap)))
+        if test_boot.library_how(p.board)[1]:
+            up = p.board.ms
             break
-    during = [(at - up) for up, at in taps if at is not None]
-    assert walk_end and during, 're-index did not end or no tap was answered'
-    print(f're-index: the walk ended {walk_end - inserted} ms after the card went in; '
-          f'{len(during)} Vol+ taps meanwhile reached the DAC in at most {max(during)} ms; '
-          f'longest thread pass {p.thread_pass} instructions '
-          f'({p.thread_pass * 1000 // CORE0_HZ} ms)')
+    during = [(at - tap) for tap, at in taps if at is not None]
+    assert up and during, 're-index did not end or no tap was answered'
+    assert test_boot.library_how(p.board) == (1, 2), 'the rebuild did not write /NEOCE.IDX'
+    sound = [ms for w, ms in p.board.played[played_from:] if w]
+    assert sound and sound[0] < up, 'the last track did not play during the rebuild'
+    assert p.underruns() == under, f'{p.underruns() - under} underruns during the rebuild'
+    print(f're-index: the rebuild ended {up - inserted} ms after the card went in, the last track '
+          f'playing from {sound[0] - inserted} ms with no underrun; {len(during)} Vol+ taps '
+          f'meanwhile reached the DAC in at most {max(during)} ms; longest thread pass '
+          f'{p.thread_pass} instructions ({p.thread_pass * 1000 // CORE0_HZ} ms)')
     return max(during)
 
 

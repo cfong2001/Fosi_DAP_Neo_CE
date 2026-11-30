@@ -1,0 +1,438 @@
+//! Writing FAT16 and FAT32: a file in the root directory written anew
+//! through a fresh cluster chain and swapped in by one directory sector,
+//! and in-place rewrites of a file's sectors (exFAT too, since those touch
+//! no FAT or directory).
+//!
+//! The order of writes keeps the volume one that fsck accepts at every
+//! step (firmware/DESIGN.md, "Card writes"):
+//!
+//! 1. FSInfo's free count is marked unknown before the first FAT change.
+//! 2. The new chain is built in every FAT copy, first copy first, and its
+//!    data written; until step 3 it belongs to no file, so a cut leaves
+//!    lost clusters and the old file whole.
+//! 3. One sector write points the directory entry at the new chain, with
+//!    the new size.
+//! 4. The old chain is freed in every copy; a cut leaves lost clusters.
+//! 5. FSInfo gets the true free count back.
+//!
+//! A FAT sector is written to every copy before another is read, so each
+//! copy on its own describes a consistent volume, and the first copy is
+//! never behind the others. The sector being changed has its own cache:
+//! files read between two writes never see the new chain, which belongs
+//! to no file yet, and never drop its change.
+
+use crate::volume::Walk;
+use crate::{BLOCK, BlockDevice, Error, File, Kind, Volume, le32};
+
+/// A device that also takes writes.
+pub trait BlockWrite: BlockDevice {
+    /// Writes `buf`, a whole number of blocks, from block `lba`.
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Self::Error>;
+}
+
+const UNKNOWN: u32 = u32::MAX;
+
+/// A root file being written anew: [`Volume::create`], then
+/// [`Volume::write_at`] in whole sectors, then [`Volume::commit`] (or
+/// [`Volume::discard`]). Only one may be open at a time, since each keeps
+/// FSInfo's count for its own commit.
+#[derive(Clone, Debug)]
+pub struct NewFile {
+    name: [u8; 11],
+    first: u32,
+    last: u32,
+    clusters: u32,
+    /// The last place a write found, to walk on from.
+    at: Walk,
+    /// Clusters taken from the free pool, and FSInfo's count before.
+    taken: u32,
+    free: Option<u32>,
+    held: bool,
+    /// Where to look for the first free cluster.
+    hint: u32,
+}
+
+impl NewFile {
+    /// Bytes its clusters hold now.
+    pub fn allocated<D: BlockDevice>(&self, volume: &Volume<D>) -> u64 {
+        u64::from(self.clusters) << volume.g.cluster_shift
+    }
+}
+
+impl<D: BlockWrite> Volume<D> {
+    fn writable(&self) -> Result<(), Error<D::Error>> {
+        match self.g.kind {
+            Kind::Fat16 | Kind::Fat32 if self.g.copies > 0 => Ok(()),
+            _ => Err(Error::Unsupported),
+        }
+    }
+
+    fn eoc(&self) -> u32 {
+        if self.g.kind == Kind::Fat32 {
+            0x0FFF_FFFF
+        } else {
+            0xFFFF
+        }
+    }
+
+    /// Writes the changed FAT sector to every copy, the first one first,
+    /// and drops the readers' stale copy of it.
+    fn fat_flush(&mut self) -> Result<(), Error<D::Error>> {
+        if self.fat_dirty {
+            let stride = self.g.stride / BLOCK as u64;
+            for copy in 0..u64::from(self.g.copies) {
+                let lba = self.fat_write.lba + copy * stride;
+                self.dev
+                    .write(lba, &self.fat_write.block)
+                    .map_err(Error::Device)?;
+            }
+            self.fat_dirty = false;
+            if self.fat_cache.lba == self.fat_write.lba {
+                self.fat_cache.lba = u64::MAX;
+            }
+        }
+        Ok(())
+    }
+
+    /// The FAT sector holding `cluster`'s entry, loaded, and the entry's
+    /// offset in it.
+    fn fat_sector(&mut self, cluster: u32) -> Result<usize, Error<D::Error>> {
+        let width = if self.g.kind == Kind::Fat32 { 4 } else { 2 };
+        let at = u64::from(cluster) * width;
+        if cluster < 2 || cluster >= self.g.clusters + 2 || at >= self.g.fat_len {
+            return Err(Error::Corrupt);
+        }
+        let lba = self.lba(self.g.fat + at)?;
+        if self.fat_write.lba != lba {
+            self.fat_flush()?;
+            self.fat_write.load(&mut self.dev, lba)?;
+        }
+        Ok((at % BLOCK as u64) as usize)
+    }
+
+    fn fat_get(&mut self, cluster: u32) -> Result<u32, Error<D::Error>> {
+        let i = self.fat_sector(cluster)?;
+        let b = &self.fat_write.block;
+        Ok(if self.g.kind == Kind::Fat32 {
+            le32(b, i) & 0x0FFF_FFFF
+        } else {
+            u32::from(u16::from_le_bytes([b[i], b[i + 1]]))
+        })
+    }
+
+    fn fat_set(&mut self, cluster: u32, value: u32) -> Result<(), Error<D::Error>> {
+        let i = self.fat_sector(cluster)?;
+        let b = &mut self.fat_write.block;
+        if self.g.kind == Kind::Fat32 {
+            let kept = le32(b, i) & 0xF000_0000;
+            b[i..i + 4].copy_from_slice(&(kept | value).to_le_bytes());
+        } else {
+            b[i..i + 2].copy_from_slice(&(value as u16).to_le_bytes());
+        }
+        self.fat_dirty = true;
+        Ok(())
+    }
+
+    /// FSInfo's free count and next-free hint, when the sector is valid.
+    fn fsinfo(&mut self) -> Result<Option<[u8; BLOCK]>, Error<D::Error>> {
+        if self.g.fsinfo == 0 {
+            return Ok(None);
+        }
+        let mut b = [0u8; BLOCK];
+        let lba = self.lba(self.g.fsinfo)?;
+        self.dev.read(lba, &mut b).map_err(Error::Device)?;
+        let ok = le32(&b, 0) == 0x4161_5252 && le32(&b, 484) == 0x6141_7272;
+        Ok(ok.then_some(b))
+    }
+
+    fn set_fsinfo(
+        &mut self,
+        mut b: [u8; BLOCK],
+        free: u32,
+        next: u32,
+    ) -> Result<(), Error<D::Error>> {
+        b[488..492].copy_from_slice(&free.to_le_bytes());
+        b[492..496].copy_from_slice(&next.to_le_bytes());
+        let lba = self.lba(self.g.fsinfo)?;
+        self.dev.write(lba, &b).map_err(Error::Device)
+    }
+
+    /// Marks FSInfo's count unknown before `file` first changes the FAT.
+    fn hold(&mut self, file: &mut NewFile) -> Result<(), Error<D::Error>> {
+        if file.held {
+            return Ok(());
+        }
+        file.held = true;
+        if let Some(b) = self.fsinfo()? {
+            let (free, next) = (le32(&b, 488), le32(&b, 492));
+            if free != UNKNOWN && free <= self.g.clusters {
+                file.free = Some(free);
+                self.set_fsinfo(b, UNKNOWN, next)?;
+            }
+            if (2..self.g.clusters + 2).contains(&next) {
+                file.hint = next;
+            }
+        }
+        Ok(())
+    }
+
+    /// A free cluster at or after `from`, wrapping.
+    fn find_free(&mut self, from: u32) -> Result<u32, Error<D::Error>> {
+        let n = self.g.clusters;
+        let from = from.clamp(2, n + 1) - 2;
+        for i in 0..n {
+            let cluster = 2 + (from + i) % n;
+            if self.fat_get(cluster)? == 0 {
+                return Ok(cluster);
+            }
+        }
+        Err(Error::Full)
+    }
+
+    /// Starts a new version of the root file `name` (8.3, `NAME    EXT`).
+    /// Nothing is written until the first [`Volume::write_at`].
+    pub fn create(&mut self, name: &[u8; 11]) -> Result<NewFile, Error<D::Error>> {
+        self.writable()?;
+        Ok(NewFile {
+            name: *name,
+            first: 0,
+            last: 0,
+            clusters: 0,
+            at: Walk::default(),
+            taken: 0,
+            free: None,
+            held: false,
+            hint: 2,
+        })
+    }
+
+    /// The cluster at `index` of `file`'s chain, allocating up to it.
+    fn chain_at(&mut self, file: &mut NewFile, index: u32) -> Result<u32, Error<D::Error>> {
+        while file.clusters <= index {
+            self.hold(file)?;
+            let hint = if file.last != 0 {
+                file.last + 1
+            } else {
+                file.hint
+            };
+            let cluster = self.find_free(hint)?;
+            self.fat_set(cluster, self.eoc())?;
+            if file.last == 0 {
+                file.first = cluster;
+            } else {
+                self.fat_set(file.last, cluster)?;
+            }
+            file.last = cluster;
+            file.clusters += 1;
+            file.taken += 1;
+        }
+        if index == file.clusters - 1 {
+            return Ok(file.last);
+        }
+        let mut walk = file.at;
+        if walk.cluster < 2 || walk.index > u64::from(index) || file.first == 0 {
+            walk = Walk {
+                cluster: file.first,
+                index: 0,
+            };
+        }
+        while walk.index < u64::from(index) {
+            walk.cluster = self.fat_get(walk.cluster)?;
+            walk.index += 1;
+        }
+        file.at = walk;
+        Ok(walk.cluster)
+    }
+
+    /// Writes whole sectors of `file` from byte `offset`, a multiple of
+    /// 512, taking free clusters as the file grows.
+    pub fn write_at(
+        &mut self,
+        file: &mut NewFile,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<(), Error<D::Error>> {
+        let shift = self.g.cluster_shift;
+        for (i, sector) in data.chunks_exact(BLOCK).enumerate() {
+            let at = offset + (i * BLOCK) as u64;
+            let index = u32::try_from(at >> shift).map_err(|_| Error::Full)?;
+            let cluster = self.chain_at(file, index)?;
+            let byte = self.g.heap + (u64::from(cluster - 2) << shift) + (at & ((1 << shift) - 1));
+            let lba = self.lba(byte)?;
+            self.dev.write(lba, sector).map_err(Error::Device)?;
+        }
+        Ok(())
+    }
+
+    /// The root's records: calls `f` with each one's byte position and
+    /// bytes until it answers true. The position past the last record, and
+    /// the last cluster of a FAT32 root, when none did.
+    fn root_scan(
+        &mut self,
+        mut f: impl FnMut(&[u8; 32]) -> bool,
+    ) -> Result<Result<u64, u32>, Error<D::Error>> {
+        self.fat_flush()?;
+        let root = self.g.root;
+        let mut walk = Walk::default();
+        let mut pos = 0;
+        let mut last = 0;
+        while pos < self.dir_limit() {
+            let Some(at) = self.locate(&root, &mut walk, pos)? else {
+                break;
+            };
+            last = walk.cluster;
+            let mut record = [0u8; 32];
+            self.read_bytes(at, &mut record)?;
+            if f(&record) {
+                return Ok(Ok(at));
+            }
+            pos += 32;
+        }
+        Ok(Err(last))
+    }
+
+    /// The live 8.3 entry named `name` in the root: its byte position and
+    /// first cluster.
+    fn root_entry_of(&mut self, name: &[u8; 11]) -> Result<Option<(u64, u32)>, Error<D::Error>> {
+        let mut first = 0;
+        let mut ended = false;
+        let found = self.root_scan(|r| {
+            ended |= r[0] == 0;
+            let live = !ended && r[0] != 0xE5 && r[11] & 0x3F != 0x0F && r[11] & 0x18 == 0;
+            if live && r[..11] == name[..] {
+                first = u32::from(u16::from_le_bytes([r[20], r[21]])) << 16
+                    | u32::from(u16::from_le_bytes([r[26], r[27]]));
+                return true;
+            }
+            ended
+        })?;
+        Ok(match found {
+            Ok(at) if !ended => Some((at, first)),
+            _ => None,
+        })
+    }
+
+    /// A free record in the root for a new entry, growing a FAT32 root by
+    /// a zeroed cluster when it is full.
+    fn free_record(&mut self, file: &mut NewFile) -> Result<u64, Error<D::Error>> {
+        match self.root_scan(|r| r[0] == 0 || r[0] == 0xE5)? {
+            Ok(at) => Ok(at),
+            Err(last) if self.g.kind == Kind::Fat32 && last >= 2 => {
+                self.hold(file)?;
+                let cluster = self.find_free(last + 1)?;
+                // Zeroed first: the cluster joins the root only once it
+                // holds nothing but free records.
+                let start = self.g.heap + (u64::from(cluster - 2) << self.g.cluster_shift);
+                self.data_cache.lba = u64::MAX;
+                self.data_cache.block.fill(0);
+                for i in 0..self.cluster_size() / BLOCK as u64 {
+                    let lba = self.lba(start + i * BLOCK as u64)?;
+                    self.dev
+                        .write(lba, &self.data_cache.block)
+                        .map_err(Error::Device)?;
+                }
+                self.fat_set(cluster, self.eoc())?;
+                self.fat_flush()?;
+                self.fat_set(last, cluster)?;
+                self.fat_flush()?;
+                file.taken += 1;
+                Ok(start)
+            }
+            Err(_) => Err(Error::Full),
+        }
+    }
+
+    /// Frees the chain from `first`, returning how many clusters it held.
+    fn free_chain(&mut self, mut cluster: u32) -> Result<u32, Error<D::Error>> {
+        let eoc = self.eoc() & !7;
+        let mut freed = 0;
+        while (2..self.g.clusters + 2).contains(&cluster) && freed < self.g.clusters {
+            let next = self.fat_get(cluster)?;
+            self.fat_set(cluster, 0)?;
+            freed += 1;
+            if next >= eoc {
+                break;
+            }
+            cluster = next;
+        }
+        Ok(freed)
+    }
+
+    /// Makes `file` the root file of its name, `size` bytes long: its
+    /// chain goes to disk, one directory sector points at it, then the old
+    /// chain is freed and FSInfo's count put back.
+    pub fn commit(&mut self, mut file: NewFile, size: u64) -> Result<(), Error<D::Error>> {
+        if size > file.allocated(self) || size > u64::from(u32::MAX) {
+            return Err(Error::Full);
+        }
+        // Freeing the old chain changes the FAT too.
+        self.hold(&mut file)?;
+        self.fat_flush()?;
+        let (at, old) = match self.root_entry_of(&file.name)? {
+            Some(found) => found,
+            None => (self.free_record(&mut file)?, 0),
+        };
+        let mut record = [0u8; 32];
+        record[..11].copy_from_slice(&file.name);
+        record[11] = crate::attr::ARCHIVE;
+        // 2026-01-01 00:00, written and created: the image keeps no clock.
+        for date in [16, 18, 24] {
+            record[date..date + 2].copy_from_slice(&0x5C21u16.to_le_bytes());
+        }
+        record[20..22].copy_from_slice(&((file.first >> 16) as u16).to_le_bytes());
+        record[26..28].copy_from_slice(&(file.first as u16).to_le_bytes());
+        record[28..32].copy_from_slice(&(size as u32).to_le_bytes());
+        let lba = self.lba(at)?;
+        let mut block = [0u8; BLOCK];
+        self.dev.read(lba, &mut block).map_err(Error::Device)?;
+        let within = (at % BLOCK as u64) as usize;
+        block[within..within + 32].copy_from_slice(&record);
+        self.dev.write(lba, &block).map_err(Error::Device)?;
+        self.data_cache.lba = u64::MAX;
+        let freed = if old != file.first {
+            self.free_chain(old)?
+        } else {
+            0
+        };
+        self.fat_flush()?;
+        self.release(&file, freed)
+    }
+
+    /// Gives back `file`'s clusters: the old file stays as it was.
+    pub fn discard(&mut self, file: NewFile) -> Result<(), Error<D::Error>> {
+        let freed = if file.first != 0 {
+            self.free_chain(file.first)?
+        } else {
+            0
+        };
+        self.fat_flush()?;
+        self.release(&file, freed)
+    }
+
+    fn release(&mut self, file: &NewFile, freed: u32) -> Result<(), Error<D::Error>> {
+        if let (Some(free), Some(b)) = (file.free, self.fsinfo()?) {
+            let free = (free + freed)
+                .saturating_sub(file.taken)
+                .min(self.g.clusters);
+            self.set_fsinfo(b, free, file.last.max(2))?;
+        }
+        Ok(())
+    }
+
+    /// Rewrites the sector of `file` at its position (a multiple of 512,
+    /// inside its size) and moves past it. No FAT or directory changes.
+    pub fn rewrite(&mut self, file: &mut File, data: &[u8; BLOCK]) -> Result<(), Error<D::Error>> {
+        let pos = file.position();
+        if !pos.is_multiple_of(BLOCK as u64) || pos >= file.size() {
+            return Err(Error::Full);
+        }
+        let at = self
+            .locate(&file.extent, &mut file.walk, pos)?
+            .ok_or(Error::Corrupt)?;
+        let lba = self.lba(at)?;
+        self.dev.write(lba, data).map_err(Error::Device)?;
+        self.data_cache.lba = u64::MAX;
+        file.seek(pos + BLOCK as u64);
+        Ok(())
+    }
+}

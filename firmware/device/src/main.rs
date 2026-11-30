@@ -15,8 +15,8 @@
 //! Four contexts share core 0 (`neo_rt`): the DMAC's block interrupt
 //! refills the I2S ring (`output`), the engine runs the player on the
 //! core-1 mailbox's line, SysTick reads the keys (`input`), and the thread
-//! draws the interface, decodes covers, walks the card and writes the
-//! settings. The thread reaches the player only through [`with_player`],
+//! draws the interface, decodes covers, brings the library up a slice at a
+//! time and writes the settings and the index file. The thread reaches the player only through [`with_player`],
 //! and the handlers run on their own stack (`HANDLER_STACK`), so the
 //! thread's stack peak is what it was.
 
@@ -146,10 +146,14 @@ static HANDLER_STACK: HandlerStack = HandlerStack(UnsafeCell::new([0; HANDLER_ST
 const AIRCR_VECTCLRACTIVE: u32 = 0x05FA_0002;
 /// Main-loop passes wait for the next 1 ms tick.
 const TICK_MS: u32 = 1;
+/// A pass gives the library this long to come up, then draws and waits
+/// for the tick: 8 ms of work to 1 idle.
+const BUILD_PASS_MS: u32 = 8;
+const BUILD_SLICES: u32 = 6;
 /// The power key must stay up this long before the rail is let go.
 const RELEASE_MS: u32 = 50;
 /// A changed setting is written to the card this long after the last
-/// change (with the `sd-write` feature).
+/// change (not in the `read-only` build).
 const SAVE_AFTER_MS: u32 = 3000;
 
 static PLAYER: Slot<Play> = Slot::new();
@@ -304,13 +308,11 @@ extern "C" fn dmac() {
 }
 
 /// The engine: core 1's events and input, its filtered PCM into the
-/// output, and the output's start. Kept off the card while it is walked.
+/// output, and the output's start.
 extern "C" fn engine() {
     // SAFETY: the engine owns the player; the others take the lock.
     let player = unsafe { PLAYER.get() };
-    if !library::walking() {
-        player.poll();
-    }
+    player.poll();
     player.sink_mut().service();
     while let Some(notice) = player.event() {
         NOTICES.push(notice);
@@ -357,7 +359,7 @@ fn run(mut bus: Board) -> ! {
     // instructions, too long for the engine.
     player.defer_designs();
     mmio::enable_interrupts();
-    library::get_mut().mount();
+    neo_rt::engine(|| library::get_mut().mount());
     start_card(view);
     let report = REPORT.put_with(|| Report {
         magic: *b"NEOPLAY1",
@@ -369,6 +371,9 @@ fn run(mut bus: Board) -> ! {
     let mut seen: u32 = 0;
     let mut last = board::now_ms();
     let mut input_at = last;
+    // The library came up: the place and frame the play order starts at,
+    // until it takes over.
+    let mut arriving = None;
 
     loop {
         let ms = board::now_ms();
@@ -395,13 +400,33 @@ fn run(mut bus: Board) -> ! {
         }
         let changed = neo_rt::engine(|| library::get_mut().card_change(elapsed));
         if let Some(inserted) = changed {
-            (failed, ended) = (0, 0);
+            (failed, ended, arriving) = (0, 0, None);
             with_player(Play::stop);
-            library::get_mut().follow_card(inserted);
+            neo_rt::engine(|| library::get_mut().follow_card(inserted));
             view.card_changed();
             if inserted {
                 start_card(view);
             }
+        }
+        // The library comes up in slices, each inside the engine lock, for
+        // up to BUILD_PASS_MS and BUILD_SLICES of a pass: the interface and
+        // the sound go on around them, and the pass still ends in a wfi. The
+        // count bounds a pass too, since a tick that falls inside a slice
+        // waits for its end and a second one is lost.
+        let mut slices = 0;
+        while library::get().coming_up()
+            && board::now_ms().wrapping_sub(ms) < BUILD_PASS_MS
+            && slices < BUILD_SLICES
+        {
+            slices += 1;
+            if neo_rt::engine(|| library::get_mut().step()) == library::Up::Ready {
+                arriving = Some(neo_rt::engine(|| library::get_mut().arrange()));
+            }
+        }
+        if let Some((place, frame)) = arriving
+            && arrive(view, place, frame)
+        {
+            arriving = None;
         }
         while let Some(notice) = NOTICES.pop() {
             match notice {
@@ -459,7 +484,8 @@ fn run(mut bus: Board) -> ! {
         let empty = input::BATTERY_EMPTY.load(Ordering::Acquire);
         if input::POWER_OFF.load(Ordering::Acquire) || idle_off || empty {
             with_player(|player| {
-                save(player);
+                note(player);
+                library::get_mut().power_off();
                 player.stop();
                 player.sink_mut().shut_down();
                 player.core1_mut().link.stop();
@@ -519,8 +545,8 @@ fn make_player(bus: Board, store: Store, pclk_hz: u32, source: Source) {
     PLAYER.put_with(|| Player::new(engine, output, Tracks, Clock));
 }
 
-/// Applies a new card's settings and starts its play order where the
-/// settings left off.
+/// Applies a new card's settings and starts its last track where it was
+/// heard last, found by its path, while the library comes up.
 #[inline(never)]
 fn start_card(view: &mut View) {
     view.card_changed();
@@ -532,34 +558,75 @@ fn start_card(view: &mut View) {
         player.set_repeat(settings.repeat);
         let filter = neo_hal::dac::Filter::ALL[usize::from(settings.look.dac_filter.min(4))];
         player.sink_mut().set_filter(filter);
-        let seed = (<Clock as neo_playback::Clock>::now(&Clock) / 1000) as u32 ^ 0x9E37_79B9;
-        let (place, frame) = library::get_mut().arrange(seed);
-        if player.queue().tracks() == 0 {
-            return;
-        }
-        player.jump(place);
-        player.play();
-        if frame > 0 {
-            player.seek(u32::try_from(frame).unwrap_or(u32::MAX));
+        if library::get_mut().resume() {
+            start_at(player, 0, settings.last_frame);
         }
     });
 }
 
-/// Records where playback stands and the volume, and writes the settings
-/// file if they changed (only with the `sd-write` feature).
+/// Starts place `place` at `frame`: the start opens there, so nothing
+/// before it sounds.
+fn start_at(player: &mut Play, place: usize, frame: u64) {
+    player.jump(place);
+    player.play();
+    if frame > 0 {
+        player.seek(u32::try_from(frame).unwrap_or(u32::MAX));
+    }
+}
+
+/// The library is up and the play order arranged: hands the queue to it,
+/// renumbering the resumed track without a break, or starts it. False
+/// while the player is in the middle of a change: try again next pass.
 #[inline(never)]
-fn save(player: &mut Play) {
+fn arrive(view: &mut View, place: usize, frame: u64) -> bool {
+    let done = with_player(|player| {
+        let library = library::get_mut();
+        if !library.resuming() {
+            if player.queue().tracks() > 0 {
+                start_at(player, place, frame);
+            }
+            return true;
+        }
+        if player.transport() == Transport::Stopped {
+            // The resumed track ended while the library came up: on to
+            // what follows it.
+            library.adopt(|| true);
+            if player.queue().tracks() > 0 {
+                player.jump(place);
+                player.next();
+                player.play();
+            }
+            return true;
+        }
+        library.adopt(|| player.requeue(place))
+    });
+    if done {
+        view.card_changed();
+    }
+    done
+}
+
+/// Records where playback stands, at the frame last heard, and the
+/// volume.
+fn note(player: &mut Play) {
     let (place, frame) = player.position();
+    let heard = frame.saturating_sub(player.sink().pending_frames());
     let volume = player.sink().volume().level();
     let library = library::get_mut();
     let mut path = [0u8; 384];
     let last = library.path_of(place, &mut path);
     if !last.is_empty() {
         library.settings.last = Path::new(last);
-        library.settings.last_frame = frame;
+        library.settings.last_frame = heard;
     }
     library.settings.volume = volume;
-    library.save();
+}
+
+/// [`note`], then writes the settings file if it changed.
+#[inline(never)]
+fn save(player: &mut Play) {
+    note(player);
+    library::get_mut().save();
 }
 
 pub fn step_volume(player: &mut Play, up: bool) {

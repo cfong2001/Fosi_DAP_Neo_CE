@@ -616,6 +616,19 @@ impl<B: Bus> neo_fs::BlockDevice for Drive<B> {
     }
 }
 
+/// Writes reach the microSD card only: a drive over the eMMC refuses
+/// them, so its one write path stays [`FirmwareArea`].
+#[cfg(feature = "sd-write")]
+impl<B: Bus> neo_fs::BlockWrite for Drive<B> {
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
+        let lba = u32::try_from(lba).map_err(|_| Error::Range)?;
+        if self.card.slot != Slot::Card {
+            return Err(Error::Range);
+        }
+        self.card.write(&mut self.bus, lba, buf)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
