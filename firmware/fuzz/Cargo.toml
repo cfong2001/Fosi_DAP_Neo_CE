@@ -1,0 +1,53 @@
+[package]
+name = "neo-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: the fuzz targets build only with nightly and
+# cargo-fuzz, never in CI's stable builds.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+neo-tags = { path = "../crates/tags" }
+neo-cover = { path = "../crates/cover" }
+neo-fs = { path = "../crates/fs" }
+neo-link = { path = "../crates/link" }
+neo-playlist = { path = "../crates/playlist" }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "tags"
+path = "fuzz_targets/tags.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "cover"
+path = "fuzz_targets/cover.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fs"
+path = "fuzz_targets/fs.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "probe"
+path = "fuzz_targets/probe.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "paths"
+path = "fuzz_targets/paths.rs"
+test = false
+doc = false
