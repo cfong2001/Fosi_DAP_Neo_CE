@@ -1,7 +1,7 @@
-//! The fit must give eqfit.py's answers. With stock's 48 kHz band responses
-//! the gains are identical and the error and peak agree to 1e-9 dB; with
-//! this crate's own filters the error stays within 0.06 dB of eqfit.py's
-//! and is lower on average.
+//! The fit must do at least as well as eqfit.py. With stock's 48 kHz band
+//! responses its error is never above eqfit.py's on any fixture case; with
+//! this crate's own filters it stays within 0.06 dB of eqfit.py's and is
+//! lower on average.
 //! `tools/gen_fixture.py --check` keeps the fixtures current.
 
 mod common;
@@ -29,7 +29,6 @@ struct Case {
     curve: String,
     gains: Vec<i8>,
     rms: f64,
-    peak: f64,
 }
 
 fn cases() -> Vec<Case> {
@@ -45,41 +44,66 @@ fn cases() -> Vec<Case> {
                 .map(|g| g.parse().unwrap())
                 .collect(),
             rms: field("rms ").parse().unwrap(),
-            peak: field("peak ").parse().unwrap(),
         });
+        // eqfit.py's peak; the fit's own gains set its peak now.
+        field("peak ");
     }
     out
 }
 
+/// Counts the band responses a fit computes, the cost on the device.
+struct Counting<R> {
+    inner: R,
+    fills: usize,
+}
+
+impl<R: Responses> Responses for Counting<R> {
+    fn grid(&self) -> &Grid {
+        self.inner.grid()
+    }
+    fn fill(&mut self, band: usize, gain_db: i8, out: &mut [f64; GRID_LEN]) {
+        self.fills += 1;
+        self.inner.fill(band, gain_db, out);
+    }
+}
+
 #[test]
-fn stock_bands_give_eqfit_answers() {
-    let mut stock = Stock { grid: Grid::new() };
+fn stock_bands_fit_at_least_as_well_as_eqfit() {
+    let mut stock = Counting {
+        inner: Stock { grid: Grid::new() },
+        fills: 0,
+    };
     let mut work = Box::new(Workspace::new());
     let mut points = [Point {
         freq: 0.0,
         gain: 0.0,
     }; 512];
     let all = cases();
+    let (mut sum, mut most, mut total) = (0.0, 0, 0);
     for case in &all {
         let curve = parse_curve(&case.curve, &mut points).unwrap();
+        stock.fills = 0;
         let got = fit(curve, &mut stock, &mut work);
-        assert_eq!(got.gains.to_vec(), case.gains, "{}", case.name);
+        most = most.max(stock.fills);
+        total += stock.fills;
         assert!(
-            (got.rms_db - case.rms).abs() < 1e-9,
-            "{}: rms {} vs {}",
+            got.rms_db <= case.rms + 1e-9,
+            "{}: rms {} vs eqfit {}",
             case.name,
             got.rms_db,
             case.rms
         );
-        assert!(
-            (got.peak_db - case.peak).abs() < 1e-9,
-            "{}: peak {} vs {}",
-            case.name,
-            got.peak_db,
-            case.peak
-        );
+        assert!(got.gains.iter().all(|g| (-12..=12).contains(g)));
+        sum += got.rms_db - case.rms;
     }
     assert_eq!(all.len(), 23);
+    let mean = sum / all.len() as f64;
+    assert!(mean < -0.05, "pair moves gained too little: {mean}");
+    // eqfit.py computes one band response per move it tries: 9627 over
+    // these cases, 1665 at most in one. The cache computes each once.
+    assert!(total < 6000, "{total} band responses in all");
+    assert!(most < 700, "{most} band responses in one fit");
+    println!("stock bands: rms vs eqfit mean {mean:+.4} dB, at most {most} band responses");
 }
 
 #[test]

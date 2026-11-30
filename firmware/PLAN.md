@@ -251,3 +251,4 @@ reset. Check: battery current measured against patched CE.
 | 2026-11-29 | Resume by path first, then renumber the playing track into the rebuilt order (`Player::requeue`) | a rebuild of a large card takes seconds; the sound starts at once and never restarts |
 | 2026-11-29 | Covers: own baseline JPEG decoder, no PNG | JPEG fits 13 KB of RAM and 5 KB of code; PNG's 32 KB inflate window does not fit beside the 190 px cover |
 | 2026-11-29 | Release profile at opt-level z | 15.5 KB smaller; the DSP runs faster, drawing about 40% more instructions |
+| 2026-11-30 | EQ fit adds adjacent pair moves, ridge 0.05, a per-band response cache | a parameter search on synthetic AutoEQ curves cut mean error from 0.707 to 0.567 dB; never worse than eqfit.py on its fixtures; 46% fewer band responses |
