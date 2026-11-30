@@ -24,3 +24,22 @@ debug = false
 # neo-device stays at "z".
 [profile.release.package.neo-ui]
 opt-level = "s"
+
+# Per-crate levels found by a coordinate descent over every crate's level
+# and the compiler flags in build.sh, scored on module 0's code size with
+# test_frame's longest frame held. Under fat LTO a crate's level sets its
+# functions' size attributes, so a faster level can still give smaller code.
+[profile.release.package.neo-eq]
+opt-level = "s"
+
+[profile.release.package.neo-hal]
+opt-level = "s"
+
+[profile.release.package.neo-link]
+opt-level = "s"
+
+[profile.release.package.neo-theater]
+opt-level = 2
+
+[profile.release.package.neo-update]
+opt-level = 2
