@@ -119,7 +119,15 @@ struct Reader<'s, H> {
     count: u32,
     marker: Option<u8>,
     ended: bool,
+    /// Zero bytes fed since the entropy data stopped at a marker.
+    fill: u32,
 }
+
+/// Zero bytes the entropy decoder may take past a marker before the image
+/// counts as corrupt. A slightly short scan still decodes; a header that
+/// claims far more picture than the data holds stops here instead of
+/// decoding zeros for minutes.
+const FILL_LIMIT: u32 = 256;
 
 impl<H: Host> Reader<'_, H> {
     fn byte(&mut self) -> Result<u8, Error> {
@@ -166,7 +174,7 @@ impl<H: Host> Reader<'_, H> {
     }
 
     fn reset_bits(&mut self) {
-        (self.bits, self.count) = (0, 0);
+        (self.bits, self.count, self.fill) = (0, 0, 0);
     }
 
     fn bit(&mut self) -> Result<u32, Error> {
@@ -180,6 +188,12 @@ impl<H: Host> Reader<'_, H> {
                         self.marker = Some(next);
                         b = 0;
                     }
+                }
+            }
+            if self.marker.is_some() || self.ended {
+                self.fill += 1;
+                if self.fill > FILL_LIMIT {
+                    return Err(Error::Corrupt);
                 }
             }
             (self.bits, self.count) = (u32::from(b), 8);
@@ -357,6 +371,7 @@ pub fn decode<H: Host>(
         count: 0,
         marker: None,
         ended: false,
+        fill: 0,
     };
     if r.word()? != 0xFFD8 {
         return Err(Error::Unsupported);

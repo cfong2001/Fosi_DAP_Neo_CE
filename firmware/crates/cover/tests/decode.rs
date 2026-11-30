@@ -93,3 +93,21 @@ fn progressive_and_damaged_files_are_refused() {
         Err(Error::Unsupported)
     );
 }
+
+/// Found by the cover fuzz target: a 30,920 by 41,070 frame whose scan
+/// stops after a few bytes. Without a bound on the zero fill past the
+/// marker it decoded zeros for minutes; now it is corrupt at once.
+#[test]
+fn tall_frame_with_an_empty_scan_is_corrupt() {
+    let mut scratch = Box::new(Scratch::new());
+    let mut out = vec![0u16; 120 * 120];
+    let start = std::time::Instant::now();
+    let got = decode(
+        &mut Bytes(&data("tall-empty-scan.jpg")),
+        &mut scratch,
+        &mut out,
+        120,
+    );
+    assert_eq!(got, Err(Error::Corrupt));
+    assert!(start.elapsed().as_secs() < 2);
+}
