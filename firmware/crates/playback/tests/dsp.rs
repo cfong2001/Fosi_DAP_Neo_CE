@@ -1,7 +1,7 @@
 //! The fixed-point EQ and gain stage against an f64 model of the same
 //! filters, and the identities the player relies on.
 
-use neo_eq::{BANDS, design};
+use neo_eq::{BANDS, Biquad, design, presets};
 use neo_link::Format;
 use neo_playback::dsp::{
     Design, Dsp, EqSettings, ONE, Preamp, ReplayGain, RgMode, RgSettings, UNITY, replay_gain,
@@ -114,7 +114,18 @@ fn a_flat_eq_is_bypass_bit_for_bit() {
 #[test]
 fn fixed_point_follows_the_f64_filters() {
     let design = Design::new(&eq(CURVE, Preamp::Fixed(-60)), S24.rate);
-    assert_eq!(design.active, 28, "every band but the three flat ones");
+    assert_eq!(
+        design.active, 31,
+        "every band, the three flat ones as the identity"
+    );
+    assert_eq!(
+        design
+            .bands
+            .iter()
+            .filter(|b| **b == Biquad::IDENTITY)
+            .count(),
+        3
+    );
     let mut dsp = Dsp::new();
     dsp.set_bands(&design);
     dsp.set_gain(to_q28(design.preamp));
@@ -268,8 +279,173 @@ fn a_band_matches_its_design() {
     gains[3] = 45;
     gains[20] = -70;
     let d = Design::new(&eq(gains, Preamp::Fixed(0)), 96000);
-    assert_eq!(d.active, 2);
-    assert_eq!(d.bands[0], design(&BANDS[3], 45, 96000));
-    assert_eq!(d.bands[1], design(&BANDS[20], -70, 96000));
+    assert_eq!(d.active, 31);
+    for (b, band) in BANDS.iter().enumerate() {
+        assert_eq!(d.bands[b], design(band, gains[b], 96000));
+    }
+    assert_eq!(d.bands[0], Biquad::IDENTITY);
     assert_eq!(d.preamp, ONE);
+}
+
+#[test]
+fn an_incremental_design_equals_a_full_one() {
+    let mut rng = 0x1234_5678_9ABC_DEF1u64;
+    let mut next = move || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+    for rate in [44100, 48000, 96000] {
+        let mut settings = eq(presets::gains(11), Preamp::Auto);
+        let mut d = Design::new(&settings, rate);
+        for step in 0..200 {
+            // One band, a tone control, a preset, the preamp or the switch.
+            match next() % 5 {
+                0 => {
+                    let b = (next() % 31) as usize;
+                    settings.gains[b] = ((next() % 241) as i16 - 120).clamp(-120, 120);
+                }
+                1 => presets::tone(&mut settings.gains, (next() % 5) as usize, 5),
+                2 => settings.gains = presets::gains((next() % 16) as usize),
+                3 => {
+                    settings.preamp = if next() % 2 == 0 {
+                        Preamp::Auto
+                    } else {
+                        Preamp::Fixed((next() % 120) as i16 - 60)
+                    }
+                }
+                _ => settings.enabled = !settings.enabled,
+            }
+            d.update(&settings, rate);
+            assert_eq!(d, Design::new(&settings, rate), "step {step} at {rate} Hz");
+        }
+        // A rate change redesigns every band.
+        d.update(&settings, 32000);
+        assert_eq!(d, Design::new(&settings, 32000));
+    }
+}
+
+/// A 1 kHz sine at -6 dBFS, 16-bit stereo, `frames` long.
+fn sine_1k(frames: usize, rate: u32) -> Vec<u8> {
+    (0..frames)
+        .flat_map(|n| {
+            let s = (0.5
+                * 32767.0
+                * (2.0 * std::f64::consts::PI * 1000.0 * n as f64 / f64::from(rate)).sin())
+            .round() as i16;
+            [s.to_le_bytes(), s.to_le_bytes()].concat()
+        })
+        .collect()
+}
+
+fn coefs(d: &Design) -> Vec<[i32; 5]> {
+    d.bands[..d.active]
+        .iter()
+        .map(|b| [b.b0, b.b1, b.b2, b.a1, b.a2])
+        .collect()
+}
+
+fn samples(pcm: &[u8]) -> Vec<f64> {
+    pcm.chunks_exact(2)
+        .map(|b| f64::from(i16::from_le_bytes([b[0], b[1]])))
+        .collect()
+}
+
+/// The worst distance, in dBFS, of a change from `a` to `b` partway
+/// through a 1 kHz sine from the crossfade between the steady outputs of
+/// `a` and `b`.
+fn click_dbfs(a: &EqSettings, b: &EqSettings, rate: u32, warm: u32) -> f64 {
+    use neo_playback::dsp::FADE_SHIFT;
+    let format = Format {
+        rate,
+        bits: 16,
+        channels: 2,
+    };
+    let frames = rate as usize;
+    let at = frames / 2 / 256 * 256;
+    let input = sine_1k(frames, rate);
+    let (da, db) = (Design::new(a, rate), Design::new(b, rate));
+    let steady = |d: &Design| {
+        let mut dsp = Dsp::new();
+        dsp.set_bands(d);
+        dsp.set_gain(to_q28(d.preamp));
+        let mut pcm = input.clone();
+        dsp.process(&mut pcm, format);
+        samples(&pcm)
+    };
+    let (ya, yb) = (steady(&da), steady(&db));
+    let mut dsp = Dsp::new();
+    dsp.set_bands(&da);
+    dsp.set_gain(to_q28(da.preamp));
+    let mut pcm = input.clone();
+    // In core 1's blocks, the change taken at a block's start.
+    for (i, block) in pcm.chunks_mut(256 * 4).enumerate() {
+        if i * 256 == at {
+            assert!(dsp.change(&coefs(&db), to_q28(db.preamp), warm));
+        }
+        dsp.process(block, format);
+    }
+    let y = samples(&pcm);
+    let mut worst = 0f64;
+    for (i, &v) in y.iter().enumerate() {
+        let t = (i / 2) as i64 - at as i64;
+        let r = if t < i64::from(warm) {
+            0.0
+        } else {
+            ((t - i64::from(warm)) as f64 / f64::from(1 << FADE_SHIFT)).min(1.0)
+        };
+        let want = ya[i] + (yb[i] - ya[i]) * r;
+        worst = worst.max((v - want).abs());
+    }
+    20.0 * (worst.max(0.5) / 32768.0).log10()
+}
+
+#[test]
+fn a_change_crossfades_without_a_click() {
+    let preset = |i: usize| EqSettings {
+        enabled: true,
+        gains: presets::gains(i),
+        preamp: Preamp::Auto,
+    };
+    let off = EqSettings::FLAT;
+    let mut worst = f64::MIN;
+    for rate in [44100, 48000, 96000] {
+        // A preset settles for the player's AUDITION_WARM_MS first.
+        let warm = rate * neo_playback::AUDITION_WARM_MS / 1000;
+        for (a, b) in [
+            (off, preset(11)),
+            (preset(11), preset(12)),
+            (preset(0), preset(2)),
+            (preset(15), preset(13)),
+            (preset(12), off),
+            (preset(14), preset(5)),
+        ] {
+            let db = click_dbfs(&a, &b, rate, warm);
+            println!("preset at {rate} Hz: {db:.1} dBFS");
+            worst = worst.max(db);
+        }
+    }
+    println!("worst deviation from the crossfade, presets: {worst:.1} dBFS");
+    assert!(worst < -50.0, "{worst:.1} dBFS");
+    // An edit, half a dB on one band or a tone control, settles for less,
+    // to be heard sooner.
+    let mut edits = f64::MIN;
+    for rate in [44100, 48000, 96000] {
+        let edit_warm = rate * neo_playback::EDIT_WARM_MS / 1000;
+        for b in [0, 5, 17, 30] {
+            let a = preset(11);
+            let mut e = a;
+            e.gains[b] += 5;
+            edits = edits.max(click_dbfs(&a, &e, rate, edit_warm));
+        }
+        for s in 0..5 {
+            let a = preset(11);
+            let mut e = a;
+            presets::tone(&mut e.gains, s, 5);
+            edits = edits.max(click_dbfs(&a, &e, rate, edit_warm));
+        }
+    }
+    println!("worst deviation from the crossfade, edits: {edits:.1} dBFS");
+    assert!(edits < -50.0, "{edits:.1} dBFS");
 }

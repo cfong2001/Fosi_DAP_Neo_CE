@@ -132,6 +132,10 @@ pub struct Eq<'a> {
     pub reset: bool,
     pub gain: i32,
     pub bands: &'a [[i32; 5]],
+    /// Frames a change within the segment runs unheard before core 1
+    /// crossfades to it, 0 for `CE_EQ_FADE_WARM`: long enough, and the
+    /// change's filters settle on the signal first.
+    pub warm: u32,
 }
 
 /// Bands core 1 runs at most.
@@ -224,6 +228,8 @@ pub struct Link<P, R> {
     filter: bool,
     /// The last `eq_seq` written; even between publications.
     eq_seq: u32,
+    /// `out_lead`, written again at each load.
+    lead: u32,
 }
 
 impl<P: Port, R: Reader> Link<P, R> {
@@ -250,6 +256,7 @@ impl<P: Port, R: Reader> Link<P, R> {
             input_per_poll: INPUT_PER_POLL,
             filter: false,
             eq_seq: 0,
+            lead: 0,
         }
     }
 
@@ -283,6 +290,7 @@ impl<P: Port, R: Reader> Link<P, R> {
         p.write32(host!(eq_flags), if eq.reset { CE_EQ_RESET } else { 0 });
         p.write32(host!(eq_gain), eq.gain as u32);
         p.write32(host!(eq_bands), bands.len() as u32);
+        p.write32(host!(eq_warm), eq.warm);
         for (k, band) in bands.iter().enumerate() {
             for (i, &c) in band.iter().enumerate() {
                 let at = host!(eq_coef) + 4 * (k as u32 * CE_EQ_COEFS + i as u32);
@@ -293,6 +301,13 @@ impl<P: Port, R: Reader> Link<P, R> {
         self.eq_seq = self.eq_seq.wrapping_add(1);
         p.write32(host!(eq_seq), self.eq_seq);
         true
+    }
+
+    /// Keeps core 1 at most `bytes` of PCM ahead of what core 0 has taken,
+    /// 0 for its whole ring: less lead, and an EQ change is heard sooner.
+    pub fn set_lead(&mut self, bytes: u32) {
+        self.lead = bytes;
+        self.port.write32(host!(out_lead), bytes);
     }
 
     /// Serves at most `bytes` of input per [`Link::poll`] (by default
@@ -396,6 +411,7 @@ impl<P: Port, R: Reader> Link<P, R> {
                 }
             }
         }
+        self.port.write32(host!(out_lead), self.lead);
         self.port
             .write32(CE_MB_BASE + CE_MB_B2A_STATUS, CE_MB_CHANNEL0);
         self.port.barrier();

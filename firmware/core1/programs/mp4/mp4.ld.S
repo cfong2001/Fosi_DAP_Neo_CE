@@ -5,7 +5,7 @@
  * their working set on the stack once the AAC element has left it (patch
  * 0007): the deepest scenario uses about 46.5 KiB of the 52, and AAC-LC's
  * channel pair 45936 bytes. Everything else a stream needs comes from the
- * 144 KiB stream pool in .bss (aac.c); HE-AAC v2 takes 144328 bytes of it.
+ * 143 KiB stream pool in .bss (aac.c); HE-AAC v2 takes 144328 bytes of it.
  * Stack, pool and the rest of .bss fill RAM.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later

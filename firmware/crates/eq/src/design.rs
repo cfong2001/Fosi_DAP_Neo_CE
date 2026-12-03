@@ -99,19 +99,44 @@ impl Biquad {
     }
 }
 
-/// The peaking filter for `band` at `gain` tenths of a dB (clamped to
-/// +-[`MAX_GAIN`]) and sample rate `rate` in Hz. A flat band, a band at or
-/// above Nyquist and a zero rate give [`Biquad::IDENTITY`].
-pub fn design(band: &Band, gain: i16, rate: u32) -> Biquad {
+/// The analogue prototype of one designed band, Q60: everything its
+/// response and its coefficients come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Params {
+    /// cos w0.
+    pub cos: i128,
+    /// sin w0 / (2 Q).
+    pub alpha: i128,
+    /// A = 10^(gain / 40 dB).
+    pub a: i128,
+}
+
+/// The parameters of `band` at `gain` tenths of a dB (clamped to
+/// +-[`MAX_GAIN`]) and sample rate `rate` in Hz, or `None` for a flat band,
+/// a band at or above Nyquist and a zero rate, which pass audio through.
+pub fn params(band: &Band, gain: i16, rate: u32) -> Option<Params> {
     let gain = gain.clamp(-MAX_GAIN, MAX_GAIN);
     if gain == 0 || u64::from(band.centre) * 2 >= u64::from(rate) * 10 {
-        return Biquad::IDENTITY;
+        return None;
     }
     let w0 = fixed::TWO_PI * i128::from(band.centre) / (i128::from(rate) * 10);
     let (sin, cos) = fixed::sin_cos(w0);
     // A = 10^(gain / 40 dB), with gain in tenths.
     let a = fixed::exp(fixed::LN_10 * i128::from(gain) / 400);
     let alpha = fixed::mul(sin, band.inv_2q);
+    Some(Params { cos, alpha, a })
+}
+
+/// The peaking filter for `band` at `gain` tenths of a dB (clamped to
+/// +-[`MAX_GAIN`]) and sample rate `rate` in Hz. A flat band, a band at or
+/// above Nyquist and a zero rate give [`Biquad::IDENTITY`].
+pub fn design(band: &Band, gain: i16, rate: u32) -> Biquad {
+    params(band, gain, rate).map_or(Biquad::IDENTITY, |p| biquad(&p))
+}
+
+/// The RBJ peaking biquad for `p`.
+pub fn biquad(p: &Params) -> Biquad {
+    let Params { cos, alpha, a } = *p;
     let alpha_a = fixed::mul(alpha, a);
     let alpha_over_a = fixed::div(alpha, a);
     let a0 = ONE + alpha_over_a;

@@ -162,7 +162,14 @@ ce_status ce_in_seek(uint32_t offset)
  * is full. */
 static uint32_t out_space(uint32_t bytes)
 {
-	uint32_t space = rt.sh.out_ring_bytes - (rt.out_head - rt.sh.host->out_tail);
+	/* Core 0 may ask for less than the ring ahead of it (out_lead), never
+	 * less than an EQ block. */
+	uint32_t room = rt.sh.out_ring_bytes, lead = rt.sh.host->out_lead;
+	uint32_t block = CE_EQ_BLOCK * rt.frame_bytes;
+	if (lead != 0 && lead < room)
+		room = lead > block ? lead : block;
+	uint32_t held = rt.out_head - rt.sh.host->out_tail;
+	uint32_t space = held < room ? room - held : 0;
 	space -= space % rt.frame_bytes;
 	return smaller(space, bytes);
 }
@@ -208,9 +215,17 @@ static ce_status out_filtered(const uint8_t *src, uint32_t bytes)
 			ce_port_wait();
 			continue;
 		}
-		if (ce_eq_bypass())
-			return out_copy(src, bytes);
 		uint32_t chunk = smaller(bytes, CE_EQ_BLOCK * rt.frame_bytes);
+		if (ce_eq_bypass()) {
+			/* A block at a time, so a change takes as soon. */
+			ce_status st = out_copy(src, chunk);
+			if (st != CE_OK)
+				return st;
+			ce_eq_follow(src, chunk / rt.frame_bytes, rt.bytes_per_sample, rt.channels);
+			src += chunk;
+			bytes -= chunk;
+			continue;
+		}
 		if (out_space(chunk) < chunk) {
 			if (interrupted())
 				return CE_INTERRUPTED;

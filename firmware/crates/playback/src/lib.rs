@@ -60,6 +60,15 @@ use neo_link::{
 
 /// Playing longer than this makes "previous" restart the track.
 pub const RESTART_THRESHOLD_US: u64 = 3_000_000;
+
+/// How long an auditioned preset settles unheard on core 1 before it
+/// crossfades in ([`Player::audition_eq`]): a band near 20 Hz started from
+/// another filter's state rings for about this long before it is 50 dB
+/// down.
+pub const AUDITION_WARM_MS: u32 = 120;
+/// How long any other EQ change settles ([`Player::set_eq`]): a half-dB
+/// edit rings less, and is heard sooner.
+pub const EDIT_WARM_MS: u32 = 12;
 /// The most PCM bytes one copy into the sink moves.
 const COPY_BYTES: usize = 1024;
 /// The most copies into the sink one poll makes.
@@ -114,6 +123,8 @@ pub trait Core1 {
     /// sought: every segment waits for it. False when there is no such
     /// segment.
     fn set_eq(&mut self, eq: &Eq<'_>) -> bool;
+    /// Keeps core 1 at most `bytes` of PCM ahead, 0 for its whole ring.
+    fn set_lead(&mut self, _bytes: u32) {}
 }
 
 /// The audio output: I2S and the DAC on the device. It duplicates mono
@@ -305,6 +316,10 @@ pub struct Player<C: Core1, S, Q, K> {
     /// The gain stage and the bands handed to core 1 last.
     gain: i32,
     bands: usize,
+    /// How long the next EQ change settles on core 1 before it is heard.
+    warm_ms: u32,
+    /// Core 1's lead over the output, 0 for its whole ring.
+    lead_ms: u32,
     notices: Fifo<Notice, 32>,
     /// A stream tag that names another track since [`Player::requeue`].
     alias: Option<(Tag, usize)>,
@@ -353,6 +368,8 @@ where
             fresh: true,
             gain: UNITY,
             bands: 0,
+            warm_ms: EDIT_WARM_MS,
+            lead_ms: 0,
             notices: Fifo::new(),
             alias: None,
             lengths: [(LAP, 0); 2],
@@ -574,8 +591,36 @@ where
     /// Sets the EQ, designed for the rate of the segment core 1 writes. It
     /// reaches the PCM that core 1 decodes from now on.
     pub fn set_eq(&mut self, eq: EqSettings) {
+        self.warm_ms = EDIT_WARM_MS;
         self.eq = eq;
         self.apply_eq();
+    }
+
+    /// As [`Player::set_eq`], for a whole new curve: core 1 lets it settle
+    /// for [`AUDITION_WARM_MS`] before crossfading to it, so it starts
+    /// without a click.
+    pub fn audition_eq(&mut self, eq: EqSettings) {
+        self.warm_ms = AUDITION_WARM_MS;
+        self.eq = eq;
+        self.apply_eq();
+    }
+
+    /// Keeps core 1 at most `ms` of PCM ahead of the output, 0 for its
+    /// whole ring: the EQ screens ask for little, so a change is heard
+    /// within tens of milliseconds instead of a ring's 370.
+    pub fn set_lead_ms(&mut self, ms: u32) {
+        self.lead_ms = ms;
+        self.apply_lead();
+    }
+
+    fn apply_lead(&mut self) {
+        let bytes = match self.last_format {
+            Some(f) if self.lead_ms > 0 => {
+                f.rate * self.lead_ms / 1000 * u32::from(f.channels) * u32::from(f.bits / 8)
+            }
+            _ => 0,
+        };
+        self.core1.set_lead(bytes);
     }
 
     pub fn set_replay_gain(&mut self, rg: RgSettings) {
@@ -709,10 +754,12 @@ where
         for (out, b) in bands.iter_mut().zip(active) {
             *out = coefs(b);
         }
+        let rate = self.last_format.map_or(0, |f| f.rate);
         let eq = Eq {
             reset,
             gain,
             bands: &bands[..active.len()],
+            warm: rate / 1000 * self.warm_ms,
         };
         if self.core1.set_eq(&eq) {
             (self.gain, self.bands) = (gain, active.len());
@@ -722,7 +769,11 @@ where
     /// Core 1 starts a segment: of a stream opened or sought.
     fn begin_segment(&mut self, tag: Tag, format: Format, reset: bool) {
         let reset = reset || self.last_format != Some(format);
+        let rate_changed = self.last_format.map(|f| f.rate) != Some(format.rate);
         self.last_format = Some(format);
+        if rate_changed && self.lead_ms > 0 {
+            self.apply_lead();
+        }
         self.segment = Some(Segment { tag, format, reset });
         let key = (self.eq, format.rate);
         if self.designed == Some(key) {
@@ -1157,5 +1208,9 @@ impl<P: Port, R: Reader, I: Images> Core1 for Engine<P, R, I> {
 
     fn set_eq(&mut self, eq: &Eq<'_>) -> bool {
         self.link.set_eq(eq)
+    }
+
+    fn set_lead(&mut self, bytes: u32) {
+        self.link.set_lead(bytes);
     }
 }

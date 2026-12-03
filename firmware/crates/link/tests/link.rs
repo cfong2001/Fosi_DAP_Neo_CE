@@ -261,6 +261,7 @@ fn the_eq_goes_to_the_segment_core_1_writes() {
         reset,
         gain: 0x0800_0000,
         bands: &[[1, 2, 3, -2, 5], [6, 7, 8, -7, 10]],
+        warm: 0,
     };
     assert!(!link.set_eq(&eq(true)), "no segment yet");
     link.filter_streams(true);

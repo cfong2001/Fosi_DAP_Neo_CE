@@ -9,6 +9,11 @@
 //! device and the host get bit-identical coefficients, gains take 0.1 dB
 //! steps, and bands at or above Nyquist pass audio through.
 //!
+//! [`response`] is the realised response of the bands in integers, for the
+//! drawn curve and the auto preamp. [`presets`] holds the built-in presets
+//! and the tone controls, fitted at build time from the control points in
+//! [`points`], and the custom presets' bank.
+//!
 //! [`fit`] ports `eqfit.py`: it turns an AutoEQ GraphicEQ line or 31 dB
 //! values into band gains by fitting the realised response of the band
 //! filters on a 1/12-octave grid.
@@ -19,6 +24,14 @@ mod design;
 pub mod fit;
 pub mod fixed;
 pub mod fmath;
+pub mod points;
+pub mod presets;
+pub mod response;
 
-pub use design::{BANDS, Band, Biquad, COEFF_SHIFT, MAX_GAIN, design};
+/// `build.rs`'s output.
+mod tables {
+    include!(concat!(env!("OUT_DIR"), "/tables.rs"));
+}
+
+pub use design::{BANDS, Band, Biquad, COEFF_SHIFT, MAX_GAIN, Params, biquad, design, params};
 pub use fit::{CurveError, Fit, Point, Responses, Workspace, fit, parse_curve};

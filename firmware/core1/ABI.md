@@ -227,7 +227,9 @@ valid in the core-1 block after OPEN returns `CE_OK`. Core 0 duplicates mono
 and reformats for I2S when it copies PCM out.
 
 Core 1 publishes `out_head` only at frame boundaries. It never lets
-`out_head - out_tail` exceed `out_ring_bytes`. A frame may cross the end of
+`out_head - out_tail` exceed `out_ring_bytes`, nor `out_lead` when core 0
+sets it (never less than one EQ block of 256 frames): the EQ screens keep
+core 1 a few milliseconds ahead, so a change is heard sooner. A frame may cross the end of
 the ring.
 
 ### Segments and end of stream
@@ -278,11 +280,21 @@ frame of it until the core-0 block's EQ fields name it.
    gain changes.
 2. Core 1 takes a copy when `eq_seq` is even and has changed, and keeps
    it only if `eq_seq` is the same after the copy. The first copy for a
-   new `eq_seg` with `CE_EQ_RESET` clears the filter state; later copies
-   for the same segment change the parameters from the next block on.
+   new `eq_seg` with `CE_EQ_RESET` clears the filter state. A copy for the
+   segment that arrives before any of its frames is installed as it is.
+3. A later copy for the same segment crossfades. The parameters heard
+   and a copy of the state run on beside the new ones; the new chain runs
+   unheard for `eq_warm` frames (`CE_EQ_FADE_WARM`, 256, when 0), then the
+   output moves to it in a straight line over 2^`CE_EQ_FADE_SHIFT` (1,024)
+   frames. A copy that arrives while the new chain is still unheard
+   replaces it; one that arrives during the line waits for it to end.
+   Bands that start running take the input history as their output
+   history, as if they had passed the signal all along.
 
 The filter state, `x1 x2` of the first band and then `y1 y2 e1 e2` of each
-band, per channel, lives at `CE_EQ_STATE` in the core-1 page. Core 0 does
+band, per channel, then the count of bands it ran with, lives at
+`CE_EQ_STATE` in the core-1 page. With no bands and a unity gain core 1
+still keeps `x1 x2` current, so bands that start later warm from the input. Core 0 does
 not zero it at a load, so a stream that follows another of the same format
 across a program reload filters on from where the last one stopped, as one
 program would; core 0 sets `CE_EQ_RESET` for a start, a seek and a change
@@ -333,6 +345,9 @@ words, so single reads and writes of them are atomic.
 
 ## Versions
 
+- 2, with the EQ crossfade: `out_lead` and `eq_warm` extend the core-0
+  block from 684 to 692 bytes; zero in both behaves as before but for the
+  crossfade.
 - 2, with the EQ: `open_flags` and the EQ fields extend the core-0 block
   from 40 to 684 bytes; an OPEN without `CE_OPEN_EQ` behaves as before.
 - 2: each program declares its split of HIGHRAM1 in the image header, which
