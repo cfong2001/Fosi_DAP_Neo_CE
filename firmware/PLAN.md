@@ -300,6 +300,39 @@ jumps within 21 ms, scroll detents within 18 ms; test_ui's 21 screens,
 test_play, test_settings_write and test_update pass as before. Not yet
 run on hardware.
 
+Unit 4f status (2026-12-03): done in emulation. Nothing set the cores'
+clocks: stock sets them in module 0, which this image replaces, and
+modules 1, 2 and 4 never touch the PLL or the core dividers, so the
+cores ran on the TRM's reset clocks (core 0 at 12 MHz) while every
+timing test assumed 200 MHz. `tests/machine.py` now runs each core at
+one instruction per cycle of the clock its CRU words describe, from the
+reset values, with the PLL's lock bit; on the old image a full screen
+then took 275 ms and test_latency's boot ran out of instructions. Boot
+now applies stock's lossless profile first, after power hold
+(`clock::apply(clock::LOSSLESS)`; DESIGN.md, "Clocks"): the PLL at
+1,440 MHz, the system core 205.7 MHz, pclk 51.4 MHz, core 1 480 MHz.
+`tests/stock_clock.py` runs stock's own solver for a FLAC from the reset
+clocks and records its register sequence and clock record
+(`clock_apply`), which `apply` matches access for access; every other
+fixture is recorded with that clock record, so the backlight's PWM
+period, I2C0's divider and the SD and eMMC card clocks equal stock's at
+these clocks (the card clock now comes from the PLL, as stock's does).
+The panel keeps its datasheet floor (14 clocks, 68 ns, where stock's 10
+give 48.6 ns) and the tick 1 ms. Old against new: the longest frame
+16.04 to 15.30 ms (a full screen 15.57 to 15.28, median 13.59 to 12.96);
+keys within 8 ms (7), a skip within 16 ms (16; the FLAC skip 15 to
+11 ms), a reload 54 ms (64), a rate change 122 ms (135), no underrun;
+31 bands at 96 kHz keep core 1 busy 19% of the time (91% of the 100 MHz assumed before);
+on 20,000 tracks the rebuild 17,902 ms (18,166), the reuse 2,273 ms
+(2,290), jumps within 17 ms (21), scroll detents within 14 ms (18).
+Module 0 holds 152,036 of its 159,744 bytes (336 fewer, 7,708 left).
+Limits: one profile for every format and every screen, where stock
+drops lower for light formats and idle; the power unit (wave 5) should
+choose per format and state through the same `clock::Profile`, holding
+core 1 and the DMA and retiming the panel, tick and card clocks around
+each change as stock does. One instruction per cycle stays an
+assumption. Not yet run on hardware.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a

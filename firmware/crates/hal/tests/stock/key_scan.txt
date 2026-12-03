@@ -1,5 +1,5 @@
 # Stock DP3_V137 key_scan, recorded by firmware/tests/stock_oracle.py.
-# pclk 24000000 Hz, brightness setting 2. Do not edit.
+# Lossless clocks: system core 205714285 Hz, pclk 51428571 Hz; brightness setting 2. Do not edit.
 case 0x00000000
 r 0x50030050 0x00000000  GPIO2.EXT_PORT
 r 0x50030050 0x00000000  GPIO2.EXT_PORT

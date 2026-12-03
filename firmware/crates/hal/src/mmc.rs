@@ -16,7 +16,7 @@
 
 use neo_hal_regs::{Bus, Reg, cru, grf, masked_write, sdmmc};
 
-use crate::clock::{self, Line, MicroDelay};
+use crate::clock::{self, Clocks, Line, MicroDelay};
 
 /// One controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,23 +153,24 @@ const DATA_POLLS: u32 = 10_000_000;
 const BUSY_POLLS: u32 = 5_000_000;
 
 const CRYSTAL_KHZ: u32 = 24_000;
-/// The source must reach this before stock clocks the card from the
-/// system clock rather than the crystal (0x0305e8e4).
+/// The system core must reach this before stock clocks the card from the
+/// PLL rather than the crystal (0x0305e8e4).
 const SYSTEM_MIN_HZ: u32 = 24_000_000;
 
-/// Where the card clock comes from: the 24 MHz crystal, or the system
-/// clock at the given rate (stock's syshclk) when it is 24 MHz or more.
+/// Where the card clock comes from: the 24 MHz crystal, or the PLL at the
+/// given rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Crystal,
-    System(u32),
+    Pll(u32),
 }
 
 impl Source {
-    /// Stock's choice: the system clock once it runs at 24 MHz or more.
-    pub fn for_system(hz: u32) -> Self {
-        if hz >= SYSTEM_MIN_HZ {
-            Self::System(hz)
+    /// Stock's choice (0x0305e8e4): the PLL, at the rate its clock record
+    /// holds, once the system core runs at 24 MHz or more.
+    pub const fn for_clocks(clocks: &Clocks) -> Self {
+        if clocks.system_hz >= SYSTEM_MIN_HZ {
+            Self::Pll(clocks.pll_hz)
         } else {
             Self::Crystal
         }
@@ -178,7 +179,7 @@ impl Source {
     fn khz(self) -> u32 {
         match self {
             Self::Crystal => CRYSTAL_KHZ,
-            Self::System(hz) => hz / 1000,
+            Self::Pll(hz) => hz / 1000,
         }
     }
 }
@@ -558,7 +559,13 @@ mod tests {
 
     #[test]
     fn dividers_follow_stock() {
-        // The fixtures: 96 MHz system clock, crystal at config init.
+        // The lossless profile's 1.44 GHz PLL, then the crystal at config
+        // init, then a 96 MHz source.
+        assert_eq!(dividers(1_440_000, 400), (32, 57));
+        assert_eq!(dividers(1_440_000, 25_000), (32, 1));
+        assert_eq!(dividers(1_440_000, 50_000), (30, 0));
+        assert_eq!(card_khz(1_440_000, (32, 57)), 394);
+        assert_eq!(card_khz(1_440_000, (30, 0)), 48_000);
         assert_eq!(dividers(96_000, 400), (32, 4));
         assert_eq!(dividers(96_000, 24_000), (4, 0));
         assert_eq!(dividers(96_000, 50_000), (2, 0));
@@ -570,7 +577,7 @@ mod tests {
 
     #[test]
     fn no_rate_exceeds_its_target() {
-        for source in [24_000, 48_000, 96_000, 100_000, 150_000, 200_000] {
+        for source in [24_000, 48_000, 96_000, 100_000, 150_000, 200_000, 1_440_000] {
             for khz in [400, 20_000, 24_000, 25_000, 26_000, 48_000, 50_000, 52_000] {
                 let rate = card_khz(source, dividers(source, khz));
                 assert!(rate <= khz && rate > 0, "{source} kHz to {khz}: {rate}");

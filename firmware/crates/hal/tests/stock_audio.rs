@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 
-use neo_hal::clock::MicroDelay;
+use neo_hal::clock::{self, MicroDelay};
 use neo_hal::dac::{self, Balance, Filter, Settings, Volume};
 use neo_hal::dma::{self, Descriptor};
 use neo_hal::i2s::{self, Rate, Width};
@@ -324,7 +324,7 @@ fn i2c_setup_matches_stocks_bus_select() {
         ..Rig::default()
     };
     rig.preset(&select.presets);
-    i2c::init(&mut rig, 24_000_000);
+    i2c::init(&mut rig, clock::LOSSLESS.clocks().pclk_hz);
     assert_same("i2c_select", &select.lines, &rig.take());
 }
 

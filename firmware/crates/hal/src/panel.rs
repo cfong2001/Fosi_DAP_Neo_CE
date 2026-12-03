@@ -410,13 +410,14 @@ fn reset_pin(bus: &mut impl Bus) {
 mod tests {
     use super::*;
 
-    const CLOCKS: [u32; 7] = [
+    const CLOCKS: [u32; 8] = [
         24_000_000,
         48_000_000,
         96_000_000,
         100_000_000,
         150_000_000,
         200_000_000,
+        205_714_285,
         300_000_000,
     ];
 
@@ -456,5 +457,9 @@ mod tests {
         assert_eq!(Timing::stock(200_000_000).clocks(), 10);
         assert_eq!(Timing::safe(200_000_000).clocks(), 15);
         assert_eq!(Timing::datasheet(200_000_000).clocks(), 14);
+        // At the lossless profile's 205.7 MHz: stock 10 clocks, 48.6 ns;
+        // this 14, 68.1 ns.
+        assert_eq!(Timing::stock(205_714_285).clocks(), 10);
+        assert_eq!(Timing::safe(205_714_285).clocks(), 14);
     }
 }

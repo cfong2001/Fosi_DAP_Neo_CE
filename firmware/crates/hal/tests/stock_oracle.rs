@@ -5,12 +5,15 @@
 //! must match stock access for access: same registers, values and order,
 //! and the same delays. So must the panel's init, window, standby, bus
 //! timing and VOP DMA start; its pixel paths are checked by the panel
-//! memory they leave, against stock's row-by-row DMATranfer.
+//! memory they leave, against stock's row-by-row DMATranfer. So must the
+//! boot clock switch, and every fixture was recorded with the clock record
+//! that switch leaves.
 
 use std::fs;
 
+use neo_hal::clock::{self, Clocks, LOSSLESS};
 use neo_hal::panel::{Panel, Timing};
-use neo_hal::{Bus, Reg, backlight, board, clock::Clocks, keys};
+use neo_hal::{Bus, Reg, backlight, board, keys};
 use neo_hal_regs::fake::{Event, Recorder};
 use neo_hal_regs::gpio2;
 
@@ -86,9 +89,9 @@ fn key_init_matches_stock() {
 
 #[test]
 fn backlight_matches_stock() {
-    // The fixture's pclk (24 MHz) and setting index 2.
+    // The fixture's pclk (the lossless profile's) and setting index 2.
     exact("backlight_on", |bus| {
-        backlight::on(bus, 24_000_000, backlight::LOW_PERCENT[2])
+        backlight::on(bus, LOSSLESS.clocks().pclk_hz, backlight::LOW_PERCENT[2])
     });
     exact("backlight_off", backlight::off);
 }
@@ -144,7 +147,7 @@ fn panel() -> Panel {
 #[test]
 fn panel_init_is_stocks_after_the_bus_timing() {
     let mut f = fixture("lcd_init");
-    let timing = Timing::safe(24_000_000);
+    let timing = Timing::safe(LOSSLESS.clocks().system_hz);
     Panel::start(&mut f.recorder, timing);
     let ours = events(&f.recorder.text());
     assert_eq!(ours[0], format!("w 0x60070008 {:#010x}", timing.word()));
@@ -155,7 +158,12 @@ fn panel_init_is_stocks_after_the_bus_timing() {
 fn bus_timing_is_stocks_at_every_clock() {
     let f = fixture("vop_timing");
     let mut ours = Vec::new();
-    for hz in [24, 48, 96, 150, 200].map(|mhz| mhz * 1_000_000) {
+    let lossless = LOSSLESS.clocks().system_hz;
+    for hz in [24, 48, 96, 150, 200]
+        .map(|mhz| mhz * 1_000_000)
+        .into_iter()
+        .chain([lossless])
+    {
         ours.push(format!("case {hz}"));
         ours.push(format!("w 0x60070008 {:#010x}", Timing::stock(hz).word()));
     }
@@ -318,17 +326,76 @@ fn draw_and_send_leave_stocks_pixels() {
     assert_eq!(panel_memory(&events(&bus.text()), &memory), stock);
 }
 
+/// Answers each read with the value stock read at the same step, so the
+/// PLL reports lock when it did for stock.
+struct Replay<'a> {
+    stock: &'a [String],
+    recorder: Recorder,
+}
+
+impl Bus for Replay<'_> {
+    fn read(&mut self, reg: Reg) -> u32 {
+        let step = self.recorder.events.len();
+        if let Some(line) = self.stock.get(step) {
+            let cols: Vec<&str> = line.split(' ').collect();
+            if cols[0] == "r" && hex(cols[1]) == reg.address() {
+                self.recorder.set(reg, hex(cols[2]));
+            }
+        }
+        self.recorder.read(reg)
+    }
+    fn write(&mut self, reg: Reg, value: u32) {
+        self.recorder.write(reg, value)
+    }
+    fn delay_ms(&mut self, ms: u32) {
+        self.recorder.delay_ms(ms)
+    }
+}
+
 #[test]
-fn boot_clock_words_decode_to_a_tick() {
+fn boot_clocks_are_stocks_lossless_switch() {
+    let f = fixture("clock_apply");
+    let (record, stock) = f.lines.split_last().unwrap();
+    let mut bus = Replay {
+        stock,
+        recorder: f.recorder,
+    };
+    let clocks = clock::apply(&mut bus, LOSSLESS);
+    assert_same("clock_apply", stock, &events(&bus.recorder.text()));
+    // Stock's record: the PLL at +0x00, the system core's stclk and hclk
+    // at +0x14 and +0x18, core 1's at +0x20 and +0x24, pclk at +0x2c.
+    let hz: Vec<u32> = record
+        .split(' ')
+        .skip(1)
+        .map(|n| n.parse().unwrap())
+        .collect();
+    let Clocks {
+        pll_hz,
+        system_hz,
+        system_stclk_hz,
+        pclk_hz,
+        calc_hz,
+        calc_stclk_hz,
+    } = clocks;
+    assert_eq!(
+        [hz[0], hz[5], hz[6], hz[8], hz[9], hz[11]],
+        [
+            pll_hz,
+            system_stclk_hz,
+            system_hz,
+            calc_stclk_hz,
+            calc_hz,
+            pclk_hz
+        ]
+    );
+    // The tick runs from the same core clock stock's does, every 1 ms
+    // rather than stock's 10.
     let mut bus = Recorder::new();
-    let clocks = Clocks::from_words(neo_hal::clock::ClockWords::read(&mut bus));
-    assert_eq!(clocks.core_hz, 24_000_000);
-    neo_hal::clock::start_tick(&mut bus, clocks.core_hz);
+    clock::start_tick(&mut bus, clocks.system_hz);
     assert!(
         bus.events
-            .contains(&Event::Write(neo_hal_regs::syst::RVR, 23_999))
+            .contains(&Event::Write(neo_hal_regs::syst::RVR, 205_713))
     );
-    bus.delay_ms(1);
 }
 
 #[test]

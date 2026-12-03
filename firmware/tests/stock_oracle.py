@@ -12,6 +12,10 @@ as `d MS`), a cycle-count busy wait (0x03056bcc), debug logging, timer
 registration in key init, and the two ADC calls in the key scan. Every
 register access is the stock Thumb code executing.
 
+Every routine runs with stock's clock record (0x030064e0) as its own clock
+solver leaves it for lossless playback, the profile this firmware applies
+at boot: clock_apply records that solver run and the record.
+
 Routines:
   board_init     module 0 0x0305328c  power hold and board pin states
   key_init       module 1 0x0307d1cc  key and wheel inputs
@@ -30,6 +34,7 @@ Routines:
   core1_start, core1_mailbox          core 1's reset, start and mailbox; see stock_core1.py
   vop_timing, lcd_*, vop_dma          the panel through the VOP; see stock_display.py
   nvic                                interrupt priorities and lines; see stock_nvic.py
+  clock_apply                         the lossless clock switch; see stock_clock.py
 
 Usage: stock_oracle.py [--check]   (--check fails if a fixture is stale)
 """
@@ -49,6 +54,7 @@ from rknano_image import Image  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stock_audio  # noqa: E402
+import stock_clock  # noqa: E402
 import stock_core1  # noqa: E402
 import stock_display  # noqa: E402
 import stock_nvic  # noqa: E402
@@ -62,9 +68,7 @@ DELAY_MS, BUSY_WAIT, LOG = 0x03064944, 0x03056bcc, 0x0306d8f0
 KEY_INIT_TIMERS = (0x03066754, 0x030664e8, 0x03056d8e, 0x03056c88, 0x030510a2)
 ADC_READY, ADC_READ = 0x0305ff12, 0x0305ff28
 PANEL_ID_PROBE = 0x0307c98a      # reads the panel ID by bit-banging; init only stores it
-CLOCKS = 0x030064e0              # stock clock record: +0x18 core Hz, +0x2c pclk Hz
 SAVEINFO = 0x030232a0            # +0x14 brightness setting
-PCLK_HZ = 24_000_000
 BRIGHTNESS = 2                   # stock setting index; table 0x03005762 gives 70
 GPIO = {0: 0x40160000, 1: 0x40170000, 2: 0x50030000}
 CANARY = 0x80000001              # DR and DDR start values, so read-modify-writes show
@@ -109,10 +113,12 @@ class Stock:
     """Stock modules (0, 1 and 4 by default) loaded at their execution addresses.
 
     `devices` maps a register page to a model with read(offset) and
-    write(offset, value); its accesses reach the model, not RAM.
+    write(offset, value); its accesses reach the model, not RAM. `clocks`
+    seeds stock's clock record with the lossless profile's; without it the
+    record is empty, as at power-on.
     """
 
-    def __init__(self, image, modules=(0, 1, 4), devices=None):
+    def __init__(self, image, modules=(0, 1, 4), devices=None, clocks=True):
         self.uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         self.uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M3)
         self.uc.mem_map(0x03000000, 0x000A0000)
@@ -128,8 +134,8 @@ class Stock:
             for kind in ('code', 'data'):
                 off, length = image.module_region(index, kind)
                 self.uc.mem_write(record[f'{kind}_exec'], image.raw[off:off + length])
-        self.word(CLOCKS + 0x18, 24_000_000)
-        self.word(CLOCKS + 0x2c, PCLK_HZ)
+        if clocks:
+            stock_clock.seed(self)
         self.uc.mem_write(SAVEINFO + 0x14, bytes([BRIGHTNESS]))
         for base in GPIO.values():
             self.word(base, CANARY)
@@ -286,14 +292,16 @@ def record():
     fixtures['key_scan'] = key_scan(Stock(image))
     fixtures['wheel'] = wheel(Stock(image))
     fixtures['adc'] = adc(Stock(image))
-    for recorder in (stock_audio, stock_storage, stock_core1, stock_nvic, stock_display):
+    for recorder in (stock_audio, stock_storage, stock_core1, stock_nvic, stock_display,
+                     stock_clock):
         fixtures.update({name: initial_state() + lines
                          for name, lines in recorder.record(Stock, image).items()})
     names = register_names()
     out = {}
     for name, lines in fixtures.items():
         header = [f'# Stock DP3_V137 {name}, recorded by firmware/tests/stock_oracle.py.',
-                  f'# pclk {PCLK_HZ} Hz, brightness setting {BRIGHTNESS}. Do not edit.']
+                  f'# Lossless clocks: system core {stock_clock.SYSTEM_HZ} Hz, '
+                  f'pclk {stock_clock.PCLK_HZ} Hz; brightness setting {BRIGHTNESS}. Do not edit.']
         body = []
         for line in lines:
             cols = line.split()

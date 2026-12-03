@@ -1,5 +1,5 @@
 # Stock DP3_V137 vop_timing, recorded by firmware/tests/stock_oracle.py.
-# pclk 24000000 Hz, brightness setting 2. Do not edit.
+# Lossless clocks: system core 205714285 Hz, pclk 51428571 Hz; brightness setting 2. Do not edit.
 set 0x40160000 0x80000001  GPIO0.DR
 set 0x40170000 0x80000001  GPIO1.DR
 set 0x50030000 0x80000001  GPIO2.DR
@@ -15,4 +15,6 @@ w 0x60070008 0x00001041  VOP.TIMING
 case 150000000
 w 0x60070008 0x00002062  VOP.TIMING
 case 200000000
+w 0x60070008 0x00003083  VOP.TIMING
+case 205714285
 w 0x60070008 0x00003083  VOP.TIMING

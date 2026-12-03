@@ -1,5 +1,5 @@
 # Stock DP3_V137 wheel, recorded by firmware/tests/stock_oracle.py.
-# pclk 24000000 Hz, brightness setting 2. Do not edit.
+# Lossless clocks: system core 205714285 Hz, pclk 51428571 Hz; brightness setting 2. Do not edit.
 # a b rising falling total (stock counters 0x03023178, 0x03023179, 0x0302317c)
 0 0 0 0 0
 0 0 0 0 0

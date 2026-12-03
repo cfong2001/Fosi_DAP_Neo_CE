@@ -241,12 +241,25 @@ rows the Neo holds at runtime is not proven offline).
 
 | Playback | PLL | A core/stclk/pclk | **B core (decode)** |
 |---|---|---|---|
-| MP3 ≤128k/44.1k | 96 | 96/96/96 (floored) | **96** |
-| MP3 high | 200 | 100/100/96 | **200** |
-| WMA / AAC | 200 | 150/150/96 | **300** |
-| WAV | 450 | 200/200/96 | **450** |
-| OGG tiers 1–3 | 300 | 96/96/96 (floored) | **400** |
-| OGG top / FLAC / ALAC / APE / DSD | 480 | 200/200/96 | **480** (at cap) |
+| MP3 ≤128k/44.1k | 96 | 96/96/80 (floored) | **96** |
+| MP3 high | 200 | 100/100/80 | **200** |
+| WMA / AAC | 200 | 150/150/80 | **300** |
+| WAV | 450 | 200/200/80 | **450** |
+| OGG tiers 1 to 3 | 300 | 96/96/80 (floored) | **400** |
+| OGG top / FLAC / ALAC / APE / DSD | 480 | 200/200/80 | **480** (at cap) |
+
+The pclk request is always 80: the solver raises it to row 1's 96, then
+caps it at row 35's 80. Stock's solver, run under Unicorn for the FLAC
+row (`firmware/tests/stock_clock.py`), asks exactly 480/200/200/80/480/480.
+
+These are requests, not the clocks the CRU makes. One PLL feeds both
+cores through integer dividers, so the apply routine (0x03066c36) picks a
+PLL rate and dividers near the request. For the FLAC row it runs the PLL
+at 1,440 MHz, the A core and its stclk at 205.7 MHz (/7), pclk at
+51.4 MHz (hclk / 4) and the B core at 480 MHz (/3), and records those
+figures in its clock record (0x030064e0). The same run records the
+register writes (`firmware/crates/hal/tests/stock/clock_apply.txt`), and
+this firmware applies that profile at boot (firmware/DESIGN.md, "Clocks").
 
 Headline: the decode core runs at 300–480 MHz for nearly every
 format, plain WAV included, and the system core at 150–200 MHz.

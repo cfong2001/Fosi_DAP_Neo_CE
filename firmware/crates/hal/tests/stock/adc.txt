@@ -1,5 +1,5 @@
 # Stock DP3_V137 adc, recorded by firmware/tests/stock_oracle.py.
-# pclk 24000000 Hz, brightness setting 2. Do not edit.
+# Lossless clocks: system core 205714285 Hz, pclk 51428571 Hz; brightness setting 2. Do not edit.
 case init
 w 0x500100cc 0x00010001  GRF.SARADC_CON
 w 0x40180080 0x04000000  CRU.CLKGATE[0]

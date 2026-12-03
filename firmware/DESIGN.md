@@ -74,6 +74,58 @@ Only module 0's code, data and module record change, and the CRC is recomputed.
 The header mirror stays at `0xC94000`.
 `tests/test_boot.py` loads the packed image the way module 1 does and checks every memory access the reset path makes.
 
+## Clocks
+
+Stock sets both cores' clocks in module 0, the module this image replaces; modules 1, 2 and 4 never touch the PLL or the core dividers.
+So the cores start on the TRM's reset clocks: core 0 at 12 MHz (the crystal halved), core 1 at 24 MHz, pclk at 6 MHz.
+Boot sets them first, after power hold and before the tick, the panel, storage and audio: `clock::apply(&mut bus, clock::LOSSLESS)` in `device/src/main.rs`.
+
+`LOSSLESS` is what stock runs for every lossless file and at its cap.
+Its solver (0x03066efc) asks 480 MHz of the PLL and core 1, 200 MHz of the system core and its stclk, and 80 MHz of pclk (raised to row 1's 96, then capped at row 35's 80; [clock_table.md](../analysis/clock_table.md) section 6).
+One PLL cannot make 200 and 480 MHz together, so its apply (0x03066c36) chooses these:
+
+| Clock | Rate | From |
+| --- | --- | --- |
+| PLL | 1,440 MHz | 24 MHz / 6 x 360 |
+| System core, its AHB and the VOP | 205.7 MHz | PLL / 7 |
+| System core's SysTick reference | 205.7 MHz | / 1 |
+| pclk: I2C0, PWM0, the watchdog | 51.4 MHz | hclk / 4 |
+| Core 1 | 480 MHz | PLL / 3 |
+| Core 1's SysTick reference | 480 MHz | / 1 |
+
+`crates/hal/src/clock.rs` holds the profile as data (`Pll`, `Profile`) with the clocks it gives (`Clocks`) and the CRU words it implies (`ClockWords`).
+`apply` writes stock's sequence for a PLL above 24 MHz (0x03051c4c): back to the crystal if on the PLL, the PLL reset, reprogrammed in integer mode and powered up, one more SRAM response cycle for the system SRAMs from 180 MHz and for HIGHRAM from 300 MHz on core 1 (GRF.INTER_CON0, TRM 12.3.1), up to 240,000 polls of the lock bit, then the dividers and the switch to the PLL.
+`tests/stock_clock.py` runs stock's solver under Unicorn from the reset clocks and records that sequence and the clock record it leaves (`tests/stock/clock_apply.txt`); `crates/hal/tests/stock_oracle.rs` replays it access for access.
+Every other fixture is recorded with that clock record in place, so each driver's divider is checked against stock's at these clocks.
+
+Each driver that times itself from a clock takes the rate from the `Clocks` that `apply` returns:
+
+| Peripheral | Clock | This image | Stock at the same profile |
+| --- | --- | --- | --- |
+| SysTick | system core | 1 ms (RVR 205,713) | 10 ms (RVR 2,057,141) |
+| Panel write strobe | system core | 14 clocks, 68.1 ns | 10 clocks, 48.6 ns |
+| Backlight PWM | pclk | period 51,428, 1 kHz | the same |
+| I2C0 to the DAC | pclk | CLKDIV 0x00080007, 378 kHz | the same |
+| SD card | PLL | 394 kHz, 22.5 MHz, then 48 MHz | the same |
+| eMMC | PLL | 394 kHz, 22.5 MHz, then 48 MHz | 394 kHz, then 48 MHz |
+| I2S1 MCLK | ACODEC PLL (CLKSEL3 bit 15) | unchanged | the same |
+| Watchdog | pclk | shortest timeout 2^16 cycles, 1.27 ms | the same |
+| SARADC | its converter clock, which neither image sets | unchanged | the same |
+
+Three departures are deliberate.
+The tick stays at 1 ms, which the keys and the engine are timed by.
+The panel keeps its datasheet floor (`panel::Timing::safe`), as before: stock's 48.6 ns cycle is under the ST7789V's 66 ns.
+The eMMC keeps the CSD's legacy rate until high-speed timing is on, as before.
+`apply` leaves out what stock's apply does around the switch, because at boot nothing runs yet: it holds core 1 and the DMA, retimes the VOP, restarts SysTick and marks the card clocks for setting again (0x03067ba4).
+There is no voltage scaling, as stock has none, and the SDK's core voltage switch on GPIO2A3 must never be added: on the Neo that pin is the charge input.
+
+Every format runs at this one profile.
+The power unit (wave 5) should choose a profile per format and per state, as stock's solver does, through the same `Profile` and `apply`.
+A change while running must then do what stock does around the switch: hold core 1 and the DMA, retime the panel with `Timing`, restart the tick from the new `system_hz`, and set the card, I2C and PWM dividers again.
+
+The emulator (`tests/machine.py`) runs each core at one instruction per cycle of the clock the CRU words describe at that moment, so the timing tests measure the clocks this image sets, not an assumed 200 MHz.
+One instruction per cycle is still an assumption: SRAM response cycles, bus contention and multi-cycle instructions are not modelled.
+
 ## Overlays
 
 Module 1 loads at most 171,028 bytes of module 0's code, and module 0 had 5,732 of them left.

@@ -1,5 +1,5 @@
 # Stock DP3_V137 i2c_select, recorded by firmware/tests/stock_oracle.py.
-# pclk 24000000 Hz, brightness setting 2. Do not edit.
+# Lossless clocks: system core 205714285 Hz, pclk 51428571 Hz; brightness setting 2. Do not edit.
 set 0x40160000 0x80000001  GPIO0.DR
 set 0x40170000 0x80000001  GPIO1.DR
 set 0x50030000 0x80000001  GPIO2.DR
@@ -17,5 +17,5 @@ d 1
 w 0x401800c4 0x04000000  CRU.SOFTRST[1]
 u 5
 w 0x40040000 0x00000000  I2C0.CON
-w 0x40040004 0x00030003  I2C0.CLKDIV
+w 0x40040004 0x00080007  I2C0.CLKDIV
 w 0x40040000 0x00000001  I2C0.CON

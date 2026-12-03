@@ -42,8 +42,6 @@ DRIVE_READ = 0x0305dd32
 SD_OBJECT = 0x03022874           # drive 0: +0x04 card type, +0x10 sector count
 BUFFER = 0x03030000
 SD_BLOCKS = 0x10000              # a 32 MiB card
-CLOCKS = 0x030064e0              # stock clock record: +0x08 the system clock (syshclk)
-SYSTEM_HZ = 96_000_000           # clock table row 3, boot and init (analysis/clock_table.md)
 READS = ((0x1234, 1), (0x0800, 8))
 
 
@@ -64,9 +62,9 @@ class Storage:
         # An unregistered drive's table entry is 0, and stock's RCA check
         # (0x0305f36e) reads through it: address 0 is boot ROM on hardware.
         self.stock.uc.mem_map(0, 0x1000)
-        # The card clock comes from the system clock once stock's +0x18
-        # clock (24 MHz in stock_oracle.py) is 24 MHz or more (0x0305e8e4).
-        self.stock.word(CLOCKS + 8, SYSTEM_HZ)
+        # The card clock comes from the PLL (+0x08 in stock's clock record,
+        # 1.44 GHz in the lossless profile stock_oracle.py seeds) once the
+        # system core (+0x18) runs at 24 MHz or more (0x0305e8e4).
         self.stock.events = self.events
         self.isr = ISR[base]
         self.stock.stubs[DELAY_US] = self._delay_us

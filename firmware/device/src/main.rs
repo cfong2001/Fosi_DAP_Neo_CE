@@ -39,7 +39,7 @@ use core::cell::UnsafeCell;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use neo_hal::clock::{self, ClockWords, Clocks};
+use neo_hal::clock;
 use neo_hal::core1::Core1;
 use neo_hal::jack::{self, Jack};
 use neo_hal::keys;
@@ -339,17 +339,19 @@ extern "C" fn fault() {
 fn run(mut bus: Board) -> ! {
     // Power hold is the first step: the player stays on from here.
     pins::run(&mut bus, pins::INIT);
-    let clocks = Clocks::from_words(ClockWords::read(&mut bus));
-    clock::start_tick(&mut bus, clocks.core_hz);
+    // Before anything that times itself from a clock: stock's own clocks
+    // for lossless playback, which it also runs at its cap.
+    let clocks = clock::apply(&mut bus, clock::LOSSLESS);
+    clock::start_tick(&mut bus, clocks.system_hz);
     let wheel = keys::init(&mut bus);
     pins::run(&mut bus, jack::INIT);
     let jack = Jack::new(jack::read(&mut bus));
     adc::init(&mut bus);
-    let panel = Panel::start(&mut bus, Timing::for_clock(clocks.core_hz));
+    let panel = Panel::start(&mut bus, Timing::for_clock(clocks.system_hz));
     panel.fill(&mut bus, 0, 0, panel::WIDTH, panel::HEIGHT, 0);
     let mut lit = view::low_percent(Look::default().brightness);
     backlight::on(&mut bus, clocks.pclk_hz, lit);
-    let source = Source::for_system(clocks.core_hz);
+    let source = Source::for_clocks(&clocks);
     let store = Store::open(bus, source);
     let package = store.package();
     overlay::open(package.as_ref());

@@ -1,5 +1,5 @@
 # Stock DP3_V137 dac_power_up, recorded by firmware/tests/stock_oracle.py.
-# pclk 24000000 Hz, brightness setting 2. Do not edit.
+# Lossless clocks: system core 205714285 Hz, pclk 51428571 Hz; brightness setting 2. Do not edit.
 set 0x40160000 0x80000001  GPIO0.DR
 set 0x40170000 0x80000001  GPIO1.DR
 set 0x50030000 0x80000001  GPIO2.DR

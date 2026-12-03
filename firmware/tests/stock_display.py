@@ -14,6 +14,7 @@ sets the done flag the DMA callback would.
 Fixtures:
   vop_timing      0x03053e50(core Hz), which stock's clock switch 0x03051c4c
                   calls after every frequency change, at five core clocks
+                  and the lossless profile's 205,714,285 Hz
   lcd_window      module 4 SetWindow 0x0307c832(x0, y0, x1, y1)
   lcd_draw        module 4 DMATranfer 0x0307c8e8(x0, y0, x1, y1, pixels): a
                   4 x 3 rectangle from RAM, the CPU writing each pixel
@@ -23,7 +24,7 @@ Fixtures:
   lcd_dma_module3 module 3 DMATranfer 0x0307c7b8(x0, y0, x1, y1, pixels), with
                   module 0's ST7735 SetWindow 0x0306d77e and the callback form
 """
-CLOCK_HZ = (24_000_000, 48_000_000, 96_000_000, 150_000_000, 200_000_000)
+CLOCK_HZ = (24_000_000, 48_000_000, 96_000_000, 150_000_000, 200_000_000, 205_714_285)
 VOP_TIMING = 0x03053e50
 SET_WINDOW, DRAW, STANDBY, WAKE = 0x0307c832, 0x0307c8e8, 0x0307c7b8, 0x0307c7e0
 DMA_START, VOP_DMA_CONFIG, VOP_DATA = 0x0305ff74, 0x0306e1a4, 0x6007002c

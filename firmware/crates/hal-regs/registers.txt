@@ -18,7 +18,7 @@
 0x50010040   GRF.GPIO2_IOMUX[4]        -            31:0
 0x50010050   GRF.GPIO2_PULL[4]         -            31:0
 0x500100BC   GRF.IOMUX_CON             -            31:0   pin groups, write-enable in the high half: I2C0 bits 1:0 (0x030527d2), I2S1 bit 13 (0x03052934)
-0x500100C4   GRF.INTER_CON0            -            31:0   stock board init clears bit 0 (0x030529de)
+0x500100C4   GRF.INTER_CON0            -            31:0   write-enable in the high half; stock board init clears bit 0 (0x030529de); bits 6, 12 and 13 give the system SRAMs and 14 and 15 HIGHRAM one more response cycle (TRM 12.3.1; stock 0x030529a4)
 0x500100CC   GRF.SARADC_CON            -            31:0   stock ADC init and stop write bit 0 with its write-enable (0x03052a0e); meaning not traced
 0x500100E8   GRF.STATUS                -            31:0   read only
 0x500100E8   GRF.STATUS                USB_POWER    1      USB power present; stock's charging test 0x030535bc
@@ -33,19 +33,29 @@
 0x50030004   GPIO2.DDR                 -            31:0
 0x50030050   GPIO2.EXT_PORT            -            31:0
 
-0x40180000   CRU.PLL_CON0              -            31:0
+0x40180000   CRU.PLL_CON0              -            31:0   the system PLL, write-enable in the high half (TRM 3.7); stock's PLL switch 0x03051bb4
 0x40180000   CRU.PLL_CON0              FBDIV        11:0
 0x40180000   CRU.PLL_CON0              POSTDIV1     14:12
-0x40180004   CRU.PLL_CON1              -            31:0
+0x40180004   CRU.PLL_CON1              -            31:0   write-enable in the high half
 0x40180004   CRU.PLL_CON1              REFDIV       5:0
 0x40180004   CRU.PLL_CON1              POSTDIV2     8:6
+0x40180004   CRU.PLL_CON1              LOCK         10     read only
+0x40180004   CRU.PLL_CON1              INTEGER      12     1 = integer mode, FRAC unused
+0x40180004   CRU.PLL_CON1              POWER_DOWN   14
+0x40180004   CRU.PLL_CON1              RESET_MODE   15     stock sets it before the power-down that resets the PLL
+0x40180008   CRU.PLL_CON2              -            31:0   no write-enable
+0x40180008   CRU.PLL_CON2              FRAC         23:0
+0x40180008   CRU.PLL_CON2              POWER_DOWNS  27:24  output power-down bits; stock writes bit 27 alone while it reprograms the PLL, then keeps them and clears FRAC
 0x40180010   CRU.MODE                  -            31:0
-0x40180010   CRU.MODE                  ON_PLL       0
+0x40180010   CRU.MODE                  ON_PLL       0      0 = both cores on the crystal
 0x40180010   CRU.MODE                  CRYSTAL_DIV  13:8
-0x40180014   CRU.CLKSEL0               -            31:0
-0x40180014   CRU.CLKSEL0               CORE_DIV     2:0
+0x40180014   CRU.CLKSEL0               -            31:0   core dividers, write-enable in the high half; each clock is its source / (field + 1)
+0x40180014   CRU.CLKSEL0               SYSTEM_DIV   2:0    system core (hclk) from the PLL
+0x40180014   CRU.CLKSEL0               SYSTEM_STCLK_DIV 6:4 its SysTick reference clock, from hclk
+0x40180014   CRU.CLKSEL0               CALC_STCLK_DIV 10:8 the calculation core's SysTick reference clock, from its core clock
+0x40180014   CRU.CLKSEL0               CALC_DIV     14:12  calculation core from the PLL
 0x40180018   CRU.CLKSEL1               -            31:0
-0x40180018   CRU.CLKSEL1               PCLK_SHIFT   9:8
+0x40180018   CRU.CLKSEL1               PCLK_SHIFT   9:8    pclk = hclk >> field
 0x40180020   CRU.CLKSEL3               -            31:0   I2S1 clock, write-enable in the high half; stock 0x03052078, 0x0305204c
 0x40180080   CRU.CLKGATE[10]           -            31:0   1 = clock off, write-enable in the high half; stock 0x030525ac
 0x40180030   CRU.CLKSEL7               -            31:0   SD and eMMC card clock: divider - 1 in bits 4:0 (SD) or 12:8 (eMMC), source bit 7 or 15 (1 = 24 MHz crystal); stock 0x0305e922

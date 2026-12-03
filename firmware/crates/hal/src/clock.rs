@@ -1,10 +1,13 @@
-//! Clock gates, resets, the boot clock and the SysTick time base.
+//! Clock gates, resets, both cores' clocks and the SysTick time base.
 //!
-//! Milestone 1 keeps the clocks the loader left. It reads them back to time
-//! delays and the backlight PWM, as NeoPod does on the same hardware
-//! (`board/clock_switch.c`, `logic/pll.c`).
+//! Stock sets the core clocks in module 0, which this image replaces, so
+//! nothing else sets them: the cores start on the TRM's reset clocks,
+//! 12 MHz for core 0. Boot [`apply`]s [`LOSSLESS`] before any driver that
+//! times itself from a clock, and every such driver takes its rate from
+//! the [`Clocks`] that returns, as stock's take theirs from its clock
+//! record (0x030064e0).
 
-use neo_hal_regs::{Bus, cru, masked_write, scb, syst};
+use neo_hal_regs::{Bus, cru, grf, masked_write, scb, syst};
 
 const CRYSTAL_HZ: u32 = 24_000_000;
 
@@ -77,72 +80,237 @@ pub fn reset_settled(bus: &mut impl MicroDelay, line: Line, held: bool) {
     bus.delay_us(5);
 }
 
-/// The CRU words that set the core and peripheral clocks.
+/// The system PLL in integer mode: 24 MHz / refdiv x fbdiv / postdiv1 /
+/// postdiv2. [`Pll::new`] keeps to what stock's divider search tries
+/// (0x03051ad0, 0x03051b0c): refdiv 6, 4, 3, 2 or 1 (table 0x0306e1b4),
+/// fbdiv 20 to 1,600, each post-divider 1 to 7, and the VCO from 400 MHz
+/// to 1.6 GHz.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ClockWords {
-    pub mode: u32,
-    pub clksel0: u32,
-    pub clksel1: u32,
-    pub pll_con0: u32,
-    pub pll_con1: u32,
+pub struct Pll {
+    refdiv: u32,
+    fbdiv: u32,
+    postdiv1: u32,
+    postdiv2: u32,
 }
 
-impl ClockWords {
-    pub fn read(bus: &mut impl Bus) -> Self {
+impl Pll {
+    pub const fn new(refdiv: u32, fbdiv: u32, postdiv1: u32, postdiv2: u32) -> Self {
+        assert!(matches!(refdiv, 1..=4 | 6) && 20 <= fbdiv && fbdiv <= 1600);
+        assert!(1 <= postdiv1 && postdiv1 <= 7 && 1 <= postdiv2 && postdiv2 <= 7);
+        let vco = (CRYSTAL_HZ / refdiv) as u64 * fbdiv as u64;
+        assert!(400_000_000 <= vco && vco <= 1_600_000_000);
         Self {
-            mode: bus.read(cru::MODE),
-            clksel0: bus.read(cru::CLKSEL0),
-            clksel1: bus.read(cru::CLKSEL1),
-            pll_con0: bus.read(cru::PLL_CON0),
-            pll_con1: bus.read(cru::PLL_CON1),
+            refdiv,
+            fbdiv,
+            postdiv1,
+            postdiv2,
         }
     }
 
-    /// The core clock, or `None` when the words do not describe one this
-    /// SoC can run (a zero divider, or outside 1 to 400 MHz).
-    pub fn core_hz(&self) -> Option<u32> {
-        let hz = if cru::MODE_ON_PLL.get(self.mode) == 0 {
-            CRYSTAL_HZ / (cru::MODE_CRYSTAL_DIV.get(self.mode) + 1)
-        } else {
-            let fbdiv = cru::PLL_CON0_FBDIV.get(self.pll_con0) as u64;
-            let refdiv = cru::PLL_CON1_REFDIV.get(self.pll_con1) as u64;
-            let post1 = cru::PLL_CON0_POSTDIV1.get(self.pll_con0) as u64;
-            let post2 = cru::PLL_CON1_POSTDIV2.get(self.pll_con1) as u64;
-            if refdiv == 0 || post1 == 0 || post2 == 0 {
-                return None;
-            }
-            let pll = CRYSTAL_HZ as u64 * fbdiv / refdiv / post1 / post2;
-            u32::try_from(pll / (cru::CLKSEL0_CORE_DIV.get(self.clksel0) as u64 + 1)).ok()?
-        };
-        (1_000_000..=400_000_000).contains(&hz).then_some(hz)
+    pub const fn hz(self) -> u32 {
+        CRYSTAL_HZ / self.refdiv * self.fbdiv / self.postdiv1 / self.postdiv2
     }
 }
 
-/// The clocks a driver needs, decoded once at boot.
+/// Both cores' clocks as the CRU makes them: the PLL, then one divider
+/// for each clock (TRM 3.7.2). Each divider is 1 to 8; pclk is hclk / 1,
+/// 2, 4 or 8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pll: Pll,
+    system: u32,
+    system_stclk: u32,
+    pclk_shift: u32,
+    calc: u32,
+    calc_stclk: u32,
+}
+
+/// The clocks a [`Profile`] gives, in Hz. Stock's clock record
+/// (0x030064e0) holds the same six.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clocks {
-    pub core_hz: u32,
+    pub pll_hz: u32,
+    /// The system core, its AHB and the VOP (hclk).
+    pub system_hz: u32,
+    /// The system core's SysTick reference.
+    pub system_stclk_hz: u32,
+    /// The APB peripherals: I2C, PWM, the watchdog.
     pub pclk_hz: u32,
+    /// Core 1, the calculation core, and its AHB.
+    pub calc_hz: u32,
+    /// Core 1's SysTick reference.
+    pub calc_stclk_hz: u32,
 }
 
-impl Clocks {
-    /// Unknown words fall back to the 24 MHz crystal, NeoPod's choice: too
-    /// long a delay is safe, too short a panel reset is not.
-    pub fn from_words(words: ClockWords) -> Self {
-        let core_hz = words.core_hz().unwrap_or(CRYSTAL_HZ);
+/// The CRU words a [`Profile`] implies, write-enable halves included, as
+/// [`apply`] writes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockWords {
+    pub pll_con0: u32,
+    pub pll_con1: u32,
+    pub clksel0: u32,
+    pub clksel1: u32,
+}
+
+impl Profile {
+    /// `system`, `system_stclk`, `calc` and `calc_stclk` divide;
+    /// `pclk_shift` shifts hclk right.
+    pub const fn new(
+        pll: Pll,
+        system: u32,
+        system_stclk: u32,
+        pclk_shift: u32,
+        calc: u32,
+        calc_stclk: u32,
+    ) -> Self {
+        assert!(1 <= system && system <= 8 && 1 <= system_stclk && system_stclk <= 8);
+        assert!(1 <= calc && calc <= 8 && 1 <= calc_stclk && calc_stclk <= 8);
+        assert!(pclk_shift <= 3);
         Self {
-            core_hz,
-            pclk_hz: core_hz >> cru::CLKSEL1_PCLK_SHIFT.get(words.clksel1),
+            pll,
+            system,
+            system_stclk,
+            pclk_shift,
+            calc,
+            calc_stclk,
+        }
+    }
+
+    pub const fn clocks(self) -> Clocks {
+        let pll_hz = self.pll.hz();
+        let system_hz = pll_hz / self.system;
+        let calc_hz = pll_hz / self.calc;
+        Clocks {
+            pll_hz,
+            system_hz,
+            system_stclk_hz: system_hz / self.system_stclk,
+            pclk_hz: system_hz >> self.pclk_shift,
+            calc_hz,
+            calc_stclk_hz: calc_hz / self.calc_stclk,
+        }
+    }
+
+    /// PLL_CON0 and CLKSEL0 are written whole, which clears the bypass bit
+    /// and selects the PLL for both cores; PLL_CON1 sets integer mode.
+    pub const fn words(self) -> ClockWords {
+        let pll = self.pll;
+        let con1 = cru::PLL_CON1_REFDIV.mask()
+            | cru::PLL_CON1_POSTDIV2.mask()
+            | cru::PLL_CON1_INTEGER.mask();
+        ClockWords {
+            pll_con0: masked_write(
+                0xFFFF,
+                cru::PLL_CON0_FBDIV.bits(pll.fbdiv) | cru::PLL_CON0_POSTDIV1.bits(pll.postdiv1),
+            ),
+            pll_con1: masked_write(
+                con1,
+                cru::PLL_CON1_REFDIV.bits(pll.refdiv)
+                    | cru::PLL_CON1_POSTDIV2.bits(pll.postdiv2)
+                    | cru::PLL_CON1_INTEGER.mask(),
+            ),
+            clksel0: masked_write(
+                0xFFFF,
+                cru::CLKSEL0_SYSTEM_DIV.bits(self.system - 1)
+                    | cru::CLKSEL0_SYSTEM_STCLK_DIV.bits(self.system_stclk - 1)
+                    | cru::CLKSEL0_CALC_STCLK_DIV.bits(self.calc_stclk - 1)
+                    | cru::CLKSEL0_CALC_DIV.bits(self.calc - 1),
+            ),
+            clksel1: masked_write(
+                cru::CLKSEL1_PCLK_SHIFT.mask(),
+                cru::CLKSEL1_PCLK_SHIFT.bits(self.pclk_shift),
+            ),
         }
     }
 }
 
-/// Starts SysTick on the core clock with a 1 ms period. COUNTFLAG then times
-/// `Bus::delay_ms`, and the tick wakes `wfi` even with interrupts masked, so
-/// no handler is needed.
-pub fn start_tick(bus: &mut impl Bus, core_hz: u32) {
+/// What stock runs for every lossless file and at its cap. Its solver
+/// (0x03066efc) asks 480 MHz for the PLL and core 1, 200 MHz for the
+/// system core and its stclk, and 80 MHz for pclk (clock table rows 19
+/// and 35). One PLL cannot give both 200 and 480 MHz, so its apply
+/// (0x03066c36) runs the PLL at 1.44 GHz and divides: the system core
+/// 205.7 MHz, pclk 51.4 MHz, core 1 480 MHz.
+/// `tests/stock/clock_apply.txt` records it.
+pub const LOSSLESS: Profile = Profile::new(Pll::new(6, 360, 1, 1), 7, 1, 2, 3, 1);
+
+/// PLL_CON2 while the PLL is reprogrammed, as stock writes it: one
+/// output power-down bit, FRAC 0.
+const CON2_PROGRAM: u32 = 1 << 27;
+/// GRF.INTER_CON0's extra SRAM response cycle (TRM 12.3.1): the system
+/// SRAMs' bits, which stock sets from a 180 MHz system core, and
+/// HIGHRAM's, from a 300 MHz core 1 (0x03051ce2).
+const SYSTEM_RAM_CYCLE: u32 = 0x3040;
+const SYSTEM_RAM_CYCLE_HZ: u32 = 180_000_000;
+const HIGHRAM_CYCLE: u32 = 0xC000;
+const HIGHRAM_CYCLE_HZ: u32 = 300_000_000;
+/// Polls of the lock bit before switching anyway, as stock (0x03051d28).
+const LOCK_POLLS: u32 = 240_000;
+
+/// Moves both cores to `profile` with stock's register sequence for a PLL
+/// above 24 MHz (0x03051c4c): back to the crystal if on the PLL, the PLL
+/// reset and reprogrammed, the SRAMs' response cycle set for the new
+/// clocks, then once it locks the dividers and the switch. Stock also
+/// retimes the VOP in the middle, which here is the panel's
+/// (`panel::Timing::stock`), and holds core 1 and the DMA around it;
+/// at boot neither runs yet.
+pub fn apply(bus: &mut impl Bus, profile: Profile) -> Clocks {
+    let clocks = profile.clocks();
+    let words = profile.words();
+    let on_pll = cru::MODE_ON_PLL.mask();
+    if bus.read(cru::MODE) & on_pll != 0 {
+        bus.write(cru::MODE, masked_write(on_pll, 0));
+        bus.write(cru::CLKSEL0, masked_write(0xFFFF, 0));
+        bus.write(
+            cru::CLKSEL1,
+            masked_write(cru::CLKSEL1_PCLK_SHIFT.mask(), 0),
+        );
+    }
+    let reset = cru::PLL_CON1_RESET_MODE.mask();
+    let down = cru::PLL_CON1_POWER_DOWN.mask();
+    bus.write(cru::PLL_CON1, masked_write(reset, reset));
+    bus.write(cru::PLL_CON1, masked_write(down, down));
+    bus.write(cru::PLL_CON2, CON2_PROGRAM);
+    bus.write(cru::PLL_CON0, words.pll_con0);
+    bus.write(cru::PLL_CON1, words.pll_con1);
+    bus.modify(cru::PLL_CON2, |con2| {
+        con2 & cru::PLL_CON2_POWER_DOWNS.mask()
+    });
+    bus.write(cru::PLL_CON1, masked_write(down, 0));
+    let cycle =
+        |hz: u32, from: u32, bits: u32| masked_write(bits, if hz >= from { bits } else { 0 });
+    let system = cycle(clocks.system_hz, SYSTEM_RAM_CYCLE_HZ, SYSTEM_RAM_CYCLE);
+    bus.write(grf::INTER_CON0, system);
+    bus.write(
+        grf::INTER_CON0,
+        cycle(clocks.calc_hz, HIGHRAM_CYCLE_HZ, HIGHRAM_CYCLE),
+    );
+    for _ in 0..LOCK_POLLS {
+        settle();
+        if bus.read(cru::PLL_CON1) & cru::PLL_CON1_LOCK.mask() != 0 {
+            break;
+        }
+    }
+    bus.write(cru::CLKSEL0, words.clksel0);
+    settle();
+    bus.write(cru::CLKSEL1, words.clksel1);
+    settle();
+    bus.write(cru::MODE, masked_write(on_pll, on_pll));
+    clocks
+}
+
+/// Stock's shortest wait (0x03056bcc with 1): two turns of a loop. Not
+/// `spin_loop`, whose `yield` the emulator stops at, as at `halt`.
+fn settle() {
+    for turn in 0..2u32 {
+        core::hint::black_box(turn);
+    }
+}
+
+/// Starts SysTick on the system core's clock with a 1 ms period.
+/// COUNTFLAG then times `Bus::delay_ms`, and the tick wakes `wfi` even
+/// with interrupts masked, so no handler is needed.
+pub fn start_tick(bus: &mut impl Bus, system_hz: u32) {
     bus.write(syst::CSR, 0);
-    bus.write(syst::RVR, core_hz / 1000 - 1);
+    bus.write(syst::RVR, system_hz / 1000 - 1);
     bus.write(syst::CVR, 0);
     bus.write(scb::ICSR, scb::ICSR_PENDSTCLR.mask());
     bus.write(
@@ -159,41 +327,90 @@ pub fn clear_tick(bus: &mut impl Bus) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use neo_hal_regs::Reg;
     use neo_hal_regs::fake::{Event, Recorder};
+    use std::vec::Vec;
 
-    fn words(mode: u32, clksel0: u32, con0: u32, con1: u32) -> ClockWords {
-        ClockWords {
-            mode,
-            clksel0,
-            clksel1: 1 << 8,
-            pll_con0: con0,
-            pll_con1: con1,
+    /// A recorder whose PLL reports lock, as the PLL does once powered.
+    #[derive(Default)]
+    struct Locking(Recorder);
+
+    impl Bus for Locking {
+        fn read(&mut self, reg: Reg) -> u32 {
+            if reg == cru::PLL_CON1 {
+                self.0.set(reg, self.0.get(reg) | cru::PLL_CON1_LOCK.mask());
+            }
+            self.0.read(reg)
+        }
+        fn write(&mut self, reg: Reg, value: u32) {
+            self.0.write(reg, value)
+        }
+        fn delay_ms(&mut self, ms: u32) {
+            self.0.delay_ms(ms)
         }
     }
 
     #[test]
-    fn decodes_the_crystal_and_the_pll() {
-        assert_eq!(words(0, 0, 0, 0).core_hz(), Some(24_000_000));
-        assert_eq!(words(1 << 8, 0, 0, 0).core_hz(), Some(12_000_000));
-        // NeoPod's 96 and 200 MHz rows: refdiv 6, fbdiv 120 or 100, postdivs 1 and 5 or 2.
+    fn lossless_is_stocks_clock_record() {
+        // Stock's record after its solver ran for a FLAC (0x030064e0).
         assert_eq!(
-            words(1, 0, 1 << 12 | 120, 5 << 6 | 6).core_hz(),
-            Some(96_000_000)
-        );
-        assert_eq!(
-            words(1, 1, 1 << 12 | 100, 2 << 6 | 6).core_hz(),
-            Some(100_000_000)
-        );
-        assert_eq!(words(1, 0, 0, 0).core_hz(), None);
-        let clocks = Clocks::from_words(words(1, 0, 1 << 12 | 120, 5 << 6 | 6));
-        assert_eq!(
-            clocks,
+            LOSSLESS.clocks(),
             Clocks {
-                core_hz: 96_000_000,
-                pclk_hz: 48_000_000
+                pll_hz: 1_440_000_000,
+                system_hz: 205_714_285,
+                system_stclk_hz: 205_714_285,
+                pclk_hz: 51_428_571,
+                calc_hz: 480_000_000,
+                calc_stclk_hz: 480_000_000,
             }
         );
-        assert_eq!(Clocks::from_words(words(1, 0, 0, 0)).core_hz, 24_000_000);
+        assert_eq!(
+            LOSSLESS.words(),
+            ClockWords {
+                pll_con0: 0xFFFF_1168,
+                pll_con1: 0x11FF_1046,
+                clksel0: 0xFFFF_2006,
+                clksel1: 0x0300_0200,
+            }
+        );
+    }
+
+    #[test]
+    fn a_slower_profile_drops_the_response_cycles() {
+        // 600 MHz / 6 and / 3: under both thresholds.
+        let slow = Profile::new(Pll::new(4, 100, 1, 1), 6, 1, 1, 3, 1);
+        let mut bus = Locking::default();
+        let clocks = apply(&mut bus, slow);
+        assert_eq!(
+            (clocks.system_hz, clocks.calc_hz),
+            (100_000_000, 200_000_000)
+        );
+        let grf: Vec<u32> = bus
+            .0
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Write(reg, value) if *reg == grf::INTER_CON0 => Some(*value),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(grf, [0x3040_0000, 0xC000_0000]);
+    }
+
+    #[test]
+    fn leaves_the_pll_before_reprogramming_it() {
+        let mut bus = Locking::default();
+        bus.0.set(cru::MODE, 1);
+        apply(&mut bus, LOSSLESS);
+        assert_eq!(
+            bus.0.events[..4],
+            [
+                Event::Read(cru::MODE, 1),
+                Event::Write(cru::MODE, 0x0001_0000),
+                Event::Write(cru::CLKSEL0, 0xFFFF_0000),
+                Event::Write(cru::CLKSEL1, 0x0300_0000),
+            ]
+        );
     }
 
     #[test]
