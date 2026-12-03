@@ -17,9 +17,73 @@
 //! does Power (on Now Playing, the lyrics or the cover). Either
 //! makes OK's release silent and keeps its long press from firing, so OK
 //! alone, the wheel alone and the volume keys alone mean what they did.
+//!
+//! [`Gestures::wheel_speed`] tells how fast the wheel turned for the last
+//! [`Input::Wheel`] or [`Input::Letter`], from the time between detents,
+//! so a screen can step further when it spins. [`Input`] itself is as it
+//! was, so screens that ignore the speed stay exact. A list steps a page a
+//! detent with [`list_steps`] (only lists of over [`LONG_LIST`] rows, so a
+//! short menu stays one row a detent):
+//!
+//! ```ignore
+//! Input::Wheel(steps) => {
+//!     let len = list_len(screen, state);
+//!     let speed = self.gestures.wheel_speed();
+//!     let rows = list_steps(steps, speed, len, usize::from(visible_rows(screen)));
+//!     self.move_cursor(rows, len, now);
+//! }
+//! ```
+//!
+//! and a value steps further when [`Speed::Fast`], as the EQ editor's
+//! 0.5 dB a detent becomes 1 dB:
+//!
+//! ```ignore
+//! let half_db = i32::from(steps) * if speed == Speed::Fast { 2 } else { 1 };
+//! ```
+//!
+//! The speed comes from the raw inputs' milliseconds. The simulator feeds
+//! a whole `wheel N` at one millisecond, which gives no evidence, so its
+//! scripts read [`Speed::Slow`] unless they `wait` under [`FAST_MS`]
+//! between detents; `tests/test_ui.py` turns the emulated wheel a detent
+//! every 2 ms or so, which reads [`Speed::Fast`] from the second detent of
+//! a `wheel N` on.
 
 /// Hold time that makes a press long.
 pub const LONG_PRESS_MS: u32 = 700;
+
+/// How fast the wheel turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Speed {
+    /// Under 4 detents a second, or the first detent after a pause or a
+    /// change of direction.
+    #[default]
+    Slow,
+    Medium,
+    /// Over 12 detents a second.
+    Fast,
+}
+
+/// A detent at least this long after the last is [`Speed::Slow`].
+pub const SLOW_MS: u32 = 250;
+/// A detent at most this long after the last is [`Speed::Fast`].
+pub const FAST_MS: u32 = 83;
+/// Once fast, the wheel stays fast while detents come this often (8 a
+/// second), so a hand that wavers around 12 a second does not flicker.
+pub const STAY_FAST_MS: u32 = 125;
+/// Lists longer than this step a page a detent when the wheel is fast.
+pub const LONG_LIST: usize = 40;
+
+/// The rows a list of `len` rows, showing `page` at once, moves for
+/// `steps` detents at `speed`: a page a detent when fast on a long list,
+/// else one row a detent.
+pub fn list_steps(steps: i8, speed: Speed, len: usize, page: usize) -> i32 {
+    let per = if speed == Speed::Fast && len > LONG_LIST {
+        page.max(1) as i32
+    } else {
+        1
+    };
+    i32::from(steps) * per
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Button {
@@ -68,10 +132,17 @@ struct Held {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Gestures {
     held: Held,
+    /// The last wheel input's millisecond and direction, and its speed.
+    wheel_at: u32,
+    wheel_dir: i8,
+    speed: Speed,
 }
 
 impl Gestures {
     pub fn raw(&mut self, raw: Raw, now: u32) -> Option<Input> {
+        if let Raw::Wheel(steps) = raw {
+            self.spin(steps.signum(), now);
+        }
         let held = &mut self.held;
         let shift = held.button == Some(Button::Ok) && (!held.fired || held.chord);
         match raw {
@@ -111,6 +182,26 @@ impl Gestures {
         }
         held.fired = true;
         Some(Input::Long(button))
+    }
+
+    /// How fast the wheel turned for the last wheel input.
+    pub fn wheel_speed(&self) -> Speed {
+        self.speed
+    }
+
+    fn spin(&mut self, dir: i8, now: u32) {
+        let gap = now.wrapping_sub(self.wheel_at);
+        self.speed = if dir != self.wheel_dir || gap >= SLOW_MS {
+            Speed::Slow
+        } else if gap == 0 {
+            // Two inputs in one millisecond: no evidence either way.
+            self.speed
+        } else if gap <= FAST_MS || (self.speed == Speed::Fast && gap <= STAY_FAST_MS) {
+            Speed::Fast
+        } else {
+            Speed::Medium
+        };
+        (self.wheel_at, self.wheel_dir) = (now, dir);
     }
 
     /// OK is down and has been used as a shift.
