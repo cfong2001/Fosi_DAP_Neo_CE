@@ -605,14 +605,51 @@ impl<D: BlockDevice> Volume<D> {
         if at >= self.g.fat_len {
             return Err(Error::Corrupt);
         }
+        let end = self.g.fat + self.g.fat_len;
         let at = self.g.fat + at;
         let lba = self.lba(at)?;
+        if self.fat_cache.lba != lba {
+            self.fat_ahead(lba, self.lba(end - 1)? + 1);
+        }
         let block = self.fat_cache.load(&mut self.dev, lba)?;
         let within = (at % BLOCK as u64) as usize;
         let mut out = [0; 4];
         let n = (BLOCK - within).min(4);
         out[..n].copy_from_slice(&block[within..within + n]);
         Ok(out)
+    }
+
+    /// Puts FAT sector `lba` in the FAT cache through the directory cache,
+    /// when one is lent: a miss there reads the FAT's sectors from `lba`
+    /// up to `end` in one device read, as many as the cache holds, so a
+    /// walk along a chain takes one multiple-block read per few thousand
+    /// clusters, not one read per sector. Leaves the FAT cache as it was
+    /// when there is no cache or the read fails.
+    fn fat_ahead(&mut self, lba: u64, end: u64) {
+        let c = &self.dir_cache;
+        let room = c.buf.as_ref().map_or(0, |b| (b.len() / BLOCK) as u64);
+        if room < 2 {
+            return;
+        }
+        if !(c.lba <= lba && lba < c.lba + c.count) {
+            let count = room.min(end - lba);
+            self.dir_cache.count = 0;
+            if let Some(buf) = self.dir_cache.buf.as_deref_mut()
+                && self.dev.read(lba, &mut buf[..count as usize * BLOCK]).is_ok()
+            {
+                self.dir_cache.lba = lba;
+                self.dir_cache.count = count;
+            }
+        }
+        let c = &self.dir_cache;
+        if let Some(buf) = c.buf.as_deref()
+            && c.lba <= lba
+            && lba < c.lba + c.count
+        {
+            let from = (lba - c.lba) as usize * BLOCK;
+            self.fat_cache.block.copy_from_slice(&buf[from..from + BLOCK]);
+            self.fat_cache.lba = lba;
+        }
     }
 
     pub(crate) fn lba(&self, at: u64) -> Result<u64, Error<D::Error>> {
