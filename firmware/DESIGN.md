@@ -173,7 +173,8 @@ At boot `overlay::open` reads the directory from the package the image booted fr
 ### What runs as an overlay
 
 - `update`: the whole update path (`device/src/update.rs` and `neo_update`, the DAP Sys walk, the checks, module 8's linking and its imports), 6,905 bytes. It runs once at each boot.
-- `eq`: the EQ design (`neo_playback::dsp::Design::new` and the band design, sine and peak search under it), 11,528 bytes. The thread runs it when the EQ or the stream's rate changes. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat.
+- `eq`: the EQ design (`neo_playback::dsp::Design::update` and the band design, sine and peak search under it) and, since unit 4g, the EQ screens' own work: the graph (`neo_eq::response::graph`), matching what plays to a preset, a preset's gains, an edit (`device/src/eq.rs`) and the screens' scene code (`neo_ui::screens::eq_screens`), 14,178 bytes. The thread runs it when the EQ or the stream's rate changes, and on every frame of the EQ screens. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat, and its screens show only their header.
+  The screens' scene holds strings from the window, so `View::frame` builds the scene, paints it and clears it inside one `Overlay::call`: no node outlives the call. Nothing else of the frame needs another overlay meanwhile.
 
 - `lyrics` (unit 4d): finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`), 3,930 bytes. The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
 
@@ -197,9 +198,9 @@ Unit 4e's ELF; used and free in bytes.
 | --- | --- | --- | --- | --- | --- | --- |
 | STACK | `0x03000000` to `0x03004000` | 16,384 | 15,076 at peak (the install path; 14,708 in test_latency) | | | the thread stack, fixed by the boot contract |
 | RAM | `0x03004000` to `0x03050000` | 311,296 | 288,824 | 22,472 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,552, RING 8,280, WINDOW_RAM 8,076, LIBRARY 7,024, HANDLER_STACK 6,144, the rest under 6.1 KB each |
-| CODE | `0x03050000` to `0x03077000` | 159,744 | 152,372 | 7,372 | 1,024 | module 0's code room, which module 1 loads |
+| CODE | `0x03050000` to `0x03077000` | 159,744 | 155,412 | 4,332 | 1,024 | module 0's code room, which module 1 loads (unit 4g's ELF) |
 | TAIL_RAM | `0x03077000` to `0x0307A000` | 12,288 | 4,096 | 8,192 | 1,024 | the lyrics' line table |
-| OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 11,528 | 6,196 | | one overlay at a time; the EQ design is the largest |
+| OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 14,178 | 3,546 | | one overlay at a time; the EQ is the largest (unit 4g's ELF) |
 | MODULE8 | `0x0307E53C` to `0x0307E95C` | 1,056 | 1,056 | | | stock module 8 and two context words, only while it installs |
 | HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 125,928 | 8,036 | 1,024 | COVER 72,200, the asset BLOB 37,888, WORK 15,840 |
 
@@ -339,6 +340,36 @@ Non-Latin text comes from stock's Font B through the same glyph cache as titles.
 When the line playing changes, the lines move one line's pitch (24 px) in 300 ms, easing out (a quadratic), from where they stood; a jump of several lines moves one pitch too, so a seek never scrolls through the lyrics.
 Each line is a node of its own that paints at an absolute top and clips to the lyric box, so the retained scene redraws only the lines that moved.
 The line playing, if too wide, waits and scrolls across like a long title, its clock starting when it became the line playing.
+
+## Equalizer
+
+Unit 4g's EQ: a list of presets under a graph, and an editor. The screens are in `crates/ui` (`screens.rs` `eq_screens`, `ui.rs` `eq_input`), the device's side in `device/src/eq.rs`, the primitives in `crates/eq`.
+
+### Primitives
+
+- `neo_eq::points`: the 16 built-in presets as this project's own control points (frequency, dB), joined by monotone cubic interpolation in log frequency, and the five tone controls' raised-cosine weights (Bass 60 Hz, Low mid 250 Hz, Mid 1 kHz, Presence 4 kHz, Air 12 kHz), which sum to one at every frequency.
+- `crates/eq/build.rs` fits each preset's 31 band gains by ridge least squares on the realised response, at 44.1, 48 and 96 kHz together, since the bands overlap and sampling the curve at the centres would overshoot. It fails the build if a preset realises a peak beyond 12 dB.
+- `neo_eq::response`: the realised curve in integers, a closed form of each peaking band's magnitude, within 0.0028 dB of a float reference; `peak` for the automatic preamp; `graph` for the screens: 61 points across the plot and the 5 tone centres, in tenths of a dB, and the peak.
+- `neo_eq::design`: `params` apart from the biquad. `Design::update` redesigns only the bands whose gain changed (or all on a rate change), and its result equals `Design::new`'s bit for bit (`crates/playback/tests/dsp.rs`). Every ISO band keeps its slot, an identity when flat.
+- `neo_eq::presets::Bank`: 8 slots of the listener's own presets (a name of up to 24 bytes, 31 gains), automatic names ("Vocal edit", "Vocal edit 2", "Custom 1"), which row of the list a gain set is, and `edit`: the listener's own preset takes an edit, anything else makes a new one in the first free slot, and with every slot taken the edit stays the card's curve.
+- `neo_eq::fixed`: the Q60 products and quotients by 32-bit multiplies and divides where the operands allow, equal to the i128 expressions bit for bit (`crates/eq/tests/fixed.rs`).
+
+### Changing what plays without a click
+
+Core 1 crossfades a change (`core1/runtime/eq.c`, ABI.md "EQ"): the old chain and a copy of its state run on beside the new one, which settles unheard for `eq_warm` frames, then takes over over 1,024 frames. A new curve (an audition, a preset chosen) settles 120 ms, an edit 12 ms. On a 1 kHz sine at -6 dBFS the output stays within -88.6 dBFS of an ideal crossfade for a preset change and within -51.2 dBFS for an edit on the host model (`crates/playback/tests/dsp.rs`); on the emulated device `tests/test_eq.py` measures -86.6 dBFS for Off to Bass boost and -92.7 dBFS for a 0.5 dB edit at 1 kHz.
+A copy before a segment's first frame installs outright, and the state keeps the band count it ran with, so a reload does not settle it again.
+
+While the EQ screens show, core 0 asks core 1 to run at most 4 ms ahead of the output (`out_lead`; core 1 keeps at least one 256-frame EQ block), not its whole PCM ring, so a change is heard after the DMA ring, the 20 ms staged and the settling: 44 to 48 ms for an edit in `tests/test_eq.py`.
+The list plays the row under the cursor once the wheel has rested 100 ms (`AUDITION_REST_MS`): with the 120 ms settle and the pipeline, Off to Bass boost starts 262 ms after the detent. The design asked for 250 ms of rest; at 250 ms the audition would start about 410 ms after the detent, past the 300 ms target.
+
+### Where the work runs
+
+Every frame of the EQ screens runs the "eq" overlay, which stays in the window while they show (nothing else loads one then but a new track's lyrics). `Screens::prepare`, before the app state, computes the graph for the row under the cursor or for what plays, only when its gains or the rate changed; the frame's scene code runs inside the same overlay ("Overlays"). An edit runs in the overlay too, then `design_eq` redesigns the one band in the overlay from the last design, kept in a static (`DESIGNED`), outside the engine lock.
+What plays is matched to a preset only when a screen names it (Settings or the EQ screens), so a boot loads no overlay for it.
+
+### Storage
+
+`/NEOCE.CFG` keeps the curve as before (`eq`, `eq-gains`, `eq-preamp`), so an older file sounds the same, plus `eq-preset NAME` (what the list shows as playing) and `eq-custom-N NAME: 31 gains` for N from 1 to 8. A gain set that matches no preset shows as "Card EQ". A new settings file is 4 KiB (`MAX_BYTES`), which holds 8 presets with long names; the text is written from a 4 KiB static (`CFG_TEXT`), and rewritten only when its hash changed. The device reads the file into its settings in place (`Settings::read`): a `Settings` by value cost the mount 1.7 KB of the thread's stack.
 
 ## Milestones
 
