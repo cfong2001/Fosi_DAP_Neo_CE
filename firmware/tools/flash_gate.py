@@ -66,7 +66,7 @@ DATE = (0, 4)
 CODE_EXEC = 0x03050000
 DATA_EXEC = 0x03004000
 ENTRY_SP = 0x03004000
-RAM_END = 0x0304C000
+RAM_END = 0x03050000                # the end of SYSRAM0
 STOCK_MODULES = {1: 'boot validator', 8: 'installer'}
 
 

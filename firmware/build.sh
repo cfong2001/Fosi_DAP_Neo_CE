@@ -30,6 +30,11 @@ echo "out/neo.img sha256 $sha"
 # Refuse any image the stock installer or boot path could reject.
 python3 tools/flash_gate.py out/neo.img > out/neo.img.flash-gate.json
 
+# Refuse a module 0 whose RAM regions leave less than their reserves, or
+# whose RAM stock's update path would overwrite while live (DESIGN.md, "RAM").
+python3 tools/ram_map.py --check "$target_dir/thumbv7m-none-eabi/release/neo-device" > out/neo.img.ram-map.txt
+grep '^free RAM' out/neo.img.ram-map.txt
+
 if $check; then
   pinned=$(awk '$1 == "neo.img" { print $2 }' PINS.txt)
   if [[ "$sha" != "$pinned" ]]; then

@@ -76,7 +76,7 @@ simulator's goldens for the same card and keys pixel for pixel
 ## Release blockers
 
 - **Update path.** Done (unit 3c). At boot the firmware looks for `RKNANOFW.IMG` or the highest `DP3_Vnnn.IMG` on DAP Sys, as stock module 1 does, and runs stock's installer (module 8, byte-identical, its calls relinked). In emulation it makes the same 53,280 eMMC writes as stock's own run, in the same order with the same data. It refuses a damaged file before any write, and it leaves a file that is already installed alone. Stock reinstalls such a file at every boot. Not yet run on hardware.
-- **Module 0 code space.** Solved (unit 3d). With the interface, the interrupt-driven audio (3f), the display's DMA path with neo-ui at opt-level "s" (3e) and the EQ on core 1 with the cached cover (3g), module 0 holds 156,316 of 171,028 bytes. Unit 4a (card writes, the index on the card, resume) brought it to 170,816; the build flags of 2026-11-30 took it to 158,416, and unit 4b (jump by letter, the queue) to 165,296, and unit 4c's overlays to 147,632, with the limit itself lifted: code past it runs from RAM. Fonts and icons sit in stock module 61, the voice-recorder overlay, which neither the boot validator nor the installer loads (flash gate rule 5). Font B is read from the package on demand.
+- **Module 0 code space.** Solved (unit 3d). With the interface, the interrupt-driven audio (3f), the display's DMA path with neo-ui at opt-level "s" (3e) and the EQ on core 1 with the cached cover (3g), module 0 holds 156,316 of 171,028 bytes. Unit 4a (card writes, the index on the card, resume) brought it to 170,816; the build flags of 2026-11-30 took it to 158,416, and unit 4b (jump by letter, the queue) to 165,296, and unit 4c's overlays to 147,632, with the limit itself lifted: code past it runs from RAM. Unit 4e gave the room's top 12 KiB to RAM: module 0's room is now 159,744 bytes, 7,372 left. Fonts and icons sit in stock module 61, the voice-recorder overlay, which neither the boot validator nor the installer loads (flash gate rule 5). Font B is read from the package on demand.
 
 Unit 3d status (2026-11-29): done. Every simulator screen runs on the device; 11 of them equal ui-sim's goldens pixel for pixel in dual-core emulation (tests/test_ui.py). Baseline JPEG covers decode on core 0. PNG and progressive JPEG covers show the no-art tile, because a 32 KiB inflate window does not fit. Stack peaks at 14,848 of 16,384 bytes. Not yet run on hardware.
 
@@ -270,6 +270,36 @@ Vorbis lyrics and unsynchronised ID3v2 frames are not located; a line
 wider than the screen scrolls sideways while it plays, not wrapped, and
 only its first 96 bytes are drawn. Not yet run on hardware.
 
+Unit 4e status (2026-12-03): done in emulation. RAM, not code, limited
+new features: unit 4d left 5,088 bytes free (4,040 in `.bss`, 1,048 in
+HIGH_RAM). `tools/ram_map.py` now prints every region and every symbol
+of 1 KiB or more from the ELF, and `build.sh` fails when a region keeps
+less than its 1 KiB reserve, when stock RAM that module 8 writes is not
+idle while it installs, or when a record of the boot chain or the update
+path loads RAM this image took (DESIGN.md, "RAM"; `tests/test_ram_map.py`).
+Free RAM is now 38,700 bytes (`.bss` 22,472, TAIL_RAM 8,192, HIGH_RAM
+8,036), 33,612 more: SYSRAM0's last 16 KiB (`0x0304C000` to
+`0x03050000`, which `.bss` may now reach), the top 12 KiB of module 0's
+code room as TAIL_RAM (the room becomes 159,744 bytes, 7,372 left; the
+lyrics' 4 KiB table moved there), 2,892 bytes at HIGH_RAM's two ends, and
+2,048 from the handlers' stack (peak 3,868 of 6,144). In stock's boot
+detection and installer, run in `tests/test_update.py`, modules 1 and 8
+write none of the RAM taken (stock module 0's own file code kept a
+buffer at `0x03079C14`, code this firmware replaces), and no record of
+modules 1, 2, 4 or 8 loads it. Measured and
+kept: STAGED's 64 KiB covers a program reload (a new 192 kHz join in
+`tests/test_latency.py`: core 1's first ALAC word 38 ms after the
+last FLAC word was staged, 9.3 ms of the 42.7 still staged, no
+underrun), so the queue does not shrink to its 20 ms target; the arena
+stays 160 KiB, about 36,000 tracks (20,000 take 82,672 bytes with their
+play order). No capacity changed, and every number held: keys within
+7 ms, a skip within 16 ms (a reload 64 ms, a rate change 135 ms), no
+underrun, 31 bands at 96 kHz with no silent word; the longest frame
+16.04 ms; on 20,000 tracks the rebuild 18,166 ms, the reuse 2,290 ms,
+jumps within 21 ms, scroll detents within 18 ms; test_ui's 21 screens,
+test_play, test_settings_write and test_update pass as before. Not yet
+run on hardware.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
@@ -363,4 +393,11 @@ reset. Check: battery current measured against patched CE.
 | 2026-12-03 | A sidecar `.lrc` before the tags' lyrics, SYLT before USLT; Ogg and unsynchronised ID3v2 lyrics not located | a file the owner added is meant to win; those two are not a plain run of bytes in the file |
 | 2026-12-03 | The lyrics' search and parse in the overlay `lyrics`, the binary search and the decoding in module 0 | the parse runs once per track, beside the cover decode, so a reload beside the EQ design costs 0.51 ms (the design's own 1.39 ms) at a track start, where keeping it in module 0 would take 3,930 of its 18,656 bytes left; every frame needs the search and the decoding |
 | 2026-12-03 | The thread reads the eMMC (overlays, Font B) a sector per engine lock | the engine loads core-1 programs from the same eMMC in its own context and could break into a thread's command; a sector per lock keeps the engine's wait to one read, and an aligned piece adds 9% to a load against 69% for an unaligned one |
+| 2026-12-03 | `.bss` may reach `0x03050000`, the end of SYSRAM0 | the old bound `0x0304C000` had no traced reason; stock's own overlays keep `.bss` up to `0x0304FE34`, no record of the boot chain or the update path loads it, and stock's emulated boot detection and install write none of it |
+| 2026-12-03 | Module 0's code room is `0x27000`; its top 12 KiB and the 1,004 bytes past the stock length are TAIL_RAM | RAM limits features and overlays lift the code limit; 7,372 bytes of room stay for code a frame or a handler needs |
+| 2026-12-03 | HIGH_RAM from `0x0307E960` (after module 8's context words) to `0x0309F4AC` (the top of module 39's record) | neither end is loaded by a record of this image; stock reaches `0x0309F4AC` itself, and nothing above it is known to be RAM |
+| 2026-12-03 | Handlers' stack 6 KiB, with 1 KiB required left at the measured peak | its peak is 3,868 bytes under test_latency's worst load |
+| 2026-12-03 | STAGED stays 64 KiB | a program reload at 192 kHz needs 38 ms of what it holds (42.7 ms at that rate); the 20 ms target alone would need 30 KiB |
+| 2026-12-03 | No lender for the cover decode and the library's build, nor for the EQ design | the resumed track's cover decodes while the library comes up, and the design has no buffer of its own; WORK already serves the decode and the drawing strips |
+| 2026-12-03 | A 1 KiB reserve per region, checked by `tools/ram_map.py` in `build.sh` | a build that eats the last of a region fails before it is packed, with the map to show where |
 | 2026-11-30 | Module 0 builds with per-crate levels (eq, hal, link at "s"; theater, update at 2), no cross-crate inlining and MIR level 1 | a coordinate descent over every crate's level and nine compiler flags, about 650 builds, took module 0 from 160,160 to 158,416 bytes with test_frame's longest frame unchanged at 15.98 ms; a 2,000 bytes-per-ms weight found 15.16 ms for 160,016 bytes, not taken |

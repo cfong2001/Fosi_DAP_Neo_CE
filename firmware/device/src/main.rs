@@ -133,8 +133,9 @@ static VECTOR_TABLE: VectorTable = VectorTable {
 };
 
 /// The handlers' own stack (MSP); the thread keeps the 16 KiB below the
-/// data segment (PSP). Painted with [`PAINT`] at boot, so its peak shows.
-const HANDLER_STACK_BYTES: usize = 8 * 1024;
+/// data segment (PSP). Painted with [`PAINT`] at boot, so its peak shows:
+/// 3,868 bytes in tests/test_latency.py, which requires 1 KiB left.
+const HANDLER_STACK_BYTES: usize = 6 * 1024;
 const PAINT: u32 = 0x5AA5_5AA5;
 
 #[repr(C, align(8))]

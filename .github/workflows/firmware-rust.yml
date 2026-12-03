@@ -116,6 +116,9 @@ jobs:
       - name: Overlay link refusals
         run: python -m pytest -q tests/test_overlay_link.py
 
+      - name: RAM map refusals
+        run: python -m pytest -q tests/test_ram_map.py
+
       - name: Boot the image under Unicorn
         run: python tests/test_boot.py
 

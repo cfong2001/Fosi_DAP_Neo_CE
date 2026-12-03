@@ -82,12 +82,15 @@ from stock_oracle import register_names  # noqa: E402
 import mmc_model  # noqa: E402
 
 STACK = (0x03000000, 0x03004000)
-RAM = (0x03004000, 0x0304C000)
+RAM = (0x03004000, 0x03050000)
 CODE_BASE = 0x03050000
-HIGH_RAM = (0x0307A000, 0x0309F000)
+# The top of module 0's code room, which device/neo.ld keeps as RAM.
+TAIL_RAM = (0x03077000, 0x0307A000)
+HIGH_RAM = (0x0307A000, 0x030A0000)
 # The part of HIGH_RAM module 0 keeps its own data in (device/neo.ld), above
-# stock module 8's window, so the installer and the interface never share.
-IMAGE_HIGH_RAM = (0x0307F000, 0x0309F000)
+# stock module 8's code and context words, so the installer and the
+# interface never share; above it, to the page's end, nothing is allowed.
+IMAGE_HIGH_RAM = (0x0307E960, 0x0309F4AC)
 # Where module 0 runs its overlays (device/neo.ld), below stock module 8's
 # code: always readable, writable and executable.
 OVERLAY_WINDOW = (0x0307A000, 0x0307E53C)
@@ -348,7 +351,7 @@ class Board:
         self.uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         self.uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M3)
         rw = UC_PROT_READ | UC_PROT_WRITE
-        for start, end in (STACK, RAM, HIGH_RAM):
+        for start, end in (STACK, RAM, TAIL_RAM, HIGH_RAM):
             self.uc.mem_map(start, end - start, rw | (UC_PROT_EXEC if start == HIGH_RAM[0] else 0))
             self.uc.mem_write(start, bytes([STALE]) * (end - start))
         self.uc.mem_map(CODE_BASE, page_up(code_len), UC_PROT_READ | UC_PROT_EXEC)
@@ -443,7 +446,7 @@ class Board:
         low = (OVERLAY_WINDOW[1], IMAGE_HIGH_RAM[0])
         high = [(low[0], overlay[0]), (overlay[1], low[1])] if overlay else [low]
         # Unicorn takes a hook whose end is below its start as one on all memory.
-        high = [(begin, end) for begin, end in high if begin < end]
+        high = [(begin, end) for begin, end in high if begin < end] + [(IMAGE_HIGH_RAM[1], HIGH_RAM[1])]
         forbidden_writes = [(ENTRY_VECTOR, self.bss[0]), (self.bss[1], RAM[1])] + high
         for begin, end in forbidden_writes:
             if begin < end:

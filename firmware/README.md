@@ -65,6 +65,7 @@ What is proven, and how:
   Board init, key init, the backlight, the key scan, the wheel decoder, the panel init bytes, the audio path (DAC, I2C, I2S, DMA), the storage driver (SD and eMMC), the SARADC key ladder and core 1's reset, start and mailbox (stock 0x0306cb2c) all match stock.
 - `crates/hal/tests/package.rs` reads the decoders the way stock's segment loader does (0x0306777a): device 3 at eMMC sector 0x2000, the module table, fw1 then the fw2 candidates.
 - `tools/flash_gate.py` accepts the image: outside modules 0, 39, 61 and 71..80 it is stock, each of modules 71..80 holds a valid CE decoder image inside stock's decoder bytes, module 61's code bytes hold the interface's asset blob and module 39's the overlays linked with this module 0 (records and data stock; neither the boot validator nor the installer loads module 39 or 61).
+- `tools/ram_map.py` checks every build: each region of core 0's RAM keeps its 1 KiB reserve, the stock RAM module 8 writes is idle while it installs, and no record of the boot chain or the update path loads RAM this image took; `tests/test_update.py` shows stock's own boot detection and installer writing none of it, and `tests/test_ram_map.py` each refusal (DESIGN.md, "RAM").
 - `tools/overlay_link.py` checks every build: module 0 enters an overlay only through its table, no overlay refers to another, and no overlay or interrupt handler can reach the overlay loader; `tests/test_overlay_link.py` shows each refusal. The update path, the EQ design and the lyrics' search and parse run as overlays from RAM at 0x0307A000 (DESIGN.md, "Overlays").
 
 Deliberate differences from stock, each explained in its module:
@@ -121,12 +122,13 @@ The stock updater installs files with those names.
 - `device`: the module 0 binary for the system core, with its linker script `neo.ld`.
 - `tools/pack.py`: packs the device ELF and the ten core-1 programs into a DP3 image built from stock `DP3_V137.img`; `tools/core1_programs.py` places the programs in modules 71 to 80, `tools/overlays.py` module 0's overlays in module 39.
 - `tools/build-device.sh` and `tools/overlay_link.py`: link module 0 twice, plan its overlays from the first link's call graph and check the final link.
+- `tools/ram_map.py`: prints core 0's RAM map from the ELF and checks each region's reserve; `tests/test_ram_map.py` shows its refusals.
 - `tools/gen_font.py`: writes `crates/hal/src/font.rs` from Barlow Condensed SemiBold.
 - `tools/gen_sort_fixture.py`: writes the sort fixture from CE's host reference.
 - `tests/machine.py`: the emulated player both boot tests run on.
 - `tests/test_boot.py`: boots the packed image under Unicorn and drives its inputs.
 - `tests/test_play.py`: plays a card on both cores in emulation and compares the output with `emu.py`.
-- `tests/test_latency.py`: times the keys, the skips and the underruns under the worst load the interface and the card make, on both cores in emulation.
+- `tests/test_latency.py`: times the keys, the skips and the underruns under the worst load the interface and the card make, and a gapless join across a program reload at 192 kHz, on both cores in emulation.
 - `tests/test_settings_write.py`: checks in emulation that the image creates `/NEOCE.IDX` and `/NEOCE.CFG`, grows the index file and rewrites the settings in place, that fsck.fat accepts the card after every block written, that the low-battery switch-off saves first, that a second boot loads the index, and that the `read-only` build writes nothing.
 - `tests/test_library.py`: a 20,000-track card with long names and tags: the rebuild, then the index's reuse, browsing a folder, jumping by letter and scrolling in a 1,000-entry list, starting a track and Now Playing, each timed in emulation.
 - `tests/stock_oracle.py`: records stock's own hardware routines into `crates/hal/tests/stock/`, with the audio routines in `tests/stock_audio.py` and the interrupt controller in `tests/stock_nvic.py`.
@@ -150,7 +152,7 @@ cargo test -p neo-hal --no-default-features
 ./build.sh --check
 python3 tools/gen_sort_fixture.py --check
 python3 tests/test_pack.py
-python3 -m pytest -q tests/test_flash_gate.py tests/test_overlay_link.py
+python3 -m pytest -q tests/test_flash_gate.py tests/test_overlay_link.py tests/test_ram_map.py
 python3 tests/stock_oracle.py --check
 python3 tests/test_boot.py
 make -C core1 vectors
@@ -160,7 +162,7 @@ python3 tests/test_settings_write.py
 python3 tests/test_library.py
 ```
 
-`build.sh` prints the image's SHA-256.
+`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve (`out/neo.img.ram-map.txt` holds the map).
 With `--check` it fails unless the hash matches `PINS.txt`.
 The build is reproducible across target directories and checkout paths.
 Update `PINS.txt` in the same commit as any change to the image.

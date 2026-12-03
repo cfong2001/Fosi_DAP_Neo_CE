@@ -27,6 +27,13 @@ disk with its FAT32 volume 64 sectors in.
    whose newer header date wins the validator): fw1 already holds the
    file, so it writes nothing and says to remove the file.
 
+Through 1 and 5, modules 1 and 8 write none of the RAM this image took
+because no record of the boot chain or the update path loads it
+(tools/ram_map.py, UNLOADED). Stock module 0's own file code does keep
+a buffer there, just past its code (0x03079C14..0x03079E1C); this image
+replaces that code, and tests/machine.py refuses any write of its own
+run outside its sections.
+
 Needs: ./build.sh (out/neo.img). Takes a few minutes: each install moves
 26 MiB through the emulated controller.
 
@@ -38,13 +45,15 @@ import sys
 import time
 from pathlib import Path
 
-from unicorn import UC_HOOK_CODE
-from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP
+from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_WRITE
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP
 
 FIRMWARE = Path(__file__).resolve().parents[1]
 REPO = FIRMWARE.parent
 sys.path.insert(0, str(FIRMWARE / 'tests'))
+sys.path.insert(0, str(FIRMWARE / 'tools'))
 import mmc_model  # noqa: E402
+import ram_map  # noqa: E402
 import stock_oracle  # noqa: E402
 import stock_storage  # noqa: E402
 import test_play  # noqa: E402
@@ -108,12 +117,29 @@ class Writable(mmc_model.Emmc):
         super().__init__(blocks, total, events, writable=True)
 
 
+# The code of modules 1 and 8, which run around this image (module 8 over
+# module 1's tail).
+AROUND = (0x0307D164, 0x0307E954)
+
+
+def watch_unloaded(uc):
+    """Every (pc, address) of a write into ram_map.UNLOADED, as it happens."""
+    seen = []
+
+    def hook(uc, _access, address, *_):
+        seen.append((uc.reg_read(UC_ARM_REG_PC), address))
+    for lo, hi in ram_map.UNLOADED:
+        uc.hook_add(UC_HOOK_MEM_WRITE, hook, begin=lo, end=hi - 1)
+    return seen
+
+
 def stock_install(fw1, files):
     """Stock's boot-time detection and module 21's install, under Unicorn."""
     image = Image(STOCK.read_bytes())
     storage = stock_storage.Storage(stock_oracle.Stock, image, stock_storage.EMMC, Writable,
                                     emmc(fw1, files), EMMC_BLOCKS)
     stock = storage.stock
+    storage.unloaded = watch_unloaded(stock.uc)
     for index in (1, 8):          # module 8 loads over module 1's tail, as in stock
         record = image.modules[index]
         for kind in ('code', 'data'):
@@ -249,8 +275,13 @@ def main():
     started = time.time()
     result, version, (stock_order, stock_blocks), storage = stock_install(fw1, files)
     assert result == 0 and version == 0xFFFF, f'stock install returned {result:#x}, version {version:#x}'
+    around = [(pc, at) for pc, at in storage.unloaded if AROUND[0] <= pc < AROUND[1]]
+    assert not around, f'module 1 or 8 wrote RAM this image took: {around[:4]}'
     print(f'stock: modules 0, 1 and 8 chose RKNANOFW.IMG and wrote {len(stock_order)} blocks '
-          f'in {time.time() - started:.0f} s')
+          f'in {time.time() - started:.0f} s; modules 1 and 8 wrote none of the RAM this image took '
+          f'({sum(hi - lo for lo, hi in ram_map.UNLOADED):,} bytes); stock module 0 wrote '
+          + (f'{min(at for _, at in storage.unloaded):#010x}..{max(at for _, at in storage.unloaded) + 4:#010x}'
+             if storage.unloaded else 'none'))
 
     board, watchdog, seconds = boot(fw1, files, INSTALL_LIMIT)
     order, blocks = writes(board.emmc_events, board.emmc.card)
@@ -288,12 +319,15 @@ def main():
     started = time.time()
     entered, rewritten = stock_reboot(storage)
     assert entered == [0] and rewritten == len(stock_order), (entered, rewritten)
+    around = [(pc, at) for pc, at in storage.unloaded if AROUND[0] <= pc < AROUND[1]]
+    assert not around, f'module 1, 21 or 8 wrote RAM this image took: {around[:4]}'
     installed = storage.card.written
     for start in (0, FW2):
         assert all(installed[DEVICE3 + start + n] == update[n * 512:n * 512 + 512]
                    for n in range(TRANSFER // 512))
     print(f'stock, next boot with the file still there: module 21 installed it again, all {rewritten} '
-          f'blocks rewritten ({time.time() - started:.0f} s)')
+          f'blocks rewritten; modules 1 and 8 wrote none of the RAM this image took '
+          f'({time.time() - started:.0f} s)')
 
     left = dict(installed)
     base = emmc(fw1, files)

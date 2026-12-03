@@ -5,7 +5,7 @@
 //! extension, else takes the lyrics its tags hold (located when the cover
 //! was, [`Lyrics::tagged`]). It parses up to [`MAX_FILE`] bytes of them,
 //! a [`neo_lyrics::CHUNK`] per engine lock, into [`TABLE`]: each line's
-//! start time and where its text is, [`LINES`] of them in HIGH_RAM. The
+//! start time and where its text is, [`LINES`] of them in TAIL_RAM. The
 //! table keeps no text.
 //!
 //! Module 0 keeps the binary search and the decoding. Outside the frames
@@ -46,7 +46,7 @@ struct Ram<T>(UnsafeCell<MaybeUninit<T>>);
 unsafe impl<T> Sync for Ram<T> {}
 
 /// The line table: 4 KiB, written by the overlay, read by the frames.
-#[unsafe(link_section = ".high_ram")]
+#[unsafe(link_section = ".tail_ram")]
 static TABLE: Ram<[Line; LINES]> = Ram(UnsafeCell::new(MaybeUninit::uninit()));
 
 fn table() -> &'static mut [Line; LINES] {

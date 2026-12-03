@@ -33,7 +33,10 @@ redraws of the cover and the theater ground) and presses keys:
   from the eMMC takes longer (reported);
 - a re-index: the card out and back in without its index file, the
   rebuild running in the thread's slices while the last track plays on,
-  with Vol+ tapped through it.
+  with Vol+ tapped through it;
+- a gapless join at 192 kHz, 24 bits, from FLAC to ALAC: core 1 loads
+  another program between them while the output plays what it staged,
+  which sizes the staging queue (DESIGN.md, "RAM"): no underrun.
 
 Times are emulated milliseconds, to the millisecond. It also reports the
 longest wait of each interrupt (pending to taken), the thread's longest
@@ -60,6 +63,8 @@ import test_ui  # noqa: E402
 from machine import CORE0_HZ, NO_KEY, OK_KEY, WHEEL_A, WHEEL_B  # noqa: E402
 
 KEY_MS, SKIP_MS = 20, 50
+# Bytes the handlers' stack must keep unused at its peak.
+HANDLER_RESERVE = 1024
 # A sidecar .lrc: 400 lines, one every 100 ms, 23 KiB.
 LRC = ''.join(f'[{i // 600:02d}:{i % 600 / 10:04.1f}0]Line {i}, the words of a song that go on a while\n'
               for i in range(400)).encode()
@@ -455,6 +460,9 @@ def worst_44k(raw, cover, elf):
     thread_stack, handler_stack, handler_size = p.stacks()
     print(f'  stacks: thread {thread_stack} of 16384 bytes, handlers {handler_stack} of '
           f'{handler_size}')
+    # The handlers' stack is sized from this peak (device/src/main.rs).
+    assert handler_size - handler_stack >= HANDLER_RESERVE, \
+        f'the handlers\' stack has {handler_size - handler_stack} bytes left, under {HANDLER_RESERVE}'
     return p, results, under
 
 
@@ -478,6 +486,46 @@ def plain_96k(raw, cover):
     print(f'96 kHz, 24 bits, EQ off, a cover, redraws: {under} underruns; long Vol+ to the next '
           f'track\'s first sample {first - long_at} ms; {summary(p)}')
     return under, first - long_at
+
+
+def reload_192k(raw, elf):
+    """A gapless join at 192 kHz, 24 bits, from FLAC to ALAC: core 1 loads
+    another program between them, and the output plays on from what it
+    staged (output::STAGED, 64 KiB: 42.7 ms at this rate). Returns the
+    milliseconds from the last word of the FLAC staged to core 1's first
+    word of the ALAC, and what was left staged then."""
+    sys.path.insert(0, str(FIRMWARE / 'tools'))
+    import ram_map
+    staged, size = next((a, n) for a, n, name in ram_map.symbols(elf) if name == 'neo_device::output::STAGED')
+    count = (size - 16) // 4                    # the words, then head and tail
+    second = 'alac_sweep_192k_s24_2ch'
+    volume = tp.fat32([('NEOCE   CFG', tp.settings(jack_pause='off', focus='off')),
+                       ('00TRACK FLA', flac('flac_192k_s24_2ch', 'Track 0', None)),
+                       ('01TRACK M4A', (tp.VECTORS / test_ui.vector_info(second)['file']).read_bytes())])
+    p = Player(raw, volume, 'reload at 192 kHz')
+    p.until(lambda: any(w for w, _ in p.board.played), 4000, 'the first sound')
+    out_head = lambda: struct.unpack('<I', bytes(p.board.uc.mem_read(0x01021034, 4)))[0]  # noqa: E731
+    moved, last, before, reset, came = None, None, out_head(), False, None
+    while came is None:
+        assert p.board.ms < 6000, 'the ALAC never decoded'
+        p.lap()
+        head, tail = struct.unpack('<II', bytes(p.board.uc.mem_read(staged + 4 * count, 8)))
+        produced = out_head()
+        # The new program counts its PCM from 0.
+        reset |= produced < before
+        before = produced
+        if reset and produced:
+            # Before `moved` takes this lap: the ALAC may be staged in it.
+            came = (p.board.ms - moved, (head - tail) & 0xFFFFFFFF)
+        if head != last:
+            moved, last = p.board.ms, head
+    p.run(300)
+    under = p.underruns()
+    ms, left = came
+    print(f'192 kHz, 24 bits, FLAC to ALAC with no gap: core 1 sent the ALAC\'s first word {ms} ms '
+          f'after the FLAC\'s last was staged, {left / 384:.1f} ms still staged; '
+          f'{under} underruns')
+    return under, ms
 
 
 def reindex(raw, cover):
@@ -527,11 +575,13 @@ def main():
     _, results, under = worst_44k(raw, cover, elf)
     plain_under, plain_skip = plain_96k(raw, cover)
     walk_key = reindex(raw, cover)
+    reload_under, _ = reload_192k(raw, elf)
     heavy = heavy_96k(raw, cover)
     keys = {k: v for k, v in results.items() if 'long Vol+' not in k}
     skips = {k: v for k, v in results.items() if 'long Vol+' in k and 'program' not in k}
     reloads = {k: v for k, v in results.items() if 'program' in k}
     assert under == 0 and plain_under == 0, 'underruns under the interface and card load'
+    assert reload_under == 0, 'a program reload at 192 kHz ran the output dry'
     assert heavy == 0, f'31 bands at 96 kHz: {heavy} silent words'
     assert max(keys.values()) < KEY_MS and walk_key < KEY_MS, f'a key took {keys}, {walk_key}'
     assert max(skips.values()) < SKIP_MS and plain_skip < SKIP_MS, f'a skip took {skips}'
@@ -539,7 +589,7 @@ def main():
           f'skips within {max(max(skips.values()), plain_skip)} ms (target {SKIP_MS}) when the '
           f'program stays, {", ".join(f"{v} ms" for v in reloads.values())} when it is reloaded '
           f'(not held to the target), no underrun; '
-          f'31 bands at 96 kHz play with no silent word; '
+          f'a reload at 192 kHz joins with no underrun; 31 bands at 96 kHz play with no silent word; '
           f'{time.monotonic() - started:.0f} s')
 
 

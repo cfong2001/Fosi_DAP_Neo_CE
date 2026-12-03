@@ -36,7 +36,9 @@ from collections import deque
 from pathlib import Path
 
 WINDOW = 0x0307A000
-CODE_ROOM = 0x29C14
+# Module 0 code room in the final link: the stock code length 0x29C14 less
+# the top that device/neo.ld gives to TAIL_RAM.
+CODE_ROOM = 0x27000
 TABLE_PREFIX = '.overlay.'
 LOADER = '.text.neo_overlay_load'
 LMA = 0x10000000

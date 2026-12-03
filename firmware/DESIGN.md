@@ -19,7 +19,7 @@ That is the template the image is packed from, and it has been flashed and boote
 
 - **Package.** CE's pre-flash audit (`tools/prepare_flash.py`) must pass: 82 modules, an aligned and matching header mirror, the trailer CRC, the stock 13 MiB transfer and no segment outside it. `validate_grown` must also pass.
 - **Everything outside module 0 is stock.** Every byte except module 0's code and data, its record, the header date, their mirror copies and the CRC equals the template. The boot validator (module 1), the installer (module 8) and every resource are therefore the code that already flashed.
-- **Boot contract.** Code at 0x03050000 within the stock length, the 8-byte entry vector at 0x03004000 with SP 0x03004000 and a reset address inside the code, and .bss inside system RAM.
+- **Boot contract.** Code at 0x03050000 within the stock length, the 8-byte entry vector at 0x03004000 with SP 0x03004000 and a reset address inside the code, and .bss inside SYSRAM0 (up to 0x03050000).
 
 The gate does not test behaviour.
 `tests/test_boot.py` checks the reset path under emulation, and the first hardware flash checks the rest.
@@ -54,12 +54,13 @@ These are the rules, with the file that enforces each one.
 | Rule | Value | Enforced by |
 | --- | --- | --- |
 | Code address | `0x03050000`, starting with the vector table | `neo.ld`, `pack.py` |
-| Code length | at most `0x29C14`, the stock module 0 code length | `neo.ld`, `pack.py` |
+| Code length | at most `0x29C14`, the stock module 0 code length; this firmware's room is `0x27000`, the rest is TAIL_RAM ("RAM") | `neo.ld`, `pack.py`, `overlay_link.py` |
 | Data segment | exactly the 8-byte entry vector, loaded to `0x03004000` | `neo.ld`, `pack.py` |
 | Entry vector | initial SP `0x03004000`, then the reset address with the Thumb bit | `pack.py`, `test_boot.py` |
 | Stack | `0x03000000` to `0x03004000`, below the data segment | `neo.ld`, `test_boot.py` |
-| `.bss` | inside RAM `0x03004000` to `0x0304C000`, zeroed by reset | `neo.ld`, `pack.py`, `test_boot.py` |
-| HIGH_RAM | `0x0307F000`, `0x20000` bytes, never loaded; below it stock module 8's code for the update path | `neo.ld`, `pack.py`, `machine.py` |
+| `.bss` | inside RAM `0x03004000` to `0x03050000`, the end of SYSRAM0, zeroed by reset | `neo.ld`, `pack.py`, `flash_gate.py`, `test_boot.py` |
+| TAIL_RAM | `0x03077000` to `0x0307A000`, never loaded: the top of the code length and the 1,004 bytes after it | `neo.ld`, `ram_map.py`, `machine.py` |
+| HIGH_RAM | `0x0307E960` to `0x0309F4AC`, never loaded; below it stock module 8's code and context words for the update path | `neo.ld`, `ram_map.py`, `machine.py` |
 | Overlay window | `0x0307A000` to `0x0307E53C`, never loaded; overlays from module 39 run here ("Overlays") | `neo.ld`, `overlay_link.py`, `pack.py`, `machine.py` |
 
 The reset path follows stock's own entry at `0x030556b0`.
@@ -81,17 +82,7 @@ A feature is written as ordinary Rust, in the device crate or any crate it uses;
 
 ### Where overlays run
 
-What core 0's RAM holds, measured on the ELF of unit 4b (`arm-none-eabi-nm -S`) and stock's module table:
-
-| Range | Bytes | In use | Free or reusable |
-| --- | --- | --- | --- |
-| Stack, `0x03000000` | 16,384 | 14,732 at peak (test_play) | no |
-| `.bss`, `0x03004008` | 294,904 | 289,216: the library's ARENA 163,840, output STAGED 65,552, the rest under 9 KB each | 5,688 |
-| `0x0304C000` to `0x03050000` | 16,384 | nothing of this image | not taken: the boot contract bounds `.bss` below it and this unit did not trace why |
-| `0x03079C14` to `0x0307A000` | 1,004 | nothing | too small |
-| `0x0307A000` to `0x0307E53C` | 17,724 | nothing after reset: stock ran module 1 and its panel overlay, module 4, there before module 0 | all |
-| `0x0307E53C` to `0x0307E95C` | 1,056 | stock module 8 and its two context words, only while the update path installs | no |
-| HIGH_RAM, `0x0307F000` | 131,072 | 125,928: the view's COVER 72,200, the asset blob 37,888, the drawing WORK 15,840 | 5,144 |
+Unit 4c chose the window from what core 0's RAM held then (unit 4b's ELF and stock's module table): the stack and `.bss` were full, two gaps (`0x0304C000` to `0x03050000`, and `0x03079C14` to `0x0307A000`) were left untaken, and `0x0307A000` to `0x0307E53C` held nothing after reset, since stock ran module 1 and its panel overlay, module 4, there before module 0. Unit 4e took the gaps ("RAM").
 
 The window is `0x0307A000` to `0x0307E53C`, 17,724 bytes, which no module record of this image loads and nothing else uses, so it costs no RAM that any buffer had.
 Sharing a buffer was the other choice, and each one is busy when overlays are wanted: STAGED while anything plays, COVER for as long as Now Playing shows the cached cover, ARENA once the library is up.
@@ -140,6 +131,55 @@ Loading costs about 22.7 core-0 instructions a byte from the eMMC, CRC included 
 
 With lyrics on, the EQ design and the lyrics share the window, so a track start that also needs a design (another rate, not designed ahead) loads both in turn. `tests/test_latency.py` records every load from power-on: the lyrics overlay takes 102,283 thread instructions (0.51 ms), the EQ design's 278,354 (1.39 ms), so the pair costs 1.9 ms of the thread at such a track start, beside a cover decode of milliseconds to seconds; in that walk the boot's design displaces the lyrics overlay once, the next track loads it again, and the two tracks after find it in place. Keeping the lyrics' parse in module 0 instead would cost about 3.9 KB of its 18.7 KB left.
 The loader reads the eMMC a sector per engine lock (Font B's glyph reads take the lock too), since the engine reads core-1 programs from the same eMMC in its own context: the two never share the host, and the engine waits one sector's read at most. Before unit 4d the thread read it unlocked, which emulation cannot show going wrong, as its eMMC model answers each command at once.
+
+## RAM
+
+`tools/ram_map.py` prints core 0's RAM from the module 0 ELF and fails the build (`build.sh`, which keeps the map in `out/neo.img.ram-map.txt`) when a region has less free than its reserve.
+It also refuses a section outside its region, stock RAM that module 8 writes outside the symbols idle while it installs, and a record of the boot chain or the update path that loads RAM this image took (its docstring has the rules; `tests/test_ram_map.py` shows each refusal).
+
+### The map
+
+Unit 4e's ELF; used and free in bytes.
+
+| Region | Range | Size | Used | Free | Reserve | What |
+| --- | --- | --- | --- | --- | --- | --- |
+| STACK | `0x03000000` to `0x03004000` | 16,384 | 15,076 at peak (the install path; 14,708 in test_latency) | | | the thread stack, fixed by the boot contract |
+| RAM | `0x03004000` to `0x03050000` | 311,296 | 288,824 | 22,472 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,552, RING 8,280, WINDOW_RAM 8,076, LIBRARY 7,024, HANDLER_STACK 6,144, the rest under 6.1 KB each |
+| CODE | `0x03050000` to `0x03077000` | 159,744 | 152,372 | 7,372 | 1,024 | module 0's code room, which module 1 loads |
+| TAIL_RAM | `0x03077000` to `0x0307A000` | 12,288 | 4,096 | 8,192 | 1,024 | the lyrics' line table |
+| OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 11,528 | 6,196 | | one overlay at a time; the EQ design is the largest |
+| MODULE8 | `0x0307E53C` to `0x0307E95C` | 1,056 | 1,056 | | | stock module 8 and two context words, only while it installs |
+| HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 125,928 | 8,036 | 1,024 | COVER 72,200, the asset BLOB 37,888, WORK 15,840 |
+
+Free RAM is 38,700 bytes, where unit 4d left 5,088 (4,040 in `.bss`, 1,048 in HIGH_RAM).
+The handlers' stack (MSP) is painted at boot; its peak is 3,868 of 6,144 bytes in `tests/test_latency.py`, which requires 1,024 left.
+
+### Where the 33,612 bytes came from
+
+- **SYSRAM0's last 16 KiB**, `0x0304C000` to `0x03050000`: 16,384 bytes. SYSRAM0 ends at `0x0304FFFF` (the TRM's Table 12-1), and stock's own playback overlays keep their `.bss` there (modules 36 and 40, up to `0x0304FE34`). No record of the boot chain (modules 1, 2, 4) or the update path (module 8) loads into it.
+- **The top of the code room**, `0x03077000` to `0x0307A000`: 12,288 bytes, 11,284 of them below the stock code length. Module 1 copies only the code record's length, so the rest of the room is RAM nothing loads. Stock module 0 kept a 520-byte buffer of its file code just past its code (`0x03079C14`); this firmware replaces that code. Module 0's code room becomes 159,744 bytes (7,372 left); code past it goes to an overlay ("Overlays").
+- **HIGH_RAM's two ends**: 1,696 bytes from module 8's context words (`0x0307E95C`) up to the old start, and 1,196 bytes from the old end up to the top of stock module 39's record (`0x0309F4AC`). SYSRAM1 runs past the TRM's `0x0308FFFF`: stock module 0 indexes arrays at `0x0309C024`, module 39 keeps cells up to `0x0309F4AC`, and CE's sort-keys cave at `0x0309F000` runs on hardware (`analysis/resident_home/resident_home.md`). Nothing is taken above `0x0309F4AC`, where no evidence of RAM exists.
+- **The handlers' stack**: 8,192 to 6,144 bytes, 2,048 bytes, against its measured peak.
+
+The proof that nothing else uses that RAM, in three parts.
+`tools/ram_map.py` reads DP3_V137's records of modules 1, 2, 4 and 8 and refuses one that loads any of it.
+`tests/test_update.py` runs stock's own boot detection and installer (modules 0, 1 and 8 under Unicorn, twice) and requires that modules 1 and 8 write none of it; only stock module 0's file code does, in its buffer above.
+`tests/machine.py` refuses any write of this image outside its own sections, on every emulated run; with `.bss` ending below `0x03050000` and TAIL_RAM and HIGH_RAM only partly used, the free parts stay unwritten.
+Hardware has not run this layout.
+
+### What stays, and why
+
+- **STAGED**, 64 KiB. Its 20 ms target needs at most 30 KiB (192 kHz, 24 bits), but before a program reload the player moves core 1's PCM out into the whole queue so the output plays through the reload. `tests/test_latency.py` joins FLAC to ALAC at 192 kHz and 24 bits with no gap: the ALAC's first word comes 38 ms after the FLAC's last was staged, with 9.3 ms still staged of the 42.7 ms the queue holds at that rate. At 96 kHz the same join took 33 ms with 52 ms left (unit 4e's probe). A smaller queue would run the output dry at 176.4 and 192 kHz.
+- **ARENA**, 160 KiB. It sets the library's capacity. 20,000 tracks in 212 folders take 42,672 bytes before the play order and 82,672 with it (`tests/test_library.py`); 36,000 tracks take 144,000 bytes for the tracks and their places, and the claim of about 36,000 leaves the rest for about 1,600 folders. A build uses the free top as scratch (the album table and one folder's sort keys).
+- **COVER**, 72,200: the 190 px cover, kept while Now Playing can show it. **BLOB**, 37,888: the fonts and icons every frame draws from. **RING**, 8,280: two halves of 512 frames at 176.4 and 192 kHz.
+- **WORK**, 15,840, is already lent twice: the JPEG decoder's scratch while a cover decodes, the drawing strips otherwise. The cover decode cannot share with the library's build scratch: at power-on the resumed track's cover decodes while the library comes up. The EQ design has no buffer of its own: its 31 bands go back by value on the thread's stack.
+
+### The reserve
+
+Each region with free RAM keeps 1,024 bytes, and so does the code room, so a build that leaves less fails before it is packed.
+The window is checked against the largest overlay, the stacks by the tests that measure them.
+A feature that needs a buffer takes it from RAM (`.bss`), TAIL_RAM (`#[unsafe(link_section = ".tail_ram")]`) or HIGH_RAM (`.high_ram`), and the map shows what is left.
+Keep a DMA buffer in SYSRAM0 (`.bss`): SYSRAM1, where TAIL_RAM and HIGH_RAM are, also holds the code ("Lessons").
 
 ## Card writes
 
@@ -238,7 +278,7 @@ A line with several time tags gives one entry per tag, all pointing at the same 
 Without any time tag, the text is plain: each line's time is the weight of the text before it (its characters, and 8 for each line break), and the line playing is found at the same share of the track's length.
 The encoding is a byte order mark's, else the one a tag declares, else UTF-8 if every byte so far was valid UTF-8, else Latin-1.
 
-On the device the table holds 512 lines (4,096 bytes in HIGH_RAM) and the parser reads at most 64 KiB.
+On the device the table holds 512 lines (4,096 bytes in TAIL_RAM since unit 4e, "RAM") and the parser reads at most 64 KiB.
 The line playing is found by binary search in the table, so a seek costs nine comparisons and no read.
 The screen holds about six lines; the window is the line playing, five before and four after, kept as decoded UTF-8 in a ring of ten 96-byte slots (1,192 bytes of `.bss` with the rest of the view's lyric state).
 A line is read again from the card and decoded only when it enters the window, between frames (`View::follow`), so no frame reads the card. A frame drawn before that pass shows a line it lacks as empty: when the next line starts, only the window's last line, below what the screen shows; after a seek, the whole window, for one pass.

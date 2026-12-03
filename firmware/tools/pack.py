@@ -33,7 +33,7 @@ CODE_EXEC = 0x03050000
 DATA_EXEC = 0x03004000
 ENTRY_VECTOR_LEN = 8
 INITIAL_SP = 0x03004000
-RAM_END = 0x0304C000
+RAM_END = 0x03050000
 RECORD = 0x208
 RECORD_LEN = 32
 HEADER_LEN = 0x200
@@ -44,7 +44,7 @@ SHT_PROGBITS = 1
 SHT_NOBITS = 8
 EM_ARM = 40
 LOADED_SECTIONS = {'.code': SHT_PROGBITS, '.data': SHT_PROGBITS,
-                   '.bss': SHT_NOBITS, '.high_ram': SHT_NOBITS}
+                   '.bss': SHT_NOBITS, '.tail_ram': SHT_NOBITS, '.high_ram': SHT_NOBITS}
 
 
 class Refused(Exception):
