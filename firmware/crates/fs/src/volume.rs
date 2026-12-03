@@ -159,9 +159,27 @@ pub(crate) struct Geometry {
 const FAT_DIR_MAX: u64 = 65536 * 32;
 const EXFAT_DIR_MAX: u64 = 256 << 20;
 
+/// Directory sectors read ahead, in a buffer the owner lends
+/// ([`Volume::lend_dir_cache`]): `count` sectors from `lba`.
+pub(crate) struct DirCache {
+    pub(crate) lba: u64,
+    pub(crate) count: u64,
+    pub(crate) buf: Option<&'static mut [u8]>,
+}
+
+impl DirCache {
+    const fn new() -> Self {
+        Self {
+            lba: 0,
+            count: 0,
+            buf: None,
+        }
+    }
+}
+
 /// A mounted volume. A clone shares nothing but the device's own state,
-/// so each open file can have its own, caches included.
-#[derive(Clone)]
+/// so each open file can have its own, caches included; a clone has no
+/// directory cache until one is lent to it.
 pub struct Volume<D> {
     pub(crate) dev: D,
     pub(crate) g: Geometry,
@@ -172,6 +190,21 @@ pub struct Volume<D> {
     /// never drops a change; `fat_dirty` while it is not on the card.
     pub(crate) fat_write: Cache,
     pub(crate) fat_dirty: bool,
+    pub(crate) dir_cache: DirCache,
+}
+
+impl<D: Clone> Clone for Volume<D> {
+    fn clone(&self) -> Self {
+        Self {
+            dev: self.dev.clone(),
+            g: self.g,
+            fat_cache: self.fat_cache.clone(),
+            data_cache: self.data_cache.clone(),
+            fat_write: self.fat_write.clone(),
+            fat_dirty: self.fat_dirty,
+            dir_cache: DirCache::new(),
+        }
+    }
 }
 
 impl<D: BlockDevice> Volume<D> {
@@ -195,7 +228,90 @@ impl<D: BlockDevice> Volume<D> {
             data_cache: Cache::new(),
             fat_write: Cache::new(),
             fat_dirty: false,
+            dir_cache: DirCache::new(),
         })
+    }
+
+    /// Lends a buffer of whole sectors for reading directories ahead:
+    /// each miss then reads up to that many sectors of the directory in
+    /// one device read (a multiple-block read on a card), as far as its
+    /// clusters follow each other. Without one, records come through the
+    /// one-sector data cache.
+    pub fn lend_dir_cache(&mut self, buf: &'static mut [u8]) {
+        self.dir_cache = DirCache {
+            lba: 0,
+            count: 0,
+            buf: Some(buf),
+        };
+    }
+
+    /// Drops what the directory cache holds: the writer changed a
+    /// directory sector.
+    pub(crate) fn forget_dirs(&mut self) {
+        self.dir_cache.count = 0;
+    }
+
+    /// The 32-byte record at volume byte `at` of a directory with
+    /// `extent`, through the directory cache when there is one.
+    pub(crate) fn dir_record(
+        &mut self,
+        extent: &Extent,
+        at: u64,
+    ) -> Result<[u8; 32], Error<D::Error>> {
+        let mut record = [0u8; 32];
+        let lba = self.lba(at)?;
+        let c = &self.dir_cache;
+        let room = c.buf.as_ref().map_or(0, |b| (b.len() / BLOCK) as u64);
+        if room > 1 && !(c.lba <= lba && lba < c.lba + c.count) {
+            let count = self.dir_run(extent, at, room)?;
+            self.dir_cache.count = 0;
+            if let Some(buf) = self.dir_cache.buf.as_deref_mut()
+                && self
+                    .dev
+                    .read(lba, &mut buf[..count as usize * BLOCK])
+                    .is_ok()
+            {
+                self.dir_cache.lba = lba;
+                self.dir_cache.count = count;
+            }
+        }
+        let c = &self.dir_cache;
+        match c.buf.as_deref() {
+            Some(buf) if c.lba <= lba && lba < c.lba + c.count => {
+                let from = (lba - c.lba) as usize * BLOCK + (at % BLOCK as u64) as usize;
+                record.copy_from_slice(&buf[from..from + 32]);
+            }
+            _ => self.read_bytes(at, &mut record)?,
+        }
+        Ok(record)
+    }
+
+    /// Sectors of a directory from volume byte `at` that lie in one run
+    /// on the volume, 1 to `most`: to the end of a fixed root, or through
+    /// the clusters of its chain that follow each other.
+    fn dir_run(&mut self, extent: &Extent, at: u64, most: u64) -> Result<u64, Error<D::Error>> {
+        let sector = BLOCK as u64;
+        let end = match *extent {
+            Extent::Fixed { offset, len } => offset + len,
+            Extent::Chain { contiguous, .. } => {
+                let shift = self.g.cluster_shift;
+                let mut cluster = ((at - self.g.heap) >> shift) as u32 + 2;
+                let mut end = self.g.heap + (u64::from(cluster - 1) << shift);
+                // An exFAT run may end inside its last cluster: stay in
+                // the one `at` is in.
+                while !contiguous && end - at < most * sector {
+                    match self.next_cluster(cluster)? {
+                        Some(next) if next == cluster + 1 => {
+                            cluster = next;
+                            end += 1 << shift;
+                        }
+                        _ => break,
+                    }
+                }
+                end
+            }
+        };
+        Ok((end.saturating_sub(at - at % sector) / sector).clamp(1, most))
     }
 
     pub fn kind(&self) -> Kind {
@@ -363,10 +479,17 @@ impl<D: BlockDevice> Volume<D> {
                 file.pos += room;
                 break;
             }
-            let n = room.min(mask + 1 - (pos & mask)).min(file.valid - pos) as usize;
+            let want = room.min(file.valid - pos);
+            let mut n = want.min(mask + 1 - (pos & mask));
             let at = self
                 .locate(&file.extent, &mut file.walk, pos)?
                 .ok_or(Error::Corrupt)?;
+            // Clusters that follow each other on the volume go in one
+            // device read: one multiple-block read on a card.
+            while n < want && self.locate(&file.extent, &mut file.walk, pos + n)? == Some(at + n) {
+                n = want.min(n + mask + 1);
+            }
+            let n = n as usize;
             self.read_bytes(at, &mut buf[done..done + n])?;
             done += n;
             file.pos += n as u64;

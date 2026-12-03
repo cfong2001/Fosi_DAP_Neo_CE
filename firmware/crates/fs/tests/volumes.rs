@@ -45,6 +45,10 @@ fn trees_match_the_host() {
     for (&(name, sparse, text), first) in placed {
         let plan = manifest(text);
         let mut vol = Volume::mount_at(Sparse::new(sparse).shifted(first), first).unwrap();
+        if first != 0 {
+            // The second time, directories come through a read-ahead cache.
+            vol.lend_dir_cache(Box::leak(Box::new([0u8; 8 * 512])));
+        }
         assert!(vol.start_block() >= first, "{name} at {first:#x}");
         assert_eq!(format!("{:?}", vol.kind()), plan.kind, "{name}");
         let root = vol.stat("/").unwrap();
@@ -173,5 +177,64 @@ fn lookups_ignore_case_and_take_short_names() {
         ));
         let music = vol.stat("/Music").unwrap();
         assert!(matches!(vol.open_file(&music), Err(Error::NotAFile)));
+    }
+}
+
+/// Every directory's entries in order, each with the cursor position it
+/// was read from.
+fn listing(vol: &mut Volume<Sparse>) -> Vec<(String, u64, u64, u32, bool)> {
+    let mut out = Vec::new();
+    let mut stack = vec![(String::new(), vol.root())];
+    while let Some((path, dir)) = stack.pop() {
+        let mut cursor = dir.cursor();
+        loop {
+            let at = cursor.position();
+            let Some(entry) = vol.next_entry(&mut cursor).unwrap() else {
+                break;
+            };
+            // A cursor made at that position gives the same entry.
+            let again = vol.next_entry(&mut dir.cursor_at(at)).unwrap().unwrap();
+            assert_eq!(again.name().to_string(), entry.name().to_string());
+            let child = format!("{path}/{}", entry.name());
+            if entry.is_dir() {
+                stack.push((child.clone(), vol.open_dir(&entry).unwrap()));
+            }
+            out.push((child, at, entry.size(), entry.first_cluster(), entry.is_dir()));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_directory_cache_reads_what_records_do() {
+    for (name, sparse, _) in VOLUMES {
+        let mut plain = Volume::mount(Sparse::new(sparse)).unwrap();
+        let mut cached = Volume::mount(Sparse::new(sparse)).unwrap();
+        cached.lend_dir_cache(Box::leak(Box::new([0u8; 4 * 512])));
+        let want = listing(&mut plain);
+        assert_eq!(listing(&mut cached), want, "{name}");
+        // The raw walk finds the same folders, through their records.
+        let exfat = matches!(cached.kind(), Kind::ExFat);
+        let mut dirs = 0;
+        let mut stack = vec![cached.root()];
+        while let Some(dir) = stack.pop() {
+            let mut cursor = dir.cursor();
+            let mut is_dir = false;
+            while let Some(r) = cached.next_record(&mut cursor).unwrap() {
+                if exfat && r[0] == 0x85 {
+                    is_dir = r[4] & 0x10 != 0;
+                }
+                let names = if exfat {
+                    r[0] == 0xC0 && is_dir
+                } else {
+                    r[11] & 0x3F != 0x0F
+                };
+                if let Some(sub) = cached.dir_of(&r).filter(|_| names) {
+                    dirs += 1;
+                    stack.push(sub);
+                }
+            }
+        }
+        assert_eq!(dirs, want.iter().filter(|e| e.4).count(), "{name}");
     }
 }
