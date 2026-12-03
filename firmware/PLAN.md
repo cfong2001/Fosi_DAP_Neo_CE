@@ -336,12 +336,13 @@ assumption. Not yet run on hardware.
 Unit 4h status (2026-12-03): done in emulation. Boot waited about
 890 ms on the panel, stock's waits copied, and then 181 ms on the DAC
 with nothing else running. The panel now gets one reset pulse, after
-its bus pins, and the ST7789V datasheet's waits doubled: 20 us low,
-10 ms after reset (table 9, reset in sleep-in mode), 10 ms after sleep
-out (9.1.12) and none after memory write, about 22 ms on the 1 ms tick
-(crates/hal/src/panel.rs names each source). Every reset comes in
-sleep-in mode: the panel powers up so, a switch-off sends sleep in
-first, and the update path now does before its watchdog restart; a
+its bus pins, and the ST7789V datasheet's waits: 20 us low, 120 ms
+after reset (table 9, reset in sleep-out mode, since stock's installer
+may restart the player with the panel awake), 10 ms after sleep out
+(9.1.12) and none after memory write, about 132 ms on the 1 ms tick
+(crates/hal/src/panel.rs names each source). Boot steps the DAC's
+power-up through the 120 ms (`Panel::reset`, `Reset::init`). A
+switch-off and the update path's restart send sleep in first; a
 switch-off within 240 ms of sleep out waits that long. The DAC's
 power-up (`dac::Sequence`, `output::Rising`) starts before the panel
 and runs a wait at a time on the tick, which now counts from boot
@@ -354,10 +355,9 @@ dark and from then on writes only PWM0.DUTY: 150 ms fades on a gamma
 and a dim stage at 30 % of the light 5 s before the screen goes off;
 `backlight::level` maps 0 to 100 onto 16 even steps, from 1 % lit, for
 the settings slider to take later. Old against new, emulated from
-reset: the first frame drawn 1,206 to 138 ms (test_boot), the backlight
-lit at 937 ms on a black screen to a fade from 144 ms, at its level at
-297; the first sample 1,334 to 372 ms (test_play's first track) and
-1,299 to 351 ms (test_ui's resumed track). test_boot idles 30 s: the
+reset: the first frame drawn 1,206 to 255 ms (test_boot), the backlight
+lit at 937 ms on a black screen to a fade from 261 ms, at its level at
+405; the first sample 1,334 to 384 ms (test_play's first track). test_boot idles 30 s: the
 light dims to 30 % 5,001 ms before it fades dark in 148 ms, OK brings it
 back in 149 ms, and the PWM never restarts. Unchanged: test_ui's 21
 screens, test_play, test_update; test_frame's longest frame 15.36 ms

@@ -105,9 +105,9 @@ const RESET_LOW_MS: u32 = 1;
 /// in sleep-out mode (notes 6 and 7). This image sends sleep in before every
 /// switch-off and before the update path's restart ([`Panel::sleep`]), but
 /// stock's installer may restart the player with the panel awake, so boot
-/// keeps the 120 ms case. The DAC's power-up, not the panel, bounds the
-/// first sample, so the wait costs only the first frame.
-const RESET_CANCEL_MS: u32 = 120;
+/// keeps the 120 ms case. Boot steps the DAC's power-up through it
+/// ([`Panel::reset`]), so the wait costs only the first frame.
+pub const RESET_CANCEL_MS: u32 = 120;
 /// After sleep out: section 9.1.12 asks 5 ms before the next command.
 /// Doubled.
 pub const SLEEP_OUT_MS: u32 = 10;
@@ -254,12 +254,41 @@ pub const IDLE_POLLS: u32 = 200_000;
 /// The panel after [`Panel::start`].
 pub struct Panel(());
 
+/// A panel out of reset that has not had [`INIT`] yet.
+#[must_use]
+pub struct Reset(());
+
+impl Reset {
+    /// Sends stock's bypass and [`INIT`], with the datasheet's waits.
+    pub fn init(self, bus: &mut impl Bus) -> Panel {
+        bus.write(vop::CON, BYPASS);
+        let panel = Panel(());
+        for command in INIT {
+            panel.command(bus, command.code, command.params);
+            if command.delay_ms > 0 {
+                wait_at_least(bus, command.delay_ms);
+            }
+        }
+        split(bus, SPLIT_TWO);
+        panel
+    }
+}
+
 impl Panel {
     /// Sets the bus timing, puts the bus pins on the VOP, gives the panel
     /// one reset pulse and sends [`INIT`], with the datasheet's waits.
     /// Stock resets first and again after the pins (three pulses in all);
     /// here the one pulse comes once the bus is driven, as stock's last.
     pub fn start(bus: &mut impl Bus, timing: Timing) -> Self {
+        let reset = Self::reset(bus, timing);
+        wait_at_least(bus, RESET_CANCEL_MS);
+        reset.init(bus)
+    }
+
+    /// [`Panel::start`] up to the reset's release. The caller waits at least
+    /// [`RESET_CANCEL_MS`] plus a tick, doing other work, and then calls
+    /// [`Reset::init`].
+    pub fn reset(bus: &mut impl Bus, timing: Timing) -> Reset {
         bus.write(vop::TIMING, timing.word());
         gpio::mux(bus, PANEL_READ, Function::Gpio);
         gpio::direction(bus, PANEL_READ, Direction::Out);
@@ -274,18 +303,7 @@ impl Panel {
         gpio::drive(bus, PANEL_RESET, Level::Low);
         wait_at_least(bus, RESET_LOW_MS);
         gpio::drive(bus, PANEL_RESET, Level::High);
-        wait_at_least(bus, RESET_CANCEL_MS);
-        bus.write(vop::CON, BYPASS);
-
-        let panel = Self(());
-        for command in INIT {
-            panel.command(bus, command.code, command.params);
-            if command.delay_ms > 0 {
-                wait_at_least(bus, command.delay_ms);
-            }
-        }
-        split(bus, SPLIT_TWO);
-        panel
+        Reset(())
     }
 
     /// Waits until DMA channel 0 and the VOP have finished. Stock never

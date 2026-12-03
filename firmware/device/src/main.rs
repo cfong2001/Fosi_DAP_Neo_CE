@@ -362,7 +362,14 @@ fn run(mut bus: Board) -> ! {
     let jack = Jack::new(jack::read(&mut bus));
     adc::init(&mut bus);
     let mut dac = Rising::begin(&mut bus, clocks.pclk_hz);
-    let panel = Panel::start(&mut bus, Timing::for_clock(clocks.system_hz));
+    let reset = Panel::reset(&mut bus, Timing::for_clock(clocks.system_hz));
+    let released = board::now_ms();
+    // The DAC's waits run on through the panel's reset cancel.
+    while board::now_ms().wrapping_sub(released) <= panel::RESET_CANCEL_MS {
+        dac.poll(&mut bus);
+        bus.delay_ms(1);
+    }
+    let panel = reset.init(&mut bus);
     let awake_at = board::now_ms();
     dac.poll(&mut bus);
     panel.fill(&mut bus, 0, 0, panel::WIDTH, panel::HEIGHT, 0);

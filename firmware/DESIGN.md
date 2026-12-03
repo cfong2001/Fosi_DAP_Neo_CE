@@ -128,12 +128,12 @@ One instruction per cycle is still an assumption: SRAM response cycles, bus cont
 
 ## Boot order
 
-Unit 4h cut the time from reset to the first frame from 1,206 ms to 138 ms, and to the resumed track's first sample from 1,299 ms to 351 ms (emulated, `tests/test_boot.py` and `tests/test_ui.py`).
+Unit 4h cut the time from reset to the first frame from 1,206 ms to 255 ms, and to the first track's first sample from 1,334 ms to 384 ms (emulated, `tests/test_boot.py` and `tests/test_ui.py`).
 `run` in `device/src/main.rs` now goes:
 
 1. Power hold, the clocks, then the tick, with interrupts on from here. Until the keyboard and the player exist, SysTick's handler only counts milliseconds (`READY`), so boot can time waits on `board::now_ms` while it does other work.
 2. Keys, jack and SARADC, then the DAC's power-up starts (`output::Rising`): stock's open, unchanged step for step, run a wait at a time (`dac::Sequence`).
-3. The panel (`Panel::start`): one reset pulse and the ST7789V datasheet's waits, doubled, about 22 ms where stock's take 890 ms (crates/hal/src/panel.rs names each source). Then a black fill, and the backlight's PWM starts dark.
+3. The panel (`Panel::start`): one reset pulse and the ST7789V datasheet's waits, about 132 ms where stock's take 890 ms (crates/hal/src/panel.rs names each source). Boot steps the DAC's power-up through the 120 ms after the reset (`Panel::reset`, `Reset::init`). Then a black fill, and the backlight's PWM starts dark.
 4. The eMMC package, the overlays and the update path, the view, the player. Boot steps the DAC between these stages.
 5. `READY`: the engine finishes the DAC's power-up (`Output::service`) while the card mounts and the library comes up. No output starts before the DAC is up.
 6. The main loop draws the first frame, and the backlight fades in from dark.
