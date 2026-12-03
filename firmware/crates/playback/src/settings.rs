@@ -159,14 +159,18 @@ impl Queued {
     }
 }
 
-/// What the interface keeps: theme, theater and focus mode, the DAC
-/// filter, the power values and the Bluetooth auto-off.
+/// What the interface keeps: theme, theater and focus mode, lyrics or
+/// the cover on Now Playing, the DAC filter, the power values and the
+/// Bluetooth auto-off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
     /// `theme light`; dark by default.
     pub light: bool,
     pub theater: bool,
     pub focus: bool,
+    /// `lyrics on`: Now Playing shows a track's lyrics instead of its
+    /// cover; off by default.
+    pub lyrics: bool,
     /// `neo_hal::dac::Filter::ALL` index.
     pub dac_filter: u8,
     pub brightness: u8,
@@ -184,6 +188,7 @@ impl Default for Look {
             light: false,
             theater: true,
             focus: true,
+            lyrics: false,
             dac_filter: 0,
             brightness: 60,
             screen_off_s: 30,
@@ -306,6 +311,7 @@ impl Settings {
                 "theme" => s.look.light = value == "light",
                 "theater" => s.look.theater = on_off(value).unwrap_or(s.look.theater),
                 "focus" => s.look.focus = on_off(value).unwrap_or(s.look.focus),
+                "lyrics" => s.look.lyrics = on_off(value).unwrap_or(s.look.lyrics),
                 "dac-filter" => {
                     if let Some(f) = value.parse::<u8>().ok().filter(|&f| f < 5) {
                         s.look.dac_filter = f;
@@ -402,6 +408,7 @@ impl Settings {
             ("theme", Value::Text(if l.light { "light" } else { "dark" })),
             ("theater", Value::Text(on(l.theater))),
             ("focus", Value::Text(on(l.focus))),
+            ("lyrics", Value::Text(on(l.lyrics))),
             ("dac-filter", Value::Number(l.dac_filter.into())),
             ("brightness", Value::Number(l.brightness.into())),
             ("screen-off", Value::Number(l.screen_off_s.into())),

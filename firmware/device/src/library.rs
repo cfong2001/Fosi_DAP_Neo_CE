@@ -283,6 +283,13 @@ fn set_store(store: Store, file: Option<File>) {
     }
 }
 
+/// A track's file, and what its tags say of its cover and lyrics.
+pub struct Media {
+    pub file: File,
+    pub cover: Option<neo_tags::Location>,
+    pub lyrics: Option<neo_tags::Lyrics>,
+}
+
 /// An open file on the card, as the link's input.
 pub struct SdFile {
     file: File,
@@ -1112,10 +1119,11 @@ impl Library {
         0
     }
 
-    /// The file at library position `position` and where its cover
-    /// picture is, read from its tags again (the index keeps no cover).
+    /// The file at library position `position`, where its cover picture
+    /// is and where its tags' lyrics are, read from its tags again (the
+    /// index keeps neither).
     #[inline(never)]
-    pub fn cover_of(&mut self, position: usize) -> Option<(File, neo_tags::Location)> {
+    pub fn media_of(&mut self, position: usize) -> Option<Media> {
         let vol = volume()?;
         let file = self.index.open(&mut IdxCard, vol, Item::Track(position))?;
         let mut source = library::VolumeFile { volume: vol, file };
@@ -1123,8 +1131,11 @@ impl Library {
         if !library::read_tags(&mut source, self.tags) {
             return None;
         }
-        let cover = self.tags.cover.take()?;
-        Some((source.file, cover.location))
+        Some(Media {
+            file: source.file,
+            cover: self.tags.cover.take().map(|c| c.location),
+            lyrics: self.tags.lyrics.take(),
+        })
     }
 
     /// The size of the file at library position `position`.

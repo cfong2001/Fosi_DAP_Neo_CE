@@ -18,6 +18,10 @@
 //! search looks at (`Initials for Browser`), each read inside the engine
 //! lock; the window holds the visible rows only. The queue view's rows
 //! come through the same window, read from the queued positions.
+//!
+//! The playing track's lyrics come the same way: found and parsed once
+//! per track, their visible lines read outside the frames
+//! (`crate::lyrics`).
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
@@ -43,7 +47,7 @@ use neo_ui::{Assets, Ui};
 use crate::assets::FontB;
 use crate::board::Board;
 use crate::library::Edit;
-use crate::{Play, Snap, input, library};
+use crate::{Play, Snap, input, library, lyrics};
 
 /// The interface redraws at most this often without an input: 62.5 frames
 /// a second, at or above the panel's own 58 Hz refresh (`panel::INIT`).
@@ -510,6 +514,7 @@ struct Model {
     /// that may have changed it.
     window: &'static mut Window,
     changes: u32,
+    lyrics: &'static mut lyrics::Lyrics,
 }
 
 impl View {
@@ -533,6 +538,7 @@ impl View {
                 // SAFETY: made once, with the view; this is its only reference.
                 window: unsafe { &mut *WINDOW_RAM.0.get() },
                 changes: 0,
+                lyrics: lyrics::ram(),
             },
             last_frame: 0,
             urgent: true,
@@ -552,6 +558,7 @@ impl View {
         self.m.now = None;
         self.m.counted = false;
         self.m.window.forget();
+        self.m.lyrics.forget();
         self.urgent = true;
     }
 
@@ -690,6 +697,7 @@ impl Model {
                 },
                 theater: look.theater,
                 focus: look.focus,
+                lyrics: look.lyrics,
                 play_mode,
                 bt_auto_off: match look.bt_auto_off {
                     0 => BtAutoOff::Never,
@@ -703,16 +711,13 @@ impl Model {
     }
 
     fn now_playing(&self, snap: &Snap) -> Option<NowPlaying<'_>> {
-        let (place, frame) = (snap.place, snap.frame);
+        let place = snap.place;
         let position = library::get().position_at(place)?;
         let w = &*self.window;
         let t = (w.playing() == Some(position)).then_some(&w.now_text)?;
         let codec = w.codec();
-        let (rate, frames) = snap.audible.unwrap_or((0, None));
-        let heard = frame.saturating_sub(snap.pending_frames);
-        let per_s = u64::from(rate.max(1));
-        let elapsed_ms = (heard / per_s * 1000) as u32;
-        let duration_ms = frames.map_or(0, |f| (u64::from(f) * 1000 / per_s) as u32);
+        let (rate, _) = snap.audible.unwrap_or((0, None));
+        let (elapsed_ms, duration_ms) = times(snap);
         let size = self
             .now
             .filter(|n| n.position == position)
@@ -743,8 +748,20 @@ impl Model {
             cover: self
                 .cover
                 .filter(|_| self.now.is_some_and(|n| n.position == position)),
+            lyrics: self.lyrics.shown(position, elapsed_ms, duration_ms),
         })
     }
+}
+
+/// How far into its track the player is, as heard, and the track's
+/// length, in milliseconds.
+fn times(snap: &Snap) -> (u32, u32) {
+    let (rate, frames) = snap.audible.unwrap_or((0, None));
+    let heard = snap.frame.saturating_sub(snap.pending_frames);
+    let per_s = u64::from(rate.max(1));
+    let elapsed_ms = (heard / per_s * 1000) as u32;
+    let duration_ms = frames.map_or(0, |f| (u64::from(f) * 1000 / per_s) as u32);
+    (elapsed_ms, duration_ms)
 }
 
 impl View {
@@ -855,11 +872,26 @@ impl View {
         scene.clear();
     }
 
-    /// Notes the track the player stands at, once per track, and decodes
-    /// its cover. The decode runs with the engine on: only its reads of
-    /// the card take the engine lock, one at a time.
-    #[inline(never)]
+    /// Follows the track the player stands at: its cover, and its lyrics
+    /// when they show.
     pub fn follow(&mut self) {
+        let snap = Snap::take();
+        let library = library::get();
+        let position = library.position_at(snap.place);
+        self.follow_cover(position);
+        // The resumed track has no place in the index yet, nor lyrics.
+        let position = position.filter(|&p| p != library::RESUMED);
+        let on = library.settings.look.lyrics;
+        if self.m.lyrics.follow(position, on, times(&snap)) {
+            self.urgent = true;
+        }
+    }
+
+    /// Notes the track at `position`, once per track, and decodes its
+    /// cover. The decode runs with the engine on: only its reads of the
+    /// card take the engine lock, one at a time.
+    #[inline(never)]
+    fn follow_cover(&mut self, position: Option<usize>) {
         let library = library::get();
         let focus = library.settings.look.focus;
         // A cover fitted to the normal box has lost the pixels focus mode's
@@ -867,7 +899,7 @@ impl View {
         if focus && self.m.cover.is_some_and(|c| c.fitted.is_some()) {
             self.m.now = None;
         }
-        let Some(position) = library.position_at(Snap::take().place) else {
+        let Some(position) = position else {
             self.m.now = None;
             return;
         };
@@ -883,8 +915,12 @@ impl View {
         });
         self.urgent = true;
         self.m.cover = None;
-        let Some((file, location)) = neo_rt::engine(|| library::get_mut().cover_of(position))
-        else {
+        let Some(media) = neo_rt::engine(|| library::get_mut().media_of(position)) else {
+            return;
+        };
+        let file = media.file.clone();
+        self.m.lyrics.tagged(position, media.file, media.lyrics);
+        let Some(location) = media.cover else {
             return;
         };
         let (offset, len, unsync) = match location {
@@ -1069,6 +1105,7 @@ impl View {
             }
             Command::SetTheater(on) => library::get_mut().settings.look.theater = on,
             Command::SetFocus(on) => library::get_mut().settings.look.focus = on,
+            Command::SetLyrics(on) => library::get_mut().settings.look.lyrics = on,
             Command::SetBtAutoOff(v) => {
                 library::get_mut().settings.look.bt_auto_off = match v {
                     BtAutoOff::Min5 => 5,

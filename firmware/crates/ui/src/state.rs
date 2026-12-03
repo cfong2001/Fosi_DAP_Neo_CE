@@ -237,6 +237,45 @@ pub struct NowPlaying<'a> {
     pub duration_ms: u32,
     pub playing: bool,
     pub cover: Option<Cover<'a>>,
+    /// The track's lyrics, when it has them and they were read.
+    pub lyrics: Option<Lyrics<'a>>,
+}
+
+/// Lines of lyrics an app state lends: what the largest lyrics area
+/// shows, and the line scrolling out.
+pub const LYRIC_WINDOW: usize = 10;
+/// Bytes of a lyric line's text an app state holds (UTF-8, cut at a
+/// character): about 90 Latin or 30 CJK characters, past what the
+/// widest line scrolls through.
+pub const LYRIC_BYTES: usize = 96;
+
+/// A track's lyrics as Now Playing shows them: the line playing and the
+/// text of the lines around it.
+#[derive(Clone, Copy, Debug)]
+pub struct Lyrics<'a> {
+    /// Lines in all.
+    pub len: usize,
+    /// The line playing; `None` before the first line's time.
+    pub current: Option<usize>,
+    /// `lines[k]` is line `first + k`, [`Lyrics::window`] of `current`.
+    pub first: usize,
+    pub lines: [&'a str; LYRIC_WINDOW],
+}
+
+impl<'a> Lyrics<'a> {
+    /// The first line of the window around `current`: the lines a frame
+    /// can show are `current - 5 ..= current + 4`.
+    pub fn window(current: Option<usize>) -> usize {
+        current.map_or(0, |c| c.saturating_sub(LYRIC_WINDOW / 2))
+    }
+
+    /// Line `i`'s text; empty outside the window.
+    pub fn line(&self, i: usize) -> &'a str {
+        i.checked_sub(self.first)
+            .and_then(|k| self.lines.get(k))
+            .copied()
+            .unwrap_or("")
+    }
 }
 
 impl<'a> NowPlaying<'a> {
@@ -362,6 +401,9 @@ pub struct Settings {
     pub focus: bool,
     pub play_mode: PlayMode,
     pub bt_auto_off: BtAutoOff,
+    /// Now Playing shows the lyrics instead of the cover, when the track
+    /// has them.
+    pub lyrics: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -411,6 +453,7 @@ pub enum Command {
     SetTheme(Theme),
     SetTheater(bool),
     SetFocus(bool),
+    SetLyrics(bool),
     SetPlayMode(PlayMode),
     SetBtAutoOff(BtAutoOff),
     ToggleBluetooth,

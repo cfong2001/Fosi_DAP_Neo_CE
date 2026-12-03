@@ -132,9 +132,14 @@ At boot `overlay::open` reads the directory from the package the image booted fr
 - `update`: the whole update path (`device/src/update.rs` and `neo_update`, the DAP Sys walk, the checks, module 8's linking and its imports), 6,905 bytes. It runs once at each boot.
 - `eq`: the EQ design (`neo_playback::dsp::Design::new` and the band design, sine and peak search under it), 11,528 bytes. The thread runs it when the EQ or the stream's rate changes. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat.
 
+- `lyrics` (unit 4d): finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`), 3,930 bytes. The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
+
 Module 0 went from 165,296 to 147,632 bytes of code, 23,396 left: the overlays took 18,424 bytes out of the graph link's 166,056, and the loader with its two callers costs 760.
 The directory takes 416 bytes of `.bss`; HIGH_RAM is unchanged.
 Loading costs about 22.7 core-0 instructions a byte from the eMMC, CRC included (emulation, core 0 at an assumed 200 MHz, the card model never busy): the update overlay loads in 156,527 instructions, 0.78 ms, at every boot, and the EQ design's in about 1.3 ms, once after boot, since nothing else replaces it while the player runs.
+
+With lyrics on, the EQ design and the lyrics share the window, so a track start that also needs a design (another rate, not designed ahead) loads both in turn. `tests/test_latency.py` records every load from power-on: the lyrics overlay takes 102,283 thread instructions (0.51 ms), the EQ design's 278,354 (1.39 ms), so the pair costs 1.9 ms of the thread at such a track start, beside a cover decode of milliseconds to seconds; in that walk the boot's design displaces the lyrics overlay once, the next track loads it again, and the two tracks after find it in place. Keeping the lyrics' parse in module 0 instead would cost about 3.9 KB of its 18.7 KB left.
+The loader reads the eMMC a sector per engine lock (Font B's glyph reads take the lock too), since the engine reads core-1 programs from the same eMMC in its own context: the two never share the host, and the engine waits one sector's read at most. Before unit 4d the thread read it unlocked, which emulation cannot show going wrong, as its eMMC model answers each command at once.
 
 ## Card writes
 
@@ -218,6 +223,30 @@ It takes the change only between stream changes (`Player::settled`), so the inte
 The queue holds at most 32 tracks by library position, kept in `/NEOCE.CFG` as its last line, `queue`, with the index's fingerprint, so the queue comes back at power-on and is dropped on a card whose library changed.
 The line is written only while the 2 KiB file has room after every other setting; a queue that does not fit keeps its head.
 No other file is written for it.
+
+### Lyrics
+
+Now Playing shows a track's lyrics in place of its cover when `lyrics on` and the track has them; OK held with Power switches (`crates/ui/src/input.rs`, the OK shift of unit 4b).
+
+Where they come from, in order:
+
+1. A file beside the track with its name and `.lrc` in place of the extension, case ignored. A file the owner put there is meant to win over tags. The path comes from the index; each folder on it is searched one directory entry per engine lock (`device/src/lyrics.rs`), so a large folder never holds the engine off.
+2. The tags, located in the same read that finds the cover (`neo_tags::Lyrics`): ID3v2 `SYLT` before `USLT` (and v2.2's `SLT`, `ULT`), a FLAC Vorbis comment `LYRICS` or `UNSYNCEDLYRICS`, MP4 `©lyr`. Ogg comments are split across packets and ID3v2 frames written with unsynchronisation are changed bytes, so neither is located: their text is not a plain run of the file.
+
+`crates/lyrics` parses a source a 512-byte chunk per engine lock and keeps no text: each line is 8 bytes in a caller's table, its start time and its text's offset (24 bits) and length (8 bits, at most 255).
+A line with several time tags gives one entry per tag, all pointing at the same text; `[offset:]` moves every time; a stable insertion sort orders the table, one pass for a file already in order.
+Without any time tag, the text is plain: each line's time is the weight of the text before it (its characters, and 8 for each line break), and the line playing is found at the same share of the track's length.
+The encoding is a byte order mark's, else the one a tag declares, else UTF-8 if every byte so far was valid UTF-8, else Latin-1.
+
+On the device the table holds 512 lines (4,096 bytes in HIGH_RAM) and the parser reads at most 64 KiB.
+The line playing is found by binary search in the table, so a seek costs nine comparisons and no read.
+The screen holds about six lines; the window is the line playing, five before and four after, kept as decoded UTF-8 in a ring of ten 96-byte slots (1,192 bytes of `.bss` with the rest of the view's lyric state).
+A line is read again from the card and decoded only when it enters the window, between frames (`View::follow`), so no frame reads the card. A frame drawn before that pass shows a line it lacks as empty: when the next line starts, only the window's last line, below what the screen shows; after a seek, the whole window, for one pass.
+Non-Latin text comes from stock's Font B through the same glyph cache as titles.
+
+When the line playing changes, the lines move one line's pitch (24 px) in 300 ms, easing out (a quadratic), from where they stood; a jump of several lines moves one pitch too, so a seek never scrolls through the lyrics.
+Each line is a node of its own that paints at an absolute top and clips to the lyric box, so the retained scene redraws only the lines that moved.
+The line playing, if too wide, waits and scrolls across like a long title, its clock starting when it became the line playing.
 
 ## Milestones
 

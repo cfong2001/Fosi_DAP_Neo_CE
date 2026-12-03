@@ -7,8 +7,11 @@ PICTURE block and one with a PNG cover (which this firmware does not
 decode, so it shows the no-art tile), three tracks in the root with
 Latin, Cyrillic and CJK titles (the last two drawn from stock's Font B,
 read from the package on the eMMC), a folder of untagged tracks with
-varied initials for the jump by letter, an M3U with a missing entry, and
-/NEOCE.CFG (focus mode off, resume at the first track). The steps end
+varied initials for the jump by letter, an M3U with a missing entry, a
+sidecar .lrc beside the first track (UTF-8 with a byte order mark, CRLF,
+an offset, Cyrillic and CJK lines), and /NEOCE.CFG (focus mode off,
+resume at the first track). OK held with Power turns the lyrics on and
+off on Now Playing, and the settings written in between say so. The steps end
 with the jump's overlay, "Play next", "Add to queue", the queue view, a
 skip to the queued track, and the queue again after a second boot on the
 card as the first left it (the settings written, the power cut).
@@ -56,6 +59,9 @@ TRACKS = [
 ] + [(f'Letters/{name}.flac', SHORT, None, None) for name in (
     '2 Two', '10 Ten', 'Apple', 'Avocado', 'Banana', 'Cherry', 'Date', 'Élan', 'Fig',
     'The Grape', 'Kiwi', 'Lime')]
+# Sidecar lyrics: a file in crates/ui-sim/lyrics, or bytes (the sim's
+# script then names none).
+LYRICS = {'Horizons/01 Ember.flac': 'ember.lrc'}
 # The ladder's readings for Vol+ and Vol- (crates/hal adc bands).
 LADDER = {'volup': 20, 'voldown': 150}
 PLAYLIST = ('Road trip.m3u', 'Road trip', ['Horizons/02 Tide.flac', 'Horizons/01 Ember.flac',
@@ -76,6 +82,17 @@ shot dev_home
 press ok
 press ok
 shot dev_now_playing
+down ok
+press power
+up ok
+wait 2000
+shot dev_lyrics
+wait 3500
+down ok
+press power
+up ok
+wait 2000
+shot dev_lyrics_off
 hold ok 800
 hold ok 800
 shot dev_track_info
@@ -317,9 +334,15 @@ def card():
         kbps = len(data) * 8 // ms
         tagged = path.startswith('Horizons/')
         sim_cover = cover if cover and cover.endswith('.jpg') else ''
+        lrc = LYRICS.get(path)
+        sim_lrc = ''
+        if lrc is not None:
+            sim_lrc = f' | {lrc}' if isinstance(lrc, str) else ''
+            text = (SIM / 'lyrics' / lrc).read_bytes() if isinstance(lrc, str) else lrc
+            files[path.rsplit('.', 1)[0] + '.lrc'] = text
         lines.append(f'track {path} | {title or ""} | {ALBUM[0] if tagged else ""} | '
                      f'{ALBUM[1] if tagged else ""} | FLAC | {info["rate"]} {info["bits"]} {kbps} '
-                     f'{len(data)} {ms} | {sim_cover}')
+                     f'{len(data)} {ms} | {sim_cover}{sim_lrc}')
     name, label, entries = PLAYLIST
     files[name] = ('#EXTM3U\r\n' + ''.join(e + '\r\n' for e in entries)).encode()
     found = sum(1 for e in entries if e in files)
@@ -473,11 +496,17 @@ def main():
     out = Path('/tmp/neo-ui-shots')
     failures, shots = [], 0
 
+    def saved():
+        return next(b for b in dev.board.sd.card.written.values() if b.startswith(b'neo-settings'))
+
     def walk(dev, steps, tag=''):
         nonlocal shots
         for line in steps.splitlines():
             cmd, *rest = line.split()
             dev.step(line)
+            if line == 'wait 3500':
+                # 3 s after the change, the settings are written: lyrics on.
+                assert b'\nlyrics on\n' in saved(), 'the settings written do not hold lyrics on'
             if cmd != 'shot':
                 continue
             shots += 1
@@ -501,7 +530,7 @@ def main():
     lba, cfg = next((n, b) for n, b in written.items() if b.startswith(b'neo-settings'))
     assert b'\nqueue ' in cfg, 'the settings written hold no queue'
     # The resumed track lasts 0.2 s: repeated, so the queue stays to be seen.
-    assert b'\nrepeat off\n' in cfg
+    assert b'\nrepeat off\n' in cfg and b'\nlyrics off\n' in cfg
     written[lba] = cfg.replace(b'\nrepeat off\n', b'\nrepeat one\n')
     block, total = volume
     again = Device(path.read_bytes(), (lambda n: written.get(n) or block(n), total))

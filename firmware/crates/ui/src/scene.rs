@@ -169,6 +169,16 @@ pub enum Paint<'a> {
         text: Label<'a>,
         color: u16,
     },
+    /// A line of lyrics in the body face, its line top at `top`, which
+    /// may be above the rectangle: the rectangle is the part of the line
+    /// inside the lyrics' area. Centred when it fits, else cut with an
+    /// ellipsis, or scrolled by [`Overflow::Scroll`].
+    Lyric {
+        text: Label<'a>,
+        color: u16,
+        top: i16,
+        overflow: Overflow,
+    },
 }
 
 impl Hash for Paint<'_> {
@@ -229,6 +239,12 @@ impl Hash for Paint<'_> {
                 track,
             } => (fraction, fill, track).hash(h),
             Paint::Big { text, color } => (text.as_str(), color).hash(h),
+            Paint::Lyric {
+                text,
+                color,
+                top,
+                overflow,
+            } => (text.as_str(), color, top, overflow).hash(h),
         }
     }
 }
@@ -397,29 +413,31 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
             color,
             align,
             overflow,
-        } => {
-            let s = text.as_str();
-            let width = fonts.measure(face, s);
-            let fits = width <= r.w;
-            match overflow {
-                Overflow::Ellipsis if !fits => {
-                    let (end, _) = fonts.fit(face, s, r.w);
-                    let x = fonts.draw(c, face, r.x, r.y, &s[..end], color);
-                    fonts.draw(c, face, x, r.y, "…", color);
-                }
-                Overflow::Scroll(offset) if !fits => {
-                    fonts.draw(c, face, r.x - offset, r.y, s, color);
-                }
-                _ => {
-                    let x = match align {
-                        Align::Left => r.x,
-                        Align::Center => r.x + (r.w - width) / 2,
-                        Align::Right => r.right() - width,
-                    };
-                    fonts.draw(c, face, x, r.y, s, color);
-                }
-            }
-        }
+        } => text_line(
+            c,
+            fonts,
+            (r, r.y),
+            text.as_str(),
+            face,
+            color,
+            align,
+            overflow,
+        ),
+        Paint::Lyric {
+            text,
+            color,
+            top,
+            overflow,
+        } => text_line(
+            c,
+            fonts,
+            (r, top),
+            text.as_str(),
+            Face::Body,
+            color,
+            Align::Center,
+            overflow,
+        ),
         Paint::Icon { icon, color } => {
             let x = r.x + (r.w - i16::from(icon.width)) / 2;
             let y = r.y + (r.h - i16::from(icon.height)) / 2;
@@ -531,6 +549,40 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
             }
         }
         Paint::Big { text, color } => fonts.draw_big(c, r, text.as_str(), color),
+    }
+}
+
+/// One line of text across `r`, its line top at `y`.
+#[allow(clippy::too_many_arguments)]
+fn text_line<F: Framebuffer + ?Sized>(
+    c: &mut Canvas<'_, F>,
+    fonts: &Fonts,
+    (r, y): (Rect, i16),
+    s: &str,
+    face: Face,
+    color: u16,
+    align: Align,
+    overflow: Overflow,
+) {
+    let width = fonts.measure(face, s);
+    let fits = width <= r.w;
+    match overflow {
+        Overflow::Ellipsis if !fits => {
+            let (end, _) = fonts.fit(face, s, r.w);
+            let x = fonts.draw(c, face, r.x, y, &s[..end], color);
+            fonts.draw(c, face, x, y, "…", color);
+        }
+        Overflow::Scroll(offset) if !fits => {
+            fonts.draw(c, face, r.x - offset, y, s, color);
+        }
+        _ => {
+            let x = match align {
+                Align::Left => r.x,
+                Align::Center => r.x + (r.w - width) / 2,
+                Align::Right => r.right() - width,
+            };
+            fonts.draw(c, face, x, y, s, color);
+        }
     }
 }
 

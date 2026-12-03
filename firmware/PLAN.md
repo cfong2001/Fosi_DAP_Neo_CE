@@ -236,6 +236,40 @@ Limits: one window, so two overlays used in turn reload each other; a
 pointer into the window must not outlive the call (not checked). Not yet
 run on hardware.
 
+Unit 4d status (2026-12-03): done in emulation. Now Playing shows
+synchronised lyrics in place of the cover: the line playing in full ink,
+its neighbours dimmed, each change a 300 ms ease over 24 pixels. OK held
+with Power switches lyrics and the cover on Now Playing, toasts the choice
+and keeps it as `lyrics on` in `/NEOCE.CFG`; elsewhere the chord does
+nothing and Power alone still locks. The lyrics come from a sidecar `.lrc`
+with the track's stem, else the tags (ID3v2 SYLT, then USLT; Vorbis
+LYRICS in FLAC; MP4 ©lyr), in UTF-8, UTF-16 with a BOM or Latin-1, and
+lines past Font A draw from Font B. `crates/lyrics` reads the text in
+512-byte pieces into a table of 8-byte lines (`[mm:ss.xx]`,
+`[mm:ss.xxx]`, several stamps on a line, `[offset:]`, word stamps
+dropped, sorted by time); a seek finds its line by binary search, and
+plain text advances with the track by each line's share of the
+characters. Limits: a source of 64 KiB, 512 lines, 255 bytes a line,
+about 96 bytes of it drawn. The table takes 4,096 bytes of HIGH_RAM
+(1,048 left) and the ten lines on screen 1,192 bytes of `.bss`; a frame
+never reads the card. The search and the parse run as the overlay
+`lyrics` (3,930 bytes); module 0 holds 152,372 of 171,028 bytes (4,740
+more, 18,656 left), `.bss` 1,232 bytes more. The thread now reads the
+eMMC a sector per engine lock, so the engine's own program loads never
+break into an overlay load or a Font B read. 20 new ui-sim goldens (90 in
+all); test_ui's 21 screens equal them on the device, with the setting
+written and read back; test_frame's 53 lyric scroll frames take at most
+16.04 ms (median 7.07); test_latency, with a 400-line `.lrc` on every
+track, keeps keys within 7 ms, a skip within 16 ms (a reload 64 ms, a
+rate change 135 ms) and no underrun, and measures the lyrics overlay's
+load at 0.51 ms and the EQ design's at 1.39 ms. A 31-minute fuzz run of
+the parser and the tags' lyrics (`fuzz/fuzz_targets/lyrics.rs`) made
+31,345,341 runs with no crash; the first run found a minutes overflow in
+an LRC stamp, now a rejected stamp with a test. Limits: Ogg Opus and
+Vorbis lyrics and unsynchronised ID3v2 frames are not located; a line
+wider than the screen scrolls sideways while it plays, not wrapped, and
+only its first 96 bytes are drawn. Not yet run on hardware.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
@@ -247,7 +281,7 @@ candidate for wave 4 or later, in rough order of value for effort.
 - Queue editing: add next, add to end (done, unit 4b), reorder, save as M3U.
 - Search, and fast-scroll by letter over the library index (done, unit 4b).
 - Smooth scrolling lists, Cover Flow and animated transitions, once 3e lands.
-- Synchronised LRC lyrics on Now Playing.
+- Synchronised LRC lyrics on Now Playing (done, unit 4d).
 - Battery time estimate from measured discharge curves.
 - Per-headphone EQ profiles switched by jack or Bluetooth device.
 - A spectrum or level meter from the PCM already on core 0.
@@ -255,7 +289,7 @@ candidate for wave 4 or later, in rough order of value for effort.
 
 ## Wave 4: the rest of stock
 
-USB mass storage and USB audio, the Bluetooth module, e-books, LRC lyrics,
+USB mass storage and USB audio, the Bluetooth module, e-books, LRC lyrics (done, unit 4d),
 21 languages, the clock with 12/24-hour time. Check: a parity list against
 Fosi V162 and patched CE.
 
@@ -324,4 +358,9 @@ reset. Check: battery current measured against patched CE.
 | 2026-12-03 | The update path and the EQ design are the first overlays | the update runs once a boot; the EQ design only on an EQ or rate change, from the thread; together 18,424 bytes |
 | 2026-12-03 | neo-playback's `deferred-designs` feature for the device | the engine's own call to `Design::new` would reach an overlay from a handler; with it the player only asks, and a flat EQ needs no design |
 | 2026-12-03 | Module 0's cargo build and flags in `tools/build-device.sh`, used by build.sh and test_settings_write's read-only build | the read-only image built without the flags overflowed module 0 by 2,128 bytes; one place for the flags |
+| 2026-12-03 | OK held with Power switches Now Playing between lyrics and the cover | OK's shift had the wheel, Vol+ and Vol-; Power under OK had no meaning, and Power alone still locks; the choice persists as `lyrics` in `/NEOCE.CFG` |
+| 2026-12-03 | Lyrics as a table of 8-byte lines (time, text offset and length), the text read again from the card only for the ten lines around the one playing | 512 lines take 4 KiB of HIGH_RAM and a window 1,192 bytes of `.bss`; a seek is a binary search, and a frame never reads the card |
+| 2026-12-03 | A sidecar `.lrc` before the tags' lyrics, SYLT before USLT; Ogg and unsynchronised ID3v2 lyrics not located | a file the owner added is meant to win; those two are not a plain run of bytes in the file |
+| 2026-12-03 | The lyrics' search and parse in the overlay `lyrics`, the binary search and the decoding in module 0 | the parse runs once per track, beside the cover decode, so a reload beside the EQ design costs 0.51 ms (the design's own 1.39 ms) at a track start, where keeping it in module 0 would take 3,930 of its 18,656 bytes left; every frame needs the search and the decoding |
+| 2026-12-03 | The thread reads the eMMC (overlays, Font B) a sector per engine lock | the engine loads core-1 programs from the same eMMC in its own context and could break into a thread's command; a sector per lock keeps the engine's wait to one read, and an aligned piece adds 9% to a load against 69% for an unaligned one |
 | 2026-11-30 | Module 0 builds with per-crate levels (eq, hal, link at "s"; theater, update at 2), no cross-crate inlining and MIR level 1 | a coordinate descent over every crate's level and nine compiler flags, about 650 builds, took module 0 from 160,160 to 158,416 bytes with test_frame's longest frame unchanged at 15.98 ms; a 2,000 bytes-per-ms weight found 15.16 ms for 160,016 bytes, not taken |

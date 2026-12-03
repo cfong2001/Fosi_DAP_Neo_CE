@@ -27,6 +27,8 @@ fn every_setting_reads_back_and_the_file_keeps_its_length() {
     s.last_frame = 1_234_567;
     s.order_seed = 0xDEAD_BEEF;
     s.order_first = Path::new("/Music/First.flac");
+    s.look.lyrics = true;
+    s.look.focus = false;
     let mut file = [b'#'; 1024];
     let len = s.write(&mut file).unwrap();
     assert!(file[len..].iter().all(|&b| b == b'\n'));
@@ -60,4 +62,11 @@ fn unknown_or_bad_lines_keep_defaults() {
     assert_eq!(s.rg, d.rg);
     assert_eq!(s.repeat, Repeat::All);
     assert_eq!(s.last_frame, 0);
+    assert!(!s.look.lyrics, "lyrics are off by default");
+    assert!(Settings::parse(b"neo-settings 1\nlyrics on\n").look.lyrics);
+    assert!(
+        !Settings::parse(b"neo-settings 1\nlyrics maybe\n")
+            .look
+            .lyrics
+    );
 }

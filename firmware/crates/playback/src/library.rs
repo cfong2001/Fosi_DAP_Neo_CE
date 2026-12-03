@@ -1612,6 +1612,7 @@ pub fn clear(tags: &mut Tags) {
     (tags.track_gain, tags.track_peak) = (None, None);
     (tags.album_gain, tags.album_peak) = (None, None);
     tags.cover = None;
+    tags.lyrics = None;
 }
 
 /// A file read through its volume, for the probe and the tag readers.

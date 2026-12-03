@@ -13,7 +13,8 @@
 //!
 //! OK held is also a shift, until its long press fires: the wheel turned
 //! then gives [`Input::Letter`] (the jump by letter), and Vol+ or Vol-
-//! pressed then gives [`Input::WithOk`] (play next, add to queue). Either
+//! pressed then gives [`Input::WithOk`] (play next, add to queue), and so
+//! does Power (on Now Playing, the lyrics or the cover). Either
 //! makes OK's release silent and keeps its long press from firing, so OK
 //! alone, the wheel alone and the volume keys alone mean what they did.
 
@@ -50,7 +51,7 @@ pub enum Input {
     Long(Button),
     /// The wheel turned while OK was held.
     Letter(i8),
-    /// Vol+ or Vol- went down while OK was held.
+    /// Vol+, Vol- or Power went down while OK was held.
     WithOk(Button),
 }
 
@@ -79,7 +80,7 @@ impl Gestures {
                 Some(Input::Letter(steps))
             }
             Raw::Wheel(steps) => Some(Input::Wheel(steps)),
-            Raw::Down(button @ (Button::VolUp | Button::VolDown)) if shift => {
+            Raw::Down(button @ (Button::VolUp | Button::VolDown | Button::Power)) if shift => {
                 (held.fired, held.chord) = (true, true);
                 Some(Input::WithOk(button))
             }

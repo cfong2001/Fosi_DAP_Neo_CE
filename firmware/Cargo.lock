@@ -79,6 +79,7 @@ dependencies = [
  "neo-hal",
  "neo-hal-regs",
  "neo-link",
+ "neo-lyrics",
  "neo-playback",
  "neo-playlist",
  "neo-rt",
@@ -113,6 +114,10 @@ name = "neo-link"
 version = "0.0.0"
 
 [[package]]
+name = "neo-lyrics"
+version = "0.0.0"
+
+[[package]]
 name = "neo-playback"
 version = "0.0.0"
 dependencies = [
@@ -136,6 +141,9 @@ version = "0.0.0"
 [[package]]
 name = "neo-tags"
 version = "0.0.0"
+dependencies = [
+ "neo-lyrics",
+]
 
 [[package]]
 name = "neo-theater"
@@ -163,6 +171,7 @@ dependencies = [
  "miniz_oxide",
  "neo-cover",
  "neo-eq",
+ "neo-lyrics",
  "neo-playlist",
  "neo-ui",
  "neo-ui-assets",

@@ -1,7 +1,9 @@
 //! Tag readers for the player's formats: ID3v2.2 to 2.4 (with
 //! unsynchronisation, UTF-16 and APIC), ID3v1, Vorbis comments with
 //! METADATA_BLOCK_PICTURE in FLAC and Ogg (Vorbis, Opus, FLAC), FLAC
-//! PICTURE blocks, MP4 `ilst` (with `covr`) and APEv2.
+//! PICTURE blocks, MP4 `ilst` (with `covr`) and APEv2. Lyrics are
+//! located, not read: ID3v2 USLT and SYLT, a FLAC Vorbis comment
+//! `LYRICS` or `UNSYNCEDLYRICS`, MP4 `©lyr` ([`Lyrics`]).
 //!
 //! [`read`] reads through a [`Source`] without holding the file: text goes
 //! through a caller's scratch buffer, and the cover is returned as a
@@ -79,6 +81,22 @@ pub struct Tags {
     pub album_gain: Option<i32>,
     pub album_peak: Option<u32>,
     pub cover: Option<Cover>,
+    pub lyrics: Option<Lyrics>,
+}
+
+/// Where a tag's lyrics are: bytes of the file as they are. Lyrics in an
+/// unsynchronised ID3v2 frame or an Ogg packet are not located.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lyrics {
+    pub offset: u64,
+    pub len: u64,
+    /// An ID3v2 SYLT frame's whole body (encoding, language, timestamp
+    /// format, content type, descriptor, then each text and its time);
+    /// else the text itself, LRC or plain.
+    pub synced: bool,
+    /// ID3v2's text encoding byte: 0 Latin-1, 1 UTF-16 with a byte
+    /// order mark, 2 UTF-16 big-endian, 3 UTF-8. A SYLT body holds its own.
+    pub encoding: u8,
 }
 
 /// One tag field, by meaning.
@@ -200,6 +218,14 @@ impl Tags {
         };
         if text.is_empty() {
             text.set(value);
+        }
+    }
+
+    /// Keeps the first lyrics, unless later ones are synchronised (SYLT)
+    /// and the first are not.
+    pub(crate) fn offer_lyrics(&mut self, lyrics: Lyrics) {
+        if self.lyrics.is_none_or(|old| !old.synced && lyrics.synced) {
+            self.lyrics = Some(lyrics);
         }
     }
 

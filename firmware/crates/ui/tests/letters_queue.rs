@@ -65,6 +65,7 @@ fn playing() -> NowPlaying<'static> {
         duration_ms: 2,
         playing: true,
         cover: None,
+        lyrics: None,
     }
 }
 
@@ -90,6 +91,7 @@ fn state<'a>(
             focus: false,
             play_mode: PlayMode::All,
             bt_auto_off: BtAutoOff::Never,
+            lyrics: false,
         },
         eq_presets: &[],
         playlists: lists,
@@ -446,4 +448,45 @@ fn the_queue_view_opens_from_now_playing_and_ok_removes_a_track() {
     ui.tick(100 + LONG_PRESS_MS, &s);
     ui.raw(Raw::Up(Button::Ok), 900, &s);
     assert_eq!(ui.screen(), Screen::NowPlaying);
+}
+
+#[test]
+fn ok_held_with_power_switches_lyrics_and_cover_on_now_playing() {
+    let v = library();
+    let s = state(Folder::whole("Music", 0, &v), &[], &[]);
+    let mut ui = Ui::new(0);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!(ui.screen(), Screen::NowPlaying);
+    assert_eq!(ui.raw(Raw::Down(Button::Ok), 10, &s), None);
+    assert_eq!(
+        ui.raw(Raw::Down(Button::Power), 20, &s),
+        Some(Command::SetLyrics(true))
+    );
+    assert_eq!(ui.toast(30), Some(Toast::Lyrics(true)));
+    assert_eq!(ui.raw(Raw::Up(Button::Power), 40, &s), None);
+    assert_eq!(ui.raw(Raw::Up(Button::Ok), 50, &s), None);
+    assert!(!ui.locked(), "Power under OK does not lock");
+    assert_eq!(ui.screen(), Screen::NowPlaying);
+    // With lyrics on, the same chord turns them off.
+    let mut on = state(Folder::whole("Music", 0, &v), &[], &[]);
+    on.settings.lyrics = true;
+    ui.raw(Raw::Down(Button::Ok), 100, &on);
+    assert_eq!(
+        ui.raw(Raw::Down(Button::Power), 110, &on),
+        Some(Command::SetLyrics(false))
+    );
+    assert_eq!(ui.toast(120), Some(Toast::Lyrics(false)));
+    ui.raw(Raw::Up(Button::Power), 130, &on);
+    ui.raw(Raw::Up(Button::Ok), 140, &on);
+    // Power alone still locks, and elsewhere the chord does nothing.
+    assert_eq!(press(&mut ui, Button::Power, 200, &s), None);
+    assert!(ui.locked());
+    assert_eq!(press(&mut ui, Button::Power, 210, &s), None);
+    let mut ui = Ui::new(0);
+    ui.raw(Raw::Down(Button::Ok), 300, &s);
+    assert_eq!(ui.raw(Raw::Down(Button::Power), 310, &s), None);
+    ui.raw(Raw::Up(Button::Power), 320, &s);
+    ui.raw(Raw::Up(Button::Ok), 330, &s);
+    assert_eq!(ui.screen(), Screen::Home);
+    assert!(!ui.locked());
 }

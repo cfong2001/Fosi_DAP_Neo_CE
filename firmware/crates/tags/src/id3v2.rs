@@ -270,6 +270,9 @@ fn frame<S: Source>(
     if id == b"APIC" || id == b"PIC" {
         return picture(r, major, left, tags);
     }
+    if matches!(id, b"USLT" | b"ULT" | b"SYLT" | b"SLT") {
+        return lyrics(r, id[0] == b'S', left, tags);
+    }
     let field = text_field(id);
     let user = id == b"TXXX" || id == b"TXX";
     if field.is_none() && !user {
@@ -339,6 +342,68 @@ fn genre(value: &str) -> Text<128> {
     out
 }
 
+/// USLT and SYLT (ULT and SLT in v2.2): where the frame's lyrics are.
+/// USLT's text starts after its encoding, language and descriptor; a
+/// SYLT body is located whole. Unsynchronised frames are left out.
+fn lyrics<S: Source>(
+    r: &mut Reader<'_, S>,
+    synced: bool,
+    left: &mut Option<u64>,
+    tags: &mut Tags,
+) -> Result<(), S::Error> {
+    if r.decode {
+        return Ok(());
+    }
+    let mut encoding = 0;
+    if !synced {
+        let mut head = [0u8; 4];
+        if r.fill(left, &mut head)? < 4 {
+            return Ok(());
+        }
+        encoding = head[0];
+        skip_text(r, encoding, left)?;
+    }
+    let offset = r.pos;
+    let len = match *left {
+        Some(l) => l,
+        None => r.end - r.pos,
+    };
+    tags.offer_lyrics(crate::Lyrics {
+        offset,
+        len,
+        synced,
+        encoding,
+    });
+    Ok(())
+}
+
+/// Skips text in encoding `enc` up to its terminator: a NUL, two aligned
+/// NULs in UTF-16.
+fn skip_text<S: Source>(
+    r: &mut Reader<'_, S>,
+    enc: u8,
+    left: &mut Option<u64>,
+) -> Result<(), S::Error> {
+    let wide = enc == 1 || enc == 2;
+    loop {
+        let Some(a) = r.take(left)? else {
+            return Ok(());
+        };
+        if !wide {
+            if a == 0 {
+                return Ok(());
+            }
+            continue;
+        }
+        let Some(b) = r.take(left)? else {
+            return Ok(());
+        };
+        if a == 0 && b == 0 {
+            return Ok(());
+        }
+    }
+}
+
 /// APIC (v2.3, v2.4) or PIC (v2.2): encoding, MIME type or 3-letter
 /// format, picture type, description, then the picture.
 fn picture<S: Source>(
@@ -368,25 +433,7 @@ fn picture<S: Source>(
     let Some(picture_type) = r.take(left)? else {
         return Ok(());
     };
-    // The description ends at a NUL, two aligned NULs in UTF-16.
-    let wide = enc == 1 || enc == 2;
-    loop {
-        let Some(a) = r.take(left)? else {
-            return Ok(());
-        };
-        if !wide {
-            if a == 0 {
-                break;
-            }
-            continue;
-        }
-        let Some(b) = r.take(left)? else {
-            return Ok(());
-        };
-        if a == 0 && b == 0 {
-            break;
-        }
-    }
+    skip_text(r, enc, left)?;
     let start = r.pos;
     let decoded = match *left {
         Some(l) => l,

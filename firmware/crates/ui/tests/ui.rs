@@ -72,6 +72,7 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
             duration_ms: 120_000,
             playing: true,
             cover,
+            lyrics: None,
         }),
         settings: Settings {
             eq: 1,
@@ -81,6 +82,7 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
             focus: true,
             play_mode: PlayMode::All,
             bt_auto_off: BtAutoOff::Min5,
+            lyrics: false,
         },
         eq_presets: &PRESETS,
         playlists: &[],

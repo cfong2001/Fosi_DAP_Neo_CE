@@ -4,8 +4,8 @@
 
 use neo_ui::state::{
     AppState, Battery, BtAutoOff, Command, Cover, DacFilter, Entry, EntryKind, EqPreset, EqSource,
-    Folder, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, Settings, Theme,
-    sort_entries,
+    Folder, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying, PlayMode, Playlist, PlaylistStats,
+    PowerProfile, QUEUE, Settings, Theme, sort_entries,
 };
 
 pub struct Track {
@@ -20,6 +20,66 @@ pub struct Track {
     pub size: u64,
     pub duration_ms: u32,
     pub cover: Option<usize>,
+    /// An index into [`Sim::lyrics`].
+    pub lyrics: Option<usize>,
+}
+
+/// A track's lyrics as the device holds them: the table its parser makes
+/// from the same bytes, within the device's limits, and each line's text
+/// decoded as the device decodes the lines it shows.
+pub struct SimLyrics {
+    pub parsed: neo_lyrics::Lyrics,
+    pub lines: Vec<neo_lyrics::Line>,
+    pub texts: Vec<&'static str>,
+}
+
+impl SimLyrics {
+    /// Parses a sidecar `.lrc` file's bytes.
+    pub fn new(src: &[u8]) -> Self {
+        let size = (src.len() as u32).min(neo_lyrics::MAX_FILE);
+        let mut lines = vec![neo_lyrics::Line::default(); neo_lyrics::LINES];
+        let parsed = neo_lyrics::read(
+            neo_lyrics::Format::Lrc,
+            None,
+            size,
+            &mut lines,
+            |at, buf| {
+                let n = buf.len().min(src.len() - at as usize);
+                buf[..n].copy_from_slice(&src[at as usize..][..n]);
+                n
+            },
+        );
+        lines.truncate(parsed.len);
+        let texts = lines
+            .iter()
+            .map(|l| {
+                let mut out = [0u8; LYRIC_BYTES];
+                let raw = &src[l.at() as usize..][..l.len()];
+                leak(neo_lyrics::decode(raw, parsed.encoding, &mut out))
+            })
+            .collect();
+        Self {
+            parsed,
+            lines,
+            texts,
+        }
+    }
+
+    /// What an app state shows `elapsed_ms` into a track of `duration_ms`.
+    pub fn view(&self, elapsed_ms: u32, duration_ms: u32) -> Lyrics<'static> {
+        let current = self.parsed.find(&self.lines, elapsed_ms, duration_ms);
+        let first = Lyrics::window(current);
+        let mut lines = [""; LYRIC_WINDOW];
+        for (k, slot) in lines.iter_mut().enumerate() {
+            *slot = self.texts.get(first + k).copied().unwrap_or("");
+        }
+        Lyrics {
+            len: self.parsed.len,
+            current,
+            first,
+            lines,
+        }
+    }
 }
 
 pub struct Item {
@@ -50,6 +110,7 @@ pub struct Sim {
     pub paused: bool,
     pub elapsed_ms: u32,
     pub no_art: bool,
+    pub lyrics: Vec<SimLyrics>,
     pub eq: Vec<EqPreset<'static>>,
     pub playlists: Vec<Playlist<'static>>,
     /// The folder each playlist opens as.
@@ -92,6 +153,7 @@ const fn track(
         size,
         duration_ms,
         cover,
+        lyrics: None,
     }
 }
 
@@ -337,6 +399,7 @@ impl Sim {
                 focus: true,
                 play_mode: PlayMode::All,
                 bt_auto_off: BtAutoOff::Min10,
+                lyrics: false,
             },
             tracks,
             covers: crate::covers::all()
@@ -350,6 +413,7 @@ impl Sim {
             paused: false,
             elapsed_ms: 72_000,
             no_art: false,
+            lyrics: Vec::new(),
             eq,
             playlists,
             playlist_folders: vec![3, 2],
@@ -405,6 +469,9 @@ impl Sim {
                 duration_ms: t.duration_ms,
                 playing: !self.paused,
                 cover: t.cover.filter(|_| !self.no_art).map(|c| self.covers[c]),
+                lyrics: t
+                    .lyrics
+                    .map(|k| self.lyrics[k].view(self.elapsed_ms, t.duration_ms)),
             }
         });
         AppState {
@@ -505,6 +572,7 @@ impl Sim {
             Command::SetTheme(t) => self.theme = t,
             Command::SetTheater(on) => s.theater = on,
             Command::SetFocus(on) => s.focus = on,
+            Command::SetLyrics(on) => s.lyrics = on,
             Command::SetPlayMode(m) => s.play_mode = m,
             Command::SetBtAutoOff(v) => s.bt_auto_off = v,
             Command::ToggleBluetooth => self.bluetooth = !self.bluetooth,
@@ -571,6 +639,14 @@ impl Sim {
     }
 
     /// A track at `path`, with what the device would read for it.
+    /// Reads `lyrics/<file>` for a track; returns its index.
+    pub fn add_lyrics(&mut self, file: &str) -> Result<usize, String> {
+        let path = crate::crate_dir().join("lyrics").join(file);
+        let src = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.lyrics.push(SimLyrics::new(&src));
+        Ok(self.lyrics.len() - 1)
+    }
+
     pub fn add_track(&mut self, path: &str, track: Track) {
         let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
         let folder = self.folder_at(dir);

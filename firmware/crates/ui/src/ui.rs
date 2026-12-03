@@ -18,6 +18,10 @@ pub const SCROLL_PX_PER_S: u32 = 30;
 pub const TOAST_MS: u32 = 1_500;
 /// Power held this long before the Bluetooth indicator shows.
 pub const HOLD_HINT_MS: u32 = 150;
+/// Lyrics: the distance between two lines, and how long the lines take
+/// to scroll one line on when the next starts.
+pub const LYRIC_PITCH: i16 = 24;
+pub const LYRIC_SCROLL_MS: u32 = 300;
 
 /// Pixels a title `overflow` px wider than its box has scrolled after
 /// `elapsed_ms`: a dwell at the start, a steady scroll to the end, a dwell
@@ -112,6 +116,8 @@ pub enum Toast {
     Bluetooth(bool),
     /// A track was queued, or the queue was full.
     Queue(Queued),
+    /// Now Playing shows the lyrics (true) or the cover.
+    Lyrics(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -141,6 +147,18 @@ pub struct Ui {
     toast: Option<(Toast, u32)>,
     /// The initial the jump by letter landed on, shown while OK is held.
     letter: Option<Initial>,
+    lyric: LyricClock,
+}
+
+/// Which lyric line Now Playing shows, and when it took over from the
+/// line before, for the scroll between them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LyricClock {
+    track: Option<u32>,
+    /// The line, -1 before the first.
+    line: i32,
+    from: i32,
+    since: u32,
 }
 
 pub(crate) fn next_mode(mode: PlayMode) -> PlayMode {
@@ -190,7 +208,35 @@ impl Ui {
             track: None,
             toast: None,
             letter: None,
+            lyric: LyricClock::default(),
         }
+    }
+
+    /// Where the lyrics stand at `now`: the line playing (-1 before the
+    /// first) and how far, in pixels, the lines still sit below (or
+    /// above, when negative) their places as they scroll there. The
+    /// scroll covers at most one line and slows as it ends. Until a tick
+    /// has followed `track`, the lines stand still at `current`.
+    pub fn lyric_scroll(&self, now: u32, track: u32, current: Option<usize>) -> (i32, i16) {
+        let l = &self.lyric;
+        if l.track != Some(track) {
+            return (current.map_or(-1, |c| c as i32), 0);
+        }
+        let t = now.wrapping_sub(l.since);
+        if l.from == l.line || t >= LYRIC_SCROLL_MS {
+            return (l.line, 0);
+        }
+        let left = i64::from(LYRIC_SCROLL_MS - t);
+        let total = i64::from(LYRIC_SCROLL_MS);
+        let px = i64::from(LYRIC_PITCH) * left * left / (total * total);
+        let px = if l.line > l.from { px } else { -px };
+        (l.line, px as i16)
+    }
+
+    /// Milliseconds since the lyric line playing took over: the clock of
+    /// its own scroll when it is too wide.
+    pub fn lyric_elapsed(&self, now: u32) -> u32 {
+        now.wrapping_sub(self.lyric.since)
     }
 
     pub fn level(&self) -> &Level {
@@ -260,6 +306,7 @@ impl Ui {
     /// Call every frame: long presses, focus mode's idle hide, the scroll
     /// clock's restart on a new track.
     pub fn tick(&mut self, now: u32, state: &AppState) -> Option<Command> {
+        self.follow_lyrics(now, state);
         let track = state.playing.map(|p| p.track);
         if track != self.track {
             self.track = track;
@@ -278,6 +325,27 @@ impl Ui {
         }
         let input = self.gestures.tick(now)?;
         self.input(input, now, state)
+    }
+
+    /// Notes a new lyric line, so the lines scroll to it; a new track's
+    /// lyrics start where they are, with no scroll.
+    fn follow_lyrics(&mut self, now: u32, state: &AppState) {
+        let Some((track, lyrics)) = state.playing.and_then(|p| Some((p.track, p.lyrics?))) else {
+            self.lyric.track = None;
+            return;
+        };
+        let line = lyrics.current.map_or(-1, |c| c as i32);
+        let l = &mut self.lyric;
+        if l.track != Some(track) {
+            *l = LyricClock {
+                track: Some(track),
+                line,
+                from: line,
+                since: now,
+            };
+        } else if l.line != line {
+            (l.from, l.line, l.since) = (l.line, line, now);
+        }
     }
 
     pub fn input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
@@ -317,6 +385,15 @@ impl Ui {
             Input::Long(Button::VolDown) => return Some(Command::Prev),
             Input::Press(Button::VolUp) => return Some(Command::Volume(1)),
             Input::Press(Button::VolDown) => return Some(Command::Volume(-1)),
+            // OK held and Power on Now Playing: the lyrics or the cover.
+            Input::WithOk(Button::Power) => {
+                if self.screen() != Screen::NowPlaying {
+                    return None;
+                }
+                let on = !state.settings.lyrics;
+                self.toast = Some((Toast::Lyrics(on), now + TOAST_MS));
+                return Some(Command::SetLyrics(on));
+            }
             Input::WithOk(button) => return self.enqueue(button == Button::VolUp, state, now),
             Input::Letter(_) if self.screen() == Screen::NowPlaying => {
                 self.push(Screen::Queue, now);

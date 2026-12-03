@@ -9,6 +9,8 @@
 //! play <track> [paused]     stop                 elapsed <seconds>
 //! noart on|off              power <brightness> <screen s> <off min>
 //! eq <preset>               dac <filter>
+//! lyrics on|off             lrc <track> <file>   (lyrics/<file> for a track)
+//! elapsed-ms <ms>
 //! at <ms>                   wait <ms>            (advance the clock, then tick)
 //! press <button>            hold <button> <ms>   down <button>   up <button>
 //! wheel <steps>             shot <name>
@@ -21,7 +23,7 @@
 //! ```text
 //! world <root title>
 //! folder <path>
-//! track <path> | <title> | <artist> | <album> | <format> | <rate> <bits> <kbps> <size> <ms> | <cover.jpg>
+//! track <path> | <title> | <artist> | <album> | <format> | <rate> <bits> <kbps> <size> <ms> | <cover.jpg> [| <lyrics.lrc>]
 //! playlist <path> | <name> | <entries> <resolved> <missing>
 //! preset <name> | <31 gains in tenths of a dB>
 //! ```
@@ -191,8 +193,23 @@ impl<'f> Run<'f> {
             "world" => s.clear_world(rest),
             "folder" => s.add_folder(rest),
             "track" => {
-                let [path, title, artist, album, format, numbers, cover] = fields[..] else {
-                    return Err("track PATH | TITLE | ARTIST | ALBUM | FORMAT | RATE BITS KBPS SIZE MS | COVER".into());
+                let [
+                    path,
+                    title,
+                    artist,
+                    album,
+                    format,
+                    numbers,
+                    cover,
+                    ref lrc @ ..,
+                ] = fields[..]
+                else {
+                    return Err("track PATH | TITLE | ARTIST | ALBUM | FORMAT | RATE BITS KBPS SIZE MS | COVER [| LYRICS]".into());
+                };
+                let lyrics = match lrc {
+                    [] | [""] => None,
+                    [file] => Some(s.add_lyrics(file)?),
+                    _ => return Err("track: one lyrics file at most".into()),
                 };
                 let n: Vec<u64> = numbers
                     .split_whitespace()
@@ -225,6 +242,7 @@ impl<'f> Run<'f> {
                         size,
                         duration_ms: ms as u32,
                         cover,
+                        lyrics,
                     },
                 );
             }
@@ -287,6 +305,13 @@ impl<'f> Run<'f> {
             "bluetooth" => s.bluetooth = on(arg.unwrap_or(""))?,
             "headphones" => s.headphones = on(arg.unwrap_or(""))?,
             "noart" => s.no_art = on(arg.unwrap_or(""))?,
+            "lyrics" => s.settings.lyrics = on(arg.unwrap_or(""))?,
+            "lrc" => {
+                let t: usize = num(arg)?;
+                let file = words.next().ok_or("lrc TRACK FILE")?;
+                let k = s.add_lyrics(file)?;
+                s.tracks.get_mut(t).ok_or(format!("no track {t}"))?.lyrics = Some(k);
+            }
             "clock" => {
                 s.clock = match arg {
                     Some("off") => None,
@@ -332,6 +357,7 @@ impl<'f> Run<'f> {
             }
             "stop" => s.playing = None,
             "elapsed" => s.elapsed_ms = num::<u32>(arg)? * 1000,
+            "elapsed-ms" => s.elapsed_ms = num(arg)?,
             "power" => {
                 s.settings.power = PowerValues {
                     brightness_percent: num(arg)?,

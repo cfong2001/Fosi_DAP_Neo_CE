@@ -11,6 +11,7 @@ publish.workspace = true
 miniz_oxide = "0.8"
 neo-cover = { path = "../cover" }
 neo-eq = { path = "../eq" }
+neo-lyrics = { path = "../lyrics" }
 neo-playlist = { path = "../playlist" }
 neo-ui = { path = "../ui" }
 neo-ui-assets = { path = "../ui-assets" }

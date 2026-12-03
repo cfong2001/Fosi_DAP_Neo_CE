@@ -27,6 +27,7 @@ mod assets;
 mod board;
 mod input;
 mod library;
+mod lyrics;
 mod output;
 mod overlay;
 mod programs;

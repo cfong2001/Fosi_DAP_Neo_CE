@@ -12,7 +12,10 @@ of the thread takes its time while the output keeps reading.
 Each card's /NEOCE.CFG repeats the current track (so a track plays until
 a skip), with the EQ on all 31 bands or off, and the track a skip lands on
 carries a large baseline JPEG cover, decoded in one go in the thread when
-the track starts. While the cards play, the test opens and leaves Now Playing (full
+the track starts. On the 44.1 kHz card lyrics are on and every track has
+a 23 KiB sidecar .lrc of 400 lines, a line every 100 ms: each track start
+loads the lyrics overlay and parses it, and a rate change designs the EQ
+first, so the two overlays reload each other (each load is reported). While the cards play, the test opens and leaves Now Playing (full
 redraws of the cover and the theater ground) and presses keys:
 
 - a Vol+ tap and a wheel detent: from the key's release (or the phase
@@ -38,7 +41,7 @@ pass, the DSP's share of core 0, and both stacks' peaks.
 
 Needs: ./build.sh (out/neo.img, target/core1), the core-1 vectors and PIL.
 
-Usage: python3 firmware/tests/test_latency.py [image]
+Usage: python3 firmware/tests/test_latency.py [image [elf]]
 """
 import io
 import random
@@ -57,6 +60,9 @@ import test_ui  # noqa: E402
 from machine import CORE0_HZ, NO_KEY, OK_KEY, WHEEL_A, WHEEL_B  # noqa: E402
 
 KEY_MS, SKIP_MS = 20, 50
+# A sidecar .lrc: 400 lines, one every 100 ms, 23 KiB.
+LRC = ''.join(f'[{i // 600:02d}:{i % 600 / 10:04.1f}0]Line {i}, the words of a song that go on a while\n'
+              for i in range(400)).encode()
 LONG_PRESS_MS = 700
 VOL_UP = 20                         # the ladder's reading for Vol+
 # A pass of the thread that decodes a large cover runs long; the handlers
@@ -103,10 +109,10 @@ def flac(vector, title, cover):
     return bytes(out + data[at:])
 
 
-def card(cfg, tracks, filler=0):
+def card(cfg, tracks, filler=0, lyrics=None):
     """A FAT32 card: /NEOCE.CFG, then `tracks` (vector, cover) as 0N*.FLA
-    (MP3 and AAC vectors as .MP3 and .M4A), and `filler` short FLACs in a
-    folder."""
+    (MP3 and AAC vectors as .MP3 and .M4A), each with `lyrics` as its
+    0NTRACK.LRC if given, and `filler` short FLACs in a folder."""
     entries = [('NEOCE   CFG', cfg)]
     for n, (vector, cover) in enumerate(tracks):
         if not vector.startswith('flac'):
@@ -115,6 +121,8 @@ def card(cfg, tracks, filler=0):
             entries.append((f'0{n}TRACK {ext}', data))
         else:
             entries.append((f'0{n}TRACK FLA', flac(vector, f'Track {n}', cover)))
+        if lyrics:
+            entries.append((f'0{n}TRACK LRC', lyrics))
     if filler:
         short = (tp.VECTORS / test_ui.vector_info('flac_44k1_s16_2ch_left')['file']).read_bytes()
         entries.append(('MORE       ', [(f'F{n:03d}    FLA', short) for n in range(filler)]))
@@ -142,10 +150,25 @@ def report(board):
 class Player:
     """The emulated player on a card, driven a millisecond at a time."""
 
-    def __init__(self, raw, volume, what, watch=(0, 0)):
+    def __init__(self, raw, volume, what, watch=(0, 0), elf=None):
+        """With `elf`, records each call of the overlay loader from power-on
+        (`loads`, `watch_loader`)."""
         self.what = what
         test_boot.BOOT_LIMIT = test_ui.BOOT_LIMIT
-        self.board, _, _ = test_boot.boot(raw, card=volume, core1=True, watch=watch)
+        self.loads = []
+        board = test_boot.Board
+        if elf:
+            loads = self.loads
+
+            class Watched(board):
+                def start(self, *args):
+                    watch_loader(self, elf, loads)
+                    return board.start(self, *args)
+            test_boot.Board = Watched
+        try:
+            self.board, _, _ = test_boot.boot(raw, card=volume, core1=True, watch=watch)
+        finally:
+            test_boot.Board = board
         self.board.pins[machine.POWER_KEY] = 0     # let go of the key that switched it on
         self.thread_pass = 0
         self.lap()
@@ -279,6 +302,35 @@ class Player:
         return self.board.stack_used(), self.board.painted_used(r[11], r[12]), r[12]
 
 
+def watch_loader(board, elf, loads):
+    """Records each call of the overlay loader (device/src/overlay.rs
+    `load`) in `loads`: the overlay, the thread's instructions from its
+    entry to its return (the handlers that run inside are left out), the
+    millisecond, and whether it loaded."""
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1
+    import capstone
+    from emu import symbols as read_symbols
+    start, size = next((a & ~1, n) for a, n, name in read_symbols(elf)[1]
+                       if name.endswith('7overlay4load'))
+    code = bytes(board.uc.mem_read(start, size))
+    cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB)
+    returns = {i.address for i in cs.disasm(code, start)
+               if (i.mnemonic.startswith('pop') and 'pc' in i.op_str) or i.mnemonic == 'bx'}
+    entered = []
+
+    def hook(uc, address, _size, _):
+        if address == start:
+            n, at = uc.reg_read(UC_ARM_REG_R1), uc.reg_read(UC_ARM_REG_R0)
+            entered[:] = [bytes(uc.mem_read(at, n)).decode(), board.thread_total]
+        elif address in returns and entered:
+            name, at = entered
+            entered.clear()
+            ok = uc.reg_read(UC_ARM_REG_R0) & 0xFF
+            loads.append((name, board.thread_total - at, board.ms, ok))
+    board.uc.hook_add(UC_HOOK_CODE, hook, begin=start, end=start + size - 1)
+
+
 def us(instructions):
     return instructions * 1_000_000 // CORE0_HZ
 
@@ -290,8 +342,10 @@ def summary(p):
             f'({p.thread_pass * 1000 // CORE0_HZ} ms)')
 
 
-def eq_cfg(on):
+def eq_cfg(on, lyrics=False):
     keys = dict(eq='on', eq_gains=' '.join(map(str, tp.EQ_GAINS)), eq_preamp='auto') if on else {}
+    if lyrics:
+        keys['lyrics'] = 'on'
     return tp.settings(jack_pause='off', focus='off', repeat='one', **keys)
 
 
@@ -327,13 +381,14 @@ def out_head(board):
     return struct.unpack('<I', board.highram.read(0x01021000 + 0x34, 4))[0]
 
 
-def worst_44k(raw, cover):
-    """31 bands at 44.1 kHz with covers, redraws and every key; the keys
-    again while the thread decodes a cover and draws a new track."""
+def worst_44k(raw, cover, elf):
+    """31 bands at 44.1 kHz with covers, lyrics, redraws and every key;
+    the keys again while the thread decodes a cover, parses lyrics and
+    draws a new track."""
     tracks = [('flac_44k1_s16_2ch', None), ('flac_44k1_s16_2ch_left', cover),
               ('aac_square_44k1_2ch', None), ('l3_gap_1', None)]
-    cfg = eq_cfg(True)
-    p = Player(raw, card(cfg, tracks), '31 bands at 44.1 kHz')
+    cfg = eq_cfg(True, lyrics=True)
+    p = Player(raw, card(cfg, tracks, lyrics=LRC), '31 bands at 44.1 kHz', elf=elf)
     results = {}
 
     def pause_resume(when):
@@ -387,8 +442,14 @@ def worst_44k(raw, cover):
     assert report(p.board)[1] == track + 3, 'the holds did not skip to the MP3'
     p.run(500)
     under = p.underruns()
-    print(f'31 bands at 44.1 kHz, covers {len(cover) // 1024} KiB, redraws, keys: {under} underruns; '
-          f'{summary(p)}')
+    print(f'31 bands at 44.1 kHz, covers {len(cover) // 1024} KiB, lyrics {len(LRC) // 1024} KiB, '
+          f'redraws, keys: {under} underruns; {summary(p)}')
+    copies = [(name, n) for name, n, _, ok in p.loads if n > 10_000]
+    assert all(ok for *_, ok in p.loads), f'an overlay did not load: {p.loads}'
+    assert [n for n, _ in copies].count('lyrics') >= 2 and 'eq' in [n for n, _ in copies], copies
+    print('  overlay loader calls from power-on, in order: ' + ', '.join(
+        f'{name} at {ms} ms, {n:,} instructions ({n * 1000 / CORE0_HZ:.2f} ms)'
+        f'{"" if ok else ", failed"}' for name, n, ms, ok in p.loads))
     for name, ms in results.items():
         print(f'  {name}: {ms} ms')
     thread_stack, handler_stack, handler_size = p.stacks()
@@ -457,12 +518,13 @@ def reindex(raw, cover):
 
 def main():
     path = Path(sys.argv[1]) if len(sys.argv) > 1 else FIRMWARE / 'out' / 'neo.img'
+    elf = Path(sys.argv[2]) if len(sys.argv) > 2 else FIRMWARE / 'target' / 'thumbv7m-none-eabi' / 'release' / 'neo-device'
     raw = path.read_bytes()
     started = time.monotonic()
     cover = jpeg(1200, 3)
     print(f'core 0 at {CORE0_HZ // 1_000_000} MHz, one instruction per cycle (assumed); cover a '
           f'{len(cover) // 1024} KiB 1200 x 1200 baseline JPEG')
-    _, results, under = worst_44k(raw, cover)
+    _, results, under = worst_44k(raw, cover, elf)
     plain_under, plain_skip = plain_96k(raw, cover)
     walk_key = reindex(raw, cover)
     heavy = heavy_96k(raw, cover)

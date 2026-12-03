@@ -16,9 +16,14 @@ walks test_ui's screens and records, for every frame the thread draws:
   its last byte on the panel, with the engine and SysTick handlers that
   ran inside it.
 
+While the track plays, OK held with Power turns its lyrics on for 3 s:
+a sidecar .lrc with a line every 250 ms, some too wide for the screen,
+so the lines scroll into place (300 ms each) and the wide ones scroll
+across (unit 4d).
+
 Every frame, full screen (a screen change that redraws the whole panel,
-the cover included) or partial, must take under 16.67 ms: 60 fps (units
-3e and 3g).
+the cover included) or partial, the lyric scrolls among them, must take
+under 16.67 ms: 60 fps (units 3e, 3g and 4d).
 
 machine.py's VOP model puts bytes on the bus back to back at VOP.TIMING's
 cycle while the DMA keeps its FIFO fed, so a transfer is bus-bound when its
@@ -54,6 +59,14 @@ WINDOW_BYTES = 11               # 2A and 2B with four bytes each, then 2C
 # Typical dirty rectangles (crates/ui screens.rs), widened to even columns as
 # the device sends them: Now Playing's title and progress bar, a list row.
 TITLE, BAR, ROW = (12, 190, 216, 20), (12, 252, 216, 18), (4, 43, 232, 34)
+LYRICS = (8, 34, 224, 150)          # crates/ui screens.rs LYRICS
+# Ember's lyrics here: a line every 250 ms of its one second, every other
+# one too wide, then the second time round (the track repeats).
+LINES = ['Ember glows before the dawn',
+         'Over the hills the road runs long and the lights go by',
+         'Привет, утро',
+         'A line long enough that it cannot fit the screen and has to scroll']
+LRC = ''.join(f'[00:00.{25 * i:02d}]{text}\n' for i, text in enumerate(LINES)).encode()
 NAMED = {'full screen': (0, 0, 240, 320), 'title strip': TITLE, 'progress bar': BAR, 'list row': ROW}
 
 
@@ -124,11 +137,18 @@ def rectangles(runs, where):
     return out
 
 
+def overlaps(r, box):
+    x, y, w, h = r[:4]
+    return x < box[0] + box[2] and box[0] < x + w and y < box[1] + box[3] and box[1] < y + h
+
+
 def kind(rects):
     if sum(r[2] * r[3] for r in rects) >= 240 * 320:
         return 'full screen'
     if [r[:4] for r in rects] == [TITLE]:
         return 'title scroll'
+    if any(overlaps(r, LYRICS) for r in rects):
+        return 'lyric scroll'
     if len(rects) <= 3 and all(r[3] <= ROW[3] for r in rects):
         return 'list focus move'
     return 'other partial'
@@ -143,6 +163,7 @@ def main():
     tracks[0] = tracks[0][:2] + (LONG_TITLE,) + tracks[0][3:]
     test_ui.TRACKS[:] = tracks
     test_ui.CFG = b'neo-settings 1\nfocus off\nrepeat one\nlast /Horizons/01 Ember.flac\n'.ljust(1024, b'\n')
+    test_ui.LYRICS['Horizons/01 Ember.flac'] = LRC
     volume, _ = test_ui.card()
     dev = Device(path.read_bytes(), volume, entry)
     board = dev.board
@@ -155,9 +176,16 @@ def main():
         dev.step(line)
         if i == 2:
             # On Now Playing, paused (test_ui's first OK): play for 3 s, the
-            # title scrolling and the bar and time moving, then pause again.
+            # title scrolling and the bar and time moving, then 3 s more
+            # with the lyrics, then pause again.
             dev.ok(60)
             dev.laps(3000)
+            for on in (True, False):
+                dev.key('ok', True)
+                dev.power()
+                dev.key('ok', False)
+                if on:
+                    dev.laps(3000)
             dev.ok(60)
     where = windows(board.panel, [r for _, runs in dev.frames for r in runs])
     frames, seen = {}, {}
@@ -186,13 +214,13 @@ def main():
             note = 'not redrawn in this walk: bytes x cycle'
         print(f'  {name:<12} {rect[2]}x{rect[3]:<3} {data:>7,} bytes  {cols}  {note}')
     print(f'frames: View::frame to the last byte on the panel, ms (60 fps needs {FRAME_60:.2f}):')
-    for name in ('full screen', 'title scroll', 'list focus move', 'other partial'):
+    for name in ('full screen', 'title scroll', 'lyric scroll', 'list focus move', 'other partial'):
         ms = frames.get(name, [])
         if ms:
             med, top = statistics.median(ms), max(ms)
             print(f'  {name:<16} {len(ms):>3} frames  median {med:6.2f} ({1000 / med:5.1f} fps)  '
                   f'longest {top:6.2f} ({1000 / top:5.1f} fps)')
-    assert frames.get('full screen') and frames.get('title scroll') and frames.get('list focus move')
+    assert all(frames.get(k) for k in ('full screen', 'title scroll', 'lyric scroll', 'list focus move'))
     for name, ms in frames.items():
         assert max(ms) < FRAME_60, f'{name} frames miss 60 fps: {max(ms):.2f} ms'
     full = frames['full screen']

@@ -19,7 +19,8 @@
 //! which [`open`] reads at boot. [`Overlay::call`] loads an overlay the
 //! first time it is called after another one, checks its CRC-32, and runs
 //! it. Only the thread calls overlays, one at a time; nothing an overlay
-//! returns may point into the window.
+//! returns may point into the window. The eMMC is read inside the engine
+//! lock, a piece at a time, since the engine reads core-1 programs from it.
 
 use core::cell::UnsafeCell;
 
@@ -43,6 +44,8 @@ const ENTRY: usize = 28;
 /// Overlays the directory may list.
 const MAX: usize = 8;
 const NAME: usize = 16;
+/// A sector: what the loader reads from the eMMC per engine lock.
+const PIECE: usize = 512;
 
 /// An overlay's entry table, `T`, which lives in the window.
 pub struct Overlay<T: 'static> {
@@ -197,13 +200,20 @@ fn load(name: &str) -> bool {
     let window = unsafe {
         core::slice::from_raw_parts_mut(window_start() as *mut u8, entry.segment.len as usize)
     };
-    if directory
-        .dev
-        .get_mut()
-        .read(entry.segment.start, window)
-        .is_err()
-    {
-        return false;
+    // The engine loads core-1 programs from the same eMMC in its own
+    // context: each piece, a sector or what is left of one, is read inside
+    // its lock, so the two never share the host, and the engine waits one
+    // sector's read at most.
+    let dev = directory.dev.get_mut();
+    let mut done = 0;
+    while done < window.len() {
+        let at = entry.segment.start + done as u64;
+        let n = (PIECE - (at % PIECE as u64) as usize).min(window.len() - done);
+        let piece = &mut window[done..done + n];
+        if neo_rt::engine(|| dev.read(at, piece)).is_err() {
+            return false;
+        }
+        done += n;
     }
     let mut crc = Crc32::default();
     crc.update(window);

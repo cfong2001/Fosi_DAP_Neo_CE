@@ -153,6 +153,16 @@ fn item<S: Source>(
                 tags.set(Field::Genre, genres::name(index - 1));
             }
         }
+        b"\xA9lyr" if n >= 8 => {
+            // Type 2 is UTF-16 big-endian, ID3's encoding 2.
+            let wide = be32(&head[..4]) & 0x00FF_FFFF == 2;
+            tags.offer_lyrics(crate::Lyrics {
+                offset: data + 8,
+                len: data_end.saturating_sub(data + 8),
+                synced: false,
+                encoding: if wide { 2 } else { 3 },
+            });
+        }
         b"covr" if n >= 8 => {
             let mut mime = Text::default();
             mime.set(match be32(&head[..4]) & 0x00FF_FFFF {

@@ -199,6 +199,7 @@ pub fn read<S: Source>(
         &mut Packet(&mut packets),
         scratch,
         tags,
+        false,
         |offset, text_len, skip, len| Location::OggBase64 {
             stream,
             packet: 1,

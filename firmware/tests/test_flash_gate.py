@@ -281,7 +281,7 @@ def test_module_61_record_and_data_stay_stock(images, what, reason):
 def test_built_image_carries_the_overlays(images):
     candidate, template = images
     report = fg.gate(candidate, template)
-    assert set(report['overlays']['overlays']) == {'eq', 'update'}
+    assert set(report['overlays']['overlays']) == {'eq', 'lyrics', 'update'}
     start, end = fg.overlays.region(fg.Image(template))
     length = report['overlays']['bytes']
     assert candidate[start:start + 8] == fg.overlays.MAGIC and not any(candidate[start + length:end])

@@ -38,12 +38,15 @@ impl<S: Source> Bytes<S> for Range {
 
 /// Reads a comment block (vendor string, then `KEY=value` pairs). For a
 /// METADATA_BLOCK_PICTURE, `locate` turns (value position, text length,
-/// header bytes, picture length) into a location.
+/// header bytes, picture length) into a location. `LYRICS` and
+/// `UNSYNCEDLYRICS` are located when `in_file`: the positions are file
+/// offsets.
 pub(crate) fn comments<S: Source, B: Bytes<S>>(
     src: &mut S,
     bytes: &mut B,
     scratch: &mut [u8],
     tags: &mut Tags,
+    in_file: bool,
     locate: impl Fn(u64, u64, u32, u64) -> Location,
 ) -> Result<(), S::Error> {
     let mut word = [0u8; 4];
@@ -79,6 +82,16 @@ pub(crate) fn comments<S: Source, B: Bytes<S>>(
                         location,
                     });
                 }
+            } else if in_file
+                && (key.eq_ignore_ascii_case(b"LYRICS")
+                    || key.eq_ignore_ascii_case(b"UNSYNCEDLYRICS"))
+            {
+                tags.offer_lyrics(crate::Lyrics {
+                    offset: start + eq as u64 + 1,
+                    len: len - eq as u64 - 1,
+                    synced: false,
+                    encoding: 3,
+                });
             } else if let Some(field) = Field::from_key(key) {
                 let mut out = [0u8; 512];
                 tags.set(field, collect(utf8(value), &mut out));
@@ -116,6 +129,7 @@ pub fn read_flac<S: Source>(
                     &mut range,
                     scratch,
                     tags,
+                    true,
                     |offset, text_len, skip, len| Location::Base64 {
                         offset,
                         text_len,

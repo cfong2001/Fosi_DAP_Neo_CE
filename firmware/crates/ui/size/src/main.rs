@@ -50,6 +50,7 @@ pub extern "C" fn _start() -> ! {
             duration_ms: 2,
             playing: true,
             cover: None,
+            lyrics: None,
         })),
         settings: Settings {
             eq: 0,
@@ -59,6 +60,7 @@ pub extern "C" fn _start() -> ! {
             focus: true,
             play_mode: PlayMode::All,
             bt_auto_off: BtAutoOff::Min5,
+            lyrics: false,
         },
         eq_presets: black_box(&[]),
         playlists: black_box(&[]),

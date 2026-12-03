@@ -8,13 +8,13 @@ use neo_ui_assets as icons;
 use crate::gfx::{Rect, WIDTH};
 use crate::scene::{Align, Buf, Label, Overflow, Paint, Scene, dim};
 use crate::state::{
-    AppState, BtAutoOff, DacFilter, EntryKind, EqSource, Folder, Initial, NowPlaying, PlayMode,
-    PowerProfile, Theme,
+    AppState, BtAutoOff, DacFilter, EntryKind, EqSource, Folder, Initial, Lyrics, NowPlaying,
+    PlayMode, PowerProfile, Theme,
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
-    HOME, HomeItem, Queued, SETTINGS, Screen, SettingsItem, Toast, Ui, list_len, scroll_offset,
-    visible_rows,
+    HOME, HomeItem, LYRIC_PITCH, Queued, SETTINGS, Screen, SettingsItem, Toast, Ui, list_len,
+    scroll_offset, visible_rows,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +78,9 @@ const PAD: i16 = 14;
 /// The player's art boxes: CE's normal box and focus mode's.
 pub const ART: Rect = Rect::new(48, 36, 144, 144);
 pub const ART_FOCUS: Rect = Rect::new(25, 8, 190, 190);
+/// Where the lyrics show instead: the art box's band, full width.
+pub const LYRICS: Rect = Rect::new(8, 34, 224, 150);
+pub const LYRICS_FOCUS: Rect = Rect::new(8, 8, 224, 212);
 /// Transport glyph centres (CE's row, y 275..307).
 pub const TRANSPORT_X: [i16; 5] = [16, 64, 120, 176, 224];
 
@@ -697,55 +700,20 @@ fn player<'a>(
         }
         status_icons(scene, state, 8, ink, ground);
     }
-    let art = if hidden { ART_FOCUS } else { ART };
-    match np.cover {
-        Some(cover) => scene.push(
-            art,
-            Paint::Cover {
-                cover,
-                ground,
-                radius: 10,
-            },
-        ),
-        None => {
-            scene.push(
-                art,
-                Paint::Outline {
-                    color: ink,
-                    radius: 10,
-                    width: 2,
-                },
-            );
-            scene.push(art, Paint::Note { color: ink });
-        }
-    }
-    if !np.format.is_empty() {
-        let w = fonts.measure(Face::Small, np.format) + 14;
-        let image = np
-            .cover
-            .map_or(art, |c| crate::gfx::fit(art, c.width, c.height));
-        let badge = Rect::new(image.right() - 5 - w, image.bottom() - 5 - 18, w, 18);
-        let tile = if np.cover.is_some() {
-            dim(p.contrast, p.bg, 220)
-        } else {
-            ground
-        };
-        scene.push(
-            badge,
-            Paint::RoundRect {
-                color: tile,
-                radius: 9,
-            },
-        );
-        text(
+    let lyrics = np.lyrics.filter(|l| state.settings.lyrics && l.len > 0);
+    if let Some(lyrics) = lyrics {
+        let area = if hidden { LYRICS_FOCUS } else { LYRICS };
+        lyric_lines(
             scene,
-            Rect::new(badge.x, badge.y + 2, badge.w, 15),
-            Label::Str(np.format),
-            Face::Small,
-            ink,
-            Align::Center,
-            Overflow::Clip,
+            ui,
+            (np.track, &lyrics),
+            area,
+            (ground, ink),
+            now,
+            fonts,
         );
+    } else {
+        art(scene, np, hidden, (ground, ink), p, fonts);
     }
     let (title_y, artist_y) = if hidden { (226, 248) } else { (190, 211) };
     let box_w = WIDTH - 2 * 12;
@@ -826,6 +794,111 @@ fn player<'a>(
         scene.push(
             Rect::new(x - 16, 275, 32, 32),
             Paint::Icon { icon, color: ink },
+        );
+    }
+}
+
+/// The lyrics around the line playing, that line in the ink and centred
+/// in `area`, the others dimmed with their distance; when a line takes
+/// over, the lines scroll one line on in [`crate::ui::LYRIC_SCROLL_MS`].
+fn lyric_lines<'a>(
+    scene: &mut Scene<'a>,
+    ui: &Ui,
+    (track, lyrics): (u32, &Lyrics<'a>),
+    area: Rect,
+    (ground, ink): (u16, u16),
+    now: u32,
+    fonts: &Fonts,
+) {
+    let (line, shift) = ui.lyric_scroll(now, track, lyrics.current);
+    let centre = area.y + (area.h - LYRIC_PITCH) / 2 + shift;
+    for i in lyrics.first..(lyrics.first + crate::state::LYRIC_WINDOW).min(lyrics.len) {
+        let away = i as i32 - line;
+        let top = centre + (away * i32::from(LYRIC_PITCH)) as i16;
+        let rect = area.intersect(&Rect::new(area.x, top, area.w, LYRIC_PITCH));
+        if rect.is_empty() {
+            continue;
+        }
+        let text = lyrics.line(i);
+        let (color, overflow) = match away.unsigned_abs() {
+            0 => {
+                let over = fonts.measure(Face::Body, text) - area.w;
+                let elapsed = ui.lyric_elapsed(now);
+                (ink, Overflow::Scroll(scroll_offset(over, elapsed)))
+            }
+            1 => (dim(ground, ink, 150), Overflow::Ellipsis),
+            2 => (dim(ground, ink, 105), Overflow::Ellipsis),
+            _ => (dim(ground, ink, 70), Overflow::Ellipsis),
+        };
+        scene.push(
+            rect,
+            Paint::Lyric {
+                text: Label::Str(text),
+                color,
+                top: top + 2,
+                overflow,
+            },
+        );
+    }
+}
+
+/// The cover, or the no-art tile, with the format's badge.
+fn art<'a>(
+    scene: &mut Scene<'a>,
+    np: &NowPlaying<'a>,
+    hidden: bool,
+    (ground, ink): (u16, u16),
+    p: &Palette,
+    fonts: &Fonts,
+) {
+    let art = if hidden { ART_FOCUS } else { ART };
+    match np.cover {
+        Some(cover) => scene.push(
+            art,
+            Paint::Cover {
+                cover,
+                ground,
+                radius: 10,
+            },
+        ),
+        None => {
+            scene.push(
+                art,
+                Paint::Outline {
+                    color: ink,
+                    radius: 10,
+                    width: 2,
+                },
+            );
+            scene.push(art, Paint::Note { color: ink });
+        }
+    }
+    if !np.format.is_empty() {
+        let w = fonts.measure(Face::Small, np.format) + 14;
+        let image = np
+            .cover
+            .map_or(art, |c| crate::gfx::fit(art, c.width, c.height));
+        let badge = Rect::new(image.right() - 5 - w, image.bottom() - 5 - 18, w, 18);
+        let tile = if np.cover.is_some() {
+            dim(p.contrast, p.bg, 220)
+        } else {
+            ground
+        };
+        scene.push(
+            badge,
+            Paint::RoundRect {
+                color: tile,
+                radius: 9,
+            },
+        );
+        text(
+            scene,
+            Rect::new(badge.x, badge.y + 2, badge.w, 15),
+            Label::Str(np.format),
+            Face::Small,
+            ink,
+            Align::Center,
+            Overflow::Clip,
         );
     }
 }
@@ -1085,7 +1158,7 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
             Align::Left,
             Overflow::Clip,
         );
-    } else if let Some(Toast::Queue(queued)) = ui.toast(now) {
+    } else if let Some(toast @ (Toast::Queue(_) | Toast::Lyrics(_))) = ui.toast(now) {
         scene.push(
             pill,
             Paint::RoundRect {
@@ -1093,10 +1166,12 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
                 radius: 20,
             },
         );
-        let label = match queued {
-            Queued::Next => "Plays next",
-            Queued::Added => "Added to queue",
-            Queued::Full => "Queue full",
+        let label = match toast {
+            Toast::Queue(Queued::Next) => "Plays next",
+            Toast::Queue(Queued::Added) => "Added to queue",
+            Toast::Queue(Queued::Full) => "Queue full",
+            Toast::Lyrics(true) => "Lyrics on",
+            _ => "Lyrics off",
         };
         text(
             scene,

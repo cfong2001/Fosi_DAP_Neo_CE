@@ -18,6 +18,7 @@ neo-fs = { path = "../crates/fs" }
 neo-hal = { path = "../crates/hal" }
 neo-hal-regs = { path = "../crates/hal-regs" }
 neo-link = { path = "../crates/link" }
+neo-lyrics = { path = "../crates/lyrics" }
 neo-playback = { path = "../crates/playback", features = ["deferred-designs"] }
 neo-playlist = { path = "../crates/playlist" }
 neo-rt = { path = "../crates/rt" }

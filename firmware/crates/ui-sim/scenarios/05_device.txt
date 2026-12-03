@@ -21,7 +21,7 @@ preset Treble lift | 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 10 10 20 20 30 30 4
 preset Card EQ | 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 folder Horizons
 folder Letters
-track Horizons/01 Ember.flac | Ember | Demonstration Ensemble | Horizons | FLAC | 44100 16 339 42458 1000 | dawn.jpg
+track Horizons/01 Ember.flac | Ember | Demonstration Ensemble | Horizons | FLAC | 44100 16 339 42458 1000 | dawn.jpg | ember.lrc
 track Horizons/02 Tide.flac | Tide | Demonstration Ensemble | Horizons | FLAC | 44100 16 267 6827 204 | 
 track Untitled.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
 track Время.flac | Время |  |  | FLAC | 44100 16 216 5517 204 | 
@@ -45,6 +45,17 @@ shot dev_home
 press ok
 press ok
 shot dev_now_playing
+down ok
+press power
+up ok
+wait 2000
+shot dev_lyrics
+wait 3500
+down ok
+press power
+up ok
+wait 2000
+shot dev_lyrics_off
 hold ok 800
 hold ok 800
 shot dev_track_info

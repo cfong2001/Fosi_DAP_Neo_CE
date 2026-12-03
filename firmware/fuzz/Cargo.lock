@@ -85,12 +85,17 @@ dependencies = [
  "neo-cover",
  "neo-fs",
  "neo-link",
+ "neo-lyrics",
  "neo-playlist",
  "neo-tags",
 ]
 
 [[package]]
 name = "neo-link"
+version = "0.0.0"
+
+[[package]]
+name = "neo-lyrics"
 version = "0.0.0"
 
 [[package]]

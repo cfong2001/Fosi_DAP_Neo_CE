@@ -18,6 +18,7 @@ neo-cover = { path = "../crates/cover" }
 neo-fs = { path = "../crates/fs" }
 neo-link = { path = "../crates/link" }
 neo-playlist = { path = "../crates/playlist" }
+neo-lyrics = { path = "../crates/lyrics" }
 
 [profile.release]
 debug = 1
@@ -49,5 +50,11 @@ doc = false
 [[bin]]
 name = "paths"
 path = "fuzz_targets/paths.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "lyrics"
+path = "fuzz_targets/lyrics.rs"
 test = false
 doc = false

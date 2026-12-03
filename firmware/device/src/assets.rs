@@ -111,7 +111,9 @@ impl GlyphSource for FontB {
         let slot = &mut cache[code as usize % CACHE];
         if slot.0 != code {
             let at = self.table + u64::from(code) * StockFont::RECORD as u64;
-            if dev.read(at, &mut slot.1).is_err() {
+            // Inside the engine lock: the engine reads core-1 programs
+            // from the same eMMC.
+            if neo_rt::engine(|| dev.read(at, &mut slot.1)).is_err() {
                 return None;
             }
             slot.0 = code;

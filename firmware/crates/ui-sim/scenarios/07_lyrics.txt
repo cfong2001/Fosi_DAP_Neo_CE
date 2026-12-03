@@ -1,0 +1,80 @@
+# Lyrics on Now Playing. OK held and Power switch between the lyrics and
+# the cover; the line playing is centred and lit, its neighbours dimmed
+# with their distance, and the lines scroll one line on in 300 ms when
+# the next starts.
+focus off
+lrc 0 skyline.lrc
+lrc 1 tide.txt
+lrc 5 vremya.lrc
+lrc 6 tokyo.lrc
+play 0
+elapsed 5
+press ok                    # Now Playing, the cover
+down ok
+press power                 # the lyrics
+up ok
+shot lyrics_before          # before the first line: it waits below
+wait 1600
+elapsed 13
+wait 100
+shot lyrics_scroll_in       # the first line scrolling up to the centre
+wait 400
+shot lyrics_first
+elapsed 21
+wait 60
+shot lyrics_scroll_early
+wait 90
+shot lyrics_scroll_mid
+wait 400
+elapsed 37
+wait 400
+shot lyrics_long_dwell      # too wide: it waits, then scrolls
+wait 3000
+shot lyrics_long_scrolled
+elapsed 45
+wait 400
+shot lyrics_word_tags       # enhanced LRC's word tags left out
+elapsed 101
+wait 400
+shot lyrics_repeat_stamp    # a line with two time tags, the second time
+elapsed 12
+wait 20
+shot lyrics_seek_back       # a jump back scrolls one line's worth
+wait 400
+theme light
+elapsed 21
+wait 400
+shot lyrics_light
+theme dark
+theater off
+wait 100
+shot lyrics_theater_off
+theater on
+focus on
+wait 5100
+shot lyrics_focus           # focus mode: the lyrics take the larger box
+press ok                    # wakes
+play 1
+elapsed 120
+wait 400
+shot lyrics_plain           # plain text: halfway through the track
+play 5
+elapsed 16
+wait 400
+shot lyrics_utf16           # UTF-16 with a byte order mark, from Font B
+play 6
+elapsed 10
+wait 400
+shot lyrics_cjk
+play 2
+wait 100
+shot lyrics_none            # a track without lyrics shows its cover
+down ok
+press power
+up ok
+shot lyrics_off_toast       # back to the cover
+wait 2000
+play 0
+elapsed 21
+wait 400
+shot lyrics_off
