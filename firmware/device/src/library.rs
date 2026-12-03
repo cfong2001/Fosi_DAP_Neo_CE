@@ -55,9 +55,13 @@ pub const INDEX: &str = "/NEOCE.IDX";
 pub const ARENA_WORDS: usize = 80 * 1024;
 /// Without card writes, the index file's tables take the arena from here.
 const RAM_FILE_AT: usize = ARENA_WORDS / 4;
-/// Directory entries a census step reads, and a build step's work.
-const CENSUS_STEP: usize = 12;
+/// Directory records a census step reads (a long name and its 8.3
+/// record are about 8; the directory cache holds 128), and a build
+/// step's work.
+const CENSUS_STEP: usize = 96;
 const BUILD_STEP: usize = 4;
+/// Sectors of a directory read at once, through one multiple-block read.
+const DIR_SECTORS: usize = 8;
 
 /// The buffer's tag, written at boot so a reader can find it in RAM.
 pub const MAGIC: [u8; 8] = *b"NEOLIST1";
@@ -80,7 +84,10 @@ pub enum State {
 /// library holds once it is up: folders, tracks, playlists, entries
 /// dropped for want of room, and the arena words in use; `how` is 0 while
 /// it comes up, 1 once loaded from the index file, 2 once built and
-/// written there, 3 once built in RAM.
+/// written there, 3 once built in RAM. `check` is 0 while a loaded index
+/// waits for the census, 1 once the census agreed, 2 once it disagreed and
+/// a build began. `ms` holds `board::now_ms` when the volume mounted, when
+/// the library was up, and when the census ended.
 #[repr(C)]
 struct Listing {
     magic: [u8; 8],
@@ -91,6 +98,8 @@ struct Listing {
     text: [u8; TEXT],
     index: [u32; 5],
     how: u32,
+    check: u32,
+    ms: [u32; 3],
 }
 
 struct Shared<T>(UnsafeCell<T>);
@@ -109,6 +118,8 @@ static LISTING: Shared<Listing> = Shared(UnsafeCell::new(Listing {
     text: [0; TEXT],
     index: [0; 5],
     how: 0,
+    check: 0,
+    ms: [0; 3],
 }));
 
 static ARENA: Shared<[u16; ARENA_WORDS]> = Shared(UnsafeCell::new([0; ARENA_WORDS]));
@@ -129,6 +140,9 @@ fn text_hash(text: &[u8]) -> u32 {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
     })
 }
+
+/// The volume's directory cache (`Volume::lend_dir_cache`).
+static DIR_CACHE: Shared<[u8; DIR_SECTORS * 512]> = Shared(UnsafeCell::new([0; DIR_SECTORS * 512]));
 static TAGS: Slot<Tags> = Slot::new();
 
 /// Appends to the listing's text, dropping what does not fit.
@@ -250,6 +264,14 @@ impl Card for IdxCard {
         if s.store != Store::File {
             return false;
         }
+        if at % 512 == 0 && buf.len() >= 512 {
+            // The RAM image: straight from the file, its run of clusters
+            // in one multiple-block read.
+            // SAFETY: Store::File means `file` was written.
+            let file = unsafe { s.file.assume_init_mut() };
+            file.seek(at);
+            return volume().and_then(|vol| vol.read(file, buf).ok()) == Some(buf.len());
+        }
         let mut done = 0;
         while done < buf.len() {
             let pos = at + done as u64;
@@ -326,6 +348,28 @@ impl Reader for SdFile {
     }
 }
 
+/// The build's entry point.
+struct Build {
+    step: fn(&mut Builder, &mut Index<'static>, &mut Sd, &mut Tags, &mut Staged) -> Step,
+}
+
+fn build_step(
+    builder: &mut Builder,
+    index: &mut Index<'static>,
+    vol: &mut Sd,
+    tags: &mut Tags,
+    out: &mut Staged,
+) -> Step {
+    builder.step(index, vol, tags, out, BUILD_STEP, library::inspect)
+}
+
+crate::overlay! {
+    /// A slice of the index's build: about 4.5 KB of code that runs only
+    /// while a card is indexed. A build whose overlay does not load fails,
+    /// and the library comes up empty.
+    static BUILD: Build = "build", Build { step: build_step };
+}
+
 static LIBRARY: Slot<Library> = Slot::new();
 
 /// The library, for reading. The thread reads it at any time, the engine
@@ -354,6 +398,9 @@ struct Resumed {
     /// [`RESUMED_TEXT`] bytes.
     text: [[u8; RESUMED_TEXT]; 4],
     lens: [u8; 4],
+    /// The queue place it plays at: 0 at power-on, the player's cursor
+    /// when a changed card's index gives way to a build.
+    place: usize,
 }
 
 /// Bytes of each string Now Playing shows of the resumed track.
@@ -373,7 +420,7 @@ impl Queue for Tracks {
     fn tracks(&self) -> usize {
         let library = get();
         match (&library.resumed, library.ready) {
-            (Some(_), _) => 1,
+            (Some(r), _) => r.place + 1,
             (None, true) => library.index.order_len(),
             (None, false) => 0,
         }
@@ -387,8 +434,9 @@ impl Queue for Tracks {
             return Some((r.codec, SdFile { file }));
         }
         let index = &library.index;
-        let entry = index.entry(&mut IdxCard, index.order(place)?)?;
-        let file = volume()?.file_at(entry.location).ok()?;
+        let position = index.order(place)?;
+        let entry = index.entry(&mut IdxCard, position)?;
+        let file = library.open_track(position)?;
         Some((entry.codec(), SdFile { file }))
     }
 
@@ -411,7 +459,14 @@ impl Queue for Tracks {
 #[allow(clippy::large_enum_variant)]
 enum Job {
     Idle,
+    /// No index file to load: counting the card for a build.
     Census(Census),
+    /// The index file is loaded and in use: the census checks that it
+    /// still fits the card.
+    Check(Census),
+    /// It does not: the build waits for the player to settle
+    /// ([`Library::sync_queue`]).
+    Stale(Counts),
     Build(Counts, Builder),
 }
 
@@ -509,6 +564,12 @@ pub struct Library {
     staged: Staged,
     /// The index is up and the play order is the queue.
     ready: bool,
+    /// The index was built from this card or the census found it
+    /// unchanged: a track opens without checking its directory records.
+    checked: bool,
+    /// What the next [`Library::step`] reports first: the index loaded
+    /// at mount, or a loaded index given up for a build.
+    news: Option<Up>,
     resumed: Option<Resumed>,
     /// The card's settings file, or the defaults.
     pub settings: Settings,
@@ -536,6 +597,9 @@ pub enum Up {
     Busy,
     /// The library is up: arrange the play order.
     Ready,
+    /// The loaded index did not fit the card and is gone while a build
+    /// runs: the screens must leave what they showed of it.
+    Dropped,
 }
 
 impl Library {
@@ -563,6 +627,8 @@ impl Library {
                 failed: false,
             },
             ready: false,
+            checked: false,
+            news: None,
             resumed: None,
             settings: Settings::default(),
             path: [0; 384],
@@ -628,6 +694,8 @@ impl Library {
         self.up_next.forget();
         self.edits = [None; EDITS];
         (self.ready, self.resumed, self.job) = (false, None, Job::Idle);
+        (self.checked, self.news) = (false, None);
+        self.listing.check = 0;
         if let Some(card) = self.card.take() {
             card.close(&mut self.bus);
         }
@@ -660,6 +728,10 @@ impl Library {
         };
         set_volume(Some(Volume::mount(drive).map_err(fs_code)?));
         let vol = volume().ok_or(0u32)?;
+        self.listing.ms = [crate::board::now_ms(), 0, 0];
+        // SAFETY: the volume it was lent to before is gone; this is the
+        // only volume that uses it.
+        vol.lend_dir_cache(unsafe { &mut *DIR_CACHE.0.get() });
         let mut cursor = vol.root().cursor();
         while let Some(entry) = vol.next_entry(&mut cursor).map_err(fs_code)? {
             let mut text = Text(self.listing);
@@ -678,7 +750,23 @@ impl Library {
         self.stored = self
             .settings_text()
             .map(|(text, len)| text_hash(&text[..len]));
-        self.job = Job::Census(Census::new(vol));
+        let census = Census::new(vol);
+        // An index file whose header is sound is used at once, before the
+        // census says whether it still fits the card.
+        self.job = match open_root(INDEX) {
+            Some(file) => {
+                let size = file.size();
+                set_store(Store::File, Some(file));
+                match self.index.restore(&mut IdxCard, None, size) {
+                    Some(built) => {
+                        self.news = Some(self.up(built, 1));
+                        Job::Check(census)
+                    }
+                    None => Job::Census(census),
+                }
+            }
+            None => Job::Census(census),
+        };
         Ok(())
     }
 
@@ -686,7 +774,9 @@ impl Library {
     /// library comes up. False if there is none.
     #[inline(never)]
     pub fn resume(&mut self) -> bool {
-        let Some(vol) = volume() else {
+        // With the index loaded at mount the play order starts it instead,
+        // found through the index ([`Library::arrange`]).
+        let Some(vol) = volume().filter(|_| !self.ready) else {
             return false;
         };
         let Ok(entry) = vol.stat(self.settings.last.as_str()) else {
@@ -719,6 +809,7 @@ impl Library {
             },
             text: [[0; RESUMED_TEXT]; 4],
             lens: [0; 4],
+            place: 0,
         };
         // A string cut inside a character shows up to it (view.rs, utf8).
         let strings = [
@@ -777,34 +868,34 @@ impl Library {
     /// while [`Library::coming_up`].
     #[inline(never)]
     pub fn step(&mut self) -> Up {
+        if let Some(news) = self.news.take() {
+            return news;
+        }
         let Some(vol) = volume() else {
             return Up::Busy;
         };
         match &mut self.job {
-            Job::Idle => return Up::Busy,
-            Job::Census(census) => {
+            Job::Idle | Job::Stale(_) => return Up::Busy,
+            Job::Census(census) | Job::Check(census) => {
                 if !census.step(vol, CENSUS_STEP) {
                     return Up::Busy;
                 }
                 let counts = census.counts();
-                if let Some(file) = open_root(INDEX) {
-                    set_store(Store::File, Some(file));
-                    if let Some(built) = self.index.restore(&mut IdxCard, counts.fingerprint) {
-                        return self.up(built, 1);
-                    }
+                self.listing.ms[2] = crate::board::now_ms();
+                if !matches!(self.job, Job::Check(_)) {
+                    self.begin(counts, true);
+                } else if counts.fingerprint == self.index.built().fingerprint {
+                    (self.job, self.checked, self.listing.check) = (Job::Idle, true, 1);
+                } else {
+                    self.job = Job::Stale(counts);
                 }
-                self.begin(counts, true);
             }
             Job::Build(counts, builder) => {
                 let counts = *counts;
-                let step = builder.step(
-                    &mut self.index,
-                    vol,
-                    self.tags,
-                    &mut self.staged,
-                    BUILD_STEP,
-                    library::inspect,
-                );
+                let (index, tags, staged) = (&mut self.index, &mut *self.tags, &mut self.staged);
+                let step = BUILD
+                    .call(|t| (t.step)(builder, index, vol, tags, staged))
+                    .unwrap_or(Step::Failed);
                 match step {
                     Step::Working => {}
                     Step::Done(built) => {
@@ -914,6 +1005,9 @@ impl Library {
     fn up(&mut self, built: library::Built, how: u32) -> Up {
         self.job = Job::Idle;
         self.ready = true;
+        // A loaded index is checked by the census; a built one is the card's.
+        self.checked = how != 1;
+        self.listing.ms[1] = crate::board::now_ms();
         self.fingerprint = built.fingerprint as u32;
         self.up_next.forget();
         self.listing.index = [
@@ -1018,6 +1112,9 @@ impl Library {
     /// while the player is not settled, only the tracks it reached leave.
     #[inline(never)]
     pub fn sync_queue(&mut self, settled: bool, cursor: usize) -> bool {
+        if settled && self.resumed.is_none() && matches!(self.job, Job::Stale(_)) {
+            return self.give_way(cursor);
+        }
         let up = self.ready && self.resumed.is_none();
         let before = self.settings.queue;
         if up && !settled {
@@ -1047,6 +1144,60 @@ impl Library {
         }
         self.queue_changed(&before);
         moved
+    }
+
+    /// The census found that the loaded index no longer fits the card:
+    /// the track at the player's `cursor` plays on alone, as at power-on,
+    /// while a build replaces the index. True when the player must
+    /// requeue at `cursor` (`Player::requeue`); call with it settled.
+    #[inline(never)]
+    fn give_way(&mut self, cursor: usize) -> bool {
+        let Job::Stale(counts) = self.job else {
+            return false;
+        };
+        self.resumed = self
+            .index
+            .order(cursor)
+            .and_then(|position| self.resumed_at(position, cursor));
+        (self.ready, self.listing.how, self.listing.check) = (false, 0, 2);
+        self.up_next.forget();
+        self.begin(counts, true);
+        self.news = Some(Up::Dropped);
+        self.resumed.is_some()
+    }
+
+    /// The track at library position `position` as the resumed track, at
+    /// queue place `place`; the settings' last track becomes its path.
+    fn resumed_at(&mut self, position: usize, place: usize) -> Option<Resumed> {
+        let entry = self.index.entry(&mut IdxCard, position)?;
+        let mut r = Resumed {
+            file: self.open_track(position)?,
+            codec: entry.codec(),
+            rg: entry.rg,
+            text: [[0; RESUMED_TEXT]; 4],
+            lens: [0; 4],
+            place,
+        };
+        for (i, text) in r.text.iter_mut().enumerate() {
+            r.lens[i] = self.index.text(&mut IdxCard, Item::Track(position), i, text).len() as u8;
+        }
+        let path = self
+            .index
+            .path(&mut IdxCard, Item::Track(position), &mut self.path);
+        self.settings.last = Path::new(path);
+        Some(r)
+    }
+
+    /// Opens the track at library position `position`; until the census
+    /// has checked a loaded index, only if its directory records are still
+    /// the ones the index was built from (`Index::open_checked`).
+    pub fn open_track(&self, position: usize) -> Option<File> {
+        let vol = volume()?;
+        if self.checked {
+            self.index.open(&mut IdxCard, vol, Item::Track(position))
+        } else {
+            self.index.open_checked(&mut IdxCard, vol, position)
+        }
     }
 
     /// The index, for the interface to browse.
@@ -1148,8 +1299,8 @@ impl Library {
     /// index keeps neither).
     #[inline(never)]
     pub fn media_of(&mut self, position: usize) -> Option<Media> {
+        let file = self.open_track(position)?;
         let vol = volume()?;
-        let file = self.index.open(&mut IdxCard, vol, Item::Track(position))?;
         let mut source = library::VolumeFile { volume: vol, file };
         library::clear(self.tags);
         if !library::read_tags(&mut source, self.tags) {

@@ -204,6 +204,7 @@ At boot `overlay::open` reads the directory from the package the image booted fr
   The screens' scene holds strings from the window, so `View::frame` builds the scene, paints it and clears it inside one `Overlay::call`: no node outlives the call. Nothing else of the frame needs another overlay meanwhile.
 
 - `lyrics` (unit 4d): finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`), 3,930 bytes. The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
+- `build` (unit 4j): a slice of the library's build (`neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it), 5,208 bytes. The thread runs it for each build slice, only while the library is built: after a card change, or when the census disagrees with the index file. The census, the index loading and the checked open stay in module 0. A track start that loads the EQ design or the lyrics meanwhile displaces it, and the next slice loads it again (about 0.6 ms, from the loading cost below).
 
 Module 0 went from 165,296 to 147,632 bytes of code, 23,396 left: the overlays took 18,424 bytes out of the graph link's 166,056, and the loader with its two callers costs 760.
 The directory takes 416 bytes of `.bss`; HIGH_RAM is unchanged.
@@ -232,6 +233,7 @@ Unit 4e's ELF; used and free in bytes.
 | HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 125,928 | 8,036 | 1,024 | COVER 72,200, the asset BLOB 37,888, WORK 15,840 |
 
 Free RAM is 38,700 bytes, where unit 4d left 5,088 (4,040 in `.bss`, 1,048 in HIGH_RAM).
+Unit 4j took 4,208 bytes of `.bss`, 4,096 of them for the library's directory cache (`DIR_CACHE`), and gave module 0's code 1,840 bytes back by moving the build to an overlay: free RAM is now 34,492 bytes (`.bss` 18,264), and the code room keeps 9,548 bytes (150,196 used). The table above stays unit 4e's.
 The handlers' stack (MSP) is painted at boot; its peak is 3,868 of 6,144 bytes in `tests/test_latency.py`, which requires 1,024 left.
 
 ### Where the 33,612 bytes came from
@@ -308,17 +310,24 @@ A track is its library position: folders by path, then files by name, both in na
 So a track costs 2 bytes of RAM and 2 more per place in the play order, whatever its names and tags; the device's 160 KiB arena holds about 36,000 tracks.
 Tracks, folders and playlists are counted in 16 bits, so a card holds at most 65,534 of each.
 
-Names, tags and where each file is live in `/NEOCE.IDX`: a header with the card's fingerprint, the RAM image, a table of each position's entry, and a heap of entries.
-A track's entry holds its first cluster, size, codec, disc and track number, ReplayGain, file name, title, album and artist.
+Names, tags and where each file is live in `/NEOCE.IDX`: a header with its version (3), the card's fingerprint, the RAM image, a table of each position's entry, and a heap of entries.
+A track's entry holds its first cluster, size, codec, disc and track number, ReplayGain, file name, title, album and artist, and where its directory records are: its folder's first cluster, the record's position in the folder, and a key over its records.
 The player opens a track from its entry, with no directory walk.
 The interface reads names through a cache of four sectors of the file, inside the engine lock, only when the visible rows or the playing track change; a frame draws from RAM (`device/src/view.rs`, `Window`).
 
 At power-on and at card insertion, the settings' last track starts at once, found by its path, at the frame last heard.
 Meanwhile the library comes up in slices, each inside the engine lock, at most six slices or 8 ms of each main-loop pass:
 
-1. A census walks the directories alone, hashing every entry's name, size, first cluster and kind, but for the two files the image writes. It also counts folders, files and playlists.
-2. If `/NEOCE.IDX` carries that fingerprint, its RAM image loads.
-3. Else a build walks the card depth first. In each folder it counts the entries, inspects each file (probe and tags) and writes its entry to the heap, sorts the files by name, gives the tracks the next positions, then lists, sorts and walks the subfolders. Each folder's names sit in scratch past the RAM image only while it is sorted; a folder too large for whole names is sorted on the first units that fit, at least 8.
+1. If `/NEOCE.IDX` has a sound header (magic, version 3, a table and heap inside the file), its RAM image loads at once, before any census: the library is usable as soon as the volume mounts.
+2. A census then walks the directories in the background, 96 raw records a slice. It hashes every record's 32 bytes as they are on the card, with the access date masked, but for the two files the image writes; it also counts folders, files and playlists. A FAT record holds the short name, attributes, first cluster, size and modified time, and each long-name record its part of the name, so any rename, copy, deletion or rewrite changes the hash. Decoding no names makes it cheaper than unit 4a's census of decoded entries.
+3. If the census agrees with the loaded index's fingerprint, nothing more happens. If it disagrees, or no index loaded, a build walks the card depth first. In each folder it counts the entries, inspects each file (probe and tags) and writes its entry to the heap, sorts the files by name, gives the tracks the next positions, then lists, sorts and walks the subfolders. Each folder's names sit in scratch past the RAM image only while it is sorted; a folder too large for whole names is sorted on the first units that fit, at least 8. The build's step runs as the overlay `build` ("Overlays").
+
+Until the census agrees, an index is trusted for browsing but not for opening: every open (the player's, the next track's, a cover's or lyrics' source) first reads the track's records again at the stored folder and position and compares their key with the entry's (`Index::open_checked`). The key covers the long name, the 8.3 record, the first cluster, the size and the modified time, so a track whose folder changed during the check never opens another file: a moved or renamed file fails the check, and the player treats it as one it cannot read and goes on to the next.
+A screen shows what the loaded index holds, whatever changed on the card, until the census disagrees. Then the library drops the index at the next stream change: the playing track becomes a resumed track again, by its path, at its place, so the sound goes on; the browser goes back to the card's root and forgets the rows it read, as at a card change; and the build runs. When the census agrees, opens go straight to the entry again.
+
+The census and the build read directories through an 8-sector cache (`Volume::lend_dir_cache`, 4 KiB of `.bss`): a record outside it fills it with one multiple-block read (CMD18) of the sectors that follow, to the end of a fixed root or of the clusters that follow each other in the folder's chain. Writes drop it. A file read takes the clusters that follow each other in one read as well.
+
+An index of an older version fails the header check and is rebuilt: version 3 added the record words, so a version 2 file is never read with the new layout.
 
 Then the play order is arranged as the settings say, the shuffle made again from its saved seed and first track, and the player renumbers the resumed track into it (`Player::requeue`): the sound goes on without a break, and what follows comes from the new order.
 

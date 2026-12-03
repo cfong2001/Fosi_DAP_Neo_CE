@@ -63,6 +63,10 @@ UP_SETTLE_MS = 150
 SCREEN_OFF_MS = 30_000      # the settings' default (neo_playback::settings)
 FADE_MS = 150               # neo_hal::backlight::FADE_MS
 PWM0_PERIOD = 0x400F0004
+# A pass while the library comes up may hold the EQ design of the first
+# track (test_play's 31 bands take tens of millions of instructions in one
+# pass), which the card's timing can move out of the boot's budget.
+UP_LAP_LIMIT = 400_000_000
 
 
 def stock_panel_bytes():
@@ -131,6 +135,16 @@ def library_how(board):
     return state, struct.unpack_from('<I', bss, at + 24 + 4096 + 20)[0]
 
 
+def library_check(board):
+    """The census's verdict on a loaded index (0 not yet or not loaded, 1
+    it agreed, 2 it disagreed and the index was rebuilt) and the
+    milliseconds the volume mounted, the library came up and the census
+    ended (library.rs, Listing)."""
+    bss = bytes(board.uc.mem_read(board.bss[0], board.bss[1] - board.bss[0]))
+    at = bss.find(LISTING_MAGIC)
+    return struct.unpack_from('<4I', bss, at + 24 + 4096 + 24)
+
+
 def wait_up(board, limit_ms=UP_LIMIT_MS):
     """Runs the machine a millisecond at a time until a listed card's
     library is up (it comes up in slices after the first pass): the
@@ -142,14 +156,14 @@ def wait_up(board, limit_ms=UP_LIMIT_MS):
             break
         assert board.ms - start < limit_ms, f'the library is not up within {limit_ms} ms'
         board.tick()
-        board.lap(BOOT_LIMIT)
+        board.lap(UP_LAP_LIMIT)
     took = board.ms - start
     # The play order takes over from a resumed track once its decoder has
     # opened it, and the interface then decodes the track's cover in one
     # go: as the old image did in its first pass.
     for _ in range(UP_SETTLE_MS if state == 1 else 0):
         board.tick()
-        board.lap(BOOT_LIMIT)
+        board.lap(UP_LAP_LIMIT)
     return took
 
 
@@ -313,21 +327,26 @@ def check_battery(raw):
 
 def check_update_overlay(board, raw):
     """At boot the update path runs as an overlay: the window holds it,
-    byte for byte as module 39 stores it."""
+    byte for byte as module 39 stores it, unless the card was indexed at
+    boot, when the build's overlay took the window after it."""
     sys.path.insert(0, str(FIRMWARE / 'tools'))
     from rknano_image import Image
     import overlays
     start, _ = overlays.region(Image(raw))
     count = struct.unpack_from('<I', raw, start + 20)[0]
+    held, sizes = None, {}
     for k in range(count):
         entry = raw[start + overlays.HEADER + overlays.ENTRY * k:][:overlays.ENTRY]
-        if entry[:overlays.NAME].rstrip(b'\0') == b'update':
-            offset, size, _ = struct.unpack_from('<III', entry, overlays.NAME)
-            code = raw[start + offset:start + offset + size]
-            assert bytes(board.uc.mem_read(OVERLAY_WINDOW[0], size)) == code, \
-                'the window does not hold the update overlay'
-            return size
-    raise AssertionError('the image has no update overlay')
+        name = entry[:overlays.NAME].rstrip(b'\0').decode()
+        offset, size, _ = struct.unpack_from('<III', entry, overlays.NAME)
+        sizes[name] = size
+        if bytes(board.uc.mem_read(OVERLAY_WINDOW[0], size)) == raw[start + offset:start + offset + size]:
+            held = name
+    assert 'update' in sizes, 'the image has no update overlay'
+    built = library_how(board)[1] in (2, 3)
+    assert held == 'update' or (held == 'build' and built), \
+        f'the window holds {held}, not the update overlay'
+    return sizes['update']
 
 
 def boot_times(board):

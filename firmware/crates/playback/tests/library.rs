@@ -385,7 +385,8 @@ fn an_index_file_restores_when_the_folders_are_unchanged() {
     assert_eq!(fingerprint, built.fingerprint);
     let mut other = vec![0u16; index.words_used() + 100];
     let mut restored = Index::new(&mut other);
-    assert_eq!(restored.restore(&mut card, fingerprint), Some(built));
+    let size = card.0.len() as u64;
+    assert_eq!(restored.restore(&mut card, Some(fingerprint), size), Some(built));
     let want = audio_files(text_);
     for (n, (p, ..)) in want.iter().enumerate() {
         let t = Item::Track(n);
@@ -393,19 +394,55 @@ fn an_index_file_restores_when_the_folders_are_unchanged() {
         assert_eq!(restored.find(&mut card, p), Some(t));
         assert_eq!(restored.entry(&mut card, n), index.entry(&mut card, n));
         assert!(restored.open(&mut card, &volume, t).is_some());
+        assert!(restored.open_checked(&mut card, &mut volume, n).is_some(), "{p}");
     }
-    // Another card's fingerprint, or no room, loads nothing.
-    assert!(restored.restore(&mut card, fingerprint ^ 1).is_none());
+    // Another card's fingerprint, or no room, loads nothing; with none
+    // asked for, a sound file loads whatever card it was built from.
+    assert!(restored.restore(&mut card, Some(fingerprint ^ 1), size).is_none());
     assert_eq!(restored.tracks(), 0);
+    assert_eq!(restored.restore(&mut card, None, size), Some(built));
     let mut tiny = vec![0u16; 10];
     assert!(
         Index::new(&mut tiny)
-            .restore(&mut card, fingerprint)
+            .restore(&mut card, Some(fingerprint), size)
             .is_none()
     );
+    // A file cut short before its heap, or of another version, loads
+    // nothing: an old index is rebuilt, never misread.
+    assert!(restored.restore(&mut card, None, 600).is_none());
+    let mut old = card.clone();
+    old.0[4..8].copy_from_slice(&2u32.to_le_bytes());
+    assert!(restored.restore(&mut old, None, size).is_none());
     // A file changed in size changes the fingerprint.
     let (_, other_image, _) = VOLUMES[3];
     assert_ne!(census(&mut mount(other_image)).fingerprint(), fingerprint);
+}
+
+#[test]
+fn a_changed_record_changes_the_fingerprint_and_stops_the_open() {
+    let (_, image, text_) = VOLUMES[2];
+    let mut volume = mount(image);
+    let mut arena = vec![0u16; 64 * 1024];
+    let (index, mut card, built) = build(&mut volume, &mut arena, 16);
+    let (p, ..) = &audio_files(text_)[0];
+    let short = *volume.stat(p).unwrap().short_name().unwrap();
+    let (lba, at) = Sparse::new(image).find(&short).unwrap();
+    let changed = |byte: usize| {
+        let mut dev = Sparse::new(image);
+        let mut block = dev.block(lba);
+        block[at + byte] ^= 0x01;
+        dev.set(lba, block);
+        Volume::mount(dev).unwrap()
+    };
+    // Reading a file changes its last-access date: the index still fits.
+    let mut read = changed(18);
+    assert_eq!(census(&mut read).fingerprint(), built.fingerprint);
+    assert!(index.open_checked(&mut card, &mut read, 0).is_some());
+    // A new modification time does not, and the track no longer opens.
+    let mut touched = changed(22);
+    assert_ne!(census(&mut touched).fingerprint(), built.fingerprint);
+    assert!(index.open_checked(&mut card, &mut touched, 0).is_none());
+    assert!(index.open_checked(&mut card, &mut touched, 1).is_some());
 }
 
 #[test]

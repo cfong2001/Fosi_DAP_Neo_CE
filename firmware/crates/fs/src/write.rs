@@ -324,6 +324,7 @@ impl<D: BlockWrite> Volume<D> {
                 // holds nothing but free records.
                 let start = self.g.heap + (u64::from(cluster - 2) << self.g.cluster_shift);
                 self.data_cache.lba = u64::MAX;
+                self.forget_dirs();
                 self.data_cache.block.fill(0);
                 for i in 0..self.cluster_size() / BLOCK as u64 {
                     let lba = self.lba(start + i * BLOCK as u64)?;
@@ -389,6 +390,7 @@ impl<D: BlockWrite> Volume<D> {
         block[within..within + 32].copy_from_slice(&record);
         self.dev.write(lba, &block).map_err(Error::Device)?;
         self.data_cache.lba = u64::MAX;
+        self.forget_dirs();
         let freed = if old != file.first {
             self.free_chain(old)?
         } else {

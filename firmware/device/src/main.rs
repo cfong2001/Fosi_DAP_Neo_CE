@@ -454,8 +454,12 @@ fn run(mut bus: Board) -> ! {
             && slices < BUILD_SLICES
         {
             slices += 1;
-            if neo_rt::engine(|| library::get_mut().step()) == library::Up::Ready {
-                arriving = Some(neo_rt::engine(|| library::get_mut().arrange()));
+            match neo_rt::engine(|| library::get_mut().step()) {
+                library::Up::Ready => {
+                    arriving = Some(neo_rt::engine(|| library::get_mut().arrange()));
+                }
+                library::Up::Dropped => (arriving, _) = (None, view.card_changed()),
+                library::Up::Busy => {}
             }
         }
         if let Some((place, frame)) = arriving

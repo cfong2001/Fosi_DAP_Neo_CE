@@ -38,7 +38,7 @@ use core::cmp::Ordering;
 compile_error!("the arena is written as bytes: little-endian targets only");
 
 use neo_core::sort;
-use neo_fs::{BlockDevice, DirCursor, DirEntry, File, Volume};
+use neo_fs::{BlockDevice, Dir, DirCursor, DirEntry, File, Volume};
 use neo_link::Codec;
 use neo_link::probe::probe;
 use neo_tags::{Source, Tags};
@@ -58,9 +58,12 @@ const UNITS: usize = 255;
 pub const HEADER: usize = 32;
 const IMAGE_AT: u64 = 512;
 const MAGIC: u32 = u32::from_le_bytes(*b"NIX2");
-const VERSION: u32 = 2;
+/// 3 since unit 4j: the fingerprint hashes raw directory records, and a
+/// track's entry says where its records are and what they hash to. An
+/// index of another version is rebuilt.
+const VERSION: u32 = 3;
 /// A track entry's fixed part on the heap, before its four strings.
-const TRACK_HEAD: usize = 40;
+const TRACK_HEAD: usize = 56;
 /// A playlist entry's: its location and its name's length.
 const LIST_HEAD: usize = 16;
 /// The root files the device writes, left out of the fingerprint.
@@ -134,6 +137,12 @@ pub struct Entry {
     /// File name, title, album and artist, in bytes.
     pub lens: [u16; 4],
     pub rg: ReplayGain,
+    /// Its folder's directory ([`Volume::dir_at`], `[0, 0]` for a root
+    /// that has no location), where in it its records start
+    /// ([`neo_fs::Dir::cursor_at`]), and their [`entry_key`].
+    pub dir: [u32; 2],
+    pub record: u32,
+    pub key: u32,
     at: u64,
 }
 
@@ -159,6 +168,9 @@ impl Entry {
                 album_gain: gain(32),
                 album_peak: peak(36),
             },
+            dir: [w(40), w(44)],
+            record: w(48),
+            key: w(52),
             at,
         }
     }
@@ -215,11 +227,67 @@ fn align(at: u64) -> u64 {
     at.next_multiple_of(512)
 }
 
+const FNV_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x100_0000_01b3;
+
 fn fnv(hash: &mut u64, bytes: &[u8]) {
     for &b in bytes {
         *hash ^= u64::from(b);
-        *hash = hash.wrapping_mul(0x100_0000_01b3);
+        *hash = hash.wrapping_mul(FNV_PRIME);
     }
+}
+
+/// Mixes a raw directory record into `hash`, a word at a time, leaving
+/// out what only reading a file changes: a FAT 8.3 record's last-access
+/// date, an exFAT file record's access time and the set checksum that
+/// covers it.
+fn mix_record(hash: &mut u64, record: &[u8; 32], exfat: bool) {
+    let mut r = *record;
+    if exfat && r[0] == 0x85 {
+        r[2..4].fill(0);
+        r[16..20].fill(0);
+        r[24] = 0;
+    } else if !exfat && r[11] & 0x3F != 0x0F {
+        r[18..20].fill(0);
+    }
+    for w in r.chunks_exact(4) {
+        let w = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+        *hash = (*hash ^ u64::from(w)).wrapping_mul(FNV_PRIME);
+    }
+}
+
+/// The hash of one entry's records ([`mix_record`]), from byte `pos` of
+/// `dir` (a cursor position just before the entry was read): on FAT its
+/// long-name records and its 8.3 record, on exFAT its entry set. Deleted
+/// records before the entry are passed over. `None` if no entry starts
+/// there.
+pub fn entry_key<D: BlockDevice>(volume: &mut Volume<D>, dir: &Dir, pos: u64) -> Option<u32> {
+    let exfat = volume.kind() == neo_fs::Kind::ExFat;
+    let mut cursor = dir.cursor_at(pos);
+    let mut hash = FNV_SEED;
+    // Records of the set still to come (exFAT).
+    let mut left = 0usize;
+    for _ in 0..64 {
+        let r = volume.next_record(&mut cursor).ok()??;
+        let live = if exfat { r[0] & 0x80 != 0 } else { r[0] != 0xE5 };
+        if !live || (exfat && left == 0 && r[0] != 0x85) {
+            if left > 0 {
+                return None;
+            }
+            continue;
+        }
+        mix_record(&mut hash, &r, exfat);
+        let last = if exfat {
+            left = if left == 0 { usize::from(r[1]) } else { left - 1 };
+            left == 0
+        } else {
+            r[11] & 0x3F != 0x0F
+        };
+        if last {
+            return Some((hash ^ hash >> 32) as u32);
+        }
+    }
+    None
 }
 
 /// A UTF-8 name's natural sort key (`neo_core::sort::key`), cut at `n`
@@ -538,6 +606,25 @@ impl<'a> Index<'a> {
         volume.file_at(location).ok()
     }
 
+    /// Opens the track at `position` only if the records its entry points
+    /// at still hash to its key: the same long name, 8.3 record, first
+    /// cluster, size and times, so a card changed since the index was
+    /// written never opens the wrong file. One directory sector read.
+    pub fn open_checked<D: BlockDevice>(
+        &self,
+        card: &mut dyn Card,
+        volume: &mut Volume<D>,
+        position: usize,
+    ) -> Option<File> {
+        let e = self.entry(card, position)?;
+        let dir = match e.dir {
+            [0, 0] => volume.root(),
+            at => volume.dir_at(at).ok()?,
+        };
+        (entry_key(volume, &dir, u64::from(e.record))? == e.key)
+            .then(|| volume.file_at(e.location).ok())?
+    }
+
     /// The absolute path of `item`, written into `out`.
     #[inline(never)]
     pub fn path<'b>(&self, card: &mut dyn Card, item: Item, out: &'b mut [u8]) -> &'b str {
@@ -772,20 +859,30 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// Loads the index file's RAM image if its header is this version and
-    /// its fingerprint `fingerprint`, and it fits. On `None` the index is
-    /// empty.
+    /// Loads the RAM image of an index file of `size` bytes if its header
+    /// is this version, its regions lie in the file, it fits, and its
+    /// fingerprint is `fingerprint` (any, for `None`: the caller checks
+    /// the card later). On `None` the index is empty.
     #[inline(never)]
-    pub fn restore(&mut self, card: &mut dyn Card, fingerprint: u64) -> Option<Built> {
+    pub fn restore(
+        &mut self,
+        card: &mut dyn Card,
+        want: Option<u64>,
+        size: u64,
+    ) -> Option<Built> {
         self.clear();
         let mut b = [0u8; 4 * 16];
         if !card.read(0, &mut b) {
             return None;
         }
         let w = |i: usize| u32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]);
+        let fingerprint = u64::from(w(2)) | u64::from(w(3)) << 32;
+        let tables = u64::from(w(12)) + 4 * u64::from(w(5));
         if w(0) != MAGIC
             || w(1) != VERSION
-            || u64::from(w(2)) | u64::from(w(3)) << 32 != fingerprint
+            || want.is_some_and(|f| f != fingerprint)
+            || tables > u64::from(w(13))
+            || u64::from(w(13)) > size
         {
             return None;
         }
@@ -929,9 +1026,16 @@ fn hidden(entry: &DirEntry) -> bool {
     entry.is_hidden() || entry.name().units().first() == Some(&u16::from(b'.'))
 }
 
+/// The 8.3 names of the root files the device writes, which it writes
+/// without long names.
+const OWN_SHORT: [&[u8; 11]; 2] = [b"NEOCE   IDX", b"NEOCE   CFG"];
+
 /// The directory walk that decides whether an index file still fits the
-/// card: every entry's name (as UTF-16), size, first cluster and kind,
-/// and the counts that size a build. A few entries a step.
+/// card, and the counts that size a build. It hashes every live record
+/// as stored ([`mix_record`]), long names, 8.3 records and exFAT entry
+/// sets alike, and decodes no name: a name, size, first cluster, kind or
+/// modification time that changed changes the fingerprint, reading a file
+/// does not. A few records a step.
 pub struct Census {
     stack: [Option<DirCursor>; DEPTH],
     depth: usize,
@@ -940,6 +1044,15 @@ pub struct Census {
     pub folders: u32,
     pub files: u32,
     pub lists: u32,
+    /// The entry being read: the first unit of its name, and on exFAT
+    /// its attributes, its stream record, its name's length, how much of
+    /// it came, and its last five units.
+    first: u16,
+    attributes: u8,
+    stream: [u8; 32],
+    name_len: usize,
+    named: usize,
+    tail: [u16; 5],
 }
 
 impl Census {
@@ -949,17 +1062,25 @@ impl Census {
         Census {
             stack,
             depth: 1,
-            hash: 0xcbf2_9ce4_8422_2325,
+            hash: FNV_SEED,
             folders: 0,
             files: 0,
             lists: 0,
+            first: 0,
+            attributes: 0,
+            stream: [0; 32],
+            name_len: 0,
+            named: 0,
+            tail: [0; 5],
         }
     }
 
-    /// Walks up to `entries` entries; true once the walk is done.
+    /// Walks up to `records` directory records; true once the walk is
+    /// done.
     #[inline(never)]
-    pub fn step<D: BlockDevice>(&mut self, volume: &mut Volume<D>, entries: usize) -> bool {
-        for _ in 0..entries {
+    pub fn step<D: BlockDevice>(&mut self, volume: &mut Volume<D>, records: usize) -> bool {
+        let exfat = volume.kind() == neo_fs::Kind::ExFat;
+        for _ in 0..records {
             let Some(cursor) = self
                 .depth
                 .checked_sub(1)
@@ -967,37 +1088,109 @@ impl Census {
             else {
                 return true;
             };
-            let entry = match volume.next_entry(cursor) {
-                Ok(Some(entry)) => entry,
+            let r = match volume.next_record(cursor) {
+                Ok(Some(r)) => r,
                 _ => {
                     self.depth -= 1;
+                    self.first = 0;
                     continue;
                 }
             };
-            if self.depth == 1 && own(&entry) {
+            if exfat {
+                self.exfat_record(volume, &r);
                 continue;
             }
-            for &unit in entry.name().units() {
-                self.hash = (self.hash ^ u64::from(unit)).wrapping_mul(0x100_0000_01b3);
-            }
-            fnv(&mut self.hash, &entry.size().to_le_bytes());
-            fnv(&mut self.hash, &entry.first_cluster().to_le_bytes());
-            fnv(&mut self.hash, &[u8::from(entry.is_dir())]);
-            if hidden(&entry) {
-                continue;
-            }
-            if !entry.is_dir() {
-                self.files += 1;
-                self.lists += u32::from(is_playlist_name(entry.name().units()));
-            } else if self.depth < DEPTH
-                && let Ok(dir) = volume.open_dir(&entry)
+            let lfn = r[11] & 0x3F == 0x0F;
+            if r[0] == 0xE5
+                || r[0] == b'.' && !lfn
+                || self.depth == 1 && !lfn && OWN_SHORT.iter().any(|own| r[..11] == own[..])
             {
-                self.folders += 1;
-                self.stack[self.depth] = Some(dir.cursor());
-                self.depth += 1;
+                // Deleted, `.` and `..`, or the image's own files.
+                self.first = 0;
+                continue;
             }
+            mix_record(&mut self.hash, &r, false);
+            if lfn {
+                if r[0] & 0x1F == 1 {
+                    self.first = le16(&r, 1);
+                }
+                continue;
+            }
+            if r[11] & neo_fs::attr::VOLUME != 0 {
+                continue;
+            }
+            let first = core::mem::take(&mut self.first);
+            let is_dir = r[11] & neo_fs::attr::DIRECTORY != 0;
+            let list = r[8..11].eq_ignore_ascii_case(b"M3U");
+            self.found(volume, r[11], first, is_dir, list, &r);
         }
         self.depth == 0
+    }
+
+    /// One exFAT record: hashed when in use; a file's set is counted once
+    /// its name is whole.
+    fn exfat_record<D: BlockDevice>(&mut self, volume: &Volume<D>, r: &[u8; 32]) {
+        if r[0] & 0x80 == 0 {
+            return;
+        }
+        mix_record(&mut self.hash, r, true);
+        match r[0] {
+            0x85 => {
+                self.attributes = r[4];
+                (self.name_len, self.named) = (0, 0);
+            }
+            0xC0 => {
+                self.stream = *r;
+                self.name_len = usize::from(r[3]);
+            }
+            0xC1 if self.named < self.name_len => {
+                for at in (2..32).step_by(2) {
+                    if self.named == self.name_len {
+                        break;
+                    }
+                    let unit = le16(r, at);
+                    if self.named == 0 {
+                        self.first = unit;
+                    }
+                    self.tail.copy_within(1.., 0);
+                    self.tail[4] = unit;
+                    self.named += 1;
+                }
+                if self.named == self.name_len {
+                    let n = self.name_len.min(5);
+                    let list = is_playlist_name(&self.tail[5 - n..]);
+                    let is_dir = self.attributes & neo_fs::attr::DIRECTORY != 0;
+                    let stream = self.stream;
+                    self.found(volume, self.attributes, self.first, is_dir, list, &stream);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Counts an entry, and walks a folder's records next.
+    fn found<D: BlockDevice>(
+        &mut self,
+        volume: &Volume<D>,
+        attributes: u8,
+        first: u16,
+        is_dir: bool,
+        list: bool,
+        record: &[u8; 32],
+    ) {
+        if attributes & neo_fs::attr::HIDDEN != 0 || first == u16::from(b'.') {
+            return;
+        }
+        if !is_dir {
+            self.files += 1;
+            self.lists += u32::from(list);
+        } else if self.depth < DEPTH
+            && let Some(dir) = volume.dir_of(record)
+        {
+            self.folders += 1;
+            self.stack[self.depth] = Some(dir.cursor());
+            self.depth += 1;
+        }
     }
 
     pub fn fingerprint(&self) -> u64 {
@@ -1079,6 +1272,10 @@ fn put_key(a: &mut [u16], at: usize, room: usize, name: &[u16]) {
     a[at] = n as u16;
 }
 
+fn le16(r: &[u8; 32], at: usize) -> u16 {
+    u16::from_le_bytes([r[at], r[at + 1]])
+}
+
 fn get32(a: &[u16], at: usize) -> u32 {
     u32::from(a[at]) | u32::from(a[at + 1]) << 16
 }
@@ -1112,6 +1309,9 @@ pub enum Step {
 /// folders' items down from the end.
 pub struct Builder {
     cursor: Option<DirCursor>,
+    /// The folder being read, and where the entry being read starts in it.
+    dir: Dir,
+    at: u64,
     phase: Phase,
     levels: [Level; DEPTH],
     depth: usize,
@@ -1157,6 +1357,8 @@ impl Builder {
         levels[0].mark = len;
         Builder {
             cursor: Some(volume.root().cursor()),
+            dir: volume.root(),
+            at: 0,
             phase: Phase::Count,
             levels,
             depth: 1,
@@ -1264,7 +1466,10 @@ impl Builder {
             match self.phase {
                 Phase::Count | Phase::Files | Phase::Dirs => {
                     let next = match self.cursor.as_mut() {
-                        Some(cursor) => volume.next_entry(cursor),
+                        Some(cursor) => {
+                            self.at = cursor.position();
+                            volume.next_entry(cursor)
+                        }
                         None => Err(neo_fs::Error::Corrupt),
                     };
                     let entry = match next {
@@ -1409,6 +1614,8 @@ impl Builder {
                     NONE
                 };
                 let codec_index = Codec::ALL.iter().position(|&c| c == codec).unwrap_or(0);
+                let dir = self.dir.location().unwrap_or([0, 0]);
+                let key = entry_key(volume, &self.dir, self.at).unwrap_or(0);
                 let words = [
                     loc[0],
                     loc[1],
@@ -1422,6 +1629,10 @@ impl Builder {
                     tags.track_peak.map_or(u32::MAX, |p| p.min(u32::MAX - 1)),
                     tags.album_gain.map_or(i32::MIN, |g| g.max(i32::MIN + 1)) as u32,
                     tags.album_peak.map_or(u32::MAX, |p| p.min(u32::MAX - 1)),
+                    dir[0],
+                    dir[1],
+                    self.at as u32,
+                    key,
                 ];
                 let mut head = [0u8; TRACK_HEAD];
                 for (chunk, w) in head.chunks_exact_mut(4).zip(words) {
@@ -1582,6 +1793,7 @@ impl Builder {
         };
         self.depth += 1;
         self.cursor = Some(dir.cursor());
+        self.dir = dir;
         self.phase = Phase::Count;
         self.counts = (0, 0);
         self.ordinal = 0;

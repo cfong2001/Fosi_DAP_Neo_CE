@@ -448,6 +448,60 @@ start about 410 ms after the detent); the graph, matching and editing
 run in the "eq" overlay with the screens' scene code. Not yet run on
 hardware.
 
+Unit 4j status (2026-12-03): done in emulation. The library is usable
+as soon as the card mounts, and card reads take time in the emulator.
+`tests/mmc_model.py` now times the microSD card on a 4-bit bus at 48 MHz
+in PIO, each figure cited in the file: a command's 48 bits, NCR and
+response; 257 us to a read's first block (what is left of the A1 class's
+1,500 random 4 KiB reads a second; the CSD's fixed 1 ms TAAC is nominal
+only); each further block at the A1 class's 10 MB/s; 2 ms programming a
+write. A poll that would find nothing new holds core 0 to the next change
+or the next millisecond, so the tick still comes; the eMMC stays untimed.
+With that timing the old image rebuilds 20,000 tracks in 56,913 ms
+(17,902 untimed) and loads its index 4,615 ms after the first pass
+(2,273). Now `/NEOCE.IDX` loads at once when its header is sound
+(version 3, its table and heap inside the file), and the census checks
+it in the background, 96 raw 32-byte records a slice, hashed as they are
+on the card with the access date masked; it rebuilds only if they
+disagree. Until the census agrees, every open first compares a key over
+the track's own directory records, found again by its folder's cluster
+and the record's position, with the key the index stored, so a moved,
+renamed or rewritten file is refused, never another opened; a screen
+shows what the index holds until the census disagrees, and then the
+playing track goes on as a resumed track, the browser returns to the
+card's root and the build runs (DESIGN.md, "Library"). Directories are
+read through an 8-sector cache filled by one CMD18, and a file read takes
+clusters that follow each other in one read. An index of version 2 or
+older fails the header check and is rebuilt. On 20,000 tracks, old
+against new, both timed: the index is usable 0 ms after the mount (the
+same millisecond; target 100 ms), where the old one came 4,615 ms after
+the first pass; the census agrees 881 ms after the mount, with Vol+ and
+Vol- taps through it reaching the DAC within 1 ms (target 9 ms) and no
+underrun; the rebuild 56,072 ms (56,913), its index 9,827 block writes
+(9,194, for the 16 bytes a track adds); browse 14 ms (14), jumps within
+37 ms (40), scroll detents within 26 ms (28), the last track's start
+19 ms (15), Now Playing 28 ms (26). The build's step moved to a fourth
+overlay, `build` (5,208 bytes), so module 0 holds 150,196 of its 159,744
+bytes (1,840 fewer, 9,548 left); the cache takes 4,096 bytes of `.bss`,
+leaving 34,492 bytes of RAM free (38,700). `tests/test_latency.py` now
+also takes the card out and back in with its index: usable at once, the
+census agreeing 1 ms after the mount, Vol+ within 1 ms, no underrun.
+The timing found four things the untimed model hid, each the same on the
+old image. SysTick, below the engine, loses ticks while the card holds
+the engine or its lock for more than a millisecond: 9,641 of 10,117 ms
+counted in test_latency's worst walk, so a 720 ms hold of Vol+ counted
+as 681 and skipped nothing; the test now holds Vol+ for 720 of the
+image's own milliseconds, and the clock needs a timer that does not
+count interrupts (the keys' unit). Reinserting a card that plays its
+last track runs the output dry once (test_latency's re-index, which so
+fails on both images). A 977 KiB cover reads 512 bytes a command, about
+1,950 commands. test_play's 31-band design for the first track takes
+tens of millions of instructions in one pass, which the timing moves
+out of the boot's budget (test_boot's wait now allows 400 million).
+Limits: entries of a playlist are not checked before the census agrees;
+a stopped player still gets the resumed track back after a rebuild, as
+before. Not yet run on hardware.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a

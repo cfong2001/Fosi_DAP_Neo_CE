@@ -68,13 +68,25 @@ impl DirCursor {
     pub fn rewind(&mut self) {
         *self = self.dir.cursor();
     }
+
+    /// The byte position of the next record: a cursor from
+    /// [`Dir::cursor_at`] there yields the same entry next.
+    pub fn position(&self) -> u64 {
+        self.pos
+    }
 }
 
 impl Dir {
     pub fn cursor(&self) -> DirCursor {
+        self.cursor_at(0)
+    }
+
+    /// A cursor at byte `pos` of the directory, as
+    /// [`DirCursor::position`] gave it.
+    pub fn cursor_at(&self, pos: u64) -> DirCursor {
         DirCursor {
             dir: *self,
-            pos: 0,
+            pos: pos & !31,
             walk: Walk::default(),
             done: false,
         }
@@ -109,10 +121,56 @@ impl<D: BlockDevice> Volume<D> {
             return Ok(None);
         };
         debug_assert!(at % BLOCK as u64 <= (BLOCK - 32) as u64);
-        let mut record = [0u8; 32];
-        self.read_bytes(at, &mut record)?;
+        let record = self.dir_record(&cursor.dir.extent, at)?;
         cursor.pos += 32;
         Ok(Some(record))
+    }
+
+    /// The next 32-byte record as stored, deleted ones included, or `None`
+    /// at the end of the directory (its extent, or a record whose first
+    /// byte is 0). For a walk that only fingerprints a directory.
+    pub fn next_record(
+        &mut self,
+        cursor: &mut DirCursor,
+    ) -> Result<Option<[u8; 32]>, Error<D::Error>> {
+        let record = self.record(cursor)?;
+        if record.is_some_and(|r| r[0] == 0) {
+            cursor.done = true;
+            return Ok(None);
+        }
+        Ok(record)
+    }
+
+    /// The subdirectory a raw record names: on FAT a live 8.3 record with
+    /// the directory attribute (not `.` or `..`), on exFAT the stream
+    /// extension record (0xC0) of a directory's entry set.
+    pub fn dir_of(&self, record: &[u8; 32]) -> Option<Dir> {
+        let exfat = self.g.kind == crate::Kind::ExFat;
+        let extent = if exfat {
+            (record[0] == 0xC0).then(|| Extent::Chain {
+                first: le32(record, 20),
+                contiguous: record[1] & 2 != 0,
+                len: Some(le64(record, 24)),
+            })?
+        } else {
+            let high = if self.is_fat32() {
+                u32::from(le16(record, 20)) << 16
+            } else {
+                0
+            };
+            (record[11] & (attr::DIRECTORY | attr::VOLUME) == attr::DIRECTORY
+                && record[0] != b'.'
+                && record[0] != 0xE5)
+                .then(|| Extent::Chain {
+                    first: high | u32::from(le16(record, 26)),
+                    contiguous: false,
+                    len: None,
+                })?
+        };
+        let Extent::Chain { first, .. } = extent else {
+            return None;
+        };
+        (first >= 2 && first < self.g.clusters + 2).then_some(Dir { extent, exfat })
     }
 
     fn next_fat(&mut self, cursor: &mut DirCursor) -> Result<Option<DirEntry>, Error<D::Error>> {

@@ -12,10 +12,15 @@ resumes the first track of /Big.
    slices of the thread's time and writes /NEOCE.IDX. Measured: the time
    from the first pass to the library being up, the RAM it takes, the
    index file's size, and the thread's longest pass meanwhile.
-2. Reuse: booted again on the card as written (both cores), the census
-   finds the fingerprint unchanged and loads the index. Measured, core 0
-   at an assumed 200 MHz and the card model's timing, each from the key
-   that asks for it to the last byte of the frame that shows it:
+2. Reuse: booted again on the card as written (both cores), the image
+   loads /NEOCE.IDX as soon as the volume mounts, and the census checks
+   it in the background. Measured, core 0 at an assumed 200 MHz and the
+   card model's timing (tests/mmc_model.py): the time from the mount to
+   the index being usable, and to the census agreeing with it, with Vol+
+   and Vol- tapped through the census (each tap's release to the DAC's
+   volume write) and the resumed track playing on with no underrun; then,
+   each from the key that asks for it to the last byte of the frame that
+   shows it:
    - browse a folder: OK on /Big in the root list until its first rows
      are drawn;
    - jump by letter: /Big's names start A to Z, about 38 to a letter;
@@ -56,11 +61,15 @@ from machine import OK_KEY, POWER_KEY  # noqa: E402
 ARTISTS, ALBUMS, TRACKS, BIG = 19, 10, 100, 1000
 VOLUME_MB = 256
 # Bounds, in emulated ms: a folder opens and a track starts within the
-# interface's 100 ms; a scroll detent is drawn within a 16 ms frame
-# period and the millisecond laps this test counts in (20); the index
-# loads within 2.5 s of the first pass, and rebuilds within a minute.
-BROWSE_MS, DETENT_MS, START_MS, NOW_MS, JUMP_MS = 100, 20, 100, 100, 100
-LOAD_MS, REBUILD_MS = 2500, 60_000
+# interface's 100 ms; a scroll detent is drawn within 30 ms, two 16 ms
+# frame periods, since a new row's name comes from /NEOCE.IDX at the card
+# model's access time; the index is usable within
+# 100 ms of the mount and the census checks it within 20 s, with volume
+# keys reaching the DAC within 9 ms meanwhile; a rebuild takes 90 s at
+# most (about 56 s at the card model's A1 timing).
+BROWSE_MS, DETENT_MS, START_MS, NOW_MS, JUMP_MS = 100, 30, 100, 100, 100
+LOAD_MS, REBUILD_MS = 100, 90_000
+USABLE_MS, CHECK_MS, KEY_MS = 100, 20_000, 9
 LAP = 40_000_000
 
 
@@ -231,6 +240,30 @@ def reuse(raw, card):
     assert test_boot.library_how(board) == (1, 1), f'library {test_boot.library_how(board)}'
     load = board.up_ms
     assert load <= LOAD_MS, f'the index loaded in {load} ms'
+    _, mounted, up, _ = test_boot.library_check(board)
+    usable = up - mounted
+    assert usable <= USABLE_MS, f'the index was usable {usable} ms after the mount'
+    # The census checks the loaded index in the background: Vol+ and Vol-
+    # taps through it reach the DAC, and the resumed track plays on.
+    taps, under = [], report(board)[2]
+    while not test_boot.library_check(board)[0] or len(taps) < 4:
+        assert board.ms - up < CHECK_MS, f'the census did not end within {CHECK_MS} ms'
+        board.ladder = test_ui.LADDER['volup' if len(taps) % 2 else 'voldown']
+        dev.laps(60)
+        board.ladder = test_ui.NO_KEY
+        tap = board.ms
+        dev.laps(30)
+        at = next((ms for line, ms in zip(board.i2c, board.i2c_ms)
+                   if ms >= tap and line.startswith('i2c w 0x66 09000')), None)
+        taps.append(None if at is None else at - tap)
+    check, _, _, ended = test_boot.library_check(board)
+    assert check == 1, f'the census disagreed with the index ({check})'
+    keys = [t for t in taps if t is not None]
+    assert keys and max(keys) <= KEY_MS, f'a volume key took {taps}'
+    assert report(board)[2] == under, 'an underrun during the census'
+    census = ended - mounted
+    print(f'census: the index was usable {usable} ms after the mount; the census agreed {census:,} ms '
+          f'after it; volume taps {taps} ms', flush=True)
     dev.laps(200)
     # Home: Music is the second row.
     dev.wheel(1)
@@ -277,17 +310,19 @@ def reuse(raw, card):
     out = Path('/tmp/neo-ui-shots')
     out.mkdir(exist_ok=True)
     (out / 'library_now_playing.png').write_bytes(test_ui.panel.to_png(dev.frame()))
-    print(f'reuse: the index loaded {load} ms after the first pass; browse /Big {browse} ms; '
+    print(f'reuse: the index was usable {usable} ms after the mount ({load} ms after the first '
+          f'pass); the census agreed {census:,} ms after the mount, {len(keys)} volume taps through '
+          f'it reaching the DAC within {max(keys)} ms, no underrun; browse /Big {browse} ms; '
           f'jump by letter: 50 jumps each drawn within {jump} ms (median '
           f'{sorted(jumps)[len(jumps) // 2]}); '
           f'scroll 999 rows of 1,000: every detent drawn within {worst} ms (median '
           f'{sorted(detents)[len(detents) // 2]}); start the last track {start} ms; Now Playing '
           f'{now} ms; stack {board.stack_used()} of 16384 bytes; {time.monotonic() - started:.0f} s')
-    return load, browse, jump, worst, start, now
+    return load, usable, census, max(keys), browse, jump, worst, start, now
 
 
 def main():
-    raw = (FIRMWARE / 'out' / 'neo.img').read_bytes()
+    raw = Path(os.environ.get('NEO_IMAGE', FIRMWARE / 'out' / 'neo.img')).read_bytes()
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'card.img'
         made = time.monotonic()
@@ -313,8 +348,9 @@ def main():
                 Path(cache).mkdir(parents=True, exist_ok=True)
                 shutil.copy(path, Path(cache) / 'card.img')
                 (Path(cache) / 'written.pickle').write_bytes(pickle.dumps(card.written))
-        load, browse, jump, worst, start, now = reuse(raw, card)
-    print(f'test_library: 20,000 tracks; rebuild {took:,} ms, reuse {load} ms, browse {browse} ms, '
+        load, usable, census, key, browse, jump, worst, start, now = reuse(raw, card)
+    print(f'test_library: 20,000 tracks; rebuild {took:,} ms, reuse {load} ms (usable {usable} ms '
+          f'after the mount, census {census:,} ms, keys within {key} ms), browse {browse} ms, '
           f'jump by letter within {jump} ms, '
           f'scroll detents within {worst} ms, start {start} ms, Now Playing {now} ms')
 
