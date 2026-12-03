@@ -6,7 +6,7 @@
 //! byte (DC low); a write to `VOP.DATA` is one data byte, or through the
 //! FIFO with a split mode two or four bytes. [`Panel::start`] is stock's Neo
 //! driver init (module 4, 0x0307cd22) after the bus timing, with one reset
-//! pulse of stock's three and the datasheet's waits (about 22 ms, where
+//! pulse of stock's three and the datasheet's waits (about 132 ms, where
 //! stock's are 890), and [`Panel::window`] is its SetWindow (0x0307c832). Stock's
 //! panel ID probe (0x0307c98a) bit-bangs the bus to read an ID it only
 //! stores, so it is left out. analysis/vop_display.md has the trace.
@@ -100,14 +100,14 @@ pub const INIT: &[Command] = &[
 /// RESX low: table 9 asks at least tRW = 10 us (a pulse under 5 us is
 /// rejected as a spike). Doubled, 20 us, which the 1 ms tick rounds up.
 const RESET_LOW_MS: u32 = 1;
-/// After RESX rises: table 9 gives tRT, the reset cancel, a 5 ms maximum
-/// when the reset comes in sleep-in mode (note 5), and the panel takes
-/// commands 5 ms after RESX rises. Doubled. The 120 ms of the same table
-/// (notes 6 and 7: no sleep out for 120 ms) applies only to a reset in
-/// sleep-out mode. Every reset this image makes comes in sleep-in mode:
-/// the panel powers up in it, and every switch-off and the update path's
-/// restart send sleep in ([`Panel::sleep`]) first.
-const RESET_CANCEL_MS: u32 = 10;
+/// After RESX rises: table 9 gives tRT, the reset cancel, 5 ms when the
+/// reset comes in sleep-in mode, and 120 ms before sleep out when it comes
+/// in sleep-out mode (notes 6 and 7). This image sends sleep in before every
+/// switch-off and before the update path's restart ([`Panel::sleep`]), but
+/// stock's installer may restart the player with the panel awake, so boot
+/// keeps the 120 ms case. The DAC's power-up, not the panel, bounds the
+/// first sample, so the wait costs only the first frame.
+const RESET_CANCEL_MS: u32 = 120;
 /// After sleep out: section 9.1.12 asks 5 ms before the next command.
 /// Doubled.
 pub const SLEEP_OUT_MS: u32 = 10;

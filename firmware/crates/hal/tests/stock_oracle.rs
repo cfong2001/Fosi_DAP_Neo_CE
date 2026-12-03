@@ -168,7 +168,7 @@ fn panel() -> Panel {
 
 /// Stock's panel init but for the reset and the waits (unit 4h): stock's
 /// bus pins block as it is, then one reset pulse where stock gives three
-/// (low 20 us and 10 ms after, rounded to the tick), then stock's bypass
+/// (low 20 us and 120 ms after, rounded to the tick), then stock's bypass
 /// and every command and data byte in order, with 10 ms after sleep out in
 /// place of 200 + 120 ms and no wait after memory write in place of 10 ms
 /// (crates/hal/src/panel.rs gives each wait's datasheet source).
@@ -193,7 +193,7 @@ fn panel_init_is_stocks_after_the_bus_timing_but_for_the_reset_and_waits() {
             "d 2",
             "r 0x50030000 0x80000001",
             "w 0x50030000 0x80008001",
-            "d 11",
+            "d 121",
         ]
         .map(String::from),
     );
