@@ -10,6 +10,16 @@
 //! (0x0308a94e..0x0308a9ce, which calls 0x03051736). Register meanings are
 //! in analysis/dac_audio_path.md and analysis/dac_init_table.txt.
 //!
+//! [`POWER_UP`] writes PCM path signal control 0x090003 = 0xAC and class H
+//! control 0x0B0000 = 0x1F, as stock's executed init does
+//! (`tests/stock/dac_power_up.txt`). The 73-pair table at 0x0306ddac
+//! (analysis/dac_init_table.txt) lists 0xA8 and 0x1E, the datasheet's
+//! defaults, but only 0x03051718 reads it and nothing calls that routine.
+//! 0xAC adds PCM_AMUTEBEQA (auto-mute only when both channels are silent);
+//! 0x1F adds EXT_VCPFILT, the external VCP_FILT supply the amplifier
+//! enable brings up, which the datasheet wants 8 ms after the bit (stock
+//! waits 80 ms). DESIGN.md, "Audio output", has the detail.
+//!
 //! Two differences from stock. Stock kicks the watchdog (0x030611e0)
 //! between the reset pulse and DAC start; this firmware never starts the
 //! watchdog, so it leaves that out. Stock gives up on the DAC for good
@@ -34,6 +44,15 @@ pub const VOLUME_B: u32 = 0x09_0001;
 pub const VOLUME_A: u32 = 0x09_0002;
 pub const FILTER: u32 = 0x09_0000;
 const GAIN: u32 = 0x08_0000;
+/// PCM path signal control 1 (DS1156F2 7.5.5).
+const SIGNAL: u32 = 0x09_0003;
+/// Stock's value: ramp down on a filter change, soft ramp, auto-mute
+/// when both channels are silent.
+const SIGNAL_PLAYING: u8 = 0xAC;
+/// PCM_SZC bits 5:4: soft ramp moves about 1 dB/ms (4.2.1), so a mute
+/// from -35 dB would take 90 ms; 00 changes at once.
+const SIGNAL_SOFT: u8 = 0x30;
+const SIGNAL_MUTE: u8 = 0x03;
 const RATE: u32 = 0x01_000B;
 const MUTED: u8 = 0xFF;
 
@@ -211,7 +230,7 @@ pub const POWER_UP: &[Step] = &[
     Write(0x04_0019, 0x0A), Write(0x05_0000, 0x00), Write(0x05_0001, 0x00),
     Write(0x05_000A, 0x07), Write(0x05_000B, 0x0F),
     Step::Filter, Write(VOLUME_B, MUTED), Write(VOLUME_A, MUTED),
-    Write(0x09_0003, 0xAC), Write(0x09_0004, 0x00), Write(0x0B_0000, 0x1F), Ms(80),
+    Write(SIGNAL, SIGNAL_PLAYING), Write(0x09_0004, 0x00), Write(0x0B_0000, 0x1F), Ms(80),
     Step::Gain, Write(0x0D_0000, 0x04), Write(0x0D_0001, 0x00),
     Read(0x0F_0000), Read(0x0F_0001), Write(0x0F_0010, 0x87), Write(0x0F_0011, 0x07),
     Read(0x0F_0000), Write(0x01_0006, 0x04), Write(0x01_000D, 0x02),
@@ -354,6 +373,20 @@ pub fn set_volume(
     } else {
         run(bus, &UNMUTE_PIN, Settings::default())?;
         run(bus, &writes, Settings::default())
+    }
+}
+
+/// Mutes both channels at once (PCM_MUTE_A and B with PCM_SZC immediate),
+/// or unmutes at once and then gives soft ramp back to volume changes.
+/// The output mutes this way around every change of its clocks, while
+/// the words it plays are silence, so neither edge is heard.
+pub fn mute(bus: &mut impl MicroDelay, muted: bool) -> Result<(), i2c::Error> {
+    let quick = SIGNAL_PLAYING & !SIGNAL_SOFT;
+    if muted {
+        write(bus, SIGNAL, quick | SIGNAL_MUTE)
+    } else {
+        write(bus, SIGNAL, quick)?;
+        write(bus, SIGNAL, SIGNAL_PLAYING)
     }
 }
 

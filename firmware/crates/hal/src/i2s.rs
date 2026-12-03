@@ -3,12 +3,19 @@
 //! [`start`] is stock's I2S open (module 0, 0x03055dcc) as the playback
 //! overlay calls it: I2S1 on pin group 2 (GPIO1.0 to 1.3), master, at the
 //! track's rate (mod33 0x03088f98). [`start_tx`] and [`stop_tx`] are
-//! 0x0305094e and 0x03050a00. All three are checked against stock at six
+//! 0x0305094e and 0x03050a00. All three are checked against stock at seven
 //! rates and both widths in `tests/stock_oracle.rs`.
 //!
 //! The ACODEC block's PLL makes MCLK for each rate family; I2S1 divides it
 //! to a 64-bit-clock frame. The PLL rows are stock's and match NeoPod's
-//! table (`board/dac.c`), where MCLK is 256 or 128 times the rate.
+//! table (`board/dac.c`) and the SDK's three PLL targets (40.96, 56.448 and
+//! 61.44 MHz from 24 MHz), where MCLK is 256 or 128 times the rate.
+//!
+//! The DAC has no 64 or 128 kHz mode and nothing under 32 kHz (ASP_SPRATE,
+//! DS1156F2 7.1.7), so core 1 raises those streams by an integer factor
+//! to one of these rates (`core1/runtime/raise.c`). Stock's own 64 and
+//! 128 kHz rows clock LRCK at 128 kHz and tell the DAC 32 kHz; they are
+//! not used.
 
 use neo_hal_regs::{Bus, Reg, acodec, cru, grf, i2s1, masked_write};
 
@@ -30,9 +37,11 @@ const FRAME_CLOCKS: u32 = 64;
 /// Polls of the FIFO clear bit before giving up on it.
 const CLEAR_POLLS: u32 = 10_000;
 
-/// The sample rates stock's DAC rate table knows, 44.1 and 48 kHz families.
+/// The sample rates the CS43198 takes (DS1156F2 7.1.7, ASP_SPRATE) up to
+/// 192 kHz, core 1's limit: 32 kHz and the 44.1 and 48 kHz families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rate {
+    Hz32000,
     Hz44100,
     Hz48000,
     Hz88200,
@@ -43,7 +52,7 @@ pub enum Rate {
 
 struct Row {
     hz: u32,
-    /// CS43198 register 0x01000B (stock 0x03060d9c).
+    /// CS43198 register 0x01000B, ASP_SPRATE (stock 0x03060d9c).
     dac_code: u8,
     /// ACODEC PLLCFG1, 2, 3 and PLLCFG4 bits 7:4 (stock 0x03050aa4).
     pll: [u8; 4],
@@ -51,7 +60,15 @@ struct Row {
     mdiv: u8,
 }
 
-const ROWS: [Row; 6] = [
+const ROWS: [Row; 7] = [
+    // Stock's 32 kHz row (0x03055dcc with 32000): the SDK's 40.96 MHz PLL
+    // target, MCLK 8.192 MHz, 256 times the rate.
+    Row {
+        hz: 32_000,
+        dac_code: 0,
+        pll: [0x00, 0x60, 0x32, 0x08],
+        mdiv: 3,
+    },
     Row {
         hz: 44_100,
         dac_code: 1,
@@ -91,7 +108,8 @@ const ROWS: [Row; 6] = [
 ];
 
 impl Rate {
-    pub const ALL: [Rate; 6] = [
+    pub const ALL: [Rate; 7] = [
+        Rate::Hz32000,
         Rate::Hz44100,
         Rate::Hz48000,
         Rate::Hz88200,
@@ -249,6 +267,7 @@ mod tests {
             assert!(rate.mclk_hz() <= 24_576_000);
         }
         assert_eq!(Rate::Hz44100.mclk_hz(), 11_289_600);
-        assert_eq!(Rate::ALL.map(Rate::dac_code), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(Rate::ALL.map(Rate::dac_code), [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(Rate::Hz32000.mclk_hz(), 8_192_000);
     }
 }
