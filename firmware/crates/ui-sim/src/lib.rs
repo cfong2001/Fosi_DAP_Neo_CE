@@ -47,6 +47,10 @@ use neo_ui::text::{Fonts, StockFont};
 use neo_ui::{Band, Ui};
 
 pub const PIXELS: usize = 240 * 320;
+/// The simulator's time between two detents of one `wheel N`, and after
+/// the last: tests/test_ui.py's pace on the emulated wheel.
+const WHEEL_DETENT_MS: u32 = 2;
+const WHEEL_REST_MS: u32 = 20;
 
 pub fn crate_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -406,7 +410,17 @@ impl<'f> Run<'f> {
             }
             "down" => self.feed(Raw::Down(button(arg.unwrap_or(""))?)),
             "up" => self.feed(Raw::Up(button(arg.unwrap_or(""))?)),
-            "wheel" => self.feed(Raw::Wheel(num(arg)?)),
+            "wheel" => {
+                // A detent at a time, 2 ms apart, then 20 ms of rest, as
+                // tests/test_ui.py turns the emulated wheel, so the wheel's
+                // speed (`Gestures::wheel_speed`) reads the same in both.
+                let steps: i8 = num(arg)?;
+                for _ in 0..steps.unsigned_abs() {
+                    self.feed(Raw::Wheel(steps.signum()));
+                    self.advance(self.now + WHEEL_DETENT_MS);
+                }
+                self.advance(self.now + WHEEL_REST_MS);
+            }
             "world" | "folder" | "track" | "playlist" | "custom" | "card" => {
                 let rest = line[cmd.len()..].trim();
                 self.world(cmd, rest)?;

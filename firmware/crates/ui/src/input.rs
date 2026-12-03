@@ -41,12 +41,11 @@
 //! let half_db = i32::from(steps) * if speed == Speed::Fast { 2 } else { 1 };
 //! ```
 //!
-//! The speed comes from the raw inputs' milliseconds. The simulator feeds
-//! a whole `wheel N` at one millisecond, which gives no evidence, so its
-//! scripts read [`Speed::Slow`] unless they `wait` under [`FAST_MS`]
-//! between detents; `tests/test_ui.py` turns the emulated wheel a detent
-//! every 2 ms or so, which reads [`Speed::Fast`] from the second detent of
-//! a `wheel N` on.
+//! The speed comes from the raw inputs' milliseconds. `tests/test_ui.py`
+//! turns the emulated wheel a detent every 2 ms, and the simulator turns
+//! a script's `wheel N` the same way, so both read [`Speed::Fast`] from
+//! the second detent of a `wheel N` on, and [`Speed::Slow`] for a
+//! `wheel 1` after a rest.
 
 /// Hold time that makes a press long.
 pub const LONG_PRESS_MS: u32 = 700;

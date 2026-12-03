@@ -2,7 +2,7 @@
 //! the lock, the title scroll clock and the Bluetooth indicator. Inputs go
 //! in, [`Command`]s come out; nothing here touches the framebuffer.
 
-use crate::input::{Button, Gestures, Input, Raw};
+use crate::input::{Button, Gestures, Input, Raw, Speed, list_steps};
 use crate::state::{
     AppState, BtAutoOff, Command, DacFilter, EntryKind, EqEdit, Initial, PlayMode, PowerProfile,
     QUEUE, Theme,
@@ -28,10 +28,9 @@ pub const LYRIC_SCROLL_MS: u32 = 300;
 /// heard about 250 ms after the wheel stops.
 pub const AUDITION_REST_MS: u32 = 100;
 /// The editor's step per detent, tenths of a dB, and per detent of a
-/// fast turn (detents closer than [`FAST_MS`]).
+/// fast turn ([`Speed::Fast`], [`Gestures::wheel_speed`]).
 pub const EQ_STEP: i16 = 5;
 pub const EQ_FAST_STEP: i16 = 10;
-pub const FAST_MS: u32 = 60;
 /// The equalizer editor's rows.
 pub const EQ_ROWS: [EqRow; 5] = [
     EqRow::Tone,
@@ -152,8 +151,6 @@ pub struct EqUi {
     rest: Option<u32>,
     /// The row playing on the preset list.
     heard: u16,
-    /// The editor's last value detent, for a fast turn.
-    detent: u32,
 }
 
 /// What the EQ graph shows (the firmware computes its curve).
@@ -538,7 +535,7 @@ impl Ui {
                 _ => None,
             },
             Screen::EqEdit if self.eq.mode != EqMode::Rows || self.eq.grabbed => {
-                self.eq_input(input, now, state)
+                self.eq_input(input, state)
             }
             Screen::TrackInfo => {
                 if matches!(
@@ -554,12 +551,11 @@ impl Ui {
     }
 
     /// The editor's wheel and OK while a mode or a grab holds them.
-    fn eq_input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
+    fn eq_input(&mut self, input: Input, state: &AppState) -> Option<Command> {
+        let fast = self.gestures.wheel_speed() == Speed::Fast;
         let e = &mut self.eq;
         match input {
             Input::Wheel(steps) if e.grabbed => {
-                let fast = now.wrapping_sub(e.detent) < FAST_MS;
-                e.detent = now;
                 let step = if fast { EQ_FAST_STEP } else { EQ_STEP };
                 let delta = i16::from(steps) * step;
                 Some(Command::EditEq(match e.mode {
@@ -591,7 +587,6 @@ impl Ui {
             }
             Input::Press(Button::Ok) => {
                 e.grabbed = !e.grabbed;
-                e.detent = now.wrapping_sub(FAST_MS);
                 None
             }
             Input::Press(Button::Back) | Input::Long(Button::Ok) => {
@@ -610,7 +605,10 @@ impl Ui {
         let screen = self.screen();
         match input {
             Input::Wheel(steps) => {
-                self.move_cursor(i32::from(steps), list_len(screen, state), now);
+                let len = list_len(screen, state);
+                let speed = self.gestures.wheel_speed();
+                let rows = list_steps(steps, speed, len, usize::from(visible_rows(screen)));
+                self.move_cursor(rows, len, now);
                 if screen == Screen::Eq {
                     self.eq.rest = Some(now);
                 }
