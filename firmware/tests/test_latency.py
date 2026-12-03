@@ -33,7 +33,9 @@ redraws of the cover and the theater ground) and presses keys:
   from the eMMC takes longer (reported);
 - a re-index: the card out and back in without its index file, the
   rebuild running in the thread's slices while the last track plays on,
-  with Vol+ tapped through it;
+  with Vol+ tapped through it; then out and back in with the index it
+  wrote, which is usable at once while the census checks it in the
+  background, Vol+ tapped through that too;
 - a gapless join at 192 kHz, 24 bits, from FLAC to ALAC: core 1 loads
   another program between them while the output plays what it staged,
   which sizes the staging queue (DESIGN.md, "RAM"): no underrun.
@@ -180,6 +182,7 @@ class Player:
         # From here on: the boot (the walk, with interrupts masked at first) is not counted.
         self.board.waits.clear()
         self.thread_pass = 0
+        self.since = (self.board.ms, self.ticks())
 
     def lap(self):
         before = self.board.thread_total
@@ -230,19 +233,33 @@ class Player:
             b.pins[OK_KEY] = 1
         else:
             b.ladder = NO_KEY
+        # A lap that waits on the card model's timing can span more than a
+        # millisecond: the key came up as it began.
+        up = b.ms
         self.lap()
-        return b.ms
+        return up
+
+    def ticks(self):
+        """SysTick handler entries: the image's own milliseconds."""
+        return self.board.taken.get(SYSTICK, 0)
 
     def hold_vol_up(self):
-        """Holds Vol+ into a long press; returns the millisecond it became long."""
+        """Holds Vol+ into a long press; returns the millisecond it became
+        long. The image counts the hold in its own milliseconds, SysTick's,
+        which fall behind while the engine (above SysTick) or the thread's
+        engine lock waits on the card for longer than a millisecond: the
+        press ends 20 of them after it counts as long."""
         b = self.board
         b.ladder = VOL_UP
-        self.lap()
-        down = b.ms
-        self.run(LONG_PRESS_MS + 20)
+        down, long_at, start = self.ticks(), None, b.ms
+        while self.ticks() - down < LONG_PRESS_MS + 20:
+            assert b.ms - start < 2 * LONG_PRESS_MS, f'{self.what}: SysTick fell behind'
+            self.lap()
+            if long_at is None and self.ticks() - down >= LONG_PRESS_MS:
+                long_at = b.ms
         b.ladder = NO_KEY
         self.lap()
-        return down + LONG_PRESS_MS
+        return long_at
 
     def first_sample(self, mark, info, words, after_gap=False):
         """The millisecond the DMA played the track that starts with `words`
@@ -280,8 +297,8 @@ class Player:
             phase = {(1, 0): 0, (1, 1): 1, (0, 1): 2, (0, 0): 3}[(bb, a)]
             a, bb = test_ui.LEVELS[(phase + 1) % 4]
             b.pins.update({WHEEL_A: a, WHEEL_B: bb})
-            self.lap()
             changes.append(b.ms)
+            self.lap()
             self.run(2)
             writes = [at for line, at in zip(b.i2c[sent:], b.i2c_ms[sent:])
                       if line.startswith('i2c w 0x66 09000')]
@@ -344,7 +361,8 @@ def summary(p):
     b, w = p.board, p.board.waits
     return (f'longest waits: DMAC {us(b, w.get(DMAC, 0))} us, engine {us(b, w.get(ENGINE, 0))} us, '
             f'SysTick {us(b, w.get(SYSTICK, 0))} us; longest thread pass {p.thread_pass} instructions '
-            f'({p.thread_pass * 1000 // b.core0_hz} ms at {b.core0_hz / 1e6:.1f} MHz)')
+            f'({p.thread_pass * 1000 // b.core0_hz} ms at {b.core0_hz / 1e6:.1f} MHz); SysTick '
+            f'counted {p.ticks() - p.since[1]} of {b.ms - p.since[0]} ms')
 
 
 def eq_cfg(on, lyrics=False):
@@ -561,7 +579,31 @@ def reindex(raw, cover):
           f'playing from {sound[0] - inserted} ms with no underrun; {len(during)} Vol+ taps '
           f'meanwhile reached the DAC in at most {max(during)} ms; longest thread pass '
           f'{p.thread_pass} instructions ({p.thread_pass * 1000 // p.board.core0_hz} ms)')
-    return max(during)
+    # Out and back in with the index it wrote: the index is usable at
+    # once, and the census checks it while the track plays and Vol+ taps.
+    p.board.card_in = False
+    p.run(400)
+    p.board.card_in = True
+    inserted, under = p.board.ms, p.underruns()
+    p.thread_pass = 0
+    checks = []
+    while not test_boot.library_check(p.board)[0] or len(checks) < 4:
+        assert p.board.ms - inserted < 8000, 'the census did not end'
+        tap = p.tap(VOL_UP)
+        p.run(20)
+        checks.append(p.volume_write_after(tap))
+        checks[-1] = None if checks[-1] is None else checks[-1] - tap
+    check, mounted, up, ended = test_boot.library_check(p.board)
+    assert check == 1 and test_boot.library_how(p.board) == (1, 1), \
+        f'the census did not agree with the index: {check}'
+    assert p.underruns() == under, f'{p.underruns() - under} underruns during the census'
+    answered = [ms for ms in checks if ms is not None]
+    assert answered, 'no tap was answered during the census'
+    print(f'recheck: the index was usable {up - mounted} ms after the mount and the census agreed '
+          f'{ended - mounted} ms after it, with no underrun; {len(answered)} Vol+ taps reached the '
+          f'DAC in at most {max(answered)} ms; longest thread pass {p.thread_pass} instructions '
+          f'({p.thread_pass * 1000 // p.board.core0_hz} ms)')
+    return max(max(during), max(answered))
 
 
 def main():
