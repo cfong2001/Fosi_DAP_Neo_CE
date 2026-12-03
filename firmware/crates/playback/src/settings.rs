@@ -242,6 +242,16 @@ impl Settings {
     /// Reads a settings file; anything it cannot use stays at its default.
     pub fn parse(text: &[u8]) -> Settings {
         let mut s = Settings::default();
+        s.read(text);
+        s
+    }
+
+    /// [`Settings::parse`] into `self`, which the device keeps in place: a
+    /// `Settings` with its eight custom presets is too large to pass by
+    /// value on the thread's stack, which a card's mount already fills.
+    pub fn read(&mut self, text: &[u8]) {
+        *self = Settings::default();
+        let s = self;
         let text = match core::str::from_utf8(text) {
             Ok(t) => t,
             Err(e) => core::str::from_utf8(&text[..e.valid_up_to()]).unwrap_or(""),
@@ -252,7 +262,7 @@ impl Settings {
             .and_then(|l| l.strip_prefix(MAGIC))
             .and_then(|v| v.trim().parse::<u32>().ok());
         if version != Some(VERSION) {
-            return s;
+            return;
         }
         for line in lines {
             let (key, value) = line.split_once(' ').unwrap_or((line, ""));
@@ -352,7 +362,6 @@ impl Settings {
                 }
             }
         }
-        s
     }
 
     /// Writes every key into `out`, then newlines to its end. Returns the

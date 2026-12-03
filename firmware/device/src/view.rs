@@ -36,10 +36,11 @@ use neo_tags::Location;
 use neo_ui::gfx::{Damage, Framebuffer, Rect};
 use neo_ui::input::{Button, Raw};
 use neo_ui::scene::{Retained, Scene, render};
+use neo_ui::screens::EqPart;
 use neo_ui::state::Cover;
 use neo_ui::state::{
-    AppState, BtAutoOff, Command, DacFilter, Entry, EntryKind, EqPreset, EqSource, Folder, Initial,
-    Initials, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Rows, Settings, Theme,
+    AppState, BtAutoOff, Command, DacFilter, Entry, EntryKind, Folder, Initial, Initials,
+    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Rows, Settings, Theme,
 };
 use neo_ui::text::{Fonts, GlyphSource};
 use neo_ui::{Assets, Ui};
@@ -47,7 +48,7 @@ use neo_ui::{Assets, Ui};
 use crate::assets::FontB;
 use crate::board::Board;
 use crate::library::Edit;
-use crate::{Play, Snap, input, library, lyrics};
+use crate::{Play, Snap, eq, input, library, lyrics};
 
 /// The interface redraws at most this often without an input: 62.5 frames
 /// a second, at or above the panel's own 58 Hz refresh (`panel::INIT`).
@@ -83,21 +84,6 @@ static COVER: HighRam<[u16; COVER_SIDE as usize * COVER_SIDE as usize]> =
 /// The frame's nodes: 5.8 KB, too much for the stack beside the player's
 /// deepest paths. Filled and emptied within one `View::frame`.
 static SCENE: HighRam<Scene<'static>> = HighRam(UnsafeCell::new(MaybeUninit::uninit()));
-
-/// The device's EQ presets: flat, three shapes, and the card's own gains.
-const BASS: [i16; 31] = [
-    60, 60, 60, 60, 50, 50, 40, 30, 20, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0,
-];
-const VOCAL: [i16; 31] = [
-    -30, -30, -20, -20, -10, -10, 0, 0, 0, 0, 0, 10, 20, 30, 30, 40, 40, 30, 30, 20, 10, 10, 0, 0,
-    0, 0, -10, -10, -20, -20, -20,
-];
-const TREBLE: [i16; 31] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 10, 20, 20, 30, 30, 40, 40, 40,
-    40, 40,
-];
-const PRESETS: usize = 5;
 
 /// What the browser shows: a folder of the card, or the play order after
 /// a playlist was chosen.
@@ -451,24 +437,19 @@ pub fn low_percent(brightness: u8) -> u32 {
 /// stack for one call.
 struct Scratch<'a> {
     entries: [Entry<'a>; WINDOW],
-    presets: [EqPreset<'a>; PRESETS],
+    eq_rows: [&'a str; eq::ROWS],
     lists: [Playlist<'a>; PLAYLISTS],
 }
 
 impl<'a> Scratch<'a> {
     fn new() -> Self {
-        let preset = EqPreset {
-            name: "",
-            source: EqSource::BuiltIn,
-            gains: [0; 31],
-        };
         Self {
             entries: [Entry {
                 kind: EntryKind::Track,
                 file_name: "",
                 title: None,
             }; WINDOW],
-            presets: [preset; PRESETS],
+            eq_rows: [""; eq::ROWS],
             lists: [Playlist {
                 name: "",
                 stats: PlaylistStats::default(),
@@ -504,8 +485,8 @@ struct Model {
     /// The playlists' counts, once the Playlists screen asked for them.
     stats: [PlaylistStats; PLAYLISTS],
     counted: bool,
-    /// The card's own EQ gains, the last preset.
-    card_eq: [i16; 31],
+    /// The EQ screens' own state.
+    eq: eq::Screens,
     bluetooth: bool,
     /// The cover of `now`, its theater average taken once.
     cover: Option<Cover<'static>>,
@@ -531,7 +512,7 @@ impl View {
                 now: None,
                 stats: [PlaylistStats::default(); PLAYLISTS],
                 counted: false,
-                card_eq: [0; 31],
+                eq: eq::Screens::new(),
                 bluetooth: false,
                 cover: None,
                 serial: 0,
@@ -554,7 +535,7 @@ impl View {
     pub fn card_changed(&mut self) {
         let library = library::get();
         self.m.browser.root(library.index());
-        self.m.card_eq = library.settings.eq.gains;
+        self.m.eq.card_changed();
         self.m.now = None;
         self.m.counted = false;
         self.m.window.forget();
@@ -608,15 +589,7 @@ impl Model {
                 title: (!title.is_empty()).then(|| utf8(title)),
             };
         }
-        let names = ["Flat", "Bass boost", "Vocal", "Treble lift", "Card EQ"];
-        let gains = [[0; 31], BASS, VOCAL, TREBLE, self.card_eq];
-        for ((p, name), gains) in scratch.presets.iter_mut().zip(names).zip(gains) {
-            *p = EqPreset {
-                name,
-                source: EqSource::BuiltIn,
-                gains,
-            };
-        }
+        let eq_rows = self.eq.rows(s, &mut scratch.eq_rows);
         let lists = w.lists;
         for (k, (slot, name)) in scratch
             .lists
@@ -645,14 +618,6 @@ impl Model {
             (false, Repeat::Off) => PlayMode::Once,
             (false, Repeat::All) => PlayMode::All,
             (false, Repeat::One) => PlayMode::One,
-        };
-        let eq = if !s.eq.enabled {
-            0
-        } else {
-            [BASS, VOCAL, TREBLE]
-                .iter()
-                .position(|g| *g == s.eq.gains)
-                .map_or(PRESETS - 1, |i| i + 1)
         };
         AppState {
             theme: if look.light {
@@ -688,7 +653,6 @@ impl Model {
             },
             playing: self.now_playing(snap),
             settings: Settings {
-                eq,
                 dac_filter: DacFilter::ALL[usize::from(look.dac_filter.min(4))],
                 power: PowerValues {
                     brightness_percent: look.brightness,
@@ -705,7 +669,7 @@ impl Model {
                     _ => BtAutoOff::Min10,
                 },
             },
-            eq_presets: &scratch.presets,
+            eq: self.eq.view(s, &scratch.eq_rows[..eq_rows]),
             playlists: &scratch.lists[..lists],
         }
     }
@@ -773,6 +737,7 @@ impl View {
         let cmd = {
             let snap = Snap::take();
             self.refresh(&snap);
+            self.prepare(&snap);
             let mut scratch = Scratch::new();
             let state = self.m.state(&snap, headphones, self.list(), &mut scratch);
             self.ui.raw(raw, now, &state)
@@ -783,6 +748,14 @@ impl View {
         }
     }
 
+    /// The EQ graph for what the EQ screens show, at the rate playing
+    /// (44.1 kHz with nothing playing).
+    fn prepare(&mut self, snap: &Snap) {
+        let rate = snap.audible.map_or(44100, |(rate, _)| rate);
+        let named = self.ui.screen() == neo_ui::Screen::Settings;
+        self.m.eq.prepare(named, self.ui.eq_shown(), rate);
+    }
+
     /// The list's top row, and whether it is the queue view's.
     fn list(&self) -> (u16, bool) {
         let queue = self.ui.screen() == neo_ui::Screen::Queue;
@@ -790,8 +763,15 @@ impl View {
     }
 
     /// Applies `cmd` inside the engine lock, unless the keys' handler
-    /// already did.
+    /// already did. The EQ's commands run their overlay first, outside it.
     fn run(&mut self, cmd: Command, now: u32) {
+        if let Some(change) = self.m.eq.command(cmd) {
+            if let Some(change) = change {
+                crate::with_player(|player| change.apply(player));
+            }
+            crate::settings_changed();
+            return;
+        }
         if !input::applied(cmd, now) {
             crate::with_player(|player| self.apply(cmd, player));
         }
@@ -831,6 +811,7 @@ impl View {
         let cmd = {
             let snap = Snap::take();
             self.refresh(&snap);
+            self.prepare(&snap);
             let mut scratch = Scratch::new();
             let state = self.m.state(&snap, headphones, self.list(), &mut scratch);
             self.ui.tick(now, &state)
@@ -859,6 +840,7 @@ impl View {
     fn frame(&mut self, now: u32, headphones: bool, bus: &mut Board, panel: &Panel) {
         let snap = Snap::take();
         self.refresh(&snap);
+        self.prepare(&snap);
         let mut scratch = Scratch::new();
         let state = self.m.state(&snap, headphones, self.list(), &mut scratch);
         let fonts = self.m.fonts();
@@ -866,10 +848,21 @@ impl View {
         // Scene's lifetime only bounds what its nodes borrow; it is cleared
         // before the borrow ends, so no node outlives what it points at.
         let scene = unsafe { &mut *(*SCENE.0.get()).as_mut_ptr().cast::<Scene<'_>>() };
-        neo_ui::screens::build(&self.ui, &state, now, &fonts, scene);
-        let damage = self.retained.update(scene);
-        flush(scene, &damage, &fonts, bus, panel);
-        scene.clear();
+        let retained = &mut self.retained;
+        let ui = &self.ui;
+        let mut paint = |eq: EqPart| {
+            neo_ui::screens::build_with(ui, &state, now, &fonts, scene, eq);
+            let damage = retained.update(scene);
+            flush(scene, &damage, &fonts, bus, panel);
+            scene.clear();
+        };
+        // The EQ screens' code is in the "eq" overlay: they are built and
+        // painted, and the scene cleared, while it is in the window, so
+        // no node outlives it. Without the overlay they show their header.
+        let drawn = ui.eq_shown().is_some() && crate::eq::EQ.call(|t| paint(t.screens)).is_some();
+        if !drawn {
+            paint(no_eq);
+        }
     }
 
     /// Follows the track the player stands at: its cover, and its lyrics
@@ -1079,14 +1072,12 @@ impl View {
                     crate::step_volume(player, steps > 0);
                 }
             }
-            Command::SetEq(i) => {
-                let gains = [[0; 31], BASS, VOCAL, TREBLE, self.m.card_eq];
-                let mut eq = library::get().settings.eq;
-                eq.enabled = i > 0;
-                eq.gains = gains[i.min(PRESETS - 1)];
-                library::get_mut().settings.eq = eq;
-                player.set_eq(eq);
-            }
+            // `View::run` applies these.
+            Command::SetEq(_)
+            | Command::AuditionEq(_)
+            | Command::RestoreEq
+            | Command::EditEq(_)
+            | Command::CompareEq(_) => {}
             Command::SetDacFilter(f) => {
                 let i = DacFilter::ALL.iter().position(|&g| g == f).unwrap_or(0);
                 library::get_mut().settings.look.dac_filter = i as u8;
@@ -1281,6 +1272,9 @@ impl Framebuffer for Strip<'_> {
 /// Renders `damage` a strip at a time and has the DMA send each strip
 /// straight to the panel's window while the next renders.
 #[inline(never)]
+/// The EQ screens with their overlay missing: nothing under the header.
+fn no_eq(_: &mut Scene<'_>, _: &Ui, _: &AppState<'_>, _: u32, _: &Fonts) {}
+
 fn flush(scene: &Scene, damage: &Damage, fonts: &Fonts, bus: &mut Board, panel: &Panel) {
     // SAFETY: the only borrow of WORK, for this call (no cover decodes
     // during a frame), which waits for the last transfer before it ends;

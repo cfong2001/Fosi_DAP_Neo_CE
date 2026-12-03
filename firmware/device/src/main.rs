@@ -25,6 +25,7 @@
 
 mod assets;
 mod board;
+mod eq;
 mod input;
 mod library;
 mod lyrics;
@@ -56,7 +57,7 @@ use assets::FontB;
 use board::{Board, Clock, Slot};
 use input::Keyboard;
 use library::{Library, SdFile, Tracks};
-use neo_playback::dsp::{Design, EqSettings};
+use neo_playback::dsp::Design;
 use neo_playback::settings::{Look, Path};
 use neo_ui::input::Raw;
 use output::Output;
@@ -508,26 +509,22 @@ fn run(mut bus: Board) -> ! {
     }
 }
 
-/// The EQ design's entry point.
-struct EqDesign {
-    design: fn(&EqSettings, u32) -> Design,
-}
+/// The last design, which the next one starts from: an edit redesigns
+/// one band, not 31.
+static DESIGNED: Slot<Design> = Slot::new();
 
-overlay! {
-    /// The EQ design, 11 KB of code that runs only when the EQ or the
-    /// stream's rate changes.
-    static EQ_DESIGN: EqDesign = "eq", EqDesign { design: Design::new };
-}
-
-/// Designs the EQ the player asks for, outside the engine lock. An EQ
-/// whose overlay does not load plays flat.
+/// Designs the EQ the player asks for, outside the engine lock, from the
+/// last design (`Design::update`). An EQ whose overlay does not load
+/// plays flat.
 #[inline(never)]
 fn design_eq() {
     if let Some((eq, rate)) = with_player(|p| p.wanted_design()) {
-        let design = EQ_DESIGN
-            .call(|t| (t.design)(&eq, rate))
-            .unwrap_or(Design::FLAT);
-        with_player(|p| p.install_design(eq, rate, &design));
+        // SAFETY: the thread's only reference, for this call.
+        let design = unsafe { DESIGNED.get() };
+        if eq::EQ.call(|t| (t.update)(design, &eq, rate)).is_none() {
+            *design = Design::FLAT;
+        }
+        with_player(|p| p.install_design(eq, rate, design));
     }
 }
 

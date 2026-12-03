@@ -670,7 +670,11 @@ impl Library {
             };
             self.listing.entries += 1;
         }
-        self.settings = read_settings().unwrap_or_default();
+        // In place: a Settings by value would cost the mount's stack its
+        // size twice over.
+        if !read_settings(&mut self.settings) {
+            self.settings.read(b"");
+        }
         self.stored = self
             .settings_text()
             .map(|(text, len)| text_hash(&text[..len]));
@@ -1235,12 +1239,21 @@ fn open_root(path: &str) -> Option<File> {
     vol.open_file(&entry).ok()
 }
 
-fn read_settings() -> Option<Settings> {
-    let mut file = open_root(SETTINGS)?;
-    let vol = volume()?;
+/// Reads `/NEOCE.CFG` into `into`; false, leaving it as it was, without
+/// one.
+fn read_settings(into: &mut Settings) -> bool {
+    let Some(mut file) = open_root(SETTINGS) else {
+        return false;
+    };
+    let Some(vol) = volume() else {
+        return false;
+    };
     let text = cfg_text();
-    let n = vol.read(&mut file, text).ok()?;
-    Some(Settings::parse(&text[..n]))
+    let Ok(n) = vol.read(&mut file, text) else {
+        return false;
+    };
+    into.read(&text[..n]);
+    true
 }
 
 fn error_code(error: neo_hal::mmc::Error) -> u32 {
