@@ -5,7 +5,7 @@ use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, Raw};
 use neo_ui::scene::{Paint, Retained, Scene, render};
 use neo_ui::screens::{self, ART, HEADER, ROW, palette};
 use neo_ui::state::{
-    AppState, Battery, BtAutoOff, Command, Cover, DacFilter, Entry, EntryKind, EqPreset, EqSource,
+    AppState, Battery, BtAutoOff, Command, Cover, DacFilter, Entry, EntryKind, EqEdit, EqView,
     Folder, NowPlaying, PlayMode, PowerProfile, Settings, Theme, sort_entries,
 };
 use neo_ui::text::{Bitmap, Face, Fonts, GlyphImage, GlyphSource};
@@ -32,18 +32,20 @@ fn entries() -> Vec<Entry<'static>> {
     v
 }
 
-const PRESETS: [EqPreset<'static>; 2] = [
-    EqPreset {
-        name: "Flat",
-        source: EqSource::BuiltIn,
-        gains: [0; 31],
-    },
-    EqPreset {
-        name: "HD 600",
-        source: EqSource::AutoEq { rms_tenths: 9 },
-        gains: [10; 31],
-    },
-];
+const PRESETS: [&str; 3] = ["Warm", "Bright", "Mine"];
+
+/// Off, two built-ins and one of the listener's own, "Warm" playing.
+const EQ: EqView<'static> = EqView {
+    presets: &PRESETS,
+    customs: 1,
+    committed: 1,
+    curve: &[],
+    preamp: -35,
+    preamp_auto: true,
+    name: "Warm",
+    gains: [10; 31],
+    custom: false,
+};
 
 fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> AppState<'a> {
     AppState {
@@ -75,7 +77,6 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
             lyrics: None,
         }),
         settings: Settings {
-            eq: 1,
             dac_filter: DacFilter::SlowLowLatency,
             power: PowerProfile::Saver.values(),
             theater: true,
@@ -84,7 +85,7 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
             bt_auto_off: BtAutoOff::Min5,
             lyrics: false,
         },
-        eq_presets: &PRESETS,
+        eq: EQ,
         playlists: &[],
     }
 }
@@ -271,8 +272,9 @@ fn settings_screens_open_on_the_current_choice_and_set_it() {
     press(&mut ui, Button::Ok, 0, &s);
     assert_eq!((ui.screen(), ui.level().cursor), (Screen::Eq, 1));
     ui.raw(Raw::Wheel(-1), 0, &s);
+    // OK commits the row and goes back.
     assert_eq!(press(&mut ui, Button::Ok, 0, &s), Some(Command::SetEq(0)));
-    press(&mut ui, Button::Back, 0, &s);
+    assert_eq!(ui.screen(), Screen::Settings);
     ui.raw(Raw::Wheel(1), 0, &s);
     press(&mut ui, Button::Ok, 0, &s);
     assert_eq!((ui.screen(), ui.level().cursor), (Screen::DacFilter, 2));
@@ -640,4 +642,157 @@ fn a_fitted_cover_draws_as_the_cover_it_came_from() {
     // Smaller than its box: left as decoded.
     let mut small = vec![0u16; 100 * 100];
     assert_eq!(fit_cover(&mut small, 100, 100, ART), None);
+}
+
+/// Settings, then Equalizer: the preset list on the row that plays.
+fn open_eq(ui: &mut Ui, s: &AppState) {
+    ui.raw(Raw::Wheel(3), 0, s);
+    press(ui, Button::Ok, 0, s);
+    press(ui, Button::Ok, 0, s);
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::Eq, 1));
+}
+
+#[test]
+fn the_preset_list_auditions_the_row_at_rest_and_restores_on_back() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    open_eq(&mut ui, &s);
+    use neo_ui::ui::{AUDITION_REST_MS, EqShown};
+    assert_eq!(ui.eq_shown(), Some(EqShown::Row(1)));
+    // The graph follows every detent; the sound waits for the wheel to rest.
+    ui.raw(Raw::Wheel(1), 1000, &s);
+    assert_eq!(ui.eq_shown(), Some(EqShown::Row(2)));
+    ui.raw(Raw::Wheel(1), 1050, &s);
+    assert_eq!(ui.tick(1050 + AUDITION_REST_MS - 1, &s), None);
+    assert_eq!(
+        ui.tick(1050 + AUDITION_REST_MS, &s),
+        Some(Command::AuditionEq(3))
+    );
+    assert_eq!(ui.tick(1100 + AUDITION_REST_MS, &s), None);
+    // Back leaves the list and what plays comes back.
+    assert_eq!(
+        press(&mut ui, Button::Back, 2000, &s),
+        Some(Command::RestoreEq)
+    );
+    assert_eq!(ui.screen(), Screen::Settings);
+    // A long OK does the same.
+    press(&mut ui, Button::Ok, 3000, &s);
+    ui.raw(Raw::Down(Button::Ok), 3100, &s);
+    assert_eq!(ui.tick(3100 + LONG_PRESS_MS, &s), Some(Command::RestoreEq));
+    ui.raw(Raw::Up(Button::Ok), 4000, &s);
+    assert_eq!(ui.screen(), Screen::Settings);
+}
+
+#[test]
+fn the_editor_grabs_a_band_steps_half_db_and_compares() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    open_eq(&mut ui, &s);
+    // "Edit current…" is the last row.
+    ui.raw(Raw::Wheel(10), 0, &s);
+    assert_eq!(usize::from(ui.level().cursor), s.eq.edit_row());
+    assert_eq!(press(&mut ui, Button::Ok, 0, &s), Some(Command::RestoreEq));
+    assert_eq!(ui.screen(), Screen::EqEdit);
+    use neo_ui::ui::{EqMode, EqShown};
+    assert_eq!(ui.eq_shown(), Some(EqShown::Current));
+    // Bands, on 1 kHz; OK grabs; a slow detent is 0.5 dB, a fast one 1 dB.
+    ui.raw(Raw::Wheel(1), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!(ui.eq().mode, EqMode::Bands);
+    assert_eq!(ui.eq().band, 17);
+    press(&mut ui, Button::Ok, 100, &s);
+    assert!(ui.eq().grabbed);
+    assert_eq!(
+        ui.raw(Raw::Wheel(1), 1000, &s),
+        Some(Command::EditEq(EqEdit::Band(17, 5)))
+    );
+    assert_eq!(
+        ui.raw(Raw::Wheel(1), 1020, &s),
+        Some(Command::EditEq(EqEdit::Band(17, 10)))
+    );
+    assert_eq!(
+        ui.raw(Raw::Wheel(-1), 2000, &s),
+        Some(Command::EditEq(EqEdit::Band(17, -5)))
+    );
+    // OK lets go; the wheel moves between bands again.
+    press(&mut ui, Button::Ok, 2100, &s);
+    assert_eq!(ui.raw(Raw::Wheel(2), 2200, &s), None);
+    assert_eq!(ui.eq().band, 19);
+    // OK with Power turns the EQ off to compare, and back.
+    ui.raw(Raw::Down(Button::Ok), 3000, &s);
+    assert_eq!(
+        ui.raw(Raw::Down(Button::Power), 3010, &s),
+        Some(Command::CompareEq(true))
+    );
+    ui.raw(Raw::Up(Button::Power), 3020, &s);
+    ui.raw(Raw::Up(Button::Ok), 3030, &s);
+    assert!(ui.eq().compare);
+    // Back leaves the bands, then the editor, ending the comparison.
+    press(&mut ui, Button::Back, 4000, &s);
+    assert_eq!(ui.eq().mode, EqMode::Rows);
+    assert_eq!(
+        press(&mut ui, Button::Back, 4100, &s),
+        Some(Command::CompareEq(false))
+    );
+    assert_eq!(ui.screen(), Screen::Eq);
+}
+
+#[test]
+fn the_tone_controls_and_the_preamp_edit_in_steps() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    open_eq(&mut ui, &s);
+    ui.raw(Raw::Wheel(10), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    // Tone: the wheel picks a control, OK grabs it.
+    press(&mut ui, Button::Ok, 0, &s);
+    ui.raw(Raw::Wheel(2), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!(
+        ui.raw(Raw::Wheel(1), 1000, &s),
+        Some(Command::EditEq(EqEdit::Tone(2, 5)))
+    );
+    press(&mut ui, Button::Back, 1100, &s);
+    press(&mut ui, Button::Back, 1200, &s);
+    // Preamp: from Auto (-3.5 dB) down to a fixed -4.0 dB; up past 0 is Auto.
+    ui.raw(Raw::Wheel(2), 2000, &s);
+    press(&mut ui, Button::Ok, 2000, &s);
+    assert_eq!(
+        ui.raw(Raw::Wheel(-1), 3000, &s),
+        Some(Command::EditEq(EqEdit::Preamp(Some(-40))))
+    );
+    // Reset to flat.
+    press(&mut ui, Button::Ok, 3100, &s);
+    ui.raw(Raw::Wheel(1), 3200, &s);
+    assert_eq!(
+        press(&mut ui, Button::Ok, 3300, &s),
+        Some(Command::EditEq(EqEdit::Flat))
+    );
+}
+
+#[test]
+fn delete_asks_twice_and_only_for_the_listeners_presets() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    assert_eq!(neo_ui::ui::list_len(Screen::EqEdit, &s), 4);
+    s.eq.custom = true;
+    s.eq.committed = 3;
+    let mut ui = Ui::new(0);
+    ui.raw(Raw::Wheel(3), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    ui.raw(Raw::Wheel(10), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!(neo_ui::ui::list_len(Screen::EqEdit, &s), 5);
+    ui.raw(Raw::Wheel(4), 0, &s);
+    assert_eq!(press(&mut ui, Button::Ok, 0, &s), None);
+    assert!(ui.eq().armed);
+    assert_eq!(
+        press(&mut ui, Button::Ok, 0, &s),
+        Some(Command::EditEq(EqEdit::Delete))
+    );
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::Eq, 0));
 }

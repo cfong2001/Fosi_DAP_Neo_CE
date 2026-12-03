@@ -2,11 +2,141 @@
 //! tracks with and without tags and covers, presets and playlists, and the
 //! effect of each `Command` on them.
 
+use neo_eq::presets::{self, Bank, Choice};
+use neo_eq::response;
 use neo_ui::state::{
-    AppState, Battery, BtAutoOff, Command, Cover, DacFilter, Entry, EntryKind, EqPreset, EqSource,
+    AppState, Battery, BtAutoOff, Command, Cover, DacFilter, Entry, EntryKind, EqEdit, EqView,
     Folder, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying, PlayMode, Playlist, PlaylistStats,
     PowerProfile, QUEUE, Settings, Theme, sort_entries,
 };
+use neo_ui::ui::EqShown;
+
+/// The equalizer as the device keeps it (device/src/view.rs): what plays
+/// and its name, the listener's presets, and the card's own curve.
+#[derive(Clone, Debug)]
+pub struct SimEq {
+    pub on: bool,
+    pub gains: [i16; 31],
+    /// Fixed preamp in tenths of a dB, `None` for automatic.
+    pub preamp: Option<i16>,
+    pub bank: Bank,
+    pub choice: Choice,
+    /// The curve the card's settings held, a row while no preset has it.
+    pub card: [i16; 31],
+    /// What the graph shows, as the device computes it.
+    curve: Vec<i16>,
+    shown_preamp: i16,
+    names: Vec<&'static str>,
+}
+
+impl SimEq {
+    fn new() -> Self {
+        SimEq {
+            on: false,
+            gains: [0; 31],
+            preamp: None,
+            bank: Bank::EMPTY,
+            choice: Choice::Off,
+            card: [0; 31],
+            curve: vec![0; response::GRAPH],
+            shown_preamp: 0,
+            names: Vec::new(),
+        }
+    }
+
+    /// The card's curve has a row.
+    fn card_row(&self) -> bool {
+        self.card != [0; 31] && self.bank.choose(true, &self.card, None) == Choice::Card
+    }
+
+    /// Commits row `row`.
+    pub fn set_row(&mut self, row: usize) {
+        if let Some(c) = self.bank.choice(row, self.card_row()) {
+            self.choice = c;
+            self.on = c != Choice::Off;
+            if self.on {
+                self.gains = self.bank.gains(c, &self.card);
+            }
+        }
+    }
+
+    fn edit(&mut self, e: EqEdit) {
+        let mut g = if self.on { self.gains } else { [0; 31] };
+        match e {
+            EqEdit::Band(b, d) => {
+                let b = usize::from(b).min(30);
+                g[b] = (g[b] + d).clamp(-neo_eq::MAX_GAIN, neo_eq::MAX_GAIN);
+            }
+            EqEdit::Tone(s, d) => presets::tone(&mut g, usize::from(s), d),
+            EqEdit::Preamp(p) => {
+                self.preamp = p;
+                return;
+            }
+            EqEdit::Flat => g = [0; 31],
+            EqEdit::Delete => {
+                if let Choice::Custom(s) = self.choice {
+                    self.bank.remove(s);
+                }
+                (self.choice, self.on) = (Choice::Off, false);
+                return;
+            }
+        }
+        self.choice = self.bank.edit(self.choice, &g);
+        if self.choice == Choice::Card {
+            self.card = g;
+        }
+        (self.gains, self.on) = (g, true);
+    }
+
+    /// What the EQ screens show for `shown` at `rate`.
+    fn prepare(&mut self, shown: Option<EqShown>, rate: u32) {
+        let card = self.card_row();
+        self.names = presets::NAMES.to_vec();
+        for i in 0..self.bank.len() {
+            let c = Choice::Custom(self.bank.nth(i).unwrap() as u8);
+            self.names.push(leak(self.bank.name(c).unwrap()));
+        }
+        if card {
+            self.names.push("Card EQ");
+        }
+        let gains = match shown {
+            Some(EqShown::Row(r)) => match self.bank.choice(r, card) {
+                Some(c) => self.bank.gains(c, &self.card),
+                None => self.playing(),
+            },
+            _ => self.playing(),
+        };
+        let mut g = [0; response::GRAPH];
+        let peak = response::graph(&gains, rate, &mut g);
+        self.curve = g.to_vec();
+        self.shown_preamp = self.preamp.unwrap_or(response::auto_preamp(peak));
+    }
+
+    fn playing(&self) -> [i16; 31] {
+        if self.on { self.gains } else { [0; 31] }
+    }
+
+    fn view(&self) -> EqView<'_> {
+        EqView {
+            presets: &self.names,
+            customs: self.bank.len(),
+            committed: self.bank.row(self.choice).min(self.names.len()),
+            curve: &self.curve,
+            preamp: self.shown_preamp,
+            preamp_auto: self.preamp.is_none(),
+            name: if self.on {
+                self.bank.name(self.choice).map_or("Card EQ", |n| match n {
+                    "card" => "Card EQ",
+                    n => n,
+                })
+            } else {
+                "Off"
+            },
+            gains: self.playing(),
+            custom: matches!(self.choice, Choice::Custom(_)),
+        }
+    }
+}
 
 pub struct Track {
     pub file: &'static str,
@@ -111,7 +241,7 @@ pub struct Sim {
     pub elapsed_ms: u32,
     pub no_art: bool,
     pub lyrics: Vec<SimLyrics>,
-    pub eq: Vec<EqPreset<'static>>,
+    pub eq: SimEq,
     pub playlists: Vec<Playlist<'static>>,
     /// The folder each playlist opens as.
     pub playlist_folders: Vec<usize>,
@@ -169,7 +299,7 @@ fn item(kind: EntryKind, file: &'static str, title: Option<&'static str>, target
 const DEMO: &str = "Demonstration Ensemble";
 
 /// The AutoEQ case `neo_eq`'s own tests fit: Sennheiser HD 600.
-fn autoeq_hd600() -> ([i16; 31], u16) {
+fn autoeq_hd600() -> [i16; 31] {
     let cases = include_str!("../../eq/tests/fit_cases.txt");
     let curve = cases
         .split("case HD 600\ncurve ")
@@ -187,14 +317,7 @@ fn autoeq_hd600() -> ([i16; 31], u16) {
     let mut designed = neo_eq::fit::Designed::new();
     let mut work = Box::new(neo_eq::Workspace::new());
     let fit = neo_eq::fit(points, &mut designed, &mut work);
-    (
-        fit.gains.map(|g| i16::from(g) * 10),
-        (fit.rms_db * 10.0).round() as u16,
-    )
-}
-
-fn gains(points: [i16; 31]) -> [i16; 31] {
-    points.map(|g| g * 10)
+    fit.gains.map(|g| i16::from(g) * 10)
 }
 
 impl Sim {
@@ -327,44 +450,10 @@ impl Sim {
                 ],
             },
         ];
-        let (hd600, rms) = autoeq_hd600();
-        let preset = |name, source, gains| EqPreset {
-            name,
-            source,
-            gains,
-        };
-        let eq = vec![
-            preset("Flat", EqSource::BuiltIn, [0; 31]),
-            preset(
-                "Bass boost",
-                EqSource::BuiltIn,
-                gains([
-                    6, 6, 6, 6, 5, 5, 4, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                    0, 0, 0, 0, 0,
-                ]),
-            ),
-            preset(
-                "Vocal",
-                EqSource::BuiltIn,
-                gains([
-                    -3, -3, -2, -2, -1, -1, 0, 0, 0, 0, 0, 1, 2, 3, 3, 4, 4, 3, 3, 2, 1, 1, 0, 0,
-                    0, 0, -1, -1, -2, -2, -2,
-                ]),
-            ),
-            preset(
-                "Sennheiser HD 600",
-                EqSource::AutoEq { rms_tenths: rms },
-                hd600,
-            ),
-            preset(
-                "Treble lift",
-                EqSource::BuiltIn,
-                gains([
-                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3,
-                    4, 4, 4, 4, 4,
-                ]),
-            ),
-        ];
+        // The card's own curve: the AutoEQ fit neo_eq's tests make for
+        // the Sennheiser HD 600.
+        let mut eq = SimEq::new();
+        eq.card = autoeq_hd600();
         let stats = |entries, resolved, missing| PlaylistStats {
             entries,
             resolved,
@@ -392,7 +481,6 @@ impl Sim {
             headphones: true,
             bluetooth: false,
             settings: Settings {
-                eq: 0,
                 dac_filter: DacFilter::FastLowLatency,
                 power: PowerProfile::Balanced.values(),
                 theater: true,
@@ -488,7 +576,7 @@ impl Sim {
             queue: Folder::whole("Queue", 0, &self.queued),
             playing,
             settings: self.settings,
-            eq_presets: &self.eq,
+            eq: self.eq.view(),
             playlists: &self.playlists,
         }
     }
@@ -566,7 +654,10 @@ impl Sim {
                 self.elapsed_ms = (self.elapsed_ms as i64 + i64::from(s) * 1000).max(0) as u32
             }
             Command::Volume(_) => {}
-            Command::SetEq(i) => s.eq = i,
+            Command::SetEq(row) => self.eq.set_row(row),
+            Command::EditEq(e) => self.eq.edit(e),
+            // Sound only: nothing the screens show.
+            Command::AuditionEq(_) | Command::RestoreEq | Command::CompareEq(_) => {}
             Command::SetDacFilter(f) => s.dac_filter = f,
             Command::SetPower(p) => s.power = p.values(),
             Command::SetTheme(t) => self.theme = t,
@@ -599,7 +690,7 @@ impl Sim {
         self.path = vec![0];
         self.playing = None;
         self.queue.clear();
-        self.eq.clear();
+        self.eq = SimEq::new();
         self.playlists.clear();
         self.playlist_folders.clear();
         self.refresh();
@@ -679,12 +770,19 @@ impl Sim {
         self.refresh();
     }
 
-    pub fn add_preset(&mut self, name: &str, gains: [i16; 31]) {
-        self.eq.push(EqPreset {
-            name: leak(name),
-            source: EqSource::BuiltIn,
-            gains,
-        });
+    /// One of the listener's presets, as `eq-custom-N` holds it.
+    pub fn add_custom(&mut self, name: &str, gains: [i16; 31]) {
+        let slot = self.eq.bank.add(Choice::Off, &gains).expect("a free slot");
+        if let Some(c) = self.eq.bank.slots[usize::from(slot)].as_mut() {
+            c.name = presets::Name::new(name);
+        }
+    }
+
+    /// What the EQ screens show, for the interface's `shown`, at the
+    /// playing track's rate (44.1 kHz with none), as the device has it.
+    pub fn prepare(&mut self, shown: Option<EqShown>) {
+        let rate = self.playing.map_or(44100, |t| self.tracks[t].rate);
+        self.eq.prepare(shown, rate);
     }
 
     /// A cover decoded the way the device decodes one (neo-cover, to focus

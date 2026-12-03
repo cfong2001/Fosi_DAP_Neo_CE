@@ -69,11 +69,11 @@ fn mul_and_div_equal_the_i128_expressions() {
             assert_eq!(fixed::div(a, b), ref_div(a, b), "div {a} {b}");
         }
     }
-    // Past the short paths, and their edges.
+    // Past the short paths, and their edges, all inside i128.
     for (a, b) in [
-        (1i128 << 70, 3i128 << 61),
-        (-(1i128 << 66), 1i128 << 80),
-        (ONE, 1i128 << 78),
+        (1i128 << 66, 3i128 << 50),
+        (-(1i128 << 65), 1i128 << 60),
+        (ONE, 1i128 << 64),
         ((1i128 << 63) - 1, (1i128 << 64) - 1),
         (-((1i128 << 63) - 1), 1),
         (1, -((1i128 << 64) - 1)),

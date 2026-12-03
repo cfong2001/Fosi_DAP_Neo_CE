@@ -8,7 +8,7 @@ use core::hint::black_box;
 
 use neo_ui::scene::{Retained, Scene, render};
 use neo_ui::state::{
-    AppState, Battery, BtAutoOff, DacFilter, Entry, EntryKind, Folder, NowPlaying, PlayMode,
+    AppState, Battery, BtAutoOff, DacFilter, Entry, EntryKind, EqView, Folder, NowPlaying, PlayMode,
     PowerProfile, Settings, Theme,
 };
 use neo_ui::text::{Fonts, StockFont};
@@ -53,7 +53,6 @@ pub extern "C" fn _start() -> ! {
             lyrics: None,
         })),
         settings: Settings {
-            eq: 0,
             dac_filter: DacFilter::FastLowLatency,
             power: PowerProfile::High.values(),
             theater: true,
@@ -62,7 +61,7 @@ pub extern "C" fn _start() -> ! {
             bt_auto_off: BtAutoOff::Min5,
             lyrics: false,
         },
-        eq_presets: black_box(&[]),
+        eq: black_box(EqView::EMPTY),
         playlists: black_box(&[]),
     };
     let table: &[u8] = black_box(&[]);

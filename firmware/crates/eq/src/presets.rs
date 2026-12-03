@@ -232,6 +232,66 @@ impl Bank {
         Some(slot as u8)
     }
 
+    /// The preset list's rows: Off, the built-ins, the filled slots, then
+    /// the card's curve when `card`. Row `row`'s choice; `None` past them
+    /// ("Edit current…").
+    pub fn choice(&self, row: usize, card: bool) -> Option<Choice> {
+        let customs = self.len();
+        match row {
+            0 => Some(Choice::Off),
+            r if r <= PRESETS => Some(Choice::BuiltIn((r - 1) as u8)),
+            r if r <= PRESETS + customs => {
+                self.nth(r - 1 - PRESETS).map(|s| Choice::Custom(s as u8))
+            }
+            r if card && r == PRESETS + customs + 1 => Some(Choice::Card),
+            _ => None,
+        }
+    }
+
+    /// The row of `c` on the preset list ([`Bank::choice`]).
+    pub fn row(&self, c: Choice) -> usize {
+        match c {
+            Choice::Off => 0,
+            Choice::BuiltIn(i) => 1 + usize::from(i),
+            Choice::Custom(s) => {
+                let before = self.slots[..usize::from(s).min(SLOTS)]
+                    .iter()
+                    .flatten()
+                    .count();
+                1 + PRESETS + before
+            }
+            Choice::Card => 1 + PRESETS + self.len(),
+        }
+    }
+
+    /// The gains `c` plays; `card` for the card's curve, flat when off.
+    pub fn gains(&self, c: Choice, card: &[i16; 31]) -> [i16; 31] {
+        match c {
+            Choice::Off => [0; 31],
+            Choice::BuiltIn(i) => gains(usize::from(i)),
+            Choice::Custom(s) => self
+                .slots
+                .get(usize::from(s))
+                .and_then(|c| c.as_ref())
+                .map_or([0; 31], |c| c.gains),
+            Choice::Card => *card,
+        }
+    }
+
+    /// `gains`, edited from what `from` played: the listener's own preset
+    /// takes them, anything else makes a new one in the first free slot,
+    /// or with every slot taken they stay the card's curve. What now
+    /// plays.
+    pub fn edit(&mut self, from: Choice, gains: &[i16; 31]) -> Choice {
+        match from {
+            Choice::Custom(s) if self.slots.get(usize::from(s)).is_some_and(Option::is_some) => {
+                self.set(s, gains);
+                from
+            }
+            _ => self.add(from, gains).map_or(Choice::Card, Choice::Custom),
+        }
+    }
+
     /// Gives custom preset `slot` new gains.
     pub fn set(&mut self, slot: u8, gains: &[i16; 31]) {
         if let Some(Some(c)) = self.slots.get_mut(usize::from(slot)) {

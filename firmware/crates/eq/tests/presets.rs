@@ -239,3 +239,57 @@ fn points_check() {
     assert!(p.is_some());
     assert!(Point::new(240_000, 48000).is_none());
 }
+
+#[test]
+fn the_graph_is_the_curve_and_its_peak() {
+    let gains = presets::gains(8);
+    for rate in [32000, 44100, 96000] {
+        let mut g = [0; response::GRAPH];
+        let peak = response::graph(&gains, rate, &mut g);
+        assert_eq!(peak, response::peak(&gains, rate));
+        let mut freqs: Vec<u32> = response::PEAK_POINTS.to_vec();
+        freqs.extend(TONE_CENTRES.iter().map(|&c| c * 10));
+        let mut mdb = vec![0; freqs.len()];
+        response::curve(&gains, rate, &freqs, &mut mdb);
+        for (a, b) in g.iter().zip(&mdb) {
+            assert!((i32::from(*a) * 100 - b).abs() <= 50, "{a} against {b}");
+        }
+    }
+}
+
+#[test]
+fn rows_choices_and_edits() {
+    let mut bank = Bank::EMPTY;
+    let card = [7; 31];
+    assert_eq!(bank.choice(0, false), Some(Choice::Off));
+    assert_eq!(bank.choice(1, false), Some(Choice::BuiltIn(0)));
+    assert_eq!(bank.choice(PRESETS, false), Some(Choice::BuiltIn(15)));
+    assert_eq!(bank.choice(PRESETS + 1, false), None);
+    assert_eq!(bank.choice(PRESETS + 1, true), Some(Choice::Card));
+    // The first edit of a built-in makes a preset; later ones change it.
+    let mut g = presets::gains(2);
+    g[20] += 5;
+    let c = bank.edit(Choice::BuiltIn(2), &g);
+    assert_eq!(c, Choice::Custom(0));
+    g[21] += 5;
+    assert_eq!(bank.edit(c, &g), c);
+    assert_eq!(bank.gains(c, &card), g);
+    assert_eq!(bank.name(c), Some("Treble boost edit"));
+    bank.add(Choice::Off, &[1; 31]);
+    bank.add(Choice::Off, &[2; 31]);
+    bank.remove(1);
+    // Rows follow the filled slots in order.
+    assert_eq!(bank.choice(PRESETS + 1, true), Some(Choice::Custom(0)));
+    assert_eq!(bank.choice(PRESETS + 2, true), Some(Choice::Custom(2)));
+    assert_eq!(bank.choice(PRESETS + 3, true), Some(Choice::Card));
+    for row in 0..PRESETS + 4 {
+        if let Some(c) = bank.choice(row, true) {
+            assert_eq!(bank.row(c), row);
+        }
+    }
+    assert_eq!(bank.gains(Choice::Card, &card), card);
+    assert_eq!(bank.gains(Choice::Off, &card), [0; 31]);
+    // Every slot taken: an edit stays the card's curve.
+    while bank.add(Choice::Off, &[3; 31]).is_some() {}
+    assert_eq!(bank.edit(Choice::BuiltIn(0), &[4; 31]), Choice::Card);
+}

@@ -191,3 +191,41 @@ pub fn peak(gains: &[i16; 31], rate: u32) -> i32 {
     }
     peak
 }
+
+/// The automatic preamp for a response whose highest point is `peak`
+/// thousandths of a dB, in tenths: the peak taken off with the player's 3
+/// thousandths of margin, to the nearest tenth; none for a peak at or
+/// below 0 dB.
+pub fn auto_preamp(peak: i32) -> i16 {
+    if peak > 0 {
+        (-(peak + 3 + 50) / 100) as i16
+    } else {
+        0
+    }
+}
+
+/// Points on the EQ screens' graph: [`PEAK_POINTS`], about a sixth of an
+/// octave apart, then the five tone controls' centres.
+pub const GRAPH: usize = PEAK_POINTS.len() + crate::points::TONE_CENTRES.len();
+
+/// What the EQ screens draw for `gains` at `rate`: the realised response
+/// at the [`GRAPH`] points in tenths of a dB (0 at and above Nyquist),
+/// and the highest of the first 61 in thousandths, as [`peak`] has it.
+pub fn graph(gains: &[i16; 31], rate: u32, out: &mut [i16; GRAPH]) -> i32 {
+    let shapes = shapes(gains, rate);
+    let mut peak = i32::MIN;
+    let tones = crate::points::TONE_CENTRES.map(|hz| hz * 10);
+    for (i, (o, &f)) in out
+        .iter_mut()
+        .zip(PEAK_POINTS.iter().chain(&tones))
+        .enumerate()
+    {
+        let mdb = Point::new(f, rate).map(|p| at(&shapes, &p));
+        if i < PEAK_POINTS.len() {
+            peak = peak.max(mdb.unwrap_or(i32::MIN));
+        }
+        let mdb = mdb.unwrap_or(0);
+        *o = ((mdb + if mdb < 0 { -50 } else { 50 }) / 100) as i16;
+    }
+    peak
+}

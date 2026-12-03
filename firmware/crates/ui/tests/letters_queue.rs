@@ -9,7 +9,7 @@ use neo_ui::jump;
 use neo_ui::scene::{Paint, Scene};
 use neo_ui::screens::{self, initial_label};
 use neo_ui::state::{
-    AppState, BtAutoOff, Command, DacFilter, Entry, EntryKind, Folder, Initial, Initials,
+    AppState, BtAutoOff, Command, DacFilter, Entry, EntryKind, EqView, Folder, Initial, Initials,
     NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, Rows, Settings, Theme,
 };
 use neo_ui::text::Fonts;
@@ -84,7 +84,6 @@ fn state<'a>(
         queue: Folder::whole("Queue", 0, queue),
         playing: Some(playing()),
         settings: Settings {
-            eq: 0,
             dac_filter: DacFilter::FastLowLatency,
             power: PowerProfile::Balanced.values(),
             theater: false,
@@ -93,7 +92,7 @@ fn state<'a>(
             bt_auto_off: BtAutoOff::Never,
             lyrics: false,
         },
-        eq_presets: &[],
+        eq: EqView::EMPTY,
         playlists: lists,
     }
 }
