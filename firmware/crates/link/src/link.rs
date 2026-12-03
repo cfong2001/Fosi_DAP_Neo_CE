@@ -348,6 +348,16 @@ impl<P: Port, R: Reader> Link<P, R> {
         self.pending.is_some()
     }
 
+    /// The ring has room for another stream's record, so an OPEN with
+    /// [`Flush::Keep`] is taken. A stream keeps its record until core 0
+    /// has read its last byte, not only until core 1 ends it, and core 1
+    /// decodes far ahead of the output: short tracks fill all
+    /// [`MAX_STREAMS`] records while their PCM waits in the ring.
+    pub fn can_follow(&mut self) -> bool {
+        self.note_played();
+        self.streams.len() < MAX_STREAMS
+    }
+
     /// Checks `image`, places it and releases core 1 (ABI.md "Load and
     /// start", steps 1 to 5). [`Event::Ready`] follows from [`Link::poll`]
     /// once core 1 answers. Core 1 stays held in reset if the image is bad.
@@ -478,7 +488,7 @@ impl<P: Port, R: Reader> Link<P, R> {
         flush: Flush,
     ) -> Result<(), LinkError> {
         self.check_command()?;
-        if flush == Flush::Keep && self.streams.len() == MAX_STREAMS {
+        if flush == Flush::Keep && !self.can_follow() {
             return Err(LinkError::Busy);
         }
         let size = u32::try_from(input.size()).map_err(|_| LinkError::TooLarge)?;
