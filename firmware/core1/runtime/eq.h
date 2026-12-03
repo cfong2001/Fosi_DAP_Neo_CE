@@ -26,8 +26,13 @@ void ce_eq_init(const volatile ce_host_block *host, volatile ce_dsp_block *page)
  * CE_EQ_RESET. */
 int ce_eq_take(uint32_t seg);
 
-/* 1 when the parameters in use change nothing: no bands and unity gain. */
+/* 1 when the parameters in use change nothing: no bands, unity gain and no
+ * crossfade. */
 int ce_eq_bypass(void);
+
+/* The bypass passed `frames` frames of `src`: the first band's input history
+ * follows them, so bands that start later start from the signal. */
+void ce_eq_follow(const uint8_t *src, uint32_t frames, uint32_t bytes, uint32_t channels);
 
 /* Filters `frames` (1 to CE_EQ_BLOCK) frames of `src`, `bytes` (2 or 3) a
  * sample and `channels` (1 or 2) a frame, into the ring of `ring_mask + 1`

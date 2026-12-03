@@ -14,7 +14,11 @@ resume at the first track). OK held with Power turns the lyrics on and
 off on Now Playing, and the settings written in between say so. The steps end
 with the jump's overlay, "Play next", "Add to queue", the queue view, a
 skip to the queued track, and the queue again after a second boot on the
-card as the first left it (the settings written, the power cut).
+card as the first left it (the settings written, the power cut). On the
+way, the equalizer: the preset list, a row auditioned, the editor, a
+grabbed band raised 1 dB, which makes a preset of the listener's own
+("Bass boost edit"); after the second boot the list shows that preset
+again, read back from /NEOCE.CFG.
 
 The same card, as the device will read it (titles, album artist, codec,
 rate, depth, size, the bitrate and length the device works out), is
@@ -66,15 +70,6 @@ LYRICS = {'Horizons/01 Ember.flac': 'ember.lrc'}
 LADDER = {'volup': 20, 'voldown': 150}
 PLAYLIST = ('Road trip.m3u', 'Road trip', ['Horizons/02 Tide.flac', 'Horizons/01 Ember.flac',
                                           'missing.flac'])
-# The device's presets (device/src/view.rs), in tenths of a dB.
-PRESETS = [
-    ('Flat', [0] * 31),
-    ('Bass boost', [60, 60, 60, 60, 50, 50, 40, 30, 20, 10] + [0] * 21),
-    ('Vocal', [-30, -30, -20, -20, -10, -10, 0, 0, 0, 0, 0, 10, 20, 30, 30, 40, 40, 30, 30, 20, 10,
-               10, 0, 0, 0, 0, -10, -10, -20, -20, -20]),
-    ('Treble lift', [0] * 20 + [10, 10, 20, 20, 30, 30, 40, 40, 40, 40, 40]),
-    ('Card EQ', [0] * 31),
-]
 CFG = b'neo-settings 1\nfocus off\nlast /Horizons/01 Ember.flac\n'.ljust(1024, b'\n')
 # The steps, as simulator script lines; the emulation does the same.
 STEPS = '''\
@@ -113,6 +108,25 @@ press ok
 shot dev_settings
 press ok
 shot dev_eq
+wheel 1
+wait 300
+shot dev_eq_preview
+press ok
+press ok
+wheel 20
+press ok
+shot dev_eq_edit
+wheel 1
+press ok
+press ok
+wheel 1
+wait 200
+wheel 1
+shot dev_eq_band
+press ok
+hold ok 800
+hold ok 800
+shot dev_eq_custom
 hold ok 800
 wheel 1
 press ok
@@ -162,10 +176,21 @@ wheel 1
 up ok
 wait 2000
 shot dev_queue_after
+EQ_AGAIN
 hold ok 800
 press power
 shot dev_lock
 '''
+# From the queue view to the preset list, which shows the preset the
+# first boot made, read back from /NEOCE.CFG on the second.
+EQ_AGAIN = '''hold ok 800
+hold ok 800
+wheel 3
+press ok
+press ok
+shot dev_eq_saved
+'''
+STEPS = STEPS.replace('EQ_AGAIN\n', EQ_AGAIN)
 # After a power cut: the second boot's steps, to the same queue view.
 AFTER = '''press ok
 down ok
@@ -173,7 +198,7 @@ wheel 1
 up ok
 wait 2000
 shot dev_queue_after
-'''
+''' + EQ_AGAIN
 
 
 # The card: FAT32 with long names, files contiguous.
@@ -320,8 +345,7 @@ def card():
                         '# player, as the device reads it, then the same key presses.',
                         'world Music', 'clock off', 'battery off', 'bluetooth off',
                         'headphones on', 'theme dark', 'theater on', 'focus off', 'mode once',
-                        'autooff 10', 'eq 0', 'dac 0', 'power 60 30 10', 'noart off']
-    lines += [f'preset {name} | {" ".join(map(str, gains))}' for name, gains in PRESETS]
+                        'autooff 10', 'eq off', 'dac 0', 'power 60 30 10', 'noart off']
     lines += ['folder Horizons', 'folder Letters']
     for path, vector, title, cover in TRACKS:
         comments = [f'TITLE={title}'] if title else []
@@ -531,19 +555,33 @@ def main():
     # and shows the same queue, from /NEOCE.CFG.
     dev.laps(4000)
     written = dict(dev.board.sd.card.written)
-    lba, cfg = next((n, b) for n, b in written.items() if b.startswith(b'neo-settings'))
+    block, total = volume
+
+    def text(lba):
+        """The settings file from `lba`: 4 KiB, 8 sectors, as last written."""
+        return b''.join(written.get(lba + i) or block(lba + i) for i in range(8))
+
+    # The settings as last written: the copy holding the custom preset. A
+    # file too small for them is replaced by a new one of 4 KiB.
+    lba = next(n for n, b in written.items()
+               if b.startswith(b'neo-settings') and b'\neq-custom-' in text(n))
+    cfg = text(lba).split(b'\n\n')[0] + b'\n'   # padded with newlines
     assert b'\nqueue ' in cfg, 'the settings written hold no queue'
     # The resumed track lasts 0.2 s: repeated, so the queue stays to be seen.
     assert b'\nrepeat off\n' in cfg and b'\nlyrics off\n' in cfg
-    written[lba] = cfg.replace(b'\nrepeat off\n', b'\nrepeat one\n')
-    block, total = volume
+    custom = next(line for line in cfg.decode().splitlines() if line.startswith('eq-custom-'))
+    assert custom.startswith('eq-custom-1 Bass boost edit: '), custom
+    assert b'\neq-preset Bass boost edit\n' in cfg
+    edited = text(lba).replace(b'\nrepeat off\n', b'\nrepeat one\n')
+    for i in range(8):
+        written[lba + i] = edited[512 * i:512 * (i + 1)]
     again = Device(path.read_bytes(), (lambda n: written.get(n) or block(n), total))
     again.laps(2000)
     walk(again, AFTER, ' (second boot)')
     assert not failures, '; '.join(failures)
     queue = next(line for line in cfg.decode().splitlines() if line.startswith('queue '))
-    print(f'test_ui: {shots} screens equal ui-sim\'s goldens pixel for pixel, the last after a '
-          f'second boot (settings line "{queue}"); longest main-loop pass {dev.busy} '
+    print(f'test_ui: {shots} screens equal ui-sim\'s goldens pixel for pixel, the last two '
+          f'after a second boot (settings lines "{queue}" and "{custom}"); longest main-loop pass {dev.busy} '
           f'instructions; stack {dev.board.stack_used()} of 16384 bytes; '
           f'{time.monotonic() - started:.0f} s')
 

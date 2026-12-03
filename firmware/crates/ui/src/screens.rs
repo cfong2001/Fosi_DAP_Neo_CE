@@ -8,13 +8,13 @@ use neo_ui_assets as icons;
 use crate::gfx::{Rect, WIDTH};
 use crate::scene::{Align, Buf, Label, Overflow, Paint, Scene, dim};
 use crate::state::{
-    AppState, BtAutoOff, DacFilter, EntryKind, EqSource, Folder, Initial, Lyrics, NowPlaying,
-    PlayMode, PowerProfile, Theme,
+    AppState, BtAutoOff, DacFilter, EntryKind, Folder, Initial, Lyrics, NowPlaying, PlayMode,
+    PowerProfile, Theme,
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
-    HOME, HomeItem, LYRIC_PITCH, Queued, SETTINGS, Screen, SettingsItem, Toast, Ui, list_len,
-    scroll_offset, visible_rows,
+    EQ_ROWS, EqMode, EqRow, HOME, HomeItem, LYRIC_PITCH, Queued, SETTINGS, Screen, SettingsItem,
+    Toast, Ui, list_len, scroll_offset, visible_rows,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -359,6 +359,7 @@ fn title_of(screen: Screen) -> &'static str {
         Screen::Playlists => "Playlists",
         Screen::Settings => "Settings",
         Screen::Eq => "Equalizer",
+        Screen::EqEdit => "Edit EQ",
         Screen::DacFilter => "DAC filter",
         Screen::Power => "Power Profile",
         Screen::NowPlaying => "Now Playing",
@@ -369,6 +370,24 @@ fn title_of(screen: Screen) -> &'static str {
 
 /// Describes the frame for `now` into `scene`.
 pub fn build<'a>(ui: &Ui, state: &AppState<'a>, now: u32, fonts: &Fonts, scene: &mut Scene<'a>) {
+    build_with(ui, state, now, fonts, scene, eq_screens);
+}
+
+/// What draws the EQ screens under their header, [`eq_screens`] or the
+/// device's way to it.
+pub type EqPart = for<'a> fn(&mut Scene<'a>, &Ui, &AppState<'a>, u32, &Fonts);
+
+/// [`build`], with the EQ screens drawn by `eq`. The device keeps their
+/// code in its "eq" overlay and builds and paints those screens while the
+/// overlay is in the window, so its strings outlive no frame.
+pub fn build_with<'a>(
+    ui: &Ui,
+    state: &AppState<'a>,
+    now: u32,
+    fonts: &Fonts,
+    scene: &mut Scene<'a>,
+    eq: EqPart,
+) {
     scene.clear();
     let p = palette(state.theme);
     if ui.locked() {
@@ -380,6 +399,7 @@ pub fn build<'a>(ui: &Ui, state: &AppState<'a>, now: u32, fonts: &Fonts, scene: 
                 None => empty(scene, state, p, "Nothing playing"),
             },
             Screen::TrackInfo => track_info(scene, state, p),
+            Screen::Eq | Screen::EqEdit => eq(scene, ui, state, now, fonts),
             screen => lists(scene, ui, state, screen, now, p, fonts),
         }
     }
@@ -415,7 +435,7 @@ fn lists<'a>(
     };
     header(scene, state, title, p);
     let level = ui.level();
-    let mut ctx = ListCtx {
+    let ctx = ListCtx {
         top_y: HEADER,
         rows: visible_rows(screen),
         len: list_len(screen, state),
@@ -488,7 +508,7 @@ fn lists<'a>(
             let (label, value) = match item {
                 SettingsItem::Eq => (
                     "Equalizer",
-                    Label::Str(state.eq_presets.get(s.eq).map_or("Off", |e| e.name)),
+                    Label::Str(state.eq.row_name(state.eq.committed)),
                 ),
                 SettingsItem::DacFilter => ("DAC filter", Label::Str(s.dac_filter.name())),
                 SettingsItem::Power => (
@@ -524,49 +544,6 @@ fn lists<'a>(
             );
             r
         }),
-        Screen::Eq => {
-            let graph = Rect::new(0, HEADER, WIDTH, 116);
-            scene.push(graph, Paint::Fill(p.bg));
-            let shown = state
-                .eq_presets
-                .get(usize::from(level.cursor))
-                .map_or([0; 31], |e| e.gains);
-            scene.push(
-                Rect::new(12, HEADER + 10, 217, 80),
-                Paint::EqBars {
-                    gains: shown,
-                    bar: p.accent,
-                    axis: p.line,
-                },
-            );
-            for (band, label) in [(0, "20"), (10, "200"), (20, "2k"), (30, "20k")] {
-                let x = 12 + band * 7 + 2;
-                text(
-                    scene,
-                    Rect::new(x - 20, HEADER + 94, 40, 15),
-                    Label::Str(label),
-                    Face::Small,
-                    p.dim,
-                    Align::Center,
-                    Overflow::Clip,
-                );
-            }
-            ctx.top_y = HEADER + 116;
-            list(scene, &ctx, p, |i| {
-                let e = state.eq_presets[i];
-                let mut r = Row::new(Label::Str(e.name));
-                r.sub = Some(match e.source {
-                    EqSource::BuiltIn => Label::Str("31 bands"),
-                    EqSource::AutoEq { rms_tenths } => Label::Buf(Buf::format(format_args!(
-                        "AutoEQ · fit within {}.{} dB",
-                        rms_tenths / 10,
-                        rms_tenths % 10
-                    ))),
-                });
-                r.radio = Some(i == s.eq);
-                r
-            });
-        }
         Screen::DacFilter => list(scene, &ctx, p, |i| {
             let f = DacFilter::ALL[i];
             let mut r = Row::new(Label::Str(f.name()));
@@ -599,8 +576,347 @@ fn lists<'a>(
                 );
             }
         }
-        Screen::NowPlaying | Screen::TrackInfo => {}
+        Screen::NowPlaying | Screen::TrackInfo | Screen::Eq | Screen::EqEdit => {}
     }
+}
+
+/// The EQ screens: the preset list under its graph, or the editor.
+pub fn eq_screens<'a>(
+    scene: &mut Scene<'a>,
+    ui: &Ui,
+    state: &AppState<'a>,
+    now: u32,
+    fonts: &Fonts,
+) {
+    let p = palette(state.theme);
+    let screen = ui.screen();
+    let e = &state.eq;
+    let title = match screen {
+        Screen::EqEdit => e.name,
+        _ => title_of(screen),
+    };
+    header(scene, state, title, p);
+    let level = ui.level();
+    let mut ctx = ListCtx {
+        top_y: HEADER + GRAPH_H,
+        rows: visible_rows(screen),
+        len: list_len(screen, state),
+        first: level.top,
+        cursor: level.cursor,
+        scroll_ms: ui.scroll_elapsed(now),
+        fonts,
+    };
+    if screen == Screen::EqEdit {
+        eq_edit(scene, ui, state, &mut ctx, p);
+        return;
+    }
+    // Off has no preamp; the last row edits what plays.
+    let row = usize::from(level.cursor);
+    let left = match row {
+        0 => "EQ off",
+        r if r == e.edit_row() => e.name,
+        _ => "",
+    };
+    eq_graph(scene, state, p, Label::Str(left), None, row != 0);
+    list(scene, &ctx, p, |i| {
+        let mut r = Row::new(Label::Str(e.row_name(i)));
+        if i == e.edit_row() {
+            r.chevron = true;
+        } else {
+            r.radio = Some(i == e.committed);
+        }
+        r
+    });
+}
+
+/// The EQ graph's height under the header.
+const GRAPH_H: i16 = 116;
+/// Where the curve is drawn: 212 px for 61 points, 6 px a sixth of an
+/// octave; ±12 dB in 72 px.
+const PLOT: Rect = Rect::new(14, HEADER + 22, 212, 74);
+/// The tone controls' centres across the plot, thousandths of its width
+/// (log10(f / 20 Hz) / 3).
+const TONE_X: [i16; 5] = [159, 366, 566, 767, 926];
+
+/// Tenths of a dB as "+3.5 dB", "-12.0 dB" or "0.0 dB".
+fn db(tenths: i16) -> Buf {
+    let sign = match tenths {
+        t if t > 0 => "+",
+        t if t < 0 => "-",
+        _ => "",
+    };
+    let t = tenths.unsigned_abs();
+    Buf::format(format_args!("{sign}{}.{} dB", t / 10, t % 10))
+}
+
+/// A band's centre, tenths of a hertz, as "31.5 Hz", "250 Hz", "1.0 kHz"
+/// or "12.5 kHz".
+fn hertz(tenths: u32) -> Buf {
+    let hz = tenths / 10;
+    if hz >= 1000 {
+        let frac = hz % 1000 / 10;
+        if frac.is_multiple_of(10) {
+            Buf::format(format_args!("{}.{} kHz", hz / 1000, frac / 10))
+        } else {
+            Buf::format(format_args!("{}.{:02} kHz", hz / 1000, frac))
+        }
+    } else if !tenths.is_multiple_of(10) {
+        Buf::format(format_args!("{hz}.{} Hz", tenths % 10))
+    } else {
+        Buf::format(format_args!("{hz} Hz"))
+    }
+}
+
+/// The EQ graph: the realised curve of what the screen shows, a readout
+/// on its left, the preamp on its right when `preamp`, and a marker at
+/// `marker` (thousandths of the plot's width).
+fn eq_graph<'a>(
+    scene: &mut Scene<'a>,
+    state: &AppState<'a>,
+    p: &Palette,
+    left: Label<'a>,
+    marker: Option<i16>,
+    preamp: bool,
+) {
+    let e = &state.eq;
+    scene.push(Rect::new(0, HEADER, WIDTH, GRAPH_H), Paint::Fill(p.bg));
+    let line = Rect::new(PAD, HEADER + 5, WIDTH - 2 * PAD, 15);
+    text(
+        scene,
+        line,
+        left,
+        Face::Small,
+        p.fg,
+        Align::Left,
+        Overflow::Clip,
+    );
+    if preamp {
+        let preamp = Buf::format(format_args!("Preamp {}", db(e.preamp).as_str()));
+        text(
+            scene,
+            line,
+            Label::Buf(preamp),
+            Face::Small,
+            p.dim,
+            Align::Right,
+            Overflow::Clip,
+        );
+    }
+    if e.curve.len() > 61 {
+        scene.push(
+            PLOT,
+            Paint::Curve {
+                points: &e.curve[..61],
+                line: p.accent,
+                fill: dim(p.bg, p.accent, 56),
+                grid: p.line,
+                zero: dim(p.bg, p.fg, 96),
+            },
+        );
+    }
+    if let Some(at) = marker {
+        let x = PLOT.x + (i32::from(PLOT.w - 1) * i32::from(at) / 1000) as i16;
+        scene.push(Rect::new(x, PLOT.y, 1, PLOT.h), Paint::Fill(p.fg));
+    }
+    for (k, label) in ["20", "200", "2k", "20k"].into_iter().enumerate() {
+        let x = PLOT.x + (PLOT.w - 1) * k as i16 / 3;
+        text(
+            scene,
+            Rect::new(x - 20, HEADER + 98, 40, 15),
+            Label::Str(label),
+            Face::Small,
+            p.dim,
+            Align::Center,
+            Overflow::Clip,
+        );
+    }
+}
+
+/// The equalizer editor: the graph, then its rows, the tone controls or
+/// the bands, as the wheel's mode has it.
+fn eq_edit<'a>(
+    scene: &mut Scene<'a>,
+    ui: &Ui,
+    state: &AppState<'a>,
+    ctx: &mut ListCtx,
+    p: &Palette,
+) {
+    let e = &state.eq;
+    let u = ui.eq();
+    let tone = usize::from(u.tone.min(4));
+    let band = usize::from(u.band.min(30));
+    let (left, marker) = match u.mode {
+        _ if u.compare => (Label::Str("EQ off to compare"), None),
+        EqMode::Rows => (Label::Str(""), None),
+        EqMode::Tone => (
+            Label::Str(neo_eq::presets::TONE_NAMES[tone]),
+            Some(TONE_X[tone]),
+        ),
+        EqMode::Bands => (
+            Label::Buf(hertz(neo_eq::BANDS[band].centre)),
+            Some(band as i16 * 1000 / 30),
+        ),
+    };
+    eq_graph(scene, state, p, left, marker, true);
+    let top = HEADER + GRAPH_H;
+    let area = Rect::new(0, top, WIDTH, 320 - top);
+    let hint = if u.grabbed {
+        "Turn to set, OK when done"
+    } else {
+        "OK to adjust, hold OK for the list"
+    };
+    match u.mode {
+        EqMode::Rows => {
+            ctx.top_y = top;
+            list(scene, ctx, p, |i| {
+                let row = EQ_ROWS[i];
+                let mut r = Row::new(Label::Str(match row {
+                    EqRow::Tone => "Tone",
+                    EqRow::Bands => "Bands",
+                    EqRow::Preamp => "Preamp",
+                    EqRow::Flat => "Reset to flat",
+                    EqRow::Delete if u.armed => "OK again to delete",
+                    EqRow::Delete => "Delete",
+                }));
+                match row {
+                    EqRow::Tone => {
+                        r.sub = Some(Label::Str("Bass, mids, presence, air"));
+                        r.chevron = true;
+                    }
+                    EqRow::Bands => {
+                        r.sub = Some(Label::Str("31 bands, 20 Hz to 20 kHz"));
+                        r.chevron = true;
+                    }
+                    EqRow::Preamp => {
+                        r.value = Some(Label::Str(if e.preamp_auto { "Auto" } else { "Fixed" }));
+                        r.sub = Some(if u.grabbed {
+                            Label::Str(hint)
+                        } else {
+                            Label::Buf(db(e.preamp))
+                        });
+                    }
+                    _ => {}
+                }
+                r
+            });
+        }
+        EqMode::Tone => {
+            scene.push(area, Paint::Fill(p.bg));
+            for (s, name) in neo_eq::presets::TONE_NAMES.into_iter().enumerate() {
+                let y = top + 2 + 28 * s as i16;
+                let selected = s == tone;
+                let ground = if selected && !u.grabbed {
+                    p.accent
+                } else if selected {
+                    p.panel
+                } else {
+                    p.bg
+                };
+                if selected {
+                    let pill = Rect::new(4, y, WIDTH - 8, 26);
+                    scene.push(
+                        pill,
+                        Paint::RoundRect {
+                            color: ground,
+                            radius: 8,
+                        },
+                    );
+                    if u.grabbed {
+                        scene.push(
+                            pill,
+                            Paint::Outline {
+                                color: p.accent,
+                                radius: 8,
+                                width: 2,
+                            },
+                        );
+                    }
+                }
+                let row = Rect::new(PAD, y + 4, WIDTH - 2 * PAD, 20);
+                text(
+                    scene,
+                    row,
+                    Label::Str(name),
+                    Face::Body,
+                    p.fg,
+                    Align::Left,
+                    Overflow::Clip,
+                );
+                let centre = neo_eq::presets::TONE_CENTRES[s] * 10;
+                let label = Rect::new(96, y + 6, 70, 15);
+                let sub = dim(ground, p.fg, 160);
+                text(
+                    scene,
+                    label,
+                    Label::Buf(hertz(centre)),
+                    Face::Small,
+                    sub,
+                    Align::Left,
+                    Overflow::Clip,
+                );
+                let value = e.curve.get(61 + s).copied().unwrap_or(0);
+                text(
+                    scene,
+                    row,
+                    Label::Buf(db(value)),
+                    Face::Body,
+                    p.fg,
+                    Align::Right,
+                    Overflow::Clip,
+                );
+            }
+            eq_hint(scene, p, hint);
+        }
+        EqMode::Bands => {
+            scene.push(area, Paint::Fill(p.bg));
+            let pill = Rect::new(40, top + 4, WIDTH - 80, 28);
+            let ground = if u.grabbed { p.accent } else { p.panel };
+            scene.push(
+                pill,
+                Paint::RoundRect {
+                    color: ground,
+                    radius: 14,
+                },
+            );
+            let readout = Buf::format(format_args!(
+                "{}  {}",
+                hertz(neo_eq::BANDS[band].centre).as_str(),
+                db(e.gains[band]).as_str()
+            ));
+            text(
+                scene,
+                Rect::new(pill.x, pill.y + 4, pill.w, 20),
+                Label::Buf(readout),
+                Face::Body,
+                p.fg,
+                Align::Center,
+                Overflow::Clip,
+            );
+            scene.push(
+                Rect::new(12, top + 42, 217, 112),
+                Paint::EqBars {
+                    gains: e.gains,
+                    bar: dim(p.bg, p.fg, 120),
+                    axis: p.line,
+                    select: band as u8,
+                    hi: p.accent,
+                },
+            );
+            eq_hint(scene, p, hint);
+        }
+    }
+}
+
+fn eq_hint<'a>(scene: &mut Scene<'a>, p: &Palette, hint: &'a str) {
+    text(
+        scene,
+        Rect::new(PAD, 300, WIDTH - 2 * PAD, 15),
+        Label::Str(hint),
+        Face::Small,
+        p.dim,
+        Align::Center,
+        Overflow::Ellipsis,
+    );
 }
 
 /// A list of folder entries, by label.

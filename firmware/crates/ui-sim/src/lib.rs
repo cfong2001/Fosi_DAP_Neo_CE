@@ -8,7 +8,8 @@
 //! bluetooth on|off          headphones on|off    mode once|all|one|shuffle
 //! play <track> [paused]     stop                 elapsed <seconds>
 //! noart on|off              power <brightness> <screen s> <off min>
-//! eq <preset>               dac <filter>
+//! eq off|<row>              dac <filter>
+//! preamp auto|<tenths>      (the EQ's preamp)
 //! lyrics on|off             lrc <track> <file>   (lyrics/<file> for a track)
 //! elapsed-ms <ms>
 //! at <ms>                   wait <ms>            (advance the clock, then tick)
@@ -25,7 +26,8 @@
 //! folder <path>
 //! track <path> | <title> | <artist> | <album> | <format> | <rate> <bits> <kbps> <size> <ms> | <cover.jpg> [| <lyrics.lrc>]
 //! playlist <path> | <name> | <entries> <resolved> <missing>
-//! preset <name> | <31 gains in tenths of a dB>
+//! custom <name> | <31 gains in tenths of a dB>   (a preset of the listener's)
+//! card <31 gains in tenths of a dB>              (the settings' own curve)
 //! ```
 //!
 //! Buttons: ok back play prev next power volup voldown. Each `shot` renders
@@ -116,6 +118,7 @@ impl<'f> Run<'f> {
     }
 
     fn feed(&mut self, raw: Raw) {
+        self.sim.prepare(self.ui.eq_shown());
         let cmd = {
             let state = self.sim.state();
             self.ui.raw(raw, self.now, &state)
@@ -129,6 +132,7 @@ impl<'f> Run<'f> {
         // Tick every 10 ms, as the device's frame loop would.
         while self.now < to {
             self.now = (self.now + 10).min(to);
+            self.sim.prepare(self.ui.eq_shown());
             let cmd = {
                 let state = self.sim.state();
                 self.ui.tick(self.now, &state)
@@ -141,6 +145,7 @@ impl<'f> Run<'f> {
 
     /// Renders the current frame, checked three ways.
     pub fn shot(&mut self) -> Result<Vec<u16>, String> {
+        self.sim.prepare(self.ui.eq_shown());
         let state = self.sim.state();
         let mut scene = Scene::default();
         neo_ui::screens::build(&self.ui, &state, self.now, &self.fonts, &mut scene);
@@ -270,14 +275,21 @@ impl<'f> Run<'f> {
                 );
             }
             _ => {
-                let [name, gains] = fields[..] else {
-                    return Err("preset NAME | 31 GAINS".into());
+                let (name, gains) = match fields[..] {
+                    [name, gains] if cmd == "custom" => (name, gains),
+                    [gains] if cmd == "card" => ("", gains),
+                    _ => return Err("custom NAME | 31 GAINS, or card 31 GAINS".into()),
                 };
                 let g: Vec<i16> = gains
                     .split_whitespace()
                     .filter_map(|v| v.parse().ok())
                     .collect();
-                s.add_preset(name, g.try_into().map_err(|_| "preset needs 31 gains")?);
+                let g: [i16; 31] = g.try_into().map_err(|_| "31 gains needed")?;
+                if cmd == "card" {
+                    s.eq.card = g;
+                } else {
+                    s.add_custom(name, g);
+                }
             }
         }
         Ok(())
@@ -365,7 +377,16 @@ impl<'f> Run<'f> {
                     power_off_min: num(words.next())?,
                 }
             }
-            "eq" => s.settings.eq = num(arg)?,
+            "eq" => match arg {
+                Some("off") => s.eq.set_row(0),
+                _ => s.eq.set_row(num(arg)?),
+            },
+            "preamp" => {
+                s.eq.preamp = match arg {
+                    Some("auto") => None,
+                    _ => Some(num(arg)?),
+                }
+            }
             "dac" => {
                 s.settings.dac_filter = *DacFilter::ALL.get(num::<usize>(arg)?).ok_or("dac 0..4")?
             }
@@ -386,7 +407,7 @@ impl<'f> Run<'f> {
             "down" => self.feed(Raw::Down(button(arg.unwrap_or(""))?)),
             "up" => self.feed(Raw::Up(button(arg.unwrap_or(""))?)),
             "wheel" => self.feed(Raw::Wheel(num(arg)?)),
-            "world" | "folder" | "track" | "playlist" | "preset" => {
+            "world" | "folder" | "track" | "playlist" | "custom" | "card" => {
                 let rest = line[cmd.len()..].trim();
                 self.world(cmd, rest)?;
             }

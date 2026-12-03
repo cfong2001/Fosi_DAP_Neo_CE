@@ -413,6 +413,41 @@ slow, where test_ui turns the emulated wheel at a detent every 2 ms,
 which reads fast, so a screen that uses the speed needs both to agree.
 Not yet run on hardware.
 
+Unit 4g status (2026-12-03): done in emulation. The 31-band EQ has new
+screens (DESIGN.md, "Equalizer"). Settings, Equalizer opens a list of
+presets under a graph of the realised curve of the row under the cursor
+(the 0 dB line, a grid at 6 and 12 dB, frequency labels, a dim fill to
+0 dB, the preamp): Off, 16 built-in curves of this project's own control
+points, the listener's own presets, "Card EQ" when the card's curve
+matches none, then "Edit current". The graph follows every detent; the
+row plays once the wheel rests; OK keeps it and goes back, a long OK goes
+back to what played. The editor edits what plays: five tone controls or
+the 31 bands, a value grabbed with OK, 0.5 dB a detent (1 dB with
+detents under 60 ms apart), the preamp (Auto or fixed), Reset to flat and
+Delete; OK with Power compares against flat. The first edit of a
+built-in or the card's curve saves a preset of the listener's own (up to
+8, named automatically) in `/NEOCE.CFG`, whose older files sound the
+same. Core 1 crossfades every change. Measured (`tests/test_eq.py`, a
+1 kHz sine at -6 dBFS, both cores emulated at the clocks the image
+sets): the frame after each of 22 detents redraws the graph and ends
+13.1 to 24.4 ms after the detent, and no frame on the EQ screens takes
+longer than 12.67 ms (target 15.3); Off to Bass boost starts 262 ms after
+the detent (target 300); a 0.5 dB edit starts 44 to 48 ms after it
+(target 50); the worst distance from an ideal crossfade is -86.6 dBFS for
+the audition and -92.7 dBFS for the edits (target -50; the host model's
+worst over 18 preset pairs is -88.6 and over 27 edits -51.2); no
+underrun. `tests/test_latency.py`: keys within 8 ms, 31 bands at 96 kHz
+keep core 1 busy 19%, no underrun. `tests/test_ui.py`: 27 screens equal
+ui-sim's goldens pixel for pixel, among them the list, an audition, the
+editor, a grabbed band and, after a second boot, the preset the first
+made, read back from the card. `tests/test_frame.py`: every frame within 16.67 ms, the longest 15.30 ms. Module 0 holds 155,412 of its
+159,744 bytes (4,332 left, 7,708 at unit 4f); free RAM is 33,788 bytes;
+the thread's stack peaks at 13,960 bytes. Deviations from the design:
+the row plays after 100 ms of rest, not 250 (with 250 the audition would
+start about 410 ms after the detent); the graph, matching and editing
+run in the "eq" overlay with the screens' scene code. Not yet run on
+hardware.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
@@ -516,4 +551,12 @@ reset. Check: battery current measured against patched CE.
 | 2026-12-03 | STAGED stays 64 KiB | a program reload at 192 kHz needs 38 ms of what it holds (42.7 ms at that rate); the 20 ms target alone would need 30 KiB |
 | 2026-12-03 | No lender for the cover decode and the library's build, nor for the EQ design | the resumed track's cover decodes while the library comes up, and the design has no buffer of its own; WORK already serves the decode and the drawing strips |
 | 2026-12-03 | A 1 KiB reserve per region, checked by `tools/ram_map.py` in `build.sh` | a build that eats the last of a region fails before it is packed, with the map to show where |
+| 2026-12-03 | The EQ screens' scene code, the graph, preset matching and edits in the "eq" overlay; the frame builds, paints and clears those screens inside one overlay call | module 0 overflowed by 856 bytes with them; the overlay keeps the window (14,178 of 17,724 bytes) while the screens show, and no node outlives the call, so no string points into a replaced window |
+| 2026-12-03 | The settings text in a 4 KiB static (`CFG_TEXT`), a new file 4 KiB, rewritten only when its hash changed | 8 presets with names fit; one buffer serves reading, writing and the hash, so the stack carries none of it |
+| 2026-12-03 | Settings read in place (`Settings::read`) | by value, with 8 presets, the mount's stack peaked 1.7 KB higher (15,700 of 16,384 bytes) |
+| 2026-12-03 | The last design kept in a static (`DESIGNED`) and updated band by band (`Design::update`) | an edit redesigns one band, not 31, bit for bit equal to a full design; 1 KB of `.bss` |
+| 2026-12-03 | A row plays after 100 ms of rest, not 250 | 120 ms of settling and about 40 ms of pipeline put a 250 ms rest at about 410 ms, past the 300 ms target; 100 ms gives 262 ms |
+| 2026-12-03 | Core 1 at most 4 ms ahead of the output while the EQ screens show (`out_lead`) | with its whole ring an edit waits 0.37 s; the output's level moved 59 to 63 ms after the detent at 10 ms and 53 to 56 ms at 4 ms, where the crossfade starts 44 to 48 ms after it |
+| 2026-12-03 | Crossfades on core 1: the new chain settles 120 ms (a preset) or 12 ms (an edit), then 1,024 frames | -88.6 and -51.2 dBFS from an ideal crossfade on the host model; the AAC pool gives 1 KiB (144 to 143 KiB) for the crossfade's statics in the mp4 program |
+| 2026-12-03 | What plays is matched to a preset only when a screen names it | a boot then loads no overlay for it, and the update overlay stays in the window, as test_boot checks |
 | 2026-11-30 | Module 0 builds with per-crate levels (eq, hal, link at "s"; theater, update at 2), no cross-crate inlining and MIR level 1 | a coordinate descent over every crate's level and nine compiler flags, about 650 builds, took module 0 from 160,160 to 158,416 bytes with test_frame's longest frame unchanged at 15.98 ms; a 2,000 bytes-per-ms weight found 15.16 ms for 160,016 bytes, not taken |

@@ -119,12 +119,14 @@
  * zeroes the core-1 block, so it runs on across a program reload. */
 #define CE_OPEN_EQ 0x1                /* open_flags: filter this stream */
 #define CE_EQ_RESET 0x1               /* eq_flags: the segment starts from silence */
+#define CE_EQ_FADE_WARM 256           /* frames a change runs unheard before its crossfade, unless eq_warm says */
+#define CE_EQ_FADE_SHIFT 10           /* the crossfade lasts 2^CE_EQ_FADE_SHIFT frames */
 #define CE_EQ_BANDS_MAX 31
 #define CE_EQ_COEFS 5                 /* b0, b1, b2, a1, a2 per band */
 #define CE_EQ_COEF_SHIFT 30
 #define CE_EQ_GAIN_SHIFT 28
 #define CE_EQ_LIMIT 0x20000000
-#define CE_EQ_STATE 0x01021C00        /* in the core-1 page: x1 x2, then y1 y2 e1 e2 per band, per channel */
+#define CE_EQ_STATE 0x01021C00        /* in the core-1 page: x1 x2, then y1 y2 e1 e2 per band, per channel; then the bands it ran with */
 #define CE_EQ_STATE_BYTES 0x00000400
 
 /* Field offsets. The structs below are checked against these. */
@@ -145,7 +147,9 @@
 #define CE_HOST_OFS_EQ_GAIN 0x38
 #define CE_HOST_OFS_EQ_BANDS 0x3C
 #define CE_HOST_OFS_EQ_COEF 0x40
-#define CE_HOST_BYTES 0x2AC
+#define CE_HOST_OFS_OUT_LEAD 0x2AC
+#define CE_HOST_OFS_EQ_WARM 0x2B0
+#define CE_HOST_BYTES 0x2B4
 
 #define CE_DSP_OFS_MAGIC 0x00
 #define CE_DSP_OFS_ABI_VERSION 0x04
@@ -216,6 +220,8 @@ typedef struct ce_host_block {
 	int32_t eq_gain;       /* Q4.28, applied before the bands */
 	uint32_t eq_bands;     /* bands in use, 0 to CE_EQ_BANDS_MAX */
 	int32_t eq_coef[CE_EQ_BANDS_MAX * CE_EQ_COEFS]; /* b0 b1 b2 a1 a2 per band, Q2.30 */
+	uint32_t out_lead;     /* most PCM bytes core 1 keeps ahead of out_tail, 0 for the whole ring */
+	uint32_t eq_warm;      /* frames a change within a segment runs unheard first, 0 for CE_EQ_FADE_WARM */
 } ce_host_block;
 
 /* Written only by core 1, except that core 0 zeroes it while core 1 is in reset. */
@@ -272,6 +278,8 @@ CE_CHECK_OFS(ce_host_block, eq_flags, CE_HOST_OFS_EQ_FLAGS);
 CE_CHECK_OFS(ce_host_block, eq_gain, CE_HOST_OFS_EQ_GAIN);
 CE_CHECK_OFS(ce_host_block, eq_bands, CE_HOST_OFS_EQ_BANDS);
 CE_CHECK_OFS(ce_host_block, eq_coef, CE_HOST_OFS_EQ_COEF);
+CE_CHECK_OFS(ce_host_block, out_lead, CE_HOST_OFS_OUT_LEAD);
+CE_CHECK_OFS(ce_host_block, eq_warm, CE_HOST_OFS_EQ_WARM);
 _Static_assert(sizeof(ce_host_block) == CE_HOST_BYTES, "ce_host_block size");
 
 CE_CHECK_OFS(ce_dsp_block, magic, CE_DSP_OFS_MAGIC);

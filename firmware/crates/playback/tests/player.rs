@@ -268,7 +268,16 @@ impl Core1 for Fake {
             None if self.live.is_some() => self.seg,
             None => return false,
         };
-        if self.eq_for != Some(target) && eq.reset {
+        if self.eq_for == Some(target) {
+            // A change within the segment crossfades, as on core 1.
+            if !self.dsp.change(eq.bands, eq.gain, eq.warm) {
+                self.dsp = Dsp::new();
+                self.dsp.set_coefs(eq.bands);
+                self.dsp.set_gain(eq.gain);
+            }
+            return true;
+        }
+        if eq.reset {
             self.dsp.reset();
         }
         self.eq_for = Some(target);

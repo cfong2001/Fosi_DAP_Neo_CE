@@ -4,19 +4,23 @@
 //! The first line is `neo-settings 1`; a file with another version reads
 //! as the defaults. Then one `key value` per line, in any order; unknown
 //! keys and bad values keep their defaults, so older and newer firmware
-//! share a file. [`Settings::write`] always writes every key, padded with
+//! share a file. The EQ that plays is `eq`, `eq-gains` and `eq-preamp`, as
+//! before custom presets; `eq-preset` names the row it was chosen as, and
+//! each custom preset is a line `eq-custom-N name: 31 gains`. [`Settings::write`] always writes every key, padded with
 //! newlines to the length asked for, because the device rewrites the file
 //! in place and never changes its size.
 
 use crate::Repeat;
 use crate::dsp::{EqSettings, Preamp, RgMode, RgSettings};
+use neo_eq::presets::{Bank, Custom, Name, SLOTS};
 
 pub const VERSION: u32 = 1;
 const MAGIC: &str = "neo-settings";
 /// Longest path kept: the last track, the chosen playlist.
 pub const PATH: usize = 384;
-/// The written text never needs more.
-pub const MAX_BYTES: usize = 2048;
+/// The written text never needs more: three paths of 384 bytes, eight
+/// custom presets of at most 192, the queue and the rest.
+pub const MAX_BYTES: usize = 4096;
 
 /// What the play order holds; [`crate::library::Scope`] without the
 /// index's record.
@@ -68,6 +72,11 @@ pub struct Settings {
     /// Stock's volume steps, 0 to 120.
     pub volume: u8,
     pub eq: EqSettings,
+    /// The preset list's name for `eq` (`eq-preset`), which picks between
+    /// presets with the same gains; empty when the file has none.
+    pub eq_preset: Name,
+    /// The listener's own presets.
+    pub eq_bank: Bank,
     pub rg: RgSettings,
     pub scope: ScopeKind,
     /// The playlist for [`ScopeKind::Playlist`].
@@ -203,6 +212,8 @@ impl Default for Settings {
         Settings {
             volume: 50,
             eq: EqSettings::FLAT,
+            eq_preset: Name::EMPTY,
+            eq_bank: Bank::EMPTY,
             rg: RgSettings::OFF,
             scope: ScopeKind::All,
             playlist: Path::EMPTY,
@@ -231,6 +242,16 @@ impl Settings {
     /// Reads a settings file; anything it cannot use stays at its default.
     pub fn parse(text: &[u8]) -> Settings {
         let mut s = Settings::default();
+        s.read(text);
+        s
+    }
+
+    /// [`Settings::parse`] into `self`, which the device keeps in place: a
+    /// `Settings` with its eight custom presets is too large to pass by
+    /// value on the thread's stack, which a card's mount already fills.
+    pub fn read(&mut self, text: &[u8]) {
+        *self = Settings::default();
+        let s = self;
         let text = match core::str::from_utf8(text) {
             Ok(t) => t,
             Err(e) => core::str::from_utf8(&text[..e.valid_up_to()]).unwrap_or(""),
@@ -241,7 +262,7 @@ impl Settings {
             .and_then(|l| l.strip_prefix(MAGIC))
             .and_then(|v| v.trim().parse::<u32>().ok());
         if version != Some(VERSION) {
-            return s;
+            return;
         }
         for line in lines {
             let (key, value) = line.split_once(' ').unwrap_or((line, ""));
@@ -255,19 +276,11 @@ impl Settings {
                 }
                 "eq" => s.eq.enabled = on_off(value).unwrap_or(s.eq.enabled),
                 "eq-gains" => {
-                    let mut gains = [0i16; 31];
-                    let mut n = 0;
-                    for (g, v) in gains.iter_mut().zip(value.split_whitespace()) {
-                        match v.parse::<i16>() {
-                            Ok(v) => *g = v.clamp(-neo_eq::MAX_GAIN, neo_eq::MAX_GAIN),
-                            Err(_) => break,
-                        }
-                        n += 1;
-                    }
-                    if n == 31 {
+                    if let Some(gains) = gains(value) {
                         s.eq.gains = gains;
                     }
                 }
+                "eq-preset" => s.eq_preset = Name::new(value),
                 "eq-preamp" => {
                     s.eq.preamp = match value {
                         "auto" => Preamp::Auto,
@@ -342,10 +355,13 @@ impl Settings {
                     }
                     s.queue = q;
                 }
-                _ => {}
+                _ => {
+                    if let Some((slot, custom)) = custom(key, value) {
+                        s.eq_bank.slots[slot] = Some(custom);
+                    }
+                }
             }
         }
-        s
     }
 
     /// Writes every key into `out`, then newlines to its end. Returns the
@@ -376,6 +392,23 @@ impl Settings {
                 Preamp::Fixed(t) => Value::Number(t.into()),
             },
         );
+        if !self.eq_preset.as_str().is_empty() {
+            w.line("eq-preset", Value::Text(self.eq_preset.as_str()));
+        }
+        for (i, slot) in self.eq_bank.slots.iter().enumerate() {
+            if let Some(c) = slot {
+                w.put("eq-custom-");
+                w.number(i as i64 + 1);
+                w.put(" ");
+                w.put(c.name.as_str());
+                w.put(":");
+                for g in c.gains {
+                    w.put(" ");
+                    w.number(g.into());
+                }
+                w.put("\n");
+            }
+        }
         let mode = match self.rg.mode {
             RgMode::Off => "off",
             RgMode::Track => "track",
@@ -445,6 +478,35 @@ impl Settings {
         w.out[len..].fill(b'\n');
         Some(len)
     }
+}
+
+/// 31 gains in tenths of a dB, clamped; `None` unless all 31 are there.
+fn gains(value: &str) -> Option<[i16; 31]> {
+    let mut gains = [0i16; 31];
+    let mut words = value.split_whitespace();
+    for g in gains.iter_mut() {
+        let v = words.next()?.parse::<i16>().ok()?;
+        *g = v.clamp(-neo_eq::MAX_GAIN, neo_eq::MAX_GAIN);
+    }
+    Some(gains)
+}
+
+/// `eq-custom-N name: gains`, N from 1 to [`SLOTS`]: the slot and preset.
+fn custom(key: &str, value: &str) -> Option<(usize, Custom)> {
+    let n = key.strip_prefix("eq-custom-")?.parse::<usize>().ok()?;
+    let slot = n.checked_sub(1).filter(|&s| s < SLOTS)?;
+    let (name, rest) = value.split_once(':')?;
+    let name = Name::new(name);
+    if name.as_str().is_empty() {
+        return None;
+    }
+    Some((
+        slot,
+        Custom {
+            name,
+            gains: gains(rest)?,
+        },
+    ))
 }
 
 #[derive(Clone, Copy)]

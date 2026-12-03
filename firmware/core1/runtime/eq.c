@@ -16,6 +16,19 @@
  * is the previous band's output history from before the block, it is kept
  * aside as each band starts.
  *
+ * A change within a segment that has passed audio crossfades (before
+ * that, as at a segment's start, it is installed outright): the parameters it replaces and a
+ * copy of the filter state run on beside the new ones, and the output
+ * moves from the old chain's to the new one's over 2^CE_EQ_FADE_SHIFT
+ * frames, after eq_warm frames (CE_EQ_FADE_WARM unless core 0 asks) in which
+ * the new chain settles unheard: a Direct Form I band with poles near 1
+ * started from another filter's state rings for tens of milliseconds. A
+ * change published while the new chain settles replaces it; one published
+ * during the crossfade waits for it to end. A band
+ * that starts running takes the input history as its output history, as
+ * if it had passed the signal all along, and the bypass keeps that
+ * history current.
+ *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include <string.h>
@@ -41,6 +54,7 @@ typedef struct eq_work {
 
 _Static_assert(WORK_OFFSET >= CE_DSP_BYTES && WORK_OFFSET + sizeof(eq_work) <= BUF_OFFSET, "EQ work fits");
 _Static_assert(CE_DSP_BLOCK + BUF_OFFSET + 2 * BUF_BYTES <= CE_EQ_STATE, "EQ buffers fit");
+_Static_assert((2 * STATE_WORDS + 1) * 4 <= CE_EQ_STATE_BYTES, "the state keeps its band count");
 _Static_assert(BUF_BYTES == 1024 && BUF_OFFSET % 1024 == 0, "eq_band.S ends a block on a 1 KiB boundary");
 
 static struct {
@@ -48,7 +62,18 @@ static struct {
 	eq_work *work;
 	int32_t (*buf)[CE_EQ_BLOCK];
 	int32_t (*state)[STATE_WORDS];
+	uint32_t *live; /* the bands the state was last run with */
+	uint32_t fading; /* a crossfade runs */
+	uint32_t fade_at; /* its frames so far */
+	uint32_t warm; /* its frames before the output moves */
+	uint32_t ran; /* the segment has passed audio */
 } eq;
+
+#define FADE_FRAMES (1u << CE_EQ_FADE_SHIFT)
+
+/* What a crossfade leaves: the old parameters and their filter state. */
+static eq_work old_work;
+static int32_t old_state[2][STATE_WORDS];
 
 static void barrier(void)
 {
@@ -66,7 +91,25 @@ void ce_eq_init(const volatile ce_host_block *host, volatile ce_dsp_block *page)
 	eq.work = (eq_work *)(void *)(base + WORK_OFFSET);
 	eq.buf = (int32_t(*)[CE_EQ_BLOCK])(void *)(base + BUF_OFFSET);
 	eq.state = (int32_t(*)[STATE_WORDS])(void *)(base + (CE_EQ_STATE - CE_DSP_BLOCK));
+	eq.live = (uint32_t *)(void *)(eq.state[2]);
+	eq.fading = 0;
 	memset(eq.work, 0, sizeof *eq.work);
+}
+
+/* Bands `from` to `to` start running: their output history is the input
+ * history, as if they had passed the signal. */
+static void eq_warm(uint32_t from, uint32_t to)
+{
+	for (uint32_t ch = 0; ch < 2; ch++) {
+		int32_t *st = eq.state[ch];
+		for (uint32_t k = from; k < to; k++) {
+			int32_t *band = st + 2 + 4 * k;
+			band[0] = st[0];
+			band[1] = st[1];
+			band[2] = 0;
+			band[3] = 0;
+		}
+	}
 }
 
 int ce_eq_take(uint32_t seg)
@@ -74,9 +117,11 @@ int ce_eq_take(uint32_t seg)
 	const volatile ce_host_block *host = eq.host;
 	eq_work *w = eq.work;
 	uint32_t seq = host->eq_seq;
-	if (seq != w->seq && (seq & 1) == 0) {
+	/* A change within the segment waits out a crossfade's ramp. */
+	int ramp = eq.fading && eq.fade_at >= eq.warm && host->eq_seg == w->seg;
+	if (!ramp && seq != w->seq && (seq & 1) == 0) {
 		barrier();
-		uint32_t at = host->eq_seg, flags = host->eq_flags, bands = host->eq_bands;
+		uint32_t at = host->eq_seg, flags = host->eq_flags, bands = host->eq_bands, warm = host->eq_warm;
 		int32_t gain = host->eq_gain;
 		int32_t coef[CE_EQ_BANDS_MAX][CE_EQ_COEFS];
 		bands = bands < CE_EQ_BANDS_MAX ? bands : CE_EQ_BANDS_MAX;
@@ -87,8 +132,45 @@ int ce_eq_take(uint32_t seg)
 		if (host->eq_seq == seq) {
 			/* A whole copy: install it. */
 			w->seq = seq;
-			if (at != w->seg && (flags & CE_EQ_RESET))
-				memset(eq.state, 0, 2 * sizeof eq.state[0]);
+			/* The bands the state ran with, which a reload keeps. */
+			uint32_t had = *eq.live;
+			if (at != w->seg)
+				eq.ran = 0;
+			if (at == w->seg && at != 0 && eq.ran) {
+				/* A change within the segment: crossfade from what
+				 * plays, which a change still settling replaces. */
+				const eq_work *heard = eq.fading ? &old_work : w;
+				int same = gain == heard->gain && bands == heard->bands;
+				for (uint32_t k = 0; same && k < bands; k++)
+					same = coef[k][0] == heard->coef[k][0] && coef[k][1] == heard->coef[k][1] &&
+					       coef[k][2] == heard->coef[k][2] && coef[k][4] == heard->coef[k][3] &&
+					       coef[k][3] == heard->coef[k][4];
+				if (eq.fading) {
+					/* Back to what plays, the settling chain dropped. */
+					*w = old_work;
+					w->seq = seq;
+					memcpy(eq.state, old_state, sizeof old_state);
+					eq.fading = 0;
+					had = w->bands;
+				}
+				if (same)
+					return 1;
+				old_work = *w;
+				memcpy(old_state, eq.state, sizeof old_state);
+				eq.fading = 1;
+				eq.fade_at = 0;
+				eq.warm = warm ? warm : CE_EQ_FADE_WARM;
+			} else {
+				/* A new segment, or none heard yet: outright. */
+				eq.fading = 0;
+				if (at != w->seg && (flags & CE_EQ_RESET)) {
+					memset(eq.state, 0, 2 * sizeof eq.state[0]);
+					had = bands;
+				}
+			}
+			if (bands > had)
+				eq_warm(had, bands);
+			*eq.live = bands;
 			w->seg = at;
 			w->gain = gain;
 			w->bands = bands;
@@ -109,7 +191,7 @@ int ce_eq_take(uint32_t seg)
 
 int ce_eq_bypass(void)
 {
-	return eq.work->bands == 0 && eq.work->gain == UNITY;
+	return !eq.fading && eq.work->bands == 0 && eq.work->gain == UNITY;
 }
 
 static int32_t eq_clamp(int64_t v, int32_t lo, int32_t hi)
@@ -151,12 +233,10 @@ void ce_eq_band(int32_t *end, uint32_t n, const int32_t *coef, int32_t *h)
 }
 #endif
 
-/* The bands over channel `ch`'s `n` samples, which end its buffer. */
-static void eq_cascade(uint32_t ch, uint32_t n)
+/* The bands of `w` with state `st` over the `n` samples that end `buf`. */
+static void eq_cascade(const eq_work *w, int32_t *st, int32_t *buf, uint32_t n)
 {
-	const eq_work *w = eq.work;
-	int32_t *end = eq.buf[ch] + CE_EQ_BLOCK, *x = end - n;
-	int32_t *st = eq.state[ch];
+	int32_t *end = buf + CE_EQ_BLOCK, *x = end - n;
 	uint32_t head = n % 4;
 	if (w->bands == 0) {
 		/* The first band's input history still follows the gain stage. */
@@ -209,6 +289,22 @@ static int32_t le24(const uint8_t *s)
 	return (int32_t)(v << 8) >> 8;
 }
 
+void ce_eq_follow(const uint8_t *src, uint32_t frames, uint32_t bytes, uint32_t channels)
+{
+	eq.ran = 1;
+	if (frames < 2)
+		return;
+	const uint32_t frame_bytes = bytes * channels;
+	for (uint32_t ch = 0; ch < channels; ch++) {
+		int32_t *st = eq.state[ch];
+		for (uint32_t i = 0; i < 2; i++) {
+			const uint8_t *s = src + (frames - 1 - i) * frame_bytes + ch * bytes;
+			st[i] = bytes == 2 ? le16(s) * 256
+					   : (int32_t)((uint32_t)s[0] << 8 | (uint32_t)s[1] << 16 | (uint32_t)s[2] << 24) >> 8;
+		}
+	}
+}
+
 /* The gain stage. Input is within 2^23 and the gain below 2^31, so the
  * product stays under 2^54 and the result under 2^26: nothing saturates. */
 static int32_t gained(int32_t v, int32_t gain)
@@ -216,12 +312,11 @@ static int32_t gained(int32_t v, int32_t gain)
 	return (int32_t)(((int64_t)v * gain + (1 << (CE_EQ_GAIN_SHIFT - 1))) >> CE_EQ_GAIN_SHIFT);
 }
 
-/* Channel `ch`'s samples, `stride` bytes apart, into its buffer at
+/* A channel's samples, `stride` bytes apart, into the end of `buf` at
  * 24-bit scale, through the gain stage. */
-static void eq_load(uint32_t ch, const uint8_t *s, uint32_t frames, uint32_t bytes, uint32_t stride)
+static void eq_load(int32_t *buf, const uint8_t *s, uint32_t frames, uint32_t bytes, uint32_t stride, int32_t gain)
 {
-	int32_t *x = eq.buf[ch] + CE_EQ_BLOCK - frames;
-	const int32_t gain = eq.work->gain;
+	int32_t *x = buf + CE_EQ_BLOCK - frames;
 	if (bytes == 2) {
 		if (gain == UNITY)
 			for (uint32_t i = 0; i < frames; i++, s += stride)
@@ -276,13 +371,63 @@ static void eq_store(uint8_t *d, uint32_t from, uint32_t to, uint32_t frames, ui
 	}
 }
 
+/* The crossfade over the `n` samples that end `buf`, the new chain's, with
+ * the old chain's at the end of `old`: none of the new for eq.warm frames,
+ * then a straight line to all of it. */
+static void eq_mix(int32_t *buf, const int32_t *old, uint32_t n)
+{
+	int32_t *x = buf + CE_EQ_BLOCK - n;
+	const int32_t *o = old + CE_EQ_BLOCK - n;
+	for (uint32_t i = 0; i < n; i++) {
+		uint32_t t = eq.fade_at + i;
+		int64_t r = t < eq.warm ? 0
+			    : t - eq.warm >= FADE_FRAMES ? 1 << 16 : (int64_t)(t - eq.warm) << (16 - CE_EQ_FADE_SHIFT);
+		x[i] = o[i] + (int32_t)(((int64_t)(x[i] - o[i]) * r) >> 16);
+	}
+}
+
+/* `n` bytes between `buf` and the ring at `at`, either way. */
+static void eq_ring_copy(uint8_t *ring, uint32_t ring_mask, uint32_t at, uint8_t *buf, uint32_t n, int to_ring)
+{
+	for (uint32_t i = 0; i < n; i++) {
+		uint8_t *r = ring + ((at + i) & ring_mask);
+		if (to_ring)
+			*r = buf[i];
+		else
+			buf[i] = *r;
+	}
+}
+
 void ce_eq_block(const uint8_t *src, uint32_t frames, uint32_t bytes, uint32_t channels, uint8_t *ring,
 		 uint32_t ring_mask, uint32_t at)
 {
 	const uint32_t frame_bytes = bytes * channels;
+	eq.ran = 1;
 	for (uint32_t ch = 0; ch < channels; ch++) {
-		eq_load(ch, src + ch * bytes, frames, bytes, frame_bytes);
-		eq_cascade(ch, frames);
+		const uint8_t *s = src + ch * bytes;
+		if (eq.fading) {
+			/* The old chain runs in the other channel's buffer. The
+			 * first channel's output waits meanwhile where the block
+			 * goes in the ring: a stereo frame takes at least 4 bytes. */
+			int32_t *other = eq.buf[ch ^ 1];
+			uint8_t *aside = (uint8_t *)(other + CE_EQ_BLOCK - frames);
+			if (ch == 1)
+				eq_ring_copy(ring, ring_mask, at, aside, frames * 4, 1);
+			eq_load(other, s, frames, bytes, frame_bytes, old_work.gain);
+			eq_cascade(&old_work, old_state[ch], other, frames);
+			eq_load(eq.buf[ch], s, frames, bytes, frame_bytes, eq.work->gain);
+			eq_cascade(eq.work, eq.state[ch], eq.buf[ch], frames);
+			eq_mix(eq.buf[ch], other, frames);
+			if (ch == 1)
+				eq_ring_copy(ring, ring_mask, at, aside, frames * 4, 0);
+		} else {
+			eq_load(eq.buf[ch], s, frames, bytes, frame_bytes, eq.work->gain);
+			eq_cascade(eq.work, eq.state[ch], eq.buf[ch], frames);
+		}
+	}
+	if (eq.fading) {
+		eq.fade_at += frames;
+		eq.fading = eq.fade_at < eq.warm + FADE_FRAMES;
 	}
 	/* Out to the ring: the frames before its end, one that may cross it,
 	 * then the rest from its start. */

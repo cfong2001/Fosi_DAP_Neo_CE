@@ -145,11 +145,25 @@ pub enum Paint<'a> {
         color: u16,
         ground: u16,
     },
-    /// 31 band gains in tenths of a dB as bars about a zero line.
+    /// 31 band gains in tenths of a dB as bars about a zero line, band
+    /// `select` in `hi`.
     EqBars {
         gains: [i16; 31],
         bar: u16,
         axis: u16,
+        select: u8,
+        hi: u16,
+    },
+    /// A response curve, tenths of a dB at points evenly spread across
+    /// the rectangle, ±12 dB its half height: grid lines at ±6 and ±12 dB,
+    /// the area to 0 dB in `fill`, the 0 dB line in `zero`, the curve in
+    /// `line`.
+    Curve {
+        points: &'a [i16],
+        line: u16,
+        fill: u16,
+        grid: u16,
+        zero: u16,
     },
     /// A radio mark, filled when on.
     Radio {
@@ -231,7 +245,20 @@ impl Hash for Paint<'_> {
             } => (percent, charging, ink, ground).hash(h),
             Paint::Note { color } => color.hash(h),
             Paint::Lock { color, ground } => (color, ground).hash(h),
-            Paint::EqBars { gains, bar, axis } => (gains, bar, axis).hash(h),
+            Paint::EqBars {
+                gains,
+                bar,
+                axis,
+                select,
+                hi,
+            } => (gains, bar, axis, select, hi).hash(h),
+            Paint::Curve {
+                points,
+                line,
+                fill,
+                grid,
+                zero,
+            } => (points, line, fill, grid, zero).hash(h),
             Paint::Radio { on, color, ground } => (on, color, ground).hash(h),
             Paint::Meter {
                 fraction,
@@ -510,7 +537,13 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
             let hole = Rect::new(r.x + r.w / 2 - 3, body.y + body.h / 2 - 5, 6, 10);
             c.round_rect(hole, 3, ground);
         }
-        Paint::EqBars { gains, bar, axis } => {
+        Paint::EqBars {
+            gains,
+            bar,
+            axis,
+            select,
+            hi,
+        } => {
             let mid = r.y + r.h / 2;
             c.fill(Rect::new(r.x, mid, r.w, 1), axis);
             let pitch = r.w / 31;
@@ -523,9 +556,17 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
                 } else {
                     Rect::new(x, mid, pitch - 2, 1 - len)
                 };
-                c.round_rect(bar_rect, 1, bar);
+                let color = if i == usize::from(select) { hi } else { bar };
+                c.round_rect(bar_rect, 1, color);
             }
         }
+        Paint::Curve {
+            points,
+            line,
+            fill,
+            grid,
+            zero,
+        } => curve(c, r, points, [line, fill, grid, zero]),
         Paint::Radio { on, color, ground } => {
             let (cx, cy) = (
                 i32::from(r.x) * 16 + i32::from(r.w) * 8,
@@ -549,6 +590,54 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
             }
         }
         Paint::Big { text, color } => fonts.draw_big(c, r, text.as_str(), color),
+    }
+}
+
+/// The row `v` tenths of a dB sits at in `r`, clamped to ±12 dB.
+fn curve_y(r: Rect, v: i32) -> i16 {
+    let half = i32::from(r.h / 2);
+    r.y + (half - v.clamp(-120, 120) * half / 120) as i16
+}
+
+/// [`Paint::Curve`]: column by column, the value between the two points
+/// either side of it.
+fn curve<F: Framebuffer + ?Sized>(
+    c: &mut Canvas<'_, F>,
+    r: Rect,
+    points: &[i16],
+    [line, fill, grid, zero]: [u16; 4],
+) {
+    let n = points.len();
+    if n < 2 || r.w < 2 {
+        return;
+    }
+    for db in [-120, -60, 60, 120] {
+        c.fill(
+            Rect::new(r.x, curve_y(r, db).min(r.bottom() - 1), r.w, 1),
+            grid,
+        );
+    }
+    let mid = curve_y(r, 0);
+    let at = |x: i16| {
+        let pos = i32::from(x) * (n as i32 - 1) * 256 / i32::from(r.w - 1);
+        let (i, f) = ((pos >> 8) as usize, pos & 255);
+        let next = points[(i + 1).min(n - 1)];
+        curve_y(
+            r,
+            (i32::from(points[i]) * (256 - f) + i32::from(next) * f) >> 8,
+        )
+    };
+    for x in 0..r.w {
+        let y = at(x);
+        c.fill(Rect::new(r.x + x, y.min(mid), 1, (y - mid).abs()), fill);
+    }
+    c.fill(Rect::new(r.x, mid, r.w, 1), zero);
+    let mut last = at(0);
+    for x in 0..r.w {
+        let y = at(x);
+        let (top, bottom) = (y.min(last), y.max(last));
+        c.fill(Rect::new(r.x + x, top - 1, 1, bottom - top + 2), line);
+        last = y;
     }
 }
 

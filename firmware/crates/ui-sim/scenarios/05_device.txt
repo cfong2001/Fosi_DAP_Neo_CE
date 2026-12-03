@@ -10,15 +10,10 @@ theater on
 focus off
 mode once
 autooff 10
-eq 0
+eq off
 dac 0
 power 60 30 10
 noart off
-preset Flat | 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
-preset Bass boost | 60 60 60 60 50 50 40 30 20 10 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
-preset Vocal | -30 -30 -20 -20 -10 -10 0 0 0 0 0 10 20 30 30 40 40 30 30 20 10 10 0 0 0 0 -10 -10 -20 -20 -20
-preset Treble lift | 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 10 10 20 20 30 30 40 40 40 40 40
-preset Card EQ | 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 folder Horizons
 folder Letters
 track Horizons/01 Ember.flac | Ember | Demonstration Ensemble | Horizons | FLAC | 44100 16 339 42458 1000 | dawn.jpg | ember.lrc
@@ -76,6 +71,25 @@ press ok
 shot dev_settings
 press ok
 shot dev_eq
+wheel 1
+wait 300
+shot dev_eq_preview
+press ok
+press ok
+wheel 20
+press ok
+shot dev_eq_edit
+wheel 1
+press ok
+press ok
+wheel 1
+wait 200
+wheel 1
+shot dev_eq_band
+press ok
+hold ok 800
+hold ok 800
+shot dev_eq_custom
 hold ok 800
 wheel 1
 press ok
@@ -125,6 +139,12 @@ wheel 1
 up ok
 wait 2000
 shot dev_queue_after
+hold ok 800
+hold ok 800
+wheel 3
+press ok
+press ok
+shot dev_eq_saved
 hold ok 800
 press power
 shot dev_lock

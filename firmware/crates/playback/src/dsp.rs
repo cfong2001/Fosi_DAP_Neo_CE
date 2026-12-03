@@ -15,14 +15,21 @@
 //! depth and saturates there.
 //!
 //! The preamp keeps the EQ from clipping: [`Preamp::Auto`] attenuates by
-//! the peak of the realised response of the designed bands, evaluated at
-//! every band centre and between each pair. ReplayGain's clip protection
+//! the peak of the realised response of the bands
+//! (`neo_eq::response::peak`), evaluated at every band centre and between
+//! each pair. ReplayGain's clip protection
 //! limits the gain so that the tagged peak stays at or below full scale.
 //!
 //! A flat EQ with no preamp and no ReplayGain gain is the identity, and
 //! [`Dsp::process`] then leaves the PCM untouched, bit for bit.
+//!
+//! A change within a stream crossfades ([`Dsp::change`]): the old chain
+//! runs on beside the new one, the new one settles unheard for
+//! [`FADE_WARM`] frames, then the output moves to it in a straight line
+//! over `1 << FADE_SHIFT` frames. Both chains run all 31 bands in ISO
+//! order, so a band keeps its state across the change.
 
-use neo_eq::{BANDS, Biquad, COEFF_SHIFT, design, fixed};
+use neo_eq::{BANDS, Biquad, COEFF_SHIFT, design, fixed, response};
 use neo_link::Format;
 
 /// Gains are Q4.28: 1.0 is `1 << GAIN_SHIFT`, the largest just under 8.
@@ -148,79 +155,29 @@ pub fn replay_gain(settings: RgSettings, tags: ReplayGain) -> Factor {
     }
 }
 
-fn isqrt(n: u64) -> u64 {
-    if n < 2 {
-        return n;
-    }
-    let mut x = 1u64 << (64 - n.leading_zeros()).div_ceil(2);
-    loop {
-        let y = (x + n / x) / 2;
-        if y >= x {
-            return x;
-        }
-        x = y;
-    }
-}
-
-/// The largest power gain of a cascade (Q60), at every band centre below
-/// Nyquist and the geometric midpoint of each pair of neighbours (1/6
-/// octave apart), where the peaks of these bands lie.
-pub fn peak_power(bands: &[Biquad], rate: u32) -> Factor {
-    // |H|^2 of each band as quadratics in cos w: numerator n0 + n1 cos w
-    // + n2 cos 2w over 1 + a1^2 + a2^2 + d1 cos w + d2 cos 2w.
-    let mut forms = [[0i128; 6]; BANDS_N];
-    let m = fixed::mul;
-    for (form, band) in forms.iter_mut().zip(bands) {
-        let [b0, b1, b2, a1, a2] = [band.b0, band.b1, band.b2, band.a1, band.a2]
-            .map(|c| i128::from(c) << (60 - COEFF_SHIFT));
-        *form = [
-            m(b0, b0) + m(b1, b1) + m(b2, b2),
-            2 * (m(b0, b1) + m(b1, b2)),
-            2 * m(b0, b2),
-            ONE + m(a1, a1) + m(a2, a2),
-            2 * (m(a1, a2) - a1),
-            -2 * a2,
-        ];
-    }
-    let forms = &forms[..bands.len()];
-    let mut peak: Factor = 0;
-    for (i, band) in BANDS.iter().enumerate() {
-        let next = BANDS
-            .get(i + 1)
-            .map(|b| isqrt(u64::from(band.centre) * u64::from(b.centre)) as u32);
-        for centre in [Some(band.centre), next].into_iter().flatten() {
-            // Tenths of a hertz against the rate: below Nyquist only.
-            if u64::from(centre) >= u64::from(rate) * 5 {
-                continue;
-            }
-            let w = fixed::TWO_PI * i128::from(centre) / (i128::from(rate) * 10);
-            let (_, cos) = fixed::sin_cos(w);
-            let cos2 = 2 * m(cos, cos) - ONE;
-            let mut power = ONE;
-            for f in forms {
-                let num = f[0] + m(f[1], cos) + m(f[2], cos2);
-                let den = f[3] + m(f[4], cos) + m(f[5], cos2);
-                power = mul_wide(power, fixed::div(num, den)).min(1 << 100);
-            }
-            peak = peak.max(power);
-        }
-    }
-    peak
-}
-
 /// A factor as Q4.28, rounded, within `0..=i32::MAX`.
 pub fn to_q28(factor: Factor) -> i32 {
     let q = (factor + (1 << 31)) >> 32;
     q.clamp(0, i128::from(i32::MAX)) as i32
 }
 
-/// The designed EQ for one rate: its active bands, in order, and the
-/// preamp factor.
+/// Thousandths of a dB the auto preamp takes beyond the peak: the most
+/// `neo_eq::response` can be under it, 31 bands at 0.07 each.
+const PEAK_MARGIN: i32 = 3;
+
+/// The designed EQ for one rate: a filter per ISO band, in band order and
+/// the identity where a band is flat, and the preamp factor. Core 1 runs
+/// all 31 bands or none ([`Design::active`]), so a band keeps its place
+/// and its filter state as the curve changes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Design {
     pub bands: [Biquad; BANDS_N],
+    /// [`BANDS_N`], or 0 when the EQ is off or flat.
     pub active: usize,
     pub preamp: Factor,
+    /// What `bands` were designed for.
+    gains: [i16; BANDS_N],
+    rate: u32,
 }
 
 impl Design {
@@ -229,41 +186,46 @@ impl Design {
         bands: [Biquad::IDENTITY; BANDS_N],
         active: 0,
         preamp: ONE,
+        gains: [0; BANDS_N],
+        rate: 0,
     };
 
     pub fn new(eq: &EqSettings, rate: u32) -> Design {
-        let mut bands = [Biquad::IDENTITY; BANDS_N];
-        let mut active = 0;
-        if eq.enabled {
-            for (band, &gain) in BANDS.iter().zip(&eq.gains) {
-                let b = design(band, gain, rate);
-                if b != Biquad::IDENTITY {
-                    bands[active] = b;
-                    active += 1;
-                }
+        let mut d = Design::FLAT;
+        d.update(eq, rate);
+        d
+    }
+
+    /// Redesigns for `eq` at `rate`: only the bands whose gain changed,
+    /// all of them when the rate did, and the preamp. The result is
+    /// [`Design::new`]'s bit for bit, which is `update` from
+    /// [`Design::FLAT`].
+    pub fn update(&mut self, eq: &EqSettings, rate: u32) {
+        let all = rate != self.rate;
+        for (b, band) in BANDS.iter().enumerate() {
+            if all || eq.gains[b] != self.gains[b] {
+                self.bands[b] = design(band, eq.gains[b], rate);
             }
         }
-        let preamp = match eq.preamp {
+        self.gains = eq.gains;
+        self.rate = rate;
+        let any = self.bands.iter().any(|b| *b != Biquad::IDENTITY);
+        self.active = if eq.enabled && any { BANDS_N } else { 0 };
+        self.preamp = match eq.preamp {
             _ if !eq.enabled => ONE,
             Preamp::Fixed(tenths) => linear(i32::from(tenths) * 100),
-            Preamp::Auto if active == 0 => ONE,
+            Preamp::Auto if self.active == 0 => ONE,
             Preamp::Auto => {
-                let peak = peak_power(&bands[..active], rate);
-                if peak > ONE {
-                    // sqrt of a Q60 x is sqrt(x) * 2^30 in Q60; x is taken
-                    // to 2^80 (60 dB) at most, 16 bits down to fit a u64.
-                    let x = (peak.min((1 << 80) - 1) >> 16) as u64;
-                    fixed::div(ONE, i128::from(isqrt(x)) << 38)
+                // The realised response's highest point, taken off, and
+                // PEAK_MARGIN for the error of its log table.
+                let peak = response::peak(&eq.gains, rate);
+                if peak > 0 {
+                    linear(-peak - PEAK_MARGIN)
                 } else {
                     ONE
                 }
             }
         };
-        Design {
-            bands,
-            active,
-            preamp,
-        }
     }
 }
 
@@ -284,8 +246,15 @@ const QUIET: State = State {
     e2: 0,
 };
 
-/// The filter chain and its state for two channels.
-pub struct Dsp {
+/// Frames a change within a segment runs unheard before its crossfade
+/// unless the change asks for more or fewer (`CE_EQ_FADE_WARM`).
+pub const FADE_WARM: u32 = 256;
+/// The crossfade lasts `1 << FADE_SHIFT` frames (`CE_EQ_FADE_SHIFT`).
+pub const FADE_SHIFT: u32 = 10;
+
+/// A gain stage and its bands, with their state for two channels.
+#[derive(Clone, Copy)]
+struct Chain {
     bands: [Biquad; BANDS_N],
     active: usize,
     gain: i32,
@@ -295,15 +264,9 @@ pub struct Dsp {
     state: [[State; BANDS_N]; 2],
 }
 
-impl Default for Dsp {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Dsp {
-    pub const fn new() -> Self {
-        Dsp {
+impl Chain {
+    const fn new() -> Self {
+        Chain {
             bands: [Biquad::IDENTITY; BANDS_N],
             active: 0,
             gain: UNITY,
@@ -312,72 +275,18 @@ impl Dsp {
         }
     }
 
-    /// Takes a design's bands; the gain is set apart, per track.
-    pub fn set_bands(&mut self, design: &Design) {
-        self.bands = design.bands;
-        self.active = design.active;
-    }
-
-    /// The bands, `[b0, b1, b2, a1, a2]` each, as the link carries them.
-    pub fn set_coefs(&mut self, bands: &[[i32; 5]]) {
-        self.active = bands.len().min(BANDS_N);
-        for (b, &[b0, b1, b2, a1, a2]) in self.bands.iter_mut().zip(bands) {
-            *b = Biquad { b0, b1, b2, a1, a2 };
-        }
-    }
-
-    /// The gain stage, Q4.28.
-    pub fn set_gain(&mut self, gain: i32) {
-        self.gain = gain;
-    }
-
-    pub fn gain(&self) -> i32 {
-        self.gain
-    }
-
-    pub fn active(&self) -> usize {
-        self.active
-    }
-
-    /// Nothing to do: PCM passes bit for bit.
-    pub fn is_identity(&self) -> bool {
-        self.active == 0 && self.gain == UNITY
-    }
-
-    /// Forgets the past signal, as after a seek or a new start.
-    pub fn reset(&mut self) {
-        self.input = [[0; 2]; 2];
-        self.state = [[QUIET; BANDS_N]; 2];
-    }
-
-    /// Filters interleaved PCM in place: 16-bit or packed 24-bit little
-    /// endian, one or two channels (more pass untouched).
-    #[inline(never)]
-    pub fn process(&mut self, pcm: &mut [u8], format: Format) {
-        if self.is_identity() || format.channels > 2 {
-            return;
-        }
-        let channels = usize::from(format.channels);
-        let bytes = usize::from(format.bits / 8);
-        for frame in pcm.chunks_exact_mut(bytes * channels) {
-            for (ch, sample) in frame.chunks_exact_mut(bytes).enumerate() {
-                let x = if bytes == 2 {
-                    i32::from(i16::from_le_bytes([sample[0], sample[1]])) << 8
-                } else {
-                    i32::from_le_bytes([0, sample[0], sample[1], sample[2]]) >> 8
+    /// Bands `from` to `to` start running: their output history is the
+    /// input history, as if they had passed the signal.
+    fn warm(&mut self, from: usize, to: usize) {
+        for ch in 0..2 {
+            let [x1, x2] = self.input[ch];
+            for st in &mut self.state[ch][from..to] {
+                *st = State {
+                    y1: x1,
+                    y2: x2,
+                    e1: 0,
+                    e2: 0,
                 };
-                let y = self.sample(ch, x);
-                // Byte stores: a two- or three-byte copy would be a call.
-                if bytes == 2 {
-                    let y = ((y + 128) >> 8).clamp(i32::from(i16::MIN), i32::from(i16::MAX));
-                    sample[0] = y as u8;
-                    sample[1] = (y >> 8) as u8;
-                } else {
-                    let y = y.clamp(-(1 << 23), (1 << 23) - 1);
-                    sample[0] = y as u8;
-                    sample[1] = (y >> 8) as u8;
-                    sample[2] = (y >> 16) as u8;
-                }
             }
         }
     }
@@ -415,6 +324,185 @@ impl Dsp {
         }
         x
     }
+}
+
+/// The filter chain and its state for two channels, and while a change
+/// crossfades, the chain it replaces.
+pub struct Dsp {
+    chain: Chain,
+    old: Chain,
+    /// Frames into a crossfade, or `None`.
+    fade: Option<u32>,
+    /// The crossfade's frames before the output moves.
+    warm: u32,
+}
+
+impl Default for Dsp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Dsp {
+    pub const fn new() -> Self {
+        Dsp {
+            chain: Chain::new(),
+            old: Chain::new(),
+            fade: None,
+            warm: FADE_WARM,
+        }
+    }
+
+    /// Takes a design's bands; the gain is set apart, per track. As core 1
+    /// at a segment's first parameters, so with no crossfade.
+    pub fn set_bands(&mut self, design: &Design) {
+        let had = self.chain.active;
+        self.chain.bands = design.bands;
+        self.chain.active = design.active;
+        if self.chain.active > had {
+            self.chain.warm(had, self.chain.active);
+        }
+    }
+
+    /// The bands, `[b0, b1, b2, a1, a2]` each, as the link carries them;
+    /// with no crossfade.
+    pub fn set_coefs(&mut self, bands: &[[i32; 5]]) {
+        let had = self.chain.active;
+        self.chain.active = bands.len().min(BANDS_N);
+        for (b, &[b0, b1, b2, a1, a2]) in self.chain.bands.iter_mut().zip(bands) {
+            *b = Biquad { b0, b1, b2, a1, a2 };
+        }
+        if self.chain.active > had {
+            self.chain.warm(had, self.chain.active);
+        }
+    }
+
+    /// The gain stage, Q4.28.
+    pub fn set_gain(&mut self, gain: i32) {
+        self.chain.gain = gain;
+    }
+
+    /// A change within a segment, as core 1 takes it: a crossfade from
+    /// the chain heard to `bands` and `gain`, which settle unheard for
+    /// `warm` frames first (0 for [`FADE_WARM`]). A change while the last
+    /// one settles replaces it. False during the crossfade itself (core 1
+    /// takes the change once it ends); true, and nothing more, for the
+    /// parameters heard.
+    pub fn change(&mut self, bands: &[[i32; 5]], gain: i32, warm: u32) -> bool {
+        if self.fade.is_some_and(|t| t >= self.warm) {
+            return false;
+        }
+        if self.fade.take().is_some() {
+            // Back to what plays, the settling chain dropped.
+            self.chain = self.old;
+        }
+        let n = bands.len().min(BANDS_N);
+        let same = gain == self.chain.gain
+            && n == self.chain.active
+            && bands
+                .iter()
+                .zip(&self.chain.bands)
+                .all(|(&[b0, b1, b2, a1, a2], b)| *b == Biquad { b0, b1, b2, a1, a2 });
+        if same {
+            return true;
+        }
+        self.old = self.chain;
+        self.fade = Some(0);
+        self.warm = if warm == 0 { FADE_WARM } else { warm };
+        self.set_coefs(bands);
+        self.set_gain(gain);
+        true
+    }
+
+    /// A crossfade runs.
+    pub fn fading(&self) -> bool {
+        self.fade.is_some()
+    }
+
+    pub fn gain(&self) -> i32 {
+        self.chain.gain
+    }
+
+    pub fn active(&self) -> usize {
+        self.chain.active
+    }
+
+    /// Nothing to do: PCM passes bit for bit.
+    pub fn is_identity(&self) -> bool {
+        self.fade.is_none() && self.chain.active == 0 && self.chain.gain == UNITY
+    }
+
+    /// Forgets the past signal, as after a seek or a new start.
+    pub fn reset(&mut self) {
+        self.chain.input = [[0; 2]; 2];
+        self.chain.state = [[QUIET; BANDS_N]; 2];
+    }
+
+    /// Filters interleaved PCM in place: 16-bit or packed 24-bit little
+    /// endian, one or two channels (more pass untouched). Identity keeps
+    /// the input history following the signal, as core 1's bypass does.
+    #[inline(never)]
+    pub fn process(&mut self, pcm: &mut [u8], format: Format) {
+        if format.channels > 2 {
+            return;
+        }
+        let channels = usize::from(format.channels);
+        let bytes = usize::from(format.bits / 8);
+        let read = |sample: &[u8]| {
+            if bytes == 2 {
+                i32::from(i16::from_le_bytes([sample[0], sample[1]])) << 8
+            } else {
+                i32::from_le_bytes([0, sample[0], sample[1], sample[2]]) >> 8
+            }
+        };
+        if self.is_identity() {
+            let frames = pcm.len() / (bytes * channels);
+            if frames >= 2 {
+                for ch in 0..channels {
+                    let at = |f: usize| read(&pcm[(f * channels + ch) * bytes..]);
+                    self.chain.input[ch] = [at(frames - 1), at(frames - 2)];
+                }
+            }
+            return;
+        }
+        for frame in pcm.chunks_exact_mut(bytes * channels) {
+            for (ch, sample) in frame.chunks_exact_mut(bytes).enumerate() {
+                let x = read(sample);
+                let mut y = self.chain.sample(ch, x);
+                if let Some(t) = self.fade {
+                    let old = self.old.sample(ch, x);
+                    y = mix(old, y, t, self.warm);
+                }
+                // Byte stores: a two- or three-byte copy would be a call.
+                if bytes == 2 {
+                    let y = ((y + 128) >> 8).clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+                    sample[0] = y as u8;
+                    sample[1] = (y >> 8) as u8;
+                } else {
+                    let y = y.clamp(-(1 << 23), (1 << 23) - 1);
+                    sample[0] = y as u8;
+                    sample[1] = (y >> 8) as u8;
+                    sample[2] = (y >> 16) as u8;
+                }
+            }
+            if let Some(t) = self.fade {
+                self.fade = (t + 1 < self.warm + (1 << FADE_SHIFT)).then_some(t + 1);
+            }
+        }
+    }
+}
+
+/// Frame `t` of a crossfade from `old` to `new`: none of `new` for
+/// `warm` frames, then a straight line to all of it.
+fn mix(old: i32, new: i32, t: u32, warm: u32) -> i32 {
+    let r: i64 = if t < warm {
+        0
+    } else if t - warm >= 1 << FADE_SHIFT {
+        1 << 16
+    } else {
+        i64::from(t - warm) << (16 - FADE_SHIFT)
+    };
+    old + ((i64::from(new - old) * r) >> 16) as i32
 }
 
 /// Clamps to `-LIMIT..LIMIT`: an `i32` clamp (one `ssat`) when `v` fits.

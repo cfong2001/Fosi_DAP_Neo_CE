@@ -4,8 +4,8 @@
 
 use crate::input::{Button, Gestures, Input, Raw};
 use crate::state::{
-    AppState, BtAutoOff, Command, DacFilter, EntryKind, Initial, PlayMode, PowerProfile, QUEUE,
-    Theme,
+    AppState, BtAutoOff, Command, DacFilter, EntryKind, EqEdit, Initial, PlayMode, PowerProfile,
+    QUEUE, Theme,
 };
 
 /// Idle time after which focus mode hides the player's controls.
@@ -22,6 +22,24 @@ pub const HOLD_HINT_MS: u32 = 150;
 /// to scroll one line on when the next starts.
 pub const LYRIC_PITCH: i16 = 24;
 pub const LYRIC_SCROLL_MS: u32 = 300;
+/// The wheel at rest this long on the preset list plays the preset under
+/// the cursor. Core 1 lets a new curve settle unheard for 120 ms
+/// (`neo_playback::AUDITION_WARM_MS`) before it crossfades in, so it is
+/// heard about 250 ms after the wheel stops.
+pub const AUDITION_REST_MS: u32 = 100;
+/// The editor's step per detent, tenths of a dB, and per detent of a
+/// fast turn (detents closer than [`FAST_MS`]).
+pub const EQ_STEP: i16 = 5;
+pub const EQ_FAST_STEP: i16 = 10;
+pub const FAST_MS: u32 = 60;
+/// The equalizer editor's rows.
+pub const EQ_ROWS: [EqRow; 5] = [
+    EqRow::Tone,
+    EqRow::Bands,
+    EqRow::Preamp,
+    EqRow::Flat,
+    EqRow::Delete,
+];
 
 /// Pixels a title `overflow` px wider than its box has scrolled after
 /// `elapsed_ms`: a dwell at the start, a steady scroll to the end, a dwell
@@ -46,6 +64,8 @@ pub enum Screen {
     Eq,
     DacFilter,
     Power,
+    /// The equalizer editor, from the preset list's last row.
+    EqEdit,
     NowPlaying,
     TrackInfo,
     /// The tracks queued to play next, from Now Playing.
@@ -91,6 +111,59 @@ pub const SETTINGS: [SettingsItem; 9] = [
     SettingsItem::Theme,
     SettingsItem::PlayMode,
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EqRow {
+    Tone,
+    Bands,
+    Preamp,
+    Flat,
+    /// Only for the listener's own presets.
+    Delete,
+}
+
+/// What the editor's wheel moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EqMode {
+    /// The rows.
+    #[default]
+    Rows,
+    /// The five tone controls.
+    Tone,
+    /// The 31 bands.
+    Bands,
+}
+
+/// The EQ screens' own state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct EqUi {
+    pub mode: EqMode,
+    /// The tone control or band the wheel stands on.
+    pub tone: u8,
+    pub band: u8,
+    /// OK took hold of it, or of the preamp row: the wheel sets its value.
+    pub grabbed: bool,
+    /// Delete was pressed once and waits for a second press.
+    pub armed: bool,
+    /// The EQ is off for now, to compare (OK held with Power).
+    pub compare: bool,
+    /// When the wheel last moved the preset list's cursor, until the row
+    /// under it plays.
+    rest: Option<u32>,
+    /// The row playing on the preset list.
+    heard: u16,
+    /// The editor's last value detent, for a fast turn.
+    detent: u32,
+}
+
+/// What the EQ graph shows (the firmware computes its curve).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EqShown {
+    /// The preset list's row.
+    Row(usize),
+    /// What plays.
+    Current,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Level {
@@ -148,6 +221,7 @@ pub struct Ui {
     /// The initial the jump by letter landed on, shown while OK is held.
     letter: Option<Initial>,
     lyric: LyricClock,
+    eq: EqUi,
 }
 
 /// Which lyric line Now Playing shows, and when it took over from the
@@ -209,7 +283,31 @@ impl Ui {
             toast: None,
             letter: None,
             lyric: LyricClock::default(),
+            // The bands start on 1 kHz.
+            eq: EqUi {
+                band: 17,
+                ..EqUi::default()
+            },
         }
+    }
+
+    /// The EQ screens' state.
+    pub fn eq(&self) -> &EqUi {
+        &self.eq
+    }
+
+    /// What the EQ graph shows, on the EQ screens.
+    pub fn eq_shown(&self) -> Option<EqShown> {
+        match self.screen() {
+            Screen::Eq => Some(EqShown::Row(usize::from(self.level().cursor))),
+            Screen::EqEdit => Some(EqShown::Current),
+            _ => None,
+        }
+    }
+
+    /// The editor's rows: Delete only for the listener's own presets.
+    pub fn eq_rows(state: &AppState) -> usize {
+        EQ_ROWS.len() - usize::from(!state.eq.custom)
     }
 
     /// Where the lyrics stand at `now`: the line playing (-1 before the
@@ -323,8 +421,30 @@ impl Ui {
             self.hidden = true;
             self.scroll_since = now;
         }
+        if let Some(cmd) = self.audition(now) {
+            return Some(cmd);
+        }
         let input = self.gestures.tick(now)?;
         self.input(input, now, state)
+    }
+
+    /// The preset under the cursor, once the wheel has rested on it.
+    fn audition(&mut self, now: u32) -> Option<Command> {
+        let at = self.eq.rest?;
+        if self.screen() != Screen::Eq {
+            self.eq.rest = None;
+            return None;
+        }
+        if now.wrapping_sub(at) < AUDITION_REST_MS {
+            return None;
+        }
+        self.eq.rest = None;
+        let row = self.level().cursor;
+        if row == self.eq.heard {
+            return None;
+        }
+        self.eq.heard = row;
+        Some(Command::AuditionEq(usize::from(row)))
     }
 
     /// Notes a new lyric line, so the lines scroll to it; a new track's
@@ -385,6 +505,11 @@ impl Ui {
             Input::Long(Button::VolDown) => return Some(Command::Prev),
             Input::Press(Button::VolUp) => return Some(Command::Volume(1)),
             Input::Press(Button::VolDown) => return Some(Command::Volume(-1)),
+            // OK held and Power in the editor: hear the EQ off, to compare.
+            Input::WithOk(Button::Power) if self.screen() == Screen::EqEdit => {
+                self.eq.compare = !self.eq.compare;
+                return Some(Command::CompareEq(self.eq.compare));
+            }
             // OK held and Power on Now Playing: the lyrics or the cover.
             Input::WithOk(Button::Power) => {
                 if self.screen() != Screen::NowPlaying {
@@ -412,6 +537,9 @@ impl Ui {
                 }
                 _ => None,
             },
+            Screen::EqEdit if self.eq.mode != EqMode::Rows || self.eq.grabbed => {
+                self.eq_input(input, now, state)
+            }
             Screen::TrackInfo => {
                 if matches!(
                     input,
@@ -425,12 +553,83 @@ impl Ui {
         }
     }
 
+    /// The editor's wheel and OK while a mode or a grab holds them.
+    fn eq_input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
+        let e = &mut self.eq;
+        match input {
+            Input::Wheel(steps) if e.grabbed => {
+                let fast = now.wrapping_sub(e.detent) < FAST_MS;
+                e.detent = now;
+                let step = if fast { EQ_FAST_STEP } else { EQ_STEP };
+                let delta = i16::from(steps) * step;
+                Some(Command::EditEq(match e.mode {
+                    EqMode::Tone => EqEdit::Tone(e.tone, delta),
+                    EqMode::Bands => EqEdit::Band(e.band, delta),
+                    EqMode::Rows => {
+                        // The preamp: fixed in half dBs up to 0, then Auto.
+                        let from = if state.eq.preamp_auto {
+                            if steps > 0 {
+                                return None;
+                            }
+                            // A step below the automatic value, on the half dB.
+                            state.eq.preamp / EQ_STEP * EQ_STEP
+                        } else {
+                            state.eq.preamp
+                        };
+                        let to = from + i16::from(steps) * EQ_STEP;
+                        EqEdit::Preamp((to <= 0).then_some(to.max(-240)))
+                    }
+                }))
+            }
+            Input::Wheel(steps) => {
+                let (at, len) = match e.mode {
+                    EqMode::Tone => (&mut e.tone, 5),
+                    _ => (&mut e.band, 31),
+                };
+                *at = (i16::from(*at) + i16::from(steps)).clamp(0, len - 1) as u8;
+                None
+            }
+            Input::Press(Button::Ok) => {
+                e.grabbed = !e.grabbed;
+                e.detent = now.wrapping_sub(FAST_MS);
+                None
+            }
+            Input::Press(Button::Back) | Input::Long(Button::Ok) => {
+                if e.grabbed && e.mode != EqMode::Rows {
+                    e.grabbed = false;
+                } else {
+                    (e.grabbed, e.mode) = (false, EqMode::Rows);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     fn list_input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
         let screen = self.screen();
         match input {
             Input::Wheel(steps) => {
                 self.move_cursor(i32::from(steps), list_len(screen, state), now);
+                if screen == Screen::Eq {
+                    self.eq.rest = Some(now);
+                }
+                self.eq.armed = false;
                 None
+            }
+            Input::Press(Button::Back) if screen == Screen::Eq => {
+                self.pop(now);
+                Some(Command::RestoreEq)
+            }
+            Input::Press(Button::Back) if screen == Screen::EqEdit => {
+                // The list, on what plays: an edit may have made it a
+                // new row.
+                self.pop(now);
+                let row = state.eq.committed;
+                self.set_cursor(row as u16, list_len(Screen::Eq, state), now);
+                (self.eq.heard, self.eq.rest) = (row as u16, None);
+                let compare = core::mem::take(&mut self.eq.compare);
+                compare.then_some(Command::CompareEq(false))
             }
             Input::Press(Button::Back) => {
                 if screen == Screen::Browse && state.library.depth > 0 {
@@ -506,8 +705,10 @@ impl Ui {
             Screen::Settings => match SETTINGS[cursor] {
                 SettingsItem::Eq => {
                     self.push(Screen::Eq, now);
-                    let n = state.eq_presets.len();
-                    self.set_cursor(s.eq as u16, n, now);
+                    let row = state.eq.committed;
+                    self.set_cursor(row as u16, list_len(Screen::Eq, state), now);
+                    self.eq.heard = row as u16;
+                    self.eq.rest = None;
                     None
                 }
                 SettingsItem::DacFilter => {
@@ -542,7 +743,45 @@ impl Ui {
                 })),
                 SettingsItem::PlayMode => Some(Command::SetPlayMode(next_mode(s.play_mode))),
             },
-            Screen::Eq => (cursor < state.eq_presets.len()).then_some(Command::SetEq(cursor)),
+            Screen::Eq if cursor == state.eq.edit_row() => {
+                self.push(Screen::EqEdit, now);
+                self.eq = EqUi {
+                    band: self.eq.band,
+                    tone: self.eq.tone,
+                    ..EqUi::default()
+                };
+                Some(Command::RestoreEq)
+            }
+            Screen::Eq => {
+                self.pop(now);
+                Some(Command::SetEq(cursor))
+            }
+            Screen::EqEdit => match EQ_ROWS[cursor.min(EQ_ROWS.len() - 1)] {
+                EqRow::Tone => {
+                    self.eq.mode = EqMode::Tone;
+                    None
+                }
+                EqRow::Bands => {
+                    self.eq.mode = EqMode::Bands;
+                    None
+                }
+                EqRow::Preamp => {
+                    self.eq.grabbed = true;
+                    None
+                }
+                EqRow::Flat => Some(Command::EditEq(EqEdit::Flat)),
+                EqRow::Delete if !self.eq.armed => {
+                    self.eq.armed = true;
+                    None
+                }
+                EqRow::Delete => {
+                    self.eq.armed = false;
+                    self.pop(now);
+                    self.set_cursor(0, list_len(Screen::Eq, state), now);
+                    self.eq.heard = 0;
+                    Some(Command::EditEq(EqEdit::Delete))
+                }
+            },
             Screen::DacFilter => Some(Command::SetDacFilter(DacFilter::ALL[cursor])),
             Screen::Power => Some(Command::SetPower(PowerProfile::ALL[cursor])),
             Screen::Queue => {
@@ -653,7 +892,7 @@ impl Ui {
 /// Rows a list screen shows at once.
 pub fn visible_rows(screen: Screen) -> u16 {
     match screen {
-        Screen::Eq => 4,
+        Screen::Eq | Screen::EqEdit => 4,
         _ => 7,
     }
 }
@@ -664,7 +903,8 @@ pub fn list_len(screen: Screen, state: &AppState) -> usize {
         Screen::Browse => state.library.len,
         Screen::Playlists => state.playlists.len(),
         Screen::Settings => SETTINGS.len(),
-        Screen::Eq => state.eq_presets.len(),
+        Screen::Eq => state.eq.edit_row() + 1,
+        Screen::EqEdit => Ui::eq_rows(state),
         Screen::DacFilter => DacFilter::ALL.len(),
         Screen::Power => PowerProfile::ALL.len(),
         Screen::Queue => state.queue.len,

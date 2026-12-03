@@ -35,11 +35,12 @@
 #define SBR_PREROLL 10   /* packets an SBR seek decodes first: fdk-aac's SBR and PS header period */
 
 /* The stream pool: an AAC-LC stream takes about 34 KiB in stereo, HE-AAC
- * v1 in stereo 125936 bytes and HE-AAC v2 144328 on core 1. FAAD2's
+ * v1 in stereo 125936 bytes and HE-AAC v2 144328 on core 1, 2104 short of
+ * the 143 KiB (the 144th went to the EQ's crossfade). FAAD2's
  * structures hold pointers, which are 8 bytes on the host: it gets
  * POOL_HOST_EXTRA more. */
 #define POOL_HOST_EXTRA (sizeof(void *) > 4 ? 8 * 1024 : 0)
-#define POOL_BYTES (144 * 1024 + POOL_HOST_EXTRA)
+#define POOL_BYTES (143 * 1024 + POOL_HOST_EXTRA)
 static _Alignas(8) uint8_t pool[POOL_BYTES];
 
 static struct {

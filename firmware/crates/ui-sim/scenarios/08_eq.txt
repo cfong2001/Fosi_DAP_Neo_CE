@@ -1,0 +1,56 @@
+# The equalizer: the preset list, whose graph follows the wheel and whose
+# row plays once the wheel rests; the editor's tone controls and bands, a
+# grabbed band and the preamp; a preset of one's own made by the first
+# edit, compared against flat, and deleted.
+play 0
+wheel 3
+press ok                    # Settings
+press ok                    # Equalizer, on Off
+shot eq_list_off
+wheel 1                     # Bass boost: the graph follows the detent
+shot eq_list_bass_boost
+wait 150                    # the wheel rests: Bass boost plays
+wheel 16                    # past the built-ins, the card's own curve
+shot eq_list_card
+wheel -12                   # Vocal
+press ok                    # plays it and goes back
+shot eq_settings_vocal
+press ok                    # the list opens on what plays
+wheel 20                    # the last row
+shot eq_list_edit_row
+press ok                    # the editor, on what plays
+shot eq_edit_rows
+press ok                    # Tone
+wheel 4                     # Air
+press ok                    # grab it
+wheel 3                     # +1.5 dB
+shot eq_tone_air_grabbed
+press ok                    # let go
+press back                  # the editor's rows
+wheel 1
+press ok                    # Bands, on 1 kHz
+shot eq_bands
+press ok                    # grab 1 kHz
+wheel 4                     # +2.0 dB
+shot eq_band_grabbed
+press ok
+press back
+wheel 1                     # Preamp
+press ok
+wheel -2                    # fixed, 1 dB under Auto
+shot eq_preamp_fixed
+press ok
+down ok                     # OK with Power: flat, to compare
+down power
+up power
+up ok
+shot eq_compare
+press back                  # the list: the edit made "Vocal edit"
+shot eq_list_custom
+wheel 20
+press ok
+wheel 4                     # Delete, a preset of one's own
+press ok
+shot eq_delete_armed
+press ok                    # deleted: the EQ goes off
+shot eq_list_deleted

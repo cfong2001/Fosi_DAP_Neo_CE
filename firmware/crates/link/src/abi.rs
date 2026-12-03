@@ -26,6 +26,8 @@ pub struct HostBlock {
     pub eq_gain: i32,
     pub eq_bands: u32,
     pub eq_coef: [i32; (CE_EQ_BANDS_MAX * CE_EQ_COEFS) as usize],
+    pub out_lead: u32,
+    pub eq_warm: u32,
 }
 
 /// Written only by core 1.

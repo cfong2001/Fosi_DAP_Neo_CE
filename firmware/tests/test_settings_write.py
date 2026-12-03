@@ -228,7 +228,7 @@ def creation(raw):
     text = read_file(final, 'NEOCE   CFG')
     keys = settings_keys(text)
     assert keys['volume'] in ('49', '51') and keys['last'] == '/MUSIC/A.FLA', keys
-    assert len(text) == 2048
+    assert len(text) == 4096
     again = boot_on(raw, final, total)
     assert test_boot.library_how(again) == (1, 1), f'second boot: {test_boot.library_how(again)}'
     loaded = reads(again)

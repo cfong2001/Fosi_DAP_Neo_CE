@@ -25,7 +25,7 @@ pub struct AppState<'a> {
     pub queue: Folder<'a>,
     pub playing: Option<NowPlaying<'a>>,
     pub settings: Settings,
-    pub eq_presets: &'a [EqPreset<'a>],
+    pub eq: EqView<'a>,
     pub playlists: &'a [Playlist<'a>],
 }
 
@@ -393,8 +393,6 @@ pub enum BtAutoOff {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// Index into [`AppState::eq_presets`].
-    pub eq: usize,
     pub dac_filter: DacFilter,
     pub power: PowerValues,
     pub theater: bool,
@@ -406,22 +404,76 @@ pub struct Settings {
     pub lyrics: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum EqSource {
-    BuiltIn,
-    /// Fitted from an AutoEQ GraphicEQ file (`neo_eq::fit`), with the fit's
-    /// RMS error in tenths of a dB.
-    AutoEq {
-        rms_tenths: u16,
-    },
-}
+/// Points on the EQ graph (`neo_eq::response::GRAPH`): 61 about a sixth
+/// of an octave apart from 20 Hz to 20 kHz, then the tone controls'
+/// centres.
+pub const GRAPH: usize = 66;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EqPreset<'a> {
+/// The equalizer as its screens show it. The preset list's rows are Off,
+/// then `presets`, then "Edit current…".
+#[derive(Clone, Copy, Debug)]
+pub struct EqView<'a> {
+    /// The built-in presets, the listener's own, and the card's curve
+    /// when no preset has it, by name.
+    pub presets: &'a [&'a str],
+    /// How many of `presets` are the listener's own, after the built-ins.
+    pub customs: usize,
+    /// The row that plays off these screens: 0 for Off.
+    pub committed: usize,
+    /// The realised response of what the screen shows, tenths of a dB at
+    /// the [`GRAPH`] points (`Ui::eq_shown` says which), or empty.
+    pub curve: &'a [i16],
+    /// The preamp it gets, tenths of a dB, and whether that is automatic.
+    pub preamp: i16,
+    pub preamp_auto: bool,
+    /// What the editor edits: what plays.
     pub name: &'a str,
-    pub source: EqSource,
     /// Tenths of a dB per band, ±`neo_eq::MAX_GAIN`, on `neo_eq::BANDS`.
     pub gains: [i16; 31],
+    /// One of the listener's own presets, which can be deleted.
+    pub custom: bool,
+}
+
+impl<'a> EqView<'a> {
+    pub const EMPTY: EqView<'static> = EqView {
+        presets: &[],
+        customs: 0,
+        committed: 0,
+        curve: &[],
+        preamp: 0,
+        preamp_auto: true,
+        name: "Off",
+        gains: [0; 31],
+        custom: false,
+    };
+
+    /// Row `row`'s name; "Off" for 0.
+    pub fn row_name(&self, row: usize) -> &'a str {
+        match row {
+            0 => "Off",
+            r => self.presets.get(r - 1).copied().unwrap_or("Edit current…"),
+        }
+    }
+
+    /// The preset list's last row, "Edit current…".
+    pub fn edit_row(&self) -> usize {
+        self.presets.len() + 1
+    }
+}
+
+/// One change the EQ editor makes to what plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EqEdit {
+    /// Band `b` up by this many tenths of a dB.
+    Band(u8, i16),
+    /// Tone control `s` (`neo_eq::presets::TONE_NAMES`) up by tenths.
+    Tone(u8, i16),
+    /// The preamp: automatic, or fixed in tenths of a dB.
+    Preamp(Option<i16>),
+    /// Every band to 0 dB.
+    Flat,
+    /// Delete the listener's own preset; the EQ goes off.
+    Delete,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -447,7 +499,16 @@ pub enum Command {
     /// Seek by this many seconds.
     Seek(i16),
     Volume(i8),
+    /// Commit preset list row `row` (0 for Off).
     SetEq(usize),
+    /// Play row `row` for now, to hear it; [`Command::RestoreEq`] or
+    /// [`Command::SetEq`] follows.
+    AuditionEq(usize),
+    /// Play what is committed again.
+    RestoreEq,
+    EditEq(EqEdit),
+    /// Hear the EQ off (true) or on, to compare.
+    CompareEq(bool),
     SetDacFilter(DacFilter),
     SetPower(PowerProfile),
     SetTheme(Theme),

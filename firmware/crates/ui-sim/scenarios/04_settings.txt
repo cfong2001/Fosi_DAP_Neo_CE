@@ -1,15 +1,14 @@
-# Settings, EQ with AutoEQ, DAC filter, Power Profile, Bluetooth hold.
+# Settings, the EQ's preset list, DAC filter, Power Profile, Bluetooth hold.
 play 0
 wheel 3
 press ok
 shot settings
 press ok                    # Equalizer
-shot eq_flat
-wheel 3
-shot eq_autoeq_preview
-press ok
-shot eq_autoeq_set
-press back
+shot eq_off
+wheel 7                     # Acoustic: the graph shows its curve
+shot eq_acoustic_preview
+press ok                    # plays it and goes back
+shot eq_acoustic_set
 wheel 1
 press ok                    # DAC filter
 shot dac_filter

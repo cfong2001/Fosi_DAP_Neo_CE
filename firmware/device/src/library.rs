@@ -112,6 +112,23 @@ static LISTING: Shared<Listing> = Shared(UnsafeCell::new(Listing {
 }));
 
 static ARENA: Shared<[u16; ARENA_WORDS]> = Shared(UnsafeCell::new([0; ARENA_WORDS]));
+/// `/NEOCE.CFG`'s text as read or about to be written: 4 KiB, too much for
+/// the stack.
+static CFG_TEXT: Shared<[u8; MAX_BYTES]> = Shared(UnsafeCell::new([0; MAX_BYTES]));
+
+fn cfg_text() -> &'static mut [u8; MAX_BYTES] {
+    // SAFETY: the thread's settings load and save, one call at a time,
+    // are its only users.
+    unsafe { &mut *CFG_TEXT.0.get() }
+}
+
+/// FNV-1a of the settings' text, to know a change without a second copy
+/// of the settings.
+fn text_hash(text: &[u8]) -> u32 {
+    text.iter().fold(0x811C_9DC5, |h, &b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
 static TAGS: Slot<Tags> = Slot::new();
 
 /// Appends to the listing's text, dropping what does not fit.
@@ -498,9 +515,10 @@ pub struct Library {
     /// A path being built, here rather than on the stack, since what uses
     /// it (a playlist's import) goes deep.
     path: [u8; 384],
-    /// The settings as the card holds them, so only a change is written.
+    /// The hash of the settings' text as the card holds it, so only a
+    /// change is written.
     #[cfg_attr(feature = "read-only", allow(dead_code))]
-    stored: Option<Settings>,
+    stored: Option<u32>,
     /// The index's card, as `Census::fingerprint` (low word): a queue the
     /// settings keep is of this card's library positions only.
     fingerprint: u32,
@@ -652,8 +670,14 @@ impl Library {
             };
             self.listing.entries += 1;
         }
-        self.settings = read_settings().unwrap_or_default();
-        self.stored = Some(self.settings);
+        // In place: a Settings by value would cost the mount's stack its
+        // size twice over.
+        if !read_settings(&mut self.settings) {
+            self.settings.read(b"");
+        }
+        self.stored = self
+            .settings_text()
+            .map(|(text, len)| text_hash(&text[..len]));
         self.job = Job::Census(Census::new(vol));
         Ok(())
     }
@@ -1146,18 +1170,20 @@ impl Library {
     }
 
     /// Writes `/NEOCE.CFG` when the settings changed: in place when the
-    /// file is large enough, else as a new 2 KiB file. A half-written
+    /// file is large enough, else as a new 4 KiB file. A half-written
     /// index file blocks the second way until it is done (one new file
     /// at a time), so it is tried again later.
     #[cfg(not(feature = "read-only"))]
     #[inline(never)]
     pub fn save(&mut self) -> bool {
-        if self.stored == Some(self.settings) {
+        let Some((text, len)) = self.settings_text() else {
+            return false;
+        };
+        let hash = text_hash(&text[..len]);
+        if self.stored == Some(hash) {
             return true;
         }
-        // The text, then newlines; the reader looks at MAX_BYTES at most.
-        let mut text = [b'\n'; MAX_BYTES];
-        let (Some(len), Some(vol)) = (self.settings.write(&mut text), volume()) else {
+        let Some(vol) = volume() else {
             return false;
         };
         let saved = match open_root(SETTINGS) {
@@ -1172,16 +1198,24 @@ impl Library {
             _ if self.staged.file.is_none() => vol
                 .create(b"NEOCE   CFG")
                 .and_then(|mut file| {
-                    vol.write_at(&mut file, 0, &text)?;
+                    vol.write_at(&mut file, 0, &text[..])?;
                     vol.commit(file, MAX_BYTES as u64)
                 })
                 .is_ok(),
             _ => false,
         };
         if saved {
-            self.stored = Some(self.settings);
+            self.stored = Some(hash);
         }
         saved
+    }
+
+    /// The settings' text, then newlines to MAX_BYTES (the reader looks at
+    /// that much at most), and its length.
+    fn settings_text(&self) -> Option<(&'static mut [u8; MAX_BYTES], usize)> {
+        let text = cfg_text();
+        let len = self.settings.write(text)?;
+        Some((text, len))
     }
 
     #[cfg(feature = "read-only")]
@@ -1205,12 +1239,21 @@ fn open_root(path: &str) -> Option<File> {
     vol.open_file(&entry).ok()
 }
 
-fn read_settings() -> Option<Settings> {
-    let mut file = open_root(SETTINGS)?;
-    let vol = volume()?;
-    let mut text = [0u8; MAX_BYTES];
-    let n = vol.read(&mut file, &mut text).ok()?;
-    Some(Settings::parse(&text[..n]))
+/// Reads `/NEOCE.CFG` into `into`; false, leaving it as it was, without
+/// one.
+fn read_settings(into: &mut Settings) -> bool {
+    let Some(mut file) = open_root(SETTINGS) else {
+        return false;
+    };
+    let Some(vol) = volume() else {
+        return false;
+    };
+    let text = cfg_text();
+    let Ok(n) = vol.read(&mut file, text) else {
+        return false;
+    };
+    into.read(&text[..n]);
+    true
 }
 
 fn error_code(error: neo_hal::mmc::Error) -> u32 {
