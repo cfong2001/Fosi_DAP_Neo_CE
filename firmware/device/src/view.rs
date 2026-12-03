@@ -2,8 +2,8 @@
 //! card's library and the settings.
 //!
 //! The keys, the ladder and the wheel reach [`neo_ui::Ui`] as raw events,
-//! with the millisecond SysTick saw them (`crate::input`); the [`Command`]s
-//! it answers are applied to the player and the library here, inside the
+//! with the millisecond the keys' handler saw them (`crate::input`); the
+//! [`Command`]s it answers are applied to the player and the library here, inside the
 //! engine lock, unless the keys' handler applied them already. The screens
 //! read a [`Snap`] of the player taken inside the lock, and the library
 //! directly (`crate::library::get`), so a frame renders with the engine
@@ -729,8 +729,8 @@ fn times(snap: &Snap) -> (u32, u32) {
 }
 
 impl View {
-    /// One raw input, seen by SysTick at `now`; applies the command it
-    /// gives. Not inlined, so its app state leaves the stack before the
+    /// One raw input, seen by the keys' handler at `now`; applies the
+    /// command it gives. Not inlined, so its app state leaves the stack before the
     /// thread goes deeper.
     #[inline(never)]
     pub fn input(&mut self, raw: Raw, now: u32, headphones: bool) {

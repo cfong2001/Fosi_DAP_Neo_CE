@@ -71,3 +71,9 @@ pub fn pend(bus: &mut impl Bus, vector: u8) {
     let (word, bit) = line(vector);
     bus.write(nvic::ISPR[word], bit);
 }
+
+/// Pends PendSV from software (ICSR.PENDSVSET), so its handler runs as
+/// soon as the priority allows. Zero bits of an ICSR write do nothing.
+pub fn pend_sv(bus: &mut impl Bus) {
+    bus.write(scb::ICSR, scb::ICSR_PENDSVSET.mask());
+}

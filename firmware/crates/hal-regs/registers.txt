@@ -230,6 +230,7 @@
 0xE000E400   NVIC.IPR[11]              -            31:0   a priority byte per line, read-modify-written as words; stock module 1 0x0307dad8
 0xE000ED04   SCB.ICSR                  -            31:0
 0xE000ED04   SCB.ICSR                  PENDSTCLR    25
+0xE000ED04   SCB.ICSR                  PENDSVSET    28     PendSV from software: the keys' context (device/src/main.rs)
 0xE000ED08   SCB.VTOR                  -            31:0
 0xE000ED0C   SCB.AIRCR                 -            31:0
 0xE000ED18   SCB.SHPR[3]               -            31:0   system handler priorities, vectors 4..15, a byte each
