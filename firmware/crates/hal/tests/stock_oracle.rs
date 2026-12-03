@@ -119,7 +119,9 @@ fn key_scan_matches_stock() {
 fn wheel_matches_stock_step_for_step() {
     let f = fixture("wheel");
     let mut bus = Recorder::new();
-    let mut wheel = keys::init(&mut bus);
+    keys::init(&mut bus);
+    let (a, b) = keys::levels(&mut bus);
+    let mut wheel = keys::Wheel::new(a, b);
     for line in &f.lines {
         let v: Vec<u32> = line
             .split_whitespace()

@@ -13,7 +13,7 @@ the backlight PWM starts, and the thread idles at one wfi without
 drawing, interrupts on, on its own stack (PSP, the 16 KiB below the data
 segment) while the handlers run on theirs (MSP, in .bss). The image finds its core-1 programs in the package on the eMMC
 (the title row) and holds core 1 in reset. Then it turns the wheel and
-expects the volume redrawn on stock's edges.
+expects the volume redrawn every second edge, and not on a bounce.
 
 A microSD card sits in the slot: tests/mmc_model.py's DW-MMC controller and
 SD card, serving a crates/fs/tests/images volume. The image must list its
@@ -178,11 +178,13 @@ def drawn_after(board, limit=REDRAW_LIMIT, **pins):
 
 
 def check_inputs(board):
-    # From rest (A, B) = (0, 0), a rising quadrature cycle: the third phase
-    # change completes the first step, the fifth the second (stock's decoder).
-    drawn = [drawn_after(board, WHEEL_A=a, WHEEL_B=b) for a, b in ((0, 1), (1, 1), (1, 0), (0, 0), (0, 1))]
-    assert drawn[:2] == [0, 0] and drawn[2] > 0 and drawn[3] == 0 and drawn[4] > 0, \
-        f'wheel steps did not redraw the count where expected: {drawn}'
+    # From rest (A, B) = (0, 0), a rising quadrature cycle: every second
+    # phase change completes a detent (crates/hal keys::Detents), and a
+    # bounce back across the edge just counted gives nothing.
+    phases = ((0, 1), (1, 1), (1, 0), (0, 0), (1, 0), (0, 0))
+    drawn = [drawn_after(board, WHEEL_A=a, WHEEL_B=b) for a, b in phases]
+    assert drawn[0] == 0 and drawn[1] > 0 and drawn[2] == 0 and drawn[3] > 0 \
+        and drawn[4:] == [0, 0], f'wheel steps did not redraw the count where expected: {drawn}'
     idle_laps(board, 3)
 
 
@@ -248,7 +250,9 @@ def check_power_off(board):
     for _ in range(POWER_OFF_HOLD_MS + 500):
         board.lap(REDRAW_LIMIT)
     assert board.pwm_ctrl[-1] & 1, 'switched off on the power-on press'
-    drawn_after(board, POWER_KEY=0)
+    # Let go long enough to count (keys::DEBOUNCE_SAMPLES, 3 ms).
+    for _ in range(5):
+        drawn_after(board, POWER_KEY=0)
     pressed = board.ms
     drawn_after(board, POWER_KEY=1)
     sent = len(board.panel)
@@ -354,7 +358,7 @@ def main():
     size = check_update_overlay(board, raw)
     print(f'overlays: the update path ran as an overlay; the window holds its {size} bytes as module 39 has them')
     check_inputs(board)
-    print('inputs: wheel steps redraw the volume on stock\'s edges; idle passes draw nothing')
+    print('inputs: wheel steps redraw the volume every second edge, a bounce draws nothing; idle passes draw nothing')
     entries, commands, blocks, laps = check_storage(board)
     print(f'storage: {VOLUME} listed {entries} root entries as its manifest has them, after {commands} '
           f'commands and {blocks} block reads (4-bit, high speed); removal powers the card off; '

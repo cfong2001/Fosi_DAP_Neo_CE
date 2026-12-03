@@ -330,7 +330,9 @@ def press(clock, pin, ms=60):
     for _ in range(ms):
         clock.lap()
     board.pins[pin] = 1 - level
-    clock.lap()
+    # The key counts as up after 3 samples (crates/hal keys::Debounce).
+    for _ in range(3):
+        clock.lap()
 
 
 def main():
@@ -456,7 +458,8 @@ def check_controls(clock, refs):
                           for t in turned), f'the wheel did not set the volume: {turned}'
     # Long press: stop with stock's mute and power-down, then off.
     board.pins[POWER_KEY] = 0
-    clock.lap()
+    for _ in range(5):
+        clock.lap()
     board.pins[POWER_KEY] = 1
     pressed = board.ms
     while board.ms - pressed < test_boot.POWER_OFF_HOLD_MS + 50:
