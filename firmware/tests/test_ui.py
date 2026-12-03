@@ -361,24 +361,28 @@ def card():
 
 
 class Wheel:
-    """crates/hal keys::Wheel, stock's decoder, so the script knows when a
-    detent has registered."""
+    """crates/hal keys::Detents, the device's decoder, so the script knows
+    when a detent has registered."""
 
-    def __init__(self):
-        self.last, self.phases, self.next = (0, 0), [0, 0, 0], 0
+    PHASE = {(1, 0): 0, (1, 1): 1, (0, 1): 2, (0, 0): 3}  # (B, A) -> phase
+
+    def __init__(self, a=0, b=0):
+        self.phase, self.offset, self.dir = self.PHASE[(b, a)], 0, 0
 
     def poll(self, a, b):
-        if self.last != (b, a):
-            self.phases[self.next] = {(1, 0): 0, (1, 1): 1, (0, 1): 2, (0, 0): 3}[(b, a)]
-            self.next = (self.next + 1) % 3
-            self.last = (b, a)
-        if self.next != 0:
-            return 0
-        first, second, third = self.phases
-        if third != (first + 2) % 4 or second not in ((first + 1) % 4, (first + 3) % 4):
-            return 0
-        self.phases, self.next = [third, 5, 5], 1
-        return 1 if second == (first + 1) % 4 else -1
+        now = self.PHASE[(b, a)]
+        moved = {0: 0, 1: 1, 3: -1, 2: 2 * self.dir}[(now - self.phase) % 4]
+        self.phase = now
+        if moved:
+            self.dir = 1 if moved > 0 else -1
+        self.offset += moved
+        if self.offset >= 2:
+            self.offset -= 2
+            return 1
+        if self.offset <= -2:
+            self.offset += 2
+            return -1
+        return 0
 
 
 LEVELS = {0: (0, 1), 1: (1, 1), 2: (1, 0), 3: (0, 0)}  # phase -> (A, B)

@@ -1,6 +1,10 @@
 //! The keys, the wheel and the headphone jack, read by SysTick's handler
 //! once a millisecond.
 //!
+//! OK and power count after 3 equal samples (`keys::KeyFilter`), Vol+
+//! and Vol- after 2 still readings inside their band (`adc::Ladder`), and
+//! the wheel by position, a step every two phases (`keys::Detents`).
+//!
 //! Each change goes to the interface as a raw event with its millisecond
 //! ([`RAWS`], read by the thread). Its audible part does not wait for the
 //! thread, which may be drawing a frame or walking the card: when the
@@ -13,10 +17,10 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use neo_hal::adc::{Key, Sample, Scan};
+use neo_hal::adc::{Ladder, Sample, Scan};
 use neo_hal::battery::{self, Gauge};
 use neo_hal::jack::{self, Jack};
-use neo_hal::keys::{self, Keys, PowerKey, Turn, Wheel};
+use neo_hal::keys::{self, Detents, KeyFilter, Keys, PowerKey, Turn};
 use neo_playback::Transport;
 use neo_rt::Spsc;
 use neo_ui::input::{Button, Gestures, Input, Raw};
@@ -102,14 +106,16 @@ pub fn applied(cmd: Command, now: u32) -> bool {
 
 pub struct Keyboard {
     bus: Board,
-    wheel: Wheel,
+    wheel: Detents,
+    /// OK and power, debounced.
+    filter: KeyFilter,
     shown: Keys,
     /// The press that switched the player on is not an input.
     power_armed: bool,
     power: PowerKey,
     scan: Scan,
     gauge: Gauge,
-    ladder_key: Option<Key>,
+    ladder: Ladder,
     jack: Jack,
     gestures: Gestures,
     /// Raw inputs queued so far, and how many were queued when the last
@@ -119,18 +125,19 @@ pub struct Keyboard {
 }
 
 impl Keyboard {
-    pub fn new(mut bus: Board, wheel: Wheel, jack: Jack) -> Self {
+    pub fn new(mut bus: Board, wheel: Detents, jack: Jack) -> Self {
         let shown = keys::scan(&mut bus);
         PLUGGED.store(jack.plugged(), Ordering::Relaxed);
         Self {
             bus,
             wheel,
+            filter: KeyFilter::new(shown),
             shown,
             power_armed: !shown.power,
             power: PowerKey::default(),
             scan: Scan::default(),
             gauge: Gauge::default(),
-            ladder_key: None,
+            ladder: Ladder::default(),
             jack,
             gestures: Gestures::default(),
             pushed: 0,
@@ -146,9 +153,9 @@ impl Keyboard {
     /// One millisecond: SysTick's handler.
     pub fn poll(&mut self, now: u32) {
         let bus = &mut self.bus;
-        let keys = keys::scan(bus);
+        let keys = self.filter.update(keys::scan(bus));
         let mut raws = [None; 4];
-        if let Some(turn) = keys::poll_wheel(bus, &mut self.wheel) {
+        if let Some(turn) = keys::poll_detents(bus, &mut self.wheel) {
             raws[0] = Some(Raw::Wheel(if turn == Turn::Rising { 1 } else { -1 }));
         }
         if keys.ok != self.shown.ok {
@@ -161,8 +168,15 @@ impl Keyboard {
             self.power_armed |= !keys.power;
         }
         self.shown = keys;
-        let reading = match self.scan.poll(bus) {
-            Some(Sample::Ladder(key)) => Some(key),
+        match self.scan.poll(bus) {
+            Some(Sample::Ladder(value)) => {
+                let held = self.ladder.held();
+                raws[3] = match self.ladder.update(value) {
+                    Some(Some(key)) => Some(Raw::Down(view::ladder_button(key))),
+                    Some(None) => held.map(|key| Raw::Up(view::ladder_button(key))),
+                    None => None,
+                };
+            }
             Some(Sample::Battery(value)) => {
                 self.gauge.sample(value, battery::usb_power(bus));
                 if let Some(r) = self.gauge.reading() {
@@ -172,23 +186,8 @@ impl Keyboard {
                 if self.gauge.must_shut_down() {
                     BATTERY_EMPTY.store(true, Ordering::Release);
                 }
-                None
             }
-            None => None,
-        };
-        if let Some(reading) = reading
-            && reading != self.ladder_key
-        {
-            raws[3] = match (self.ladder_key, reading) {
-                (Some(old), _) => Some(Raw::Up(view::ladder_button(old))),
-                (None, Some(new)) => Some(Raw::Down(view::ladder_button(new))),
-                (None, None) => None,
-            };
-            self.ladder_key = if self.ladder_key.is_some() {
-                None
-            } else {
-                reading
-            };
+            None => {}
         }
         if let Some(plugged) = self.jack.update(jack::read(bus), 1) {
             PLUGGED.store(plugged, Ordering::Relaxed);
