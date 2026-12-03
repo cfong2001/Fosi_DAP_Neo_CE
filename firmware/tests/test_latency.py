@@ -4,8 +4,8 @@
 PLAN.md unit 3f's targets: a key changes what is heard within 20 ms, a
 skip plays the next track's first sample within 50 ms, and nothing runs
 dry while the interface and the card are busy. tests/machine.py runs the
-image on core 0 at machine.CORE0_HZ instructions a second (an assumed
-200 MHz at one instruction per cycle) and the decoders on core 1, and the
+image on core 0 and the decoders on core 1, each at one instruction a
+cycle of the clock the CRU words describe (an assumption), and the
 DMA takes words at each stream's rate as that time passes, so a long pass
 of the thread takes its time while the output keeps reading.
 
@@ -60,7 +60,7 @@ import machine  # noqa: E402
 import test_boot  # noqa: E402
 import test_play as tp  # noqa: E402
 import test_ui  # noqa: E402
-from machine import CORE0_HZ, NO_KEY, OK_KEY, WHEEL_A, WHEEL_B  # noqa: E402
+from machine import NO_KEY, OK_KEY, WHEEL_A, WHEEL_B  # noqa: E402
 
 KEY_MS, SKIP_MS = 20, 50
 # Bytes the handlers' stack must keep unused at its peak.
@@ -336,15 +336,15 @@ def watch_loader(board, elf, loads):
     board.uc.hook_add(UC_HOOK_CODE, hook, begin=start, end=start + size - 1)
 
 
-def us(instructions):
-    return instructions * 1_000_000 // CORE0_HZ
+def us(board, instructions):
+    return instructions * 1_000_000 // board.core0_hz
 
 
 def summary(p):
-    w = p.board.waits
-    return (f'longest waits: DMAC {us(w.get(DMAC, 0))} us, engine {us(w.get(ENGINE, 0))} us, '
-            f'SysTick {us(w.get(SYSTICK, 0))} us; longest thread pass {p.thread_pass} instructions '
-            f'({p.thread_pass * 1000 // CORE0_HZ} ms)')
+    b, w = p.board, p.board.waits
+    return (f'longest waits: DMAC {us(b, w.get(DMAC, 0))} us, engine {us(b, w.get(ENGINE, 0))} us, '
+            f'SysTick {us(b, w.get(SYSTICK, 0))} us; longest thread pass {p.thread_pass} instructions '
+            f'({p.thread_pass * 1000 // b.core0_hz} ms at {b.core0_hz / 1e6:.1f} MHz)')
 
 
 def eq_cfg(on, lyrics=False):
@@ -368,14 +368,14 @@ def heavy_96k(raw, cover):
     eq_from, core1_from, head_from = b.core1.eq, b.core1.instructions, out_head(b)
     b.run_for(1500)
     ms = b.ms - start_ms
-    budget, budget1 = ms * CORE0_HZ / 1000, ms * machine.CORE1_HZ / 1000
+    budget, budget1 = ms * b.core0_hz / 1000, ms * b.core1_hz / 1000
     zeros = sum(1 for w, _ in b.played[played_from:] if not w)
     sample_bands = 31 * ((out_head(b) - head_from) & 0xFFFFFFFF) // 3
     print(f'31 bands at 96 kHz, 24 bits, {ms} ms: the EQ took '
           f'{100 * (b.core1.eq - eq_from) / budget1:.0f}% of core 1 '
           f'({(b.core1.eq - eq_from) / sample_bands:.2f} instructions per sample and band), core 1 '
           f'was busy {100 * (b.core1.instructions - core1_from) / budget1:.0f}% of its '
-          f'{machine.CORE1_HZ // 1_000_000} MHz, and the thread got '
+          f'{b.core1_hz // 1_000_000} MHz, and the thread got '
           f'{100 * (b.thread_total - thread_from) / budget:.1f}% of core 0; the DMA played '
           f'{zeros} silent words of {len(b.played) - played_from}; {summary(p)}')
     return zeros
@@ -453,7 +453,7 @@ def worst_44k(raw, cover, elf):
     assert all(ok for *_, ok in p.loads), f'an overlay did not load: {p.loads}'
     assert [n for n, _ in copies].count('lyrics') >= 2 and 'eq' in [n for n, _ in copies], copies
     print('  overlay loader calls from power-on, in order: ' + ', '.join(
-        f'{name} at {ms} ms, {n:,} instructions ({n * 1000 / CORE0_HZ:.2f} ms)'
+        f'{name} at {ms} ms, {n:,} instructions ({n * 1000 / p.board.core0_hz:.2f} ms)'
         f'{"" if ok else ", failed"}' for name, n, ms, ok in p.loads))
     for name, ms in results.items():
         print(f'  {name}: {ms} ms')
@@ -560,7 +560,7 @@ def reindex(raw, cover):
     print(f're-index: the rebuild ended {up - inserted} ms after the card went in, the last track '
           f'playing from {sound[0] - inserted} ms with no underrun; {len(during)} Vol+ taps '
           f'meanwhile reached the DAC in at most {max(during)} ms; longest thread pass '
-          f'{p.thread_pass} instructions ({p.thread_pass * 1000 // CORE0_HZ} ms)')
+          f'{p.thread_pass} instructions ({p.thread_pass * 1000 // p.board.core0_hz} ms)')
     return max(during)
 
 
@@ -570,8 +570,8 @@ def main():
     raw = path.read_bytes()
     started = time.monotonic()
     cover = jpeg(1200, 3)
-    print(f'core 0 at {CORE0_HZ // 1_000_000} MHz, one instruction per cycle (assumed); cover a '
-          f'{len(cover) // 1024} KiB 1200 x 1200 baseline JPEG')
+    print(f'one instruction per cycle (assumed); cover a {len(cover) // 1024} KiB 1200 x 1200 '
+          f'baseline JPEG')
     _, results, under = worst_44k(raw, cover, elf)
     plain_under, plain_skip = plain_96k(raw, cover)
     walk_key = reindex(raw, cover)

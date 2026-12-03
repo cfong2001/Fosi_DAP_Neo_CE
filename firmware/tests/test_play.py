@@ -40,10 +40,10 @@ instructions it spends there are counted per sample and band. A third boot of th
 pulls the headphones out (playback pauses) and resumes with OK, with every
 word equal to emu.py.
 
-Emulated time: core 0 runs machine.CORE0_HZ instructions a second (an
-assumed 200 MHz at one instruction per cycle), so a long pass of the main
-loop takes its time while the DMA keeps reading; core 1 runs core1-emu's
-nominal 100 MHz. The longest pass is reported in instructions.
+Emulated time: each core runs one instruction a cycle (an assumption) of
+the clock the CRU words describe (tests/machine.py), so a long pass of the
+main loop takes its time while the DMA keeps reading. The longest pass is
+reported in instructions.
 
 Needs: ./build.sh (out/neo.img, target/core1), and the core-1 vectors
 (make -C core1 vectors).
@@ -608,7 +608,7 @@ def check_library(raw, refs):
         clock.lap()
     assert report(board)[0] == 1 and report(board)[5] == 0, 'paused with jack-pause off'
     clock.until(lambda: report(board)[4], PLAY_LIMIT_MS, 'the end of the nested queue')
-    core1_busy = (board.core1.instructions - core1_from) / ((board.ms - ms_from) * machine.CORE1_HZ / 1000)
+    core1_busy = (board.core1.instructions - core1_from) / ((board.ms - ms_from) * board.core1_hz / 1000)
     _, _, underruns, failed, _, _, queued, _, active = report(board)[:9]
     assert (failed, underruns, queued) == (0, 0, 3), f'nested card: {report(board)}'
     expected, state, last, samples = [], {}, None, 0
@@ -630,7 +630,7 @@ def check_library(raw, refs):
           f'(directory order differs); {len(bands)} EQ bands and ReplayGain (FLAC +4 dB, clipped to '
           f'its 0.8 peak) equal the model bit for bit; headphones out kept playing (jack-pause off); '
           f'core 1 ran the EQ in {board.core1.eq} instructions, {per:.1f} per sample and band, and '
-          f'was busy {100 * core1_busy:.0f}% of its {machine.CORE1_HZ // 1_000_000} MHz decoding and '
+          f'was busy {100 * core1_busy:.0f}% of its {board.core1_hz // 1_000_000} MHz decoding and '
           f'filtering them; '
           f'longest core-0 pass {clock.busy} instructions (the walk, the EQ design)')
 

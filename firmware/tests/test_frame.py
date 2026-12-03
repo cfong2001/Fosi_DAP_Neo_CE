@@ -5,9 +5,10 @@ PLAN.md unit 3e's check: the full-screen frame time and the time of each
 dirty rectangle, in emulated bus cycles, and 60 frames a second for scroll
 and focus animations. The image boots under tests/machine.py with core 1,
 on tests/test_ui.py's card with a first title too long for Now Playing (so
-it scrolls) and the track repeating, with the CRU describing a 200 MHz core (CORE0_HZ) so the image
-programs the panel bus for the clock core 0 is modelled at. The script
-walks test_ui's screens and records, for every frame the thread draws:
+it scrolls) and the track repeating. Core 0 and the VOP run at the clock
+the CRU words describe (tests/machine.py), so the image programs the panel
+bus for the clock it set. The script walks test_ui's screens and records,
+for every frame the thread draws:
 
 - each rectangle's transfer: its window and pixels, the VOP clocks it held
   the bus (bytes x the write cycle the image programmed), and the core-0
@@ -28,8 +29,9 @@ under 16.67 ms: 60 fps (units 3e, 3g and 4d).
 machine.py's VOP model puts bytes on the bus back to back at VOP.TIMING's
 cycle while the DMA keeps its FIFO fed, so a transfer is bus-bound when its
 time equals its bytes x the cycle; the report says how close each is. The
-other timing's figures (stock's, and the datasheet limit of the fast-panel
-build) are the same bytes x that timing's cycle.
+other timings' figures (stock's formula and the ST7789V's limit, at the
+same clock) are the same bytes x that timing's cycle. The image's timing
+must meet the ST7789V's limits at the clock the VOP runs at.
 
 Needs: ./build.sh (out/neo.img, target/core1), the core-1 vectors.
 
@@ -45,16 +47,12 @@ sys.path.insert(0, str(FIRMWARE / 'tests'))
 sys.path.insert(0, str(FIRMWARE / 'core1' / 'harness'))
 import test_boot  # noqa: E402
 import test_ui  # noqa: E402
-from machine import CORE0_HZ, POWER_KEY, symbols  # noqa: E402
+from machine import POWER_KEY, symbols  # noqa: E402
 from unicorn import UC_HOOK_CODE  # noqa: E402
 
 LONG_TITLE = 'Ember, an overture for the long drive home before dawn'
-PER_MS = CORE0_HZ // 1000
 LAP_LIMIT = 2_000_000_000
 FRAME_60 = 1000 / 60
-# The ST7789V write strobe at CORE0_HZ, in VOP clocks (crates/hal panel.rs
-# Timing): stock's formula, the safe default and the datasheet limit.
-TIMINGS = {'stock': 10, 'default': 15, 'fast-panel': 14}
 WINDOW_BYTES = 11               # 2A and 2B with four bytes each, then 2C
 # Typical dirty rectangles (crates/ui screens.rs), widened to even columns as
 # the device sends them: Now Playing's title and progress bar, a list row.
@@ -70,17 +68,46 @@ LRC = ''.join(f'[00:00.{25 * i:02d}]{text}\n' for i, text in enumerate(LINES)).e
 NAMED = {'full screen': (0, 0, 240, 320), 'title strip': TITLE, 'progress bar': BAR, 'list row': ROW}
 
 
+def fields(word):
+    """VOP.TIMING's phases in VOP clocks; the VOP takes a zero as one."""
+    return [max(word >> 12 & 0xF, 1), max(word >> 5 & 0x3F, 1), max(word & 0x1F, 1)]
+
+
 def phases(word):
-    return max(word >> 12 & 0xF, 1) + max(word >> 5 & 0x3F, 1) + max(word & 0x1F, 1)
+    return sum(fields(word))
+
+
+def clocks_for(ns, hz):
+    return -(-ns * hz // 1_000_000_000)
+
+
+def stock_cycle(hz):
+    """Stock's strobe at `hz` (0x03053e50, crates/hal panel.rs Timing::stock)."""
+    q = hz // 8_000_000
+    return phases((0xF if q // 8 > 0x3F else q // 8) << 12 | min(max(q // 6, 1), 0x3F) << 5
+                  | min(max(q // 8, 1), 0x1F))
+
+
+def datasheet_cycle(hz):
+    """The shortest strobe the ST7789V allows at `hz` (datasheet table 4)."""
+    c = max(clocks_for(15, hz), 1)
+    s = max(clocks_for(10, hz), clocks_for(15, hz) - c, 1)
+    return c + s + max(clocks_for(15, hz), clocks_for(66, hz) - c - s, 1)
+
+
+def meets_datasheet(word, hz):
+    c, p, s = fields(word)
+    return (c >= clocks_for(15, hz) and p >= clocks_for(15, hz) and s >= clocks_for(10, hz)
+            and c + s >= clocks_for(15, hz) and c + p + s >= clocks_for(66, hz))
 
 
 class Device(test_ui.Device):
-    """test_ui's device, with the CRU at CORE0_HZ and every frame timed
-    from the entry of View::frame (`frame_entry`)."""
+    """test_ui's device, with every frame timed from the entry of
+    View::frame (`frame_entry`)."""
 
     def __init__(self, raw, volume, frame_entry):
         test_boot.BOOT_LIMIT = test_ui.BOOT_LIMIT
-        self.board, self.steps, _ = test_boot.boot(raw, card=volume, core1=True, core_hz=CORE0_HZ)
+        self.board, self.steps, _ = test_boot.boot(raw, card=volume, core1=True)
         self.busy = 0
         self.mirror = test_ui.Wheel()
         self.mirror.poll(0, 0)
@@ -169,7 +196,8 @@ def main():
     board = dev.board
     timing = board.word(0x60070008)
     cycle = phases(timing)
-    assert cycle == TIMINGS['default' if cycle == 15 else 'fast-panel'], f'VOP.TIMING {timing:#x}'
+    assert meets_datasheet(timing, board.core0_hz), \
+        f'VOP.TIMING {timing:#x} is under the ST7789V limits at {board.core0_hz:,} Hz'
     while not any(w for w, _ in board.played):
         dev.lap()
     for i, line in enumerate(test_ui.STEPS.splitlines()):
@@ -189,22 +217,25 @@ def main():
             dev.ok(60)
     where = windows(board.panel, [r for _, runs in dev.frames for r in runs])
     frames, seen = {}, {}
+    hz = board.core0_hz
     for cycles, runs in dev.frames:
         rects = rectangles(runs, where)
-        frames.setdefault(kind(rects), []).append(cycles / PER_MS)
+        frames.setdefault(kind(rects), []).append(cycles / board.per_ms)
         for x, y, w, h, strips, start, done in rects:
-            seen.setdefault((x, y, w, h), []).append((strips, (done - start) * board.vop_hz / CORE0_HZ))
+            seen.setdefault((x, y, w, h), []).append((strips, done - start))
 
-    print(f'core 0 and the VOP at {CORE0_HZ // 1_000_000} MHz (assumed); VOP.TIMING {timing:#06x}: '
-          f'{cycle} clocks a bus byte, {cycle * 1e9 / board.vop_hz:.0f} ns (stock 10, fast-panel 14)')
+    timings = {'stock': stock_cycle(hz), 'image': cycle, 'datasheet': datasheet_cycle(hz)}
+    print(f'core 0 and the VOP at {hz / 1e6:.1f} MHz, the clock the CRU words describe; VOP.TIMING '
+          f'{timing:#06x}: {cycle} clocks a bus byte, {cycle * 1e9 / hz:.0f} ns (stock '
+          f'{timings["stock"]}, datasheet {timings["datasheet"]})')
     print('transfers: bus bytes (window commands and pixels) x VOP clocks a byte, then ms at '
-          f'{CORE0_HZ // 1_000_000} MHz, for stock / default / fast-panel timing:')
+          f'{hz / 1e6:.1f} MHz, for stock / this image / datasheet timing:')
     for name, rect in NAMED.items():
         runs = seen.get(rect)
         strips = max(s for s, _ in runs) if runs else 1
         data = 2 * rect[2] * rect[3] + WINDOW_BYTES * strips
-        clocks = {k: data * c for k, c in TIMINGS.items()}
-        cols = '  '.join(f'{n:>9,} {n / (board.vop_hz / 1000):6.2f} ms' for n in clocks.values())
+        clocks = {k: data * c for k, c in timings.items()}
+        cols = '  '.join(f'{n:>9,} {n / board.per_ms:6.2f} ms' for n in clocks.values())
         if runs:
             measured = statistics.median(c for _, c in runs)
             ratio = measured / (data * cycle)
@@ -226,7 +257,7 @@ def main():
     full = frames['full screen']
     print(f'test_frame: every frame within {FRAME_60:.2f} ms, 60 fps; full screen '
           f'{statistics.median(full):.2f} ms median, {max(full):.2f} longest (its bus time is '
-          f'{(2 * 240 * 320) * cycle / (board.vop_hz / 1000):.2f} ms); longest of all '
+          f'{(2 * 240 * 320) * cycle / board.per_ms:.2f} ms); longest of all '
           f'{max(max(ms) for ms in frames.values()):.2f} ms; {time.monotonic() - started:.0f} s')
 
 

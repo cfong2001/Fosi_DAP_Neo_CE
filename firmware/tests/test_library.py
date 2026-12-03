@@ -51,7 +51,7 @@ sys.path.insert(0, str(FIRMWARE / 'core1' / 'harness'))
 import machine  # noqa: E402
 import test_boot  # noqa: E402
 import test_ui  # noqa: E402
-from machine import CORE0_HZ, OK_KEY, POWER_KEY  # noqa: E402
+from machine import OK_KEY, POWER_KEY  # noqa: E402
 
 ARTISTS, ALBUMS, TRACKS, BIG = 19, 10, 100, 1000
 VOLUME_MB = 256
@@ -173,7 +173,8 @@ def rebuild(raw, card):
     print(f'rebuild: {counts[1]:,} tracks in {counts[0]:,} folders indexed {took:,} ms after the first '
           f'pass (core 1 off), {counts[4] * 2:,} bytes of RAM ({counts[4] * 2 / counts[1]:.1f} a '
           f'track, before the play order\'s 2 a place); {idx:,} block writes for /NEOCE.IDX; longest pass '
-          f'{longest:,} instructions ({longest * 1000 // CORE0_HZ} ms); {time.monotonic() - started:.0f} s')
+          f'{longest:,} instructions ({longest * 1000 // board.core0_hz} ms at '
+          f'{board.core0_hz / 1e6:.1f} MHz); {time.monotonic() - started:.0f} s')
     return took
 
 

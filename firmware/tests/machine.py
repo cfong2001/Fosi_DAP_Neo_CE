@@ -10,12 +10,26 @@ ends at its wfi.
 
 The board is modelled only as far as the image needs:
 
-- Core 0 runs CORE0_HZ instructions per emulated second (an assumption:
-  one instruction per cycle at 200 MHz), so its own work takes emulated
-  time: every CORE0_HZ / 1000 instructions are a millisecond, in which
-  core 1 runs and the DMA moves its words. A wfi waits for the next
-  millisecond, and so does a SysTick COUNTFLAG poll that finds no tick
-  since the last one, so a 1 ms delay costs one poll.
+- Each core runs one instruction per cycle (an assumption; no cycle model
+  yet) of the clock the CRU words describe at that moment (TRM chapter 3):
+  core 0 the system core's clock, core 1 the calculation core's. Until
+  the image writes them the words read the TRM's reset values, which put
+  the PLL off and core 0 on the crystal / 2 (12 MHz), core 1 on the
+  crystal (24 MHz). Core 0's own work takes emulated time: every
+  core0_hz / 1000 instructions are a millisecond, in which core 1 runs
+  core1_hz / 1000 and the DMA moves its words. `now` counts core-0
+  cycles since power-on.
+- The PLL reports lock (PLL_CON1 bit 10) once it is powered up. Moving a
+  core onto the PLL while it is powered down, or in fractional mode, is a
+  fault, and so is the system core at 180 MHz or more, or core 1 at 300 MHz
+  or more, without its SRAMs' extra response cycle (GRF.INTER_CON0), the
+  rule stock keeps.
+- SysTick counts the system core's clock (CLKSOURCE set) or its stclk and
+  wraps every RVR + 1 counts, seen at millisecond boundaries: the
+  first boundary after a wrap sets COUNTFLAG and, with TICKINT, pends the
+  exception. A wfi sleeps until an interrupt is pending, and a COUNTFLAG
+  poll that finds no wrap since the last read waits for the next one, so
+  a 1 ms delay costs one poll when the tick is 1 ms.
 - Interrupts: SysTick (with TICKINT) pends its exception every
   millisecond, the DMAC's line (IRQ 6) rises when channel 5 completes a
   block whose control word has its interrupt enable and whose block
@@ -31,8 +45,8 @@ The board is modelled only as far as the image needs:
   it: a CMD write is a command byte, a DATA write one byte with no split,
   two (high first) with split two, four (each halfword high first, the
   lower halfword first) with split four. Each bus byte takes VOP.TIMING's
-  three phases (a zero field counts as one) of the VOP's clock, `vop_hz`,
-  in core-0 time. A register write while the VOP is working, or a DATA
+  three phases (a zero field counts as one) of the VOP's clock, the
+  system core's (hclk), so each phase is one core-0 cycle. A register write while the VOP is working, or a DATA
   write with VOP_FIFO entries queued, holds core 0 until the VOP has room,
   as an AHB wait would; VOP.STATUS reads working until the last byte is out.
 - DMA channel 0, with stock's VOP control word and request line 14, feeds
@@ -44,7 +58,9 @@ The board is modelled only as far as the image needs:
 - I2S1's FIFO clear self-clears. DMA channel 5 honours its enable's
   write-enable bits, reports its FIFO empty when suspended, and, while I2S1
   transmits, reads the descriptor chain from RAM at the DAC's rate and
-  width, word by word into `played`, moving SAR5 as it goes.
+  width, word by word into `played`, moving SAR5 as it goes. That rate
+  holds only while I2S1 takes MCLK from the ACODEC PLL (CLKSEL3 bit 15),
+  which no CRU clock word moves; any other source is a fault.
 - The SARADC finishes a conversion as soon as it starts, reading `ladder`
   on channel 1 and `battery` on channel 0 (0, no cell, by default).
 - The microSD slot and the eMMC are tests/mmc_model.py's DW-MMC controllers
@@ -53,8 +69,7 @@ The board is modelled only as far as the image needs:
   one register file both cores reach. CRU reset line 0x32 holds core 1;
   releasing it restarts core 1 at the reset vector of the image core 0
   copied in. Core 1 is the program's own code under Unicorn, given
-  CORE1_HZ / 1000 instructions per emulated millisecond, as
-  crates/core1-emu does; it stops early when it reaches ce_port_wait, and
+  core1_hz / 1000 instructions per emulated millisecond; it stops early when it reaches ce_port_wait, and
   only ever at the start of a block, as core1/harness/emu.py does. The
   instructions it spends in the EQ (core1/runtime/eq.c and eq_band.S, the
   functions named ce_eq_* and eq_*) are counted apart, in `eq`.
@@ -99,15 +114,32 @@ CODE_WINDOW = 0x20000
 ENTRY_VECTOR = 0x03004000
 STALE = 0xA5
 WFI = b'\x30\xbf'
-VTOR, SYST_CSR = 0xE000ED08, 0xE000E010
+VTOR, SYST_CSR, SYST_RVR, SYST_CVR = 0xE000ED08, 0xE000E010, 0xE000E014, 0xE000E018
+# A wfi or COUNTFLAG poll with nothing to end it on hardware never returns.
+SLEEP_LIMIT_MS = 10_000
 REGISTERS = set(register_names())
 GPIO0_EXT_PORT = 0x40160050
-CRU_PLL_CON0, CRU_PLL_CON1, CRU_MODE, CRU_CLKSEL1 = 0x40180000, 0x40180004, 0x40180010, 0x40180018
+CRU_PLL_CON0, CRU_PLL_CON1, CRU_PLL_CON2 = 0x40180000, 0x40180004, 0x40180008
+CRU_MODE, CRU_CLKSEL0, CRU_CLKSEL1, CRU_CLKSEL3 = 0x40180010, 0x40180014, 0x40180018, 0x40180020
+GRF_INTER_CON0 = 0x500100C4
+# What the clock words read before anything writes them: the TRM's reset
+# values (analysis/rknanod_trm.md, "Clocks").
+CLOCK_RESET = {CRU_PLL_CON0: 0x4064, CRU_PLL_CON1: 0x1042, CRU_PLL_CON2: 0x1, CRU_MODE: 0,
+               CRU_CLKSEL0: 0x331, CRU_CLKSEL1: 0x100, CRU_CLKSEL3: 0x7, GRF_INTER_CON0: 0x1}
+# Those whose high half enables writes to the low half.
+CLOCK_MASKED = {CRU_PLL_CON0, CRU_PLL_CON1, CRU_MODE, CRU_CLKSEL0, CRU_CLKSEL1, CRU_CLKSEL3, GRF_INTER_CON0}
+# The SRAMs' extra response cycle (GRF.INTER_CON0, TRM 12.3.1), which stock
+# turns on before the system core reaches 180 MHz (the system SRAMs) or the
+# calculation core 300 MHz (HIGHRAM), 0x03051ce2.
+SYSTEM_RAM_CYCLE, SYSTEM_RAM_HZ = 0x3040, 180_000_000
+HIGHRAM_CYCLE, HIGHRAM_HZ = 0xC000, 300_000_000
+PLL_LOCK, PLL_INTEGER, PLL_POWER_DOWN = 1 << 10, 1 << 12, 1 << 14
+CRYSTAL_HZ, USB_PHY_HZ = 24_000_000, 480_000_000
+I2S1_FROM_ACODEC = 1 << 15
 VOP = 0x60070000
 VOP_CON, VOP_TIMING, VOP_STATUS, VOP_CMD, VOP_DATA = (VOP + o for o in (0, 8, 0x24, 0x28, 0x2C))
 VOP_BYPASS = 1 << 11
 VOP_FIFO = 16               # FIFO entries, one DATA word each (assumed; the TRM's watermarks stop at 31)
-VOP_HZ = 24_000_000         # the VOP's clock: the core clock the CRU words describe (they read 0: the crystal)
 SAR0, DAR0, CTL0, CTL0_HI, CFG0_HI = (0x60000000 + o for o in (0, 8, 0x18, 0x1C, 0x44))
 VOP_CONTROL, VOP_REQUEST = 0x0210D924, 14
 CHANNEL0 = 1
@@ -148,14 +180,34 @@ DAC_RATE = bytes([0x01, 0x00, 0x0B])
 DAC_RATES = {1: 44100, 2: 48000, 3: 88200, 4: 96000, 5: 176400, 6: 192000}
 DEVICE3 = 0x2000
 EMMC_BLOCKS = 0x20000
-CORE1_HZ = 100_000_000
-CORE0_HZ = 200_000_000
-CORE0_PER_MS = CORE0_HZ // 1000
 CORE1_BUILD = FIRMWARE / 'target' / 'core1'
 
 
 class NoWfi(AssertionError):
     """Core 0 ran its budget without reaching a wfi."""
+
+
+def cru_clocks(word):
+    """(system core, its stclk, calculation core) in Hz from the CRU's clock
+    words, read through `word` (TRM chapter 3: each divider is
+    source / (field + 1)), or a fault message."""
+    mode, sel0 = word(CRU_MODE), word(CRU_CLKSEL0)
+    if mode & 1:
+        con0, con1 = word(CRU_PLL_CON0), word(CRU_PLL_CON1)
+        if con1 & PLL_POWER_DOWN:
+            return 'a core on the PLL while it is powered down'
+        if not con1 & PLL_INTEGER:
+            return 'the PLL in fractional mode, which is not modelled'
+        dividers = (con1 & 0x3F) * (con0 >> 12 & 7) * (con1 >> 6 & 7)
+        if not dividers:
+            return 'a PLL divider of 0'
+        source = CRYSTAL_HZ * (con0 & 0xFFF) // dividers
+    else:
+        source = CRYSTAL_HZ // ((mode >> 8 & 0x3F) + 1)
+    system = (USB_PHY_HZ if sel0 >> 3 & 1 else source) // ((sel0 & 7) + 1)
+    stclk = system // ((sel0 >> 4 & 7) + 1)
+    calculation = (USB_PHY_HZ if sel0 >> 15 & 1 else source) // ((sel0 >> 12 & 7) + 1)
+    return system, stclk, calculation
 
 
 def page_up(n):
@@ -328,16 +380,12 @@ def emmc_blocks(image):
 class Board:
     """Core 0 with module 0 loaded, its accesses checked, and the devices."""
 
-    def __init__(self, raw, card=None, emmc=True, core1=False, overlay=None, emmc_blocks_total=None,
-                 core_hz=None):
+    def __init__(self, raw, card=None, emmc=True, core1=False, overlay=None, emmc_blocks_total=None):
         """`emmc` may be a block source in place of the image as fw1; with
         `emmc_blocks_total` the eMMC has that size and takes writes.
         `overlay` is a further (start, end) range of HIGH_RAM, above the
         overlay window, that may be written, read and run: stock module 8's
-        code, for tests/test_update.py.
-        With `core_hz` (a multiple of 8 MHz) the CRU words describe that core
-        clock on the PLL, with pclk a quarter of it, and the VOP runs on it;
-        by default they read 0, the 24 MHz crystal."""
+        code, for tests/test_update.py."""
         image = Image(raw)
         record = image.modules[0]
         code_off, code_len = image.module_region(0, 'code')
@@ -392,12 +440,8 @@ class Board:
         self.battery = 0            # the SARADC channel 0 reading
         self.usb_power = False      # GRF.STATUS bit 1
         self.panel = []             # ('c' | 'd', byte) per byte the VOP puts on the bus
-        self.vop_hz = core_hz or VOP_HZ
-        if core_hz:
-            assert core_hz % 8_000_000 == 0
-            # 24 MHz x fbdiv / refdiv 3, both post-dividers 1, core divider 1.
-            self.regs.update({CRU_PLL_CON0: core_hz // 8_000_000 | 1 << 12, CRU_PLL_CON1: 3 | 1 << 6,
-                              CRU_MODE: 1, CRU_CLKSEL1: 2 << 8})
+        self.regs.update(CLOCK_RESET)
+        self._clock()
         self.vop_byte = 0.0         # core-0 cycles per bus byte, from VOP.TIMING
         self.vop_done = 0.0         # core-0 time the last queued byte is out
         self.vop_fed = 0.0          # core-0 time DMA channel 0 has its last word in the FIFO
@@ -412,7 +456,9 @@ class Board:
         self.ms = 0                 # emulated time
         self.dma = None             # [SAR, words left in the block, next item, control]
         self.cycles = 0             # core-0 instructions into the current millisecond
-        self.countflag = False      # a millisecond ended since SysTick's CSR was last read
+        self.elapsed = 0            # core-0 cycles in the milliseconds before it
+        self.countflag = False      # SysTick wrapped since its CSR was last read
+        self.systick_count = 0      # SysTick clocks since its last wrap
         self.enabled = 0            # NVIC lines enabled, bit n for IRQ n
         self.pending = 0            # NVIC lines pending
         self.systick_pending = False
@@ -496,8 +542,8 @@ class Board:
         if self.watch[0] <= address < self.watch[1]:
             self.watched += count
         self.cycles += count
-        while self.cycles >= CORE0_PER_MS:
-            self.cycles -= CORE0_PER_MS
+        while self.cycles >= self.per_ms:
+            self.cycles -= self.per_ms
             self._tick()
 
     def _on_wfi(self, uc, address, size, _):
@@ -529,11 +575,12 @@ class Board:
     def _group(self, priority):
         return priority >> (self.prigroup + 1)
 
-    def _deliverable(self):
+    def _deliverable(self, primask=True):
         """The vector to take now, if any: pending, enabled, and more urgent
-        than what runs (the active exceptions, BASEPRI and PRIMASK)."""
+        than what runs (the active exceptions, BASEPRI and, unless told
+        otherwise, PRIMASK)."""
         uc = self.uc
-        if uc.reg_read(UC_ARM_REG_PRIMASK) & 1:
+        if primask and uc.reg_read(UC_ARM_REG_PRIMASK) & 1:
             return None
         running = min((self._group(self.priority(v)) for v, _, _ in self.active), default=1 << 8)
         basepri = uc.reg_read(UC_ARM_REG_BASEPRI) & 0xFF
@@ -647,23 +694,33 @@ class Board:
         end = self.ms + ms
         while self.ms < end:
             if self.stop_at is not None:
-                if self._deliverable() is None:
-                    self.tick()
+                self.sleep()
                 pc = self.stop_at + 2
             else:
                 pc = self.uc.reg_read(UC_ARM_REG_PC)
             try:
-                self.run_to_wfi(pc, CORE0_PER_MS)
+                self.run_to_wfi(pc, self.per_ms)
             except NoWfi:
                 pass
 
     def lap(self, limit=400):
-        """One wake from wfi: sleep until an interrupt is due (the next
-        millisecond, unless one is pending already), take it, and run on to
-        the next wfi."""
-        if self._deliverable() is None:
-            self.tick()
+        """One wake from wfi: sleep until an interrupt is pending, take it,
+        and run on to the next wfi."""
+        self.sleep()
         return self.run_to_wfi(self.stop_at + 2, limit)
+
+    def sleep(self):
+        """Core 0 waits in wfi, a millisecond at a time, until an interrupt
+        is pending that could preempt. PRIMASK does not keep wfi asleep, so
+        the tick wakes it with interrupts off too."""
+        self.wait(lambda: self._deliverable(primask=False) is not None, 'wfi')
+
+    def wait(self, woken, what):
+        for _ in range(SLEEP_LIMIT_MS):
+            if woken():
+                return
+            self.tick()
+        raise AssertionError(f'{what} with nothing to end it for {SLEEP_LIMIT_MS} ms')
 
     def tick(self):
         """Core 0 idles to the end of this millisecond, which then passes."""
@@ -672,17 +729,38 @@ class Board:
 
     def _tick(self):
         """One emulated millisecond for everything but core 0: core 1 runs
-        its share, the DMA moves its words and SysTick fires."""
+        its share, the DMA moves its words and SysTick counts."""
         self.ms += 1
+        self.elapsed += self.per_ms
         if self.core1:
-            self.core1.run(CORE1_HZ // 1000)
+            self.core1.run(self.core1_hz // 1000)
         self.advance(1, self.ms)
-        self.countflag = True
-        if self.word(SYST_CSR) & 3 == 3:
-            if not self.systick_pending:
-                self.raised[SYSTICK] = self.total
-            self.systick_pending = True
+        csr = self.word(SYST_CSR)
+        if csr & 1:
+            self.systick_count += (self.core0_hz if csr & 4 else self.stclk_hz) // 1000
+            period = (self.word(SYST_RVR) & 0xFFFFFF) + 1
+            if self.systick_count >= period:
+                self.systick_count %= period
+                self.countflag = True
+                if csr & 2:
+                    if not self.systick_pending:
+                        self.raised[SYSTICK] = self.total
+                    self.systick_pending = True
         self.check_after = 0    # time moved: look at what is pending at once
+
+    def _clock(self):
+        """Takes the cores' clocks from the CRU words as they now stand."""
+        clocks = cru_clocks(self.word)
+        if isinstance(clocks, str):
+            self.faults.append(clocks)
+            return
+        self.core0_hz, self.stclk_hz, self.core1_hz = clocks
+        self.per_ms = self.core0_hz // 1000
+        cycles = self.word(GRF_INTER_CON0)
+        for hz, need, bits, what in ((self.core0_hz, SYSTEM_RAM_HZ, SYSTEM_RAM_CYCLE, 'the system core'),
+                                     (self.core1_hz, HIGHRAM_HZ, HIGHRAM_CYCLE, 'core 1')):
+            if hz >= need and cycles & bits != bits:
+                self.faults.append(f'{what} at {hz:,} Hz without its SRAMs\' extra response cycle')
 
     # Registers.
 
@@ -703,8 +781,8 @@ class Board:
             return self.mailbox.read(offset)
         if address == SYST_CSR:
             if not self.countflag:
-                # A delay poll: core 0 waits in it for the millisecond to end.
-                self.tick()
+                # A delay poll: core 0 waits in it for SysTick to wrap.
+                self.wait(lambda: self.countflag, 'a COUNTFLAG poll')
             self.countflag = False
             return self.word(SYST_CSR) | 1 << 16
         elif address in (NVIC_ISER, NVIC_ICER):
@@ -732,6 +810,9 @@ class Board:
             return self.battery if self.word(SARADC_CTRL) & 7 == 0 else self.ladder
         elif address == GRF_STATUS:
             return 2 if self.usb_power else 0
+        elif address == CRU_PLL_CON1:
+            con1 = self.word(address)
+            return con1 if con1 & PLL_POWER_DOWN else con1 | PLL_LOCK
         return self.word(address)
 
     def _write_register(self, uc, offset, size, value, page):
@@ -789,12 +870,19 @@ class Board:
         elif address == CLEAR_BLOCK:
             self.status_block &= ~value
             return
+        elif address in CLOCK_MASKED:
+            mask = value >> 16
+            self.regs[address] = self.word(address) & ~mask | value & mask
+            self._clock()
+            return
+        elif address == SYST_CVR:
+            self.systick_count, self.countflag = 0, False
         self.regs[address] = value
 
     # The VOP and its DMA channel, in core-0 time.
 
     def now(self):
-        return self.ms * CORE0_PER_MS + self.cycles
+        return self.elapsed + self.cycles
 
     def _hold(self, until):
         """Core 0 waits on the bus until `until`."""
@@ -821,7 +909,7 @@ class Board:
             self._hold(self.vop_done)
         if address == VOP_TIMING:
             phases = (max(value >> 12 & 0xF, 1), max(value >> 5 & 0x3F, 1), max(value & 0x1F, 1))
-            self.vop_byte = sum(phases) * CORE0_HZ / self.vop_hz
+            self.vop_byte = sum(phases)
         elif address == VOP_CMD:
             self._queue('c', [value & 0xFF])
         elif address == VOP_DATA:
@@ -898,6 +986,7 @@ class Board:
 
     def output_rate(self):
         """Words per second the I2S link takes: the DAC's rate, the width."""
+        assert self.word(CRU_CLKSEL3) & I2S1_FROM_ACODEC, 'I2S1 is not clocked from the ACODEC PLL'
         rate = DAC_RATES.get(self.dac.get(DAC_RATE, 0), 0)
         words = 2 if self.word(I2S_TXCR) == 0x401F else 1
         return rate * words
