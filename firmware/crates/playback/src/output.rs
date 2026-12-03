@@ -474,7 +474,11 @@ mod tests {
         assert_eq!(half, [w, w, w, w, 0x2000_0000, 0x2000_0000]);
         assert!(!f.short);
         let f = feed.fill(&mut half, &s, true);
-        assert_eq!(half, [0, 0, 0, 0, 0, 0], "the last frame at 0, then silence");
+        assert_eq!(
+            half,
+            [0, 0, 0, 0, 0, 0],
+            "the last frame at 0, then silence"
+        );
         assert!(!f.short, "running out after an end is no underrun");
         push(&s, &[w; 6]);
         let f = feed.fill(&mut half, &s, true);

@@ -13,9 +13,10 @@ The image must list the root, start playing the first file at boot, and
 play every audio file in directory order. The DMA model takes words from
 the I2S ring at each stream's rate as emulated time passes. For each file
 the words it took must equal, word for word, core1/harness/emu.py's
-reference PCM for that file, packed as I2S words (16-bit frames one word,
-left in the low half; 24-bit samples one word each, left-justified; mono
-on both channels). Silence between streams, where the output drains and
+reference PCM for that file, packed as I2S words (each sample one word,
+left-justified, 16-bit ones in the top half; mono on both channels). The
+reference opens each file as core 0 does, with CE_OPEN_RAISE, so a rate the
+DAC lacks comes raised. Silence between streams, where the output drains and
 restarts at a new rate, is skipped; inside a stream any gap is a mismatch.
 The image's own underrun count must be zero.
 
@@ -75,6 +76,8 @@ FILES = [
 LAP_LIMIT = 40_000_000
 PLAY_LIMIT_MS = 6000
 MUTE = ['i2c w 0x66 09000101ff', 'i2c w 0x66 09000201ff']
+# The output's own mute before it stops the clocks (neo_hal::dac::mute).
+PCM_MUTE = ['i2c w 0x66 090003018f']
 
 
 # A FAT32 volume, written directly: 512-byte clusters, files contiguous.
@@ -122,7 +125,17 @@ def fat32(entries):
                 table += dirent(name.encode(), 0x10, first, 0)
         return bytes(table)
 
-    blocks[DATA] = directory(entries, None, 0).ljust(SECTOR, b'\0')
+    # The root starts at cluster 2; past 16 entries it chains on into
+    # clusters after the files.
+    root = directory(entries, None, 0)
+    blocks[DATA] = root[:SECTOR].ljust(SECTOR, b'\0')
+    last = 2
+    for at in range(SECTOR, len(root), SECTOR):
+        cluster = next_cluster[0]
+        next_cluster[0] += 1
+        fat[last], fat[cluster] = cluster, EOC
+        blocks[DATA + cluster - 2] = root[at:at + SECTOR].ljust(SECTOR, b'\0')
+        last = cluster
     boot = bytearray(SECTOR)
     boot[0:3] = b'\xEB\x58\x90'
     boot[3:11] = b'MSWIN4.1'
@@ -164,27 +177,27 @@ def reference(vector):
     import emu
     from abi import ABI
     info = json.loads((VECTORS / 'manifest.json').read_text())['vectors'][vector]
+    import raise_model
     elf, image = check.program_for(CORE1_BUILD, info['decoder'])
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / 'ref.raw'
         emu.play(elf, image, ABI[f'CE_CODEC_{info["decoder"].upper()}'],
-                 [str(VECTORS / info['file'])], out)
+                 [str(VECTORS / info['file'])], out, open_flags=ABI['CE_OPEN_RAISE'])
         pcm = out.read_bytes()
+    info = {**info, 'rate': raise_model.raised_rate(info['rate']),
+            'frames': raise_model.raised_frames(info['frames'], info['rate'])}
     return info, i2s_words(pcm, info['bits'], info['channels']), pcm
 
 
 def i2s_words(pcm, bits, channels):
+    """Two words a frame, each sample left-justified."""
     words = []
-    frame = bits // 8 * channels
+    size = bits // 8
+    frame = size * channels
     for at in range(0, len(pcm) - frame + 1, frame):
-        if bits == 16:
-            left = pcm[at:at + 2]
-            right = pcm[at + 2:at + 4] if channels == 2 else left
-            words.append(int.from_bytes(left + right, 'little'))
-        else:
-            left = int.from_bytes(pcm[at:at + 3], 'little') << 8
-            right = int.from_bytes(pcm[at + 3:at + 6], 'little') << 8 if channels == 2 else left
-            words += [left, right]
+        left = int.from_bytes(pcm[at:at + size], 'little') << (32 - bits)
+        right = int.from_bytes(pcm[at + size:at + 2 * size], 'little') << (32 - bits) if channels == 2 else left
+        words += [left, right]
     return words
 
 
@@ -219,18 +232,17 @@ def ramp(rate):
 
 
 def scale(word, bits, gain):
-    signed = lambda v, n: v - (1 << n) if v >> (n - 1) & 1 else v  # noqa: E731
-    if bits == 16:
-        half = lambda h: ((signed(h, 16) * gain) >> 15) & 0xFFFF  # noqa: E731
-        return half(word & 0xFFFF) | half(word >> 16) << 16
-    return (((signed(word, 32) >> 8) * gain >> 15) << 8) & 0xFFFFFFFF
+    """One I2S word through the gain, as the output's 24-bit words take it
+    whatever the stream's depth."""
+    signed = word - (1 << 32) if word >> 31 else word
+    return (((signed >> 8) * gain >> 15) << 8) & 0xFFFFFFFF
 
 
 def match_ramped(played, cursor, expected, bits, rate):
     """Like `match`, but the stream may fade in at its start, and fade out
     and back in (a pause) anywhere, each ramp exactly as documented.
     Returns (begin, end, error, ramps)."""
-    wpf = 1 if bits == 16 else 2
+    wpf = 2
     frames, step = ramp(rate)
     lead = next((i for i, w in enumerate(expected) if w), len(expected)) // wpf * wpf
     body = expected[lead:]
@@ -458,7 +470,8 @@ def check_controls(clock, refs):
     turned = board.i2c[sent:]
     assert turned and all(t.startswith('i2c w 0x66 090001') or t.startswith('i2c w 0x66 090002')
                           for t in turned), f'the wheel did not set the volume: {turned}'
-    # Long press: stop with stock's mute and power-down, then off.
+    # Long press: stop with stock's mute, the output's, stock's power-down,
+    # then off.
     board.pins[POWER_KEY] = 0
     for _ in range(5):
         clock.lap()
@@ -469,8 +482,8 @@ def check_controls(clock, refs):
         if board.pwm_ctrl[-1] & 1 == 0:
             break
     down = test_boot.stock_i2c_lines('dac_power_down')
-    tail = board.i2c[-(len(MUTE) + len(down)):]
-    assert tail == MUTE + down, f'power off did not mute and power down as stock: {tail}'
+    tail = board.i2c[-(len(MUTE) + len(PCM_MUTE) + len(down)):]
+    assert tail == MUTE + PCM_MUTE + down, f'power off did not mute and power down as stock: {tail}'
     assert board.word(machine.SOFTRST3) == machine.CORE1_HOLD, 'core 1 not held at power off'
     print('controls: OK replays the queue; a pause and resume inside the first file loses no '
           'sample (equal to emu.py but for its 2 ms ramps); holding Vol+ skips to the next file; '
