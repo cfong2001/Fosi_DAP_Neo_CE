@@ -96,6 +96,28 @@ fn backlight_matches_stock() {
     exact("backlight_off", backlight::off);
 }
 
+/// The boot start is stock's but for the duty: the whole period low, dark,
+/// for the main loop to fade in from (unit 4h).
+#[test]
+fn backlight_starts_as_stock_but_dark() {
+    let mut f = fixture("backlight_on");
+    let pclk_hz = LOSSLESS.clocks().pclk_hz;
+    backlight::Backlight::start(&mut f.recorder, pclk_hz);
+    let period = pclk_hz / backlight::PWM_HZ;
+    let stock: Vec<String> = f
+        .lines
+        .iter()
+        .map(|line| {
+            if line.starts_with("w 0x400f0008 ") {
+                format!("w 0x400f0008 {period:#010x}")
+            } else {
+                line.clone()
+            }
+        })
+        .collect();
+    assert_same("backlight_on", &stock, &events(&f.recorder.text()));
+}
+
 #[test]
 fn key_scan_matches_stock() {
     let f = fixture("key_scan");
