@@ -277,6 +277,35 @@ fn dac_power_up_matches_stock_but_for_the_watchdog() {
     assert_same("dac_power_up", &stock, &rig.take());
 }
 
+/// The power-up a wait at a time (unit 4h, overlapped with boot): every
+/// access of stock's in order, its waits added where they follow each
+/// other (2 + 1 + 8 ms) and none shorter.
+#[test]
+fn dac_power_up_in_steps_keeps_stocks_accesses_and_waits() {
+    let [start] = <[Case; 1]>::try_from(cases("dac_power_up")).ok().unwrap();
+    let kick = format!("w {:#010x} 0x00000076", wdt::CRR.address());
+    let mut stock: Vec<String> = Vec::new();
+    for line in start.lines.into_iter().filter(|line| *line != kick) {
+        match (stock.last_mut(), line.strip_prefix("d ")) {
+            (Some(last), Some(ms)) if last.starts_with("d ") => {
+                let sum: u32 = last[2..].parse::<u32>().unwrap() + ms.parse::<u32>().unwrap();
+                *last = format!("d {sum}");
+            }
+            _ => stock.push(line),
+        }
+    }
+    let mut rig = Rig::default();
+    rig.preset(&start.presets);
+    let mut sequence = dac::Sequence::new(dac::POWER_UP);
+    let mut waits = Vec::new();
+    while let Some(ms) = sequence.advance(&mut rig, Settings::default()).unwrap() {
+        rig.delay_ms(ms);
+        waits.push(ms);
+    }
+    assert_same("dac_power_up in steps", &stock, &rig.take());
+    assert_eq!(waits, [11, 80, 80, 10]);
+}
+
 #[test]
 fn dac_power_down_matches_stock() {
     let [stop] = <[Case; 1]>::try_from(cases("dac_power_down")).ok().unwrap();

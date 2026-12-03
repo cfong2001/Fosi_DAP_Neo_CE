@@ -252,23 +252,75 @@ pub fn run(
 ) -> Result<(), i2c::Error> {
     for &step in steps {
         match step {
-            Pin(pin) => board::run(bus, &[pin]),
-            Write(map, value) => write(bus, map, value)?,
-            Read(map) => {
-                read(bus, map)?;
-            }
-            Clear(map, bits) => {
-                let value = read(bus, map)?;
-                bus.delay_us(100);
-                bus.delay_us(100);
-                write(bus, map, value & !bits)?;
-            }
             Ms(ms) => bus.delay_ms(ms),
-            Step::Filter => write(bus, FILTER, settings.filter.register())?,
-            Step::Gain => write(bus, GAIN, settings.gain.register())?,
+            step => run_step(bus, step, settings)?,
         }
     }
     Ok(())
+}
+
+fn run_step(bus: &mut impl MicroDelay, step: Step, settings: Settings) -> Result<(), i2c::Error> {
+    match step {
+        Pin(pin) => board::run(bus, &[pin]),
+        Write(map, value) => write(bus, map, value)?,
+        Read(map) => {
+            read(bus, map)?;
+        }
+        Clear(map, bits) => {
+            let value = read(bus, map)?;
+            bus.delay_us(100);
+            bus.delay_us(100);
+            write(bus, map, value & !bits)?;
+        }
+        Ms(ms) => bus.delay_ms(ms),
+        Step::Filter => write(bus, FILTER, settings.filter.register())?,
+        Step::Gain => write(bus, GAIN, settings.gain.register())?,
+    }
+    Ok(())
+}
+
+/// Stock steps run a wait at a time, so the caller can do other work
+/// through the waits ([`POWER_UP`] waits 181 ms in all). The steps and
+/// their order are [`run`]'s; only who waits changes.
+pub struct Sequence<'a> {
+    steps: &'a [Step],
+    next: usize,
+}
+
+impl<'a> Sequence<'a> {
+    pub const fn new(steps: &'a [Step]) -> Self {
+        Self { steps, next: 0 }
+    }
+
+    /// Runs the steps up to the next wait and returns its length in ms,
+    /// consecutive waits added together, or `None` once every step ran.
+    /// The caller must let that long pass before the next call. A failed
+    /// transfer is returned and the sequence goes on after it next time.
+    pub fn advance(
+        &mut self,
+        bus: &mut impl MicroDelay,
+        settings: Settings,
+    ) -> Result<Option<u32>, i2c::Error> {
+        let mut wait = 0;
+        while let Some(&step) = self.steps.get(self.next) {
+            if let Ms(ms) = step {
+                wait += ms;
+                self.next += 1;
+                continue;
+            }
+            if wait > 0 {
+                return Ok(Some(wait));
+            }
+            self.next += 1;
+            run_step(bus, step, settings)?;
+        }
+        Ok((wait > 0).then_some(wait))
+    }
+
+    /// Whether `step` already ran.
+    pub fn passed(&self, step: Step) -> bool {
+        self.steps[..self.next].contains(&step)
+    }
 }
 
 pub fn power_up(bus: &mut impl MicroDelay, settings: Settings) -> Result<(), i2c::Error> {
