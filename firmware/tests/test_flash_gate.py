@@ -36,7 +36,7 @@ def test_built_image_passes(images):
     candidate, template = images
     report = fg.gate(candidate, template)
     assert report['package'] == 'passed'
-    assert report['outside_modules_0_61_and_71_80'] == 'identical to stock V137'
+    assert report['outside_modules_0_39_61_and_71_80'] == 'identical to stock V137'
     assert sorted(report['core1_modules']) == [str(i) for i in range(71, 81)]
 
 
@@ -91,14 +91,21 @@ def with_stock_decoders(raw, template):
 
 
 def test_patched_stock_image_is_refused():
-    # CE's minimal image patches stock's decoders and module 1 (the wheel
-    # timer); this gate is for images that keep every other module stock.
+    # CE's minimal image patches stock's decoders, module 39 (the sort
+    # keys) and module 1 (the wheel timer); this gate is for images that
+    # keep every other module stock.
     minimal = (fg.REPO / 'release' / 'DP3_V137_CE_minimal.img').read_bytes()
     template = fg.TEMPLATE.read_bytes()
     with pytest.raises(fg.Refused, match='core-1 modules: module 71 record'):
         fg.gate(minimal, template)
+    decoders = with_stock_decoders(minimal, template)
+    with pytest.raises(fg.Refused, match='overlays: magic'):
+        fg.gate(decoders, template)
+    start, end = fg.overlays.region(fg.Image(template))
+    stock_39 = bytearray(decoders)
+    stock_39[start:end] = template[start:end]
     with pytest.raises(fg.Refused, match='module 1'):
-        fg.gate(with_stock_decoders(minimal, template), template)
+        fg.gate(refix(bytes(stock_39)), template)
 
 
 # Rule 4: modules 71..80 hold CE's core-1 programs.
@@ -265,5 +272,95 @@ def test_module_61_record_and_data_stay_stock(images, what, reason):
         raw[RECORD + 32 * 61 + 28] ^= 0x01  # its .bss length
     else:
         raw[region(candidate, 61, 'data')[0]] ^= 0x01
+    with pytest.raises(fg.Refused, match=reason):
+        fg.gate(refix(bytes(raw)), template)
+
+
+# Rule 6: module 0's overlays in module 39.
+
+def test_built_image_carries_the_overlays(images):
+    candidate, template = images
+    report = fg.gate(candidate, template)
+    assert set(report['overlays']['overlays']) == {'eq', 'update'}
+    start, end = fg.overlays.region(fg.Image(template))
+    length = report['overlays']['bytes']
+    assert candidate[start:start + 8] == fg.overlays.MAGIC and not any(candidate[start + length:end])
+
+
+def test_stock_module_39_still_passes(images):
+    candidate, template = images
+    raw = bytearray(candidate)
+    start, end = fg.overlays.region(fg.Image(template))
+    raw[start:end] = template[start:end]
+    assert fg.gate(refix(bytes(raw)), template)['overlays'] == 'stock'
+
+
+def test_nothing_on_the_boot_or_update_path_loads_module_39():
+    stock = fg.Image(fg.TEMPLATE.read_bytes())
+    assert 39 not in fg.ui_assets.overlays_loaded(stock, 1)
+    assert 39 not in fg.ui_assets.overlays_loaded(stock, 8)
+
+
+def overlay_damage(candidate, change):
+    raw = bytearray(candidate)
+    start, _ = fg.overlays.region(fg.Image(candidate))
+    change(raw, start)
+    return refix(bytes(raw))
+
+
+def first_overlay(raw, at):
+    """File offset of the first overlay's bytes."""
+    return at + struct.unpack_from('<I', raw, at + fg.overlays.HEADER + fg.overlays.NAME)[0]
+
+
+def flip_first_overlay(raw, at):
+    raw[first_overlay(raw, at)] ^= 1
+    restamp_blob(raw, at)
+
+
+def grow_first_overlay(raw, at):
+    struct.pack_into('<I', raw, at + fg.overlays.HEADER + fg.overlays.NAME + 4, 0x5000)
+    restamp_blob(raw, at)
+
+
+@pytest.mark.parametrize('what, change', [
+    ('CRC-32 does not match the header', lambda raw, at: raw.__setitem__(at + 100, raw[at + 100] ^ 1)),
+    ('magic', lambda raw, at: (raw.__setitem__(at, 0x4F), restamp_blob(raw, at))),
+    ('version', lambda raw, at: (struct.pack_into('<I', raw, at + 8, 2), restamp_blob(raw, at))),
+    ('window', lambda raw, at: (struct.pack_into('<I', raw, at + 24, 0x0307B000),
+                                restamp_blob(raw, at))),
+    ('another module 0', lambda raw, at: (struct.pack_into('<I', raw, at + 28, 0),
+                                          restamp_blob(raw, at))),
+    ('CRC-32 does not match its entry', flip_first_overlay),
+    ('leaves the blob|overflows the window', grow_first_overlay),
+    ('leaves module 39', lambda raw, at: struct.pack_into('<I', raw, at + 12, 0x30000)),
+    ('not zero', lambda raw, at: raw.__setitem__(
+        at + struct.unpack_from('<I', raw, at + 12)[0] + 3, 0x5A)),
+])
+def test_invalid_overlay_blob_is_refused(images, what, change):
+    candidate, template = images
+    with pytest.raises(fg.Refused, match=f'overlays: .*({what})'):
+        fg.gate(overlay_damage(candidate, change), template)
+
+
+def test_overlays_follow_their_module_0(images):
+    """A module 0 other than the one the overlays were linked with fails."""
+    candidate, template = images
+    raw = bytearray(candidate)
+    off, _ = region(candidate, 0, 'code')
+    raw[off + 0x200] ^= 0x01
+    with pytest.raises(fg.Refused, match='overlays: the overlays were linked with another module 0'):
+        fg.gate(refix(bytes(raw)), template)
+
+
+@pytest.mark.parametrize('what, reason', [('record', 'header or padding'),
+                                          ('data', 'module 39 data')])
+def test_module_39_record_and_data_stay_stock(images, what, reason):
+    candidate, template = images
+    raw = bytearray(candidate)
+    if what == 'record':
+        raw[RECORD + 32 * 39 + 28] ^= 0x01  # its .bss length
+    else:
+        raw[region(candidate, 39, 'data')[0]] ^= 0x01
     with pytest.raises(fg.Refused, match=reason):
         fg.gate(refix(bytes(raw)), template)

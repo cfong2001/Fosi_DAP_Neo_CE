@@ -88,6 +88,9 @@ HIGH_RAM = (0x0307A000, 0x0309F000)
 # The part of HIGH_RAM module 0 keeps its own data in (device/neo.ld), above
 # stock module 8's window, so the installer and the interface never share.
 IMAGE_HIGH_RAM = (0x0307F000, 0x0309F000)
+# Where module 0 runs its overlays (device/neo.ld), below stock module 8's
+# code: always readable, writable and executable.
+OVERLAY_WINDOW = (0x0307A000, 0x0307E53C)
 HIGHRAM = (0x01000000, 0x01060000)
 CODE_WINDOW = 0x20000
 ENTRY_VECTOR = 0x03004000
@@ -326,8 +329,9 @@ class Board:
                  core_hz=None):
         """`emmc` may be a block source in place of the image as fw1; with
         `emmc_blocks_total` the eMMC has that size and takes writes.
-        `overlay` is a (start, end) range of HIGH_RAM that may be written,
-        read and run: stock module 8's window, for tests/test_update.py.
+        `overlay` is a further (start, end) range of HIGH_RAM, above the
+        overlay window, that may be written, read and run: stock module 8's
+        code, for tests/test_update.py.
         With `core_hz` (a multiple of 8 MHz) the CRU words describe that core
         clock on the PLL, with pclk a quarter of it, and the VOP runs on it;
         by default they read 0, the 24 MHz crystal."""
@@ -345,7 +349,7 @@ class Board:
         self.uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M3)
         rw = UC_PROT_READ | UC_PROT_WRITE
         for start, end in (STACK, RAM, HIGH_RAM):
-            self.uc.mem_map(start, end - start, rw | (UC_PROT_EXEC if overlay and start == HIGH_RAM[0] else 0))
+            self.uc.mem_map(start, end - start, rw | (UC_PROT_EXEC if start == HIGH_RAM[0] else 0))
             self.uc.mem_write(start, bytes([STALE]) * (end - start))
         self.uc.mem_map(CODE_BASE, page_up(code_len), UC_PROT_READ | UC_PROT_EXEC)
         self.highram = Highram()
@@ -430,13 +434,16 @@ class Board:
         self.core1_events = []
         self.cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
         self.block_sizes = {}
+        self.wfi_hooked, self.new_wfi = set(), None   # wfi addresses in the overlay window
         self.uc.hook_add(UC_HOOK_BLOCK, self._on_block)
         self.uc.hook_add(UC_HOOK_INTR, self._on_intr)
         for at in range(0, code_len - 1, 2):
             if code[at:at + 2] == WFI:
                 self.uc.hook_add(UC_HOOK_CODE, self._on_wfi, begin=CODE_BASE + at, end=CODE_BASE + at)
-        low = (HIGH_RAM[0], IMAGE_HIGH_RAM[0])
+        low = (OVERLAY_WINDOW[1], IMAGE_HIGH_RAM[0])
         high = [(low[0], overlay[0]), (overlay[1], low[1])] if overlay else [low]
+        # Unicorn takes a hook whose end is below its start as one on all memory.
+        high = [(begin, end) for begin, end in high if begin < end]
         forbidden_writes = [(ENTRY_VECTOR, self.bss[0]), (self.bss[1], RAM[1])] + high
         for begin, end in forbidden_writes:
             if begin < end:
@@ -464,9 +471,20 @@ class Board:
                 # Masked: look again a few blocks on, not on every block.
                 self.check_after = 16
         key = (address, size)
+        if OVERLAY_WINDOW[0] <= address < OVERLAY_WINDOW[1]:
+            # Another overlay may have replaced the code since.
+            key += (bytes(uc.mem_read(address, size)),)
         count = self.block_sizes.get(key)
         if count is None:
-            count = len(list(self.cs.disasm(bytes(uc.mem_read(address, size)), address)))
+            code = list(self.cs.disasm(bytes(uc.mem_read(address, size)), address))
+            fresh = {i.address for i in code if i.mnemonic == 'wfi'} - self.wfi_hooked
+            if fresh and len(key) == 3:
+                # A wfi an overlay brought gets the hook module 0's have,
+                # and the block is translated again with it before it runs.
+                self.new_wfi = fresh
+                uc.emu_stop()
+                return
+            count = len(code)
             self.block_sizes[key] = count
         self.steps += count
         self.total += count
@@ -480,6 +498,8 @@ class Board:
             self._tick()
 
     def _on_wfi(self, uc, address, size, _):
+        if OVERLAY_WINDOW[0] <= address < OVERLAY_WINDOW[1] and uc.mem_read(address, 2) != WFI:
+            return   # another overlay's code is here now
         vector = self._deliverable()
         if vector is not None:
             # A pending interrupt does not let wfi sleep.
@@ -598,7 +618,14 @@ class Board:
                 raise AssertionError(f'{err} at pc {self.uc.reg_read(UC_ARM_REG_PC):#010x}') from None
             if self.faults:
                 raise AssertionError('; '.join(self.faults[:5]))
-            if self.irq_due is not None:
+            if self.new_wfi:
+                for at in self.new_wfi:
+                    self.uc.hook_add(UC_HOOK_CODE, self._on_wfi, begin=at, end=at)
+                    self.uc.ctl_remove_cache(at, at + 2)
+                self.wfi_hooked |= self.new_wfi
+                self.new_wfi = None
+                pc = self.uc.reg_read(UC_ARM_REG_PC)
+            elif self.irq_due is not None:
                 at = self.resume_at if self.resume_at is not None else self.uc.reg_read(UC_ARM_REG_PC)
                 pc = self._enter(self.irq_due, at)
             elif self.exception_exit:

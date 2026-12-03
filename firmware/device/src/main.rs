@@ -28,6 +28,7 @@ mod board;
 mod input;
 mod library;
 mod output;
+mod overlay;
 mod programs;
 mod update;
 mod view;
@@ -54,6 +55,7 @@ use assets::FontB;
 use board::{Board, Clock, Slot};
 use input::Keyboard;
 use library::{Library, SdFile, Tracks};
+use neo_playback::dsp::{Design, EqSettings};
 use neo_playback::settings::{Look, Path};
 use neo_ui::input::Raw;
 use output::Output;
@@ -346,8 +348,12 @@ fn run(mut bus: Board) -> ! {
     let mut lit = view::low_percent(Look::default().brightness);
     backlight::on(&mut bus, clocks.pclk_hz, lit);
     let source = Source::for_system(clocks.core_hz);
-    update::run(bus, source, &panel);
     let store = Store::open(bus, source);
+    let package = store.package();
+    overlay::open(package.as_ref());
+    if let Some(booted) = &package {
+        update::OVERLAY.call(|update| (update.run)(bus, source, &panel, booted));
+    }
     let decoders = store.status().map_or(0, |n| n as u32);
     let view = make_view(&store);
     make_player(bus, store, clocks.pclk_hz, source);
@@ -498,11 +504,25 @@ fn run(mut bus: Board) -> ! {
     }
 }
 
-/// Designs the EQ the player asks for, outside the engine lock.
+/// The EQ design's entry point.
+struct EqDesign {
+    design: fn(&EqSettings, u32) -> Design,
+}
+
+overlay! {
+    /// The EQ design, 11 KB of code that runs only when the EQ or the
+    /// stream's rate changes.
+    static EQ_DESIGN: EqDesign = "eq", EqDesign { design: Design::new };
+}
+
+/// Designs the EQ the player asks for, outside the engine lock. An EQ
+/// whose overlay does not load plays flat.
 #[inline(never)]
 fn design_eq() {
     if let Some((eq, rate)) = with_player(|p| p.wanted_design()) {
-        let design = neo_playback::dsp::Design::new(&eq, rate);
+        let design = EQ_DESIGN
+            .call(|t| (t.design)(&eq, rate))
+            .unwrap_or(Design::FLAT);
         with_player(|p| p.install_design(eq, rate, &design));
     }
 }

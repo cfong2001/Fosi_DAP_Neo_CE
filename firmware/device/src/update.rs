@@ -7,12 +7,15 @@
 //! on, again with nothing written.
 //! Once module 8 runs, boot never goes on: it owns stock's RAM, and the
 //! player restarts on the new image or stops with a message.
+//!
+//! All of it is an overlay (`crate::overlay`): it runs once at boot, so
+//! none of it needs to stay in module 0.
 
 use neo_fs::Volume;
 use neo_hal::Bus;
 use neo_hal::card::{Drive, FirmwareArea, Internal};
 use neo_hal::mmc::Source;
-use neo_hal::package::{self, Device3, Module};
+use neo_hal::package::{Device3, Module, Package};
 use neo_hal::panel::{Panel, WIDTH};
 use neo_hal::{text, watchdog};
 use neo_hal_regs::mmio;
@@ -22,10 +25,16 @@ use neo_update::layout::Layout;
 use neo_update::stock::{self, CODE_LEN, Imports};
 
 use crate::board::Board;
+use crate::programs::Emmc;
 
-unsafe extern "C" {
-    static __code_start: u8;
-    static __code_end: u8;
+/// The update path's entry point.
+pub struct Table {
+    pub run: fn(Board, Source, &Panel, &(Device3<Emmc>, Package)),
+}
+
+crate::overlay! {
+    /// The update path, run once at boot.
+    pub static OVERLAY: Table = "update", Table { run };
 }
 
 const INK: u16 = 0xFFFF;
@@ -80,10 +89,10 @@ impl Refused {
     }
 }
 
-/// Looks for an update file and installs it. Returns only if there was
-/// none or it was refused; the screen is clear again then.
-#[inline(never)]
-pub fn run(mut bus: Board, source: Source, panel: &Panel) {
+/// Looks for an update file and installs it with module 8 from `booted`,
+/// the package this image booted from. Returns only if there was none or
+/// it was refused; the screen is clear again then.
+fn run(mut bus: Board, source: Source, panel: &Panel, booted: &(Device3<Emmc>, Package)) {
     let Ok(internal) = Internal::open(&mut bus, source) else {
         return;
     };
@@ -104,7 +113,7 @@ pub fn run(mut bus: Board, source: Source, panel: &Panel) {
     let mut name = [0u8; 12];
     say(panel, &mut bus, 1, file_name(&found.name, &mut name));
     let mut slots = FirmwareArea::new(internal, bus, layout.firmware);
-    let refused = match prepare(&mut volume, &found, &layout, &mut slots, emmc) {
+    let refused = match prepare(&mut volume, &found, &layout, &mut slots, booted) {
         Ok((code, install)) => install_with(panel, bus, volume, slots, &code, &found, install),
         Err(refused) => refused,
     };
@@ -125,7 +134,7 @@ fn prepare(
     found: &Found,
     layout: &Layout,
     slots: &mut FirmwareArea<Board>,
-    emmc: Drive<Board>,
+    (dev, booted): &(Device3<Emmc>, Package),
 ) -> Result<([u8; CODE_LEN], check::Install), Refused> {
     let mut file = volume.open_file(&found.entry).map_err(|_| Refused::Read)?;
     let mut header = [0u8; 512];
@@ -142,8 +151,7 @@ fn prepare(
         return Err(Refused::Installed);
     }
 
-    let mut dev = Device3(emmc);
-    let booted = package::find_booted(&mut dev, running_code()).map_err(|_| Refused::Installer)?;
+    let mut dev = dev.clone();
     let record = booted
         .module(&mut dev, stock::MODULE)
         .map_err(|_| Refused::Read)?;
@@ -225,13 +233,4 @@ fn file_name<'a>(short: &[u8; 11], out: &'a mut [u8; 12]) -> &'a str {
     out[base] = b'.';
     out[base + 1..base + 4].copy_from_slice(&short[8..]);
     core::str::from_utf8(&out[..base + 4]).unwrap_or("?")
-}
-
-/// Module 0's code as module 1 copied it to 0x03050000.
-fn running_code() -> &'static [u8] {
-    let start = &raw const __code_start;
-    let end = &raw const __code_end;
-    // SAFETY: the linker script puts both symbols at the ends of .code,
-    // which is loaded before reset and never written.
-    unsafe { core::slice::from_raw_parts(start, end as usize - start as usize) }
 }

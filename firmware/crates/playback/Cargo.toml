@@ -15,5 +15,11 @@ neo-tags = { path = "../tags" }
 neo-core = { path = "../core" }
 neo-playlist = { path = "../playlist" }
 
+[features]
+# The player never designs an EQ itself, as if `Player::defer_designs` had
+# been called, and has no reference to `dsp::Design::new` (the device runs
+# it in an overlay, device/src/main.rs).
+deferred-designs = []
+
 [dev-dependencies]
 neo-core1-emu = { path = "../core1-emu" }

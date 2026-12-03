@@ -59,7 +59,8 @@ These are the rules, with the file that enforces each one.
 | Entry vector | initial SP `0x03004000`, then the reset address with the Thumb bit | `pack.py`, `test_boot.py` |
 | Stack | `0x03000000` to `0x03004000`, below the data segment | `neo.ld`, `test_boot.py` |
 | `.bss` | inside RAM `0x03004000` to `0x0304C000`, zeroed by reset | `neo.ld`, `pack.py`, `test_boot.py` |
-| HIGH_RAM | `0x0307F000`, `0x20000` bytes, never loaded; below it stock module 8's window for the update path | `neo.ld`, `pack.py`, `machine.py` |
+| HIGH_RAM | `0x0307F000`, `0x20000` bytes, never loaded; below it stock module 8's code for the update path | `neo.ld`, `pack.py`, `machine.py` |
+| Overlay window | `0x0307A000` to `0x0307E53C`, never loaded; overlays from module 39 run here ("Overlays") | `neo.ld`, `overlay_link.py`, `pack.py`, `machine.py` |
 
 The reset path follows stock's own entry at `0x030556b0`.
 It masks interrupts and takes SP from the linker script, because nothing proves that the loader sets SP.
@@ -71,6 +72,69 @@ In milestone 0 it then waits for interrupts forever.
 Only module 0's code, data and module record change, and the CRC is recomputed.
 The header mirror stays at `0xC94000`.
 `tests/test_boot.py` loads the packed image the way module 1 does and checks every memory access the reset path makes.
+
+## Overlays
+
+Module 1 loads at most 171,028 bytes of module 0's code, and module 0 had 5,732 of them left.
+An overlay lifts that limit: code that module 0 reads from the firmware package into RAM and runs there, as it already reads the core-1 programs and the interface's assets.
+A feature is written as ordinary Rust, in the device crate or any crate it uses; the build decides which of its functions leave module 0.
+
+### Where overlays run
+
+What core 0's RAM holds, measured on the ELF of unit 4b (`arm-none-eabi-nm -S`) and stock's module table:
+
+| Range | Bytes | In use | Free or reusable |
+| --- | --- | --- | --- |
+| Stack, `0x03000000` | 16,384 | 14,732 at peak (test_play) | no |
+| `.bss`, `0x03004008` | 294,904 | 289,216: the library's ARENA 163,840, output STAGED 65,552, the rest under 9 KB each | 5,688 |
+| `0x0304C000` to `0x03050000` | 16,384 | nothing of this image | not taken: the boot contract bounds `.bss` below it and this unit did not trace why |
+| `0x03079C14` to `0x0307A000` | 1,004 | nothing | too small |
+| `0x0307A000` to `0x0307E53C` | 17,724 | nothing after reset: stock ran module 1 and its panel overlay, module 4, there before module 0 | all |
+| `0x0307E53C` to `0x0307E95C` | 1,056 | stock module 8 and its two context words, only while the update path installs | no |
+| HIGH_RAM, `0x0307F000` | 131,072 | 125,928: the view's COVER 72,200, the asset blob 37,888, the drawing WORK 15,840 | 5,144 |
+
+The window is `0x0307A000` to `0x0307E53C`, 17,724 bytes, which no module record of this image loads and nothing else uses, so it costs no RAM that any buffer had.
+Sharing a buffer was the other choice, and each one is busy when overlays are wanted: STAGED while anything plays, COVER for as long as Now Playing shows the cached cover, ARENA once the library is up.
+Taking the window's size out of the arena instead would cost about 4,400 of its 36,000 tracks (4 bytes a track with its place in the play order).
+The window ends where stock module 8's code starts, so the update path, itself an overlay, can copy module 8 there while it runs (`crates/update/src/stock.rs`).
+
+### How the two sides link
+
+Module 0 and its overlays are one program, linked by one linker run, so every call between them goes to the address that linker gave it; there is no table of module 0 entry points to keep in step.
+`tools/build-device.sh` links twice:
+
+1. The graph link (`device/graph/overlays.ld`) keeps every function in `.code`, which may be longer than module 0 here, and puts each overlay's entry table, the input section `.overlay.<name>` that `overlay!` makes (`device/src/overlay.rs`), apart.
+   Its map lists every input section with its address, and `--emit-relocs` keeps every relocation.
+2. `tools/overlay_link.py plan` reads the call graph between input sections from them.
+   An overlay gets every function and constant its table reaches that module 0 does not reach without passing through an overlay table; what two overlays reach stays in module 0.
+   It writes `overlays.ld`, one `OVERLAY` section per table at the window, its table first, listing those sections by name, with `NOCROSSREFS`.
+3. The final link includes that file ahead of `.code`, so its rules take those sections; `.code` keeps the stock length limit.
+4. `tools/overlay_link.py check` reads the final link the same way and fails the build unless module 0 refers into an overlay only at its table, no overlay refers into another (lld refuses that too, through `NOCROSSREFS`), each overlay holds what the plan gave it (so the two links agreed), and neither an overlay nor an interrupt handler can reach the loader (`.text.neo_overlay_load`) or a table through any chain of module 0 code.
+
+So a mismatch between module 0 and an overlay is a build failure: the linker resolves every call, and the check covers what the linker cannot see, which is when the code is in the window.
+`tests/test_overlay_link.py` links small programs with the same linker and shows each refusal.
+
+Module 0 calls an overlay through `Overlay::call`, which loads it unless it is the one in the window and then runs a closure on its table of function pointers.
+The table is read through a volatile load, so the compiler cannot turn an entry into a direct call.
+An overlay calls module 0 directly.
+The rules a feature follows: only the thread calls overlays, an overlay calls no other overlay, and nothing an overlay returns or stores may point into the window, since the next overlay replaces it.
+The first two are checked at build time; the third is the caller's to keep (a `Design` returned by value, for example).
+
+### Where they are stored
+
+`tools/pack.py` takes the final ELF's `.overlay.<name>` sections and writes them into stock module 39's code bytes (`tools/overlays.py`): a header with the window address and the CRC-32 of the module 0 code they were linked with, a directory of name, offset, length and CRC-32, then the code.
+Module 39 holds stock's ASCII case-folding helpers for stock module 0, which this firmware replaces, so nothing calls it; module 1 loads only modules 2 and 4 and module 8 loads none, and its 138,928 bytes are the largest such region.
+The flash gate's rule 6 accepts module 39 stock, or that blob from its first byte and zeros after it, each overlay inside the window and matching its CRC-32, and the blob's module 0 CRC equal to the image's module 0; its record and data stay stock.
+At boot `overlay::open` reads the directory from the package the image booted from, the one whose module 0 is the running code (`package::find_booted`); `load` reads an overlay into the window, checks its CRC-32 and runs it after a barrier.
+
+### What runs as an overlay
+
+- `update`: the whole update path (`device/src/update.rs` and `neo_update`, the DAP Sys walk, the checks, module 8's linking and its imports), 6,905 bytes. It runs once at each boot.
+- `eq`: the EQ design (`neo_playback::dsp::Design::new` and the band design, sine and peak search under it), 11,528 bytes. The thread runs it when the EQ or the stream's rate changes. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat.
+
+Module 0 went from 165,296 to 147,632 bytes of code, 23,396 left: the overlays took 18,424 bytes out of the graph link's 166,056, and the loader with its two callers costs 760.
+The directory takes 416 bytes of `.bss`; HIGH_RAM is unchanged.
+Loading costs about 22.7 core-0 instructions a byte from the eMMC, CRC included (emulation, core 0 at an assumed 200 MHz, the card model never busy): the update overlay loads in 156,527 instructions, 0.78 ms, at every boot, and the EQ design's in about 1.3 ms, once after boot, since nothing else replaces it while the player runs.
 
 ## Card writes
 

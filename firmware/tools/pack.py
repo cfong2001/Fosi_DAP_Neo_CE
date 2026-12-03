@@ -5,10 +5,11 @@ built from stock DP3_V137.img.
 Module 0's code and data replace the stock bytes in place, zero-padded to the
 stock regions, and its module record is rewritten to describe the new code,
 data and .bss. The ten core-1 programs replace stock's decoders in modules 71
-to 80 (tools/core1_programs.py), and the interface's asset blob replaces
-stock module 61's code bytes (tools/ui_assets.py). The header mirror stays
-at the stock offset and the trailer CRC is recomputed. Every other byte is
-the template's.
+to 80 (tools/core1_programs.py), the interface's asset blob replaces
+stock module 61's code bytes (tools/ui_assets.py), and module 0's overlays,
+the ELF's `.overlay.<name>` sections, replace stock module 39's
+(tools/overlays.py). The header mirror stays at the stock offset and the
+trailer CRC is recomputed. Every other byte is the template's.
 """
 import argparse
 import hashlib
@@ -23,6 +24,7 @@ from rknano_image import Image, rk_crc32  # noqa: E402
 from validate_grown import validate_grown  # noqa: E402
 
 import core1_programs  # noqa: E402
+import overlays  # noqa: E402
 import ui_assets  # noqa: E402
 
 TEMPLATE = REPO / 'DP3_V137.img'
@@ -73,10 +75,28 @@ def thumb_target(word, code_len):
     return word & 1 and CODE_EXEC <= word & ~1 < CODE_EXEC + code_len
 
 
+def overlay_sections(sections):
+    """[(name, bytes)] of the ELF's overlays, each linked at the window."""
+    found = []
+    for label, (kind, addr, size, payload) in sorted(sections.items()):
+        if not label.startswith(overlays.SECTION_PREFIX):
+            continue
+        name = label[len(overlays.SECTION_PREFIX):]
+        if kind != SHT_PROGBITS or addr != overlays.WINDOW:
+            raise Refused(f'overlay {name} is not code at the window {overlays.WINDOW:#x}')
+        if addr + size > overlays.WINDOW_END:
+            raise Refused(f'overlay {name} of {size} bytes overflows the window')
+        found.append((name, payload))
+    return found
+
+
 def module_from_elf(raw, code_capacity):
-    """(code, data, bss_addr, bss_len), each checked against the boot contract."""
+    """(code, data, bss_addr, bss_len, overlays), each checked against the
+    boot contract."""
     sections = elf_sections(raw)
     for label, (kind, *_rest) in sections.items():
+        if label.startswith(overlays.SECTION_PREFIX):
+            continue
         if LOADED_SECTIONS.get(label) != kind:
             raise Refused(f'allocated section {label} is outside the module 0 contract')
     if '.code' not in sections or '.data' not in sections:
@@ -97,19 +117,20 @@ def module_from_elf(raw, code_capacity):
                           f'want SP {INITIAL_SP:#x} and a Thumb address in .code')
     if bss_addr < DATA_EXEC + ENTRY_VECTOR_LEN or bss_addr + bss_len > RAM_END:
         raise Refused(f'.bss {bss_addr:#x}+{bss_len:#x} leaves RAM {DATA_EXEC:#x}..{RAM_END:#x}')
-    return code, data, bss_addr, bss_len
+    return code, data, bss_addr, bss_len, overlay_sections(sections)
 
 
 def pack(template, elf, programs=None, assets=None):
     """The packed image and what went where. `programs` maps each core-1
     program name to its image; None keeps stock's decoders (tests only).
-    `assets` is the interface's blob; None keeps stock's module 61."""
+    `assets` is the interface's blob; None keeps stock's module 61. An ELF
+    without overlays keeps stock's module 39."""
     if hashlib.sha256(template).hexdigest() != TEMPLATE_SHA256:
         raise Refused('template is not stock DP3_V137.img (SHA-256 mismatch)')
     stock = Image(template)
     code_off, code_capacity = stock.module_region(0, 'code')
     data_off, data_capacity = stock.module_region(0, 'data')
-    code, data, bss_addr, bss_len = module_from_elf(elf, code_capacity)
+    code, data, bss_addr, bss_len, linked = module_from_elf(elf, code_capacity)
 
     out = bytearray(template)
     out[code_off:code_off + code_capacity] = code.ljust(code_capacity, b'\0')
@@ -128,6 +149,13 @@ def pack(template, elf, programs=None, assets=None):
             ui_assets.pack_into(out, stock, assets)
         except ui_assets.Bad as err:
             raise Refused(str(err)) from None
+    overlay_blob = None
+    if linked:
+        try:
+            overlay_blob = overlays.build(linked, code)
+            overlays.pack_into(out, stock, overlay_blob, code)
+        except overlays.Bad as err:
+            raise Refused(str(err)) from None
     mirror = stock.u32(MIRROR_POINTER)
     out[mirror:mirror + HEADER_LEN] = out[:HEADER_LEN]
     struct.pack_into('<I', out, len(out) - 4, rk_crc32(out[:-4]))
@@ -139,11 +167,13 @@ def pack(template, elf, programs=None, assets=None):
         allowed += [core1_programs.stock_region(stock), core1_programs.RECORDS]
     if assets is not None:
         allowed.append(ui_assets.region(stock))
+    if overlay_blob is not None:
+        allowed.append(overlays.region(stock))
     masked = bytearray(out)
     for start, end in allowed:
         masked[start:end] = template[start:end]
     if masked != template:
-        raise AssertionError('packed image differs from the template outside modules 0, 61 and 71..80')
+        raise AssertionError('packed image differs from the template outside modules 0, 39, 61 and 71..80')
     image = bytes(out)
     summary = validate_grown(image).summary()
     if not (summary['crc_valid'] and summary['header_mirror_valid']):
@@ -152,7 +182,9 @@ def pack(template, elf, programs=None, assets=None):
         core1_programs.check_packed(stock, Image(image))
     if assets is not None:
         ui_assets.check_packed(stock, Image(image))
-    return image, len(code), bss_addr, bss_len, placed
+    if overlay_blob is not None:
+        overlays.check_packed(stock, Image(image))
+    return image, len(code), bss_addr, bss_len, placed, linked
 
 
 def main():
@@ -167,7 +199,7 @@ def main():
     args = ap.parse_args()
     try:
         programs = core1_programs.load_programs(args.core1)
-        image, code_len, bss_addr, bss_len, placed = pack(args.template.read_bytes(),
+        image, code_len, bss_addr, bss_len, placed, linked = pack(args.template.read_bytes(),
                                                           args.elf.read_bytes(), programs,
                                                           args.assets.read_bytes())
     except Refused as err:
@@ -179,6 +211,9 @@ def main():
     start, _ = ui_assets.region(Image(image))
     print(f'module {ui_assets.MODULE}: interface assets, {args.assets.stat().st_size} bytes at file '
           f'offset {start:#x}')
+    for name, code in linked:
+        print(f'module {overlays.MODULE}: overlay {name}, {len(code)} bytes, run at '
+              f'{overlays.WINDOW:#x}')
     for index, name, offset, length in placed:
         print(f'module {index}: core-1 program {name}, {length} bytes at file offset {offset:#x}')
     print(f'{args.out}: {len(image)} bytes, validate_grown passed, CRC and header mirror valid')

@@ -636,11 +636,26 @@ where
             Some((k, design)) if k == key => return self.install(key, &design),
             other => self.ready = other,
         }
-        if self.defer && key.0.enabled {
+        if !key.0.enabled {
+            // A flat EQ needs no design.
+            self.install(key, &Design::FLAT);
+        } else if self.defer {
             self.wanted = Some(key);
         } else {
-            self.install(key, &Design::new(&key.0, key.1));
+            self.design_now(key);
         }
+    }
+
+    #[cfg(not(feature = "deferred-designs"))]
+    fn design_now(&mut self, key: (EqSettings, u32)) {
+        self.install(key, &Design::new(&key.0, key.1));
+    }
+
+    /// The `deferred-designs` build never designs: the device runs
+    /// [`Design::new`] in an overlay, which the engine may not reach.
+    #[cfg(feature = "deferred-designs")]
+    fn design_now(&mut self, key: (EqSettings, u32)) {
+        self.wanted = Some(key);
     }
 
     /// Asks ahead for the design a stream at `rate` will need.

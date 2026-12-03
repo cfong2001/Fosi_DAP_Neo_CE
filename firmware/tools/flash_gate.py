@@ -3,17 +3,17 @@
 
 The reference is stock DP3_V137.img. It is the template every image here is
 packed from, and it has been flashed and booted on hardware. The gate checks
-five things.
+six things.
 
 1. Package integrity, with the same audit CE runs before any flash
    (tools/prepare_flash.py) and the layout-generalized validator.
-2. Every byte outside modules 0, 61 and 71..80 equals the template. That keeps
+2. Every byte outside modules 0, 39, 61 and 71..80 equals the template. That keeps
    the boot validator (module 1), the installer (module 8), every other
    module and every resource exactly as flashed before. The only bytes
    allowed to differ are module 0's code and data regions, its 32-byte
    record, the header date, their copies in the header mirror, the trailer
-   CRC, under rule 4, stock's core-1 decoder run and its ten records, and,
-   under rule 5, module 61's code bytes.
+   CRC, under rule 4, stock's core-1 decoder run and its ten records,
+   under rule 5, module 61's code bytes, and under rule 6, module 39's.
 3. Module 0 keeps the boot contract: code at 0x03050000 within the stock
    length, an 8-byte entry vector at 0x03004000 whose SP is 0x03004000 and
    whose reset address lies in the code, and .bss inside system RAM.
@@ -28,6 +28,14 @@ five things.
    and CRC-32) from their first byte, then zeros; its record and data stay
    stock. Neither module 1 nor module 8 loads or reads module 61
    (tools/ui_assets.py says why); module 0 checks the blob again at boot.
+6. Module 39, stock's case-folding helpers for stock module 0, is either
+   stock, or its code bytes hold module 0's overlay blob (magic NEOOVL01,
+   version, length and CRC-32, each overlay inside it with its own CRC-32
+   and no larger than the window, and the CRC-32 of the module 0 code in
+   this image, the one the overlays were linked with) from their first
+   byte, then zeros; its record and data stay stock. Neither module 1 nor
+   module 8 loads or reads module 39 (tools/overlays.py); module 0 checks
+   each overlay's CRC-32 again before it runs it.
 
 It says nothing about whether the firmware works once it runs. That is
 tests/test_boot.py's job, and then hardware's.
@@ -48,6 +56,7 @@ from rknano_image import Image, rk_crc32  # noqa: E402,F401  (rk_crc32 for tests
 from validate_grown import validate_grown  # noqa: E402
 
 import core1_programs  # noqa: E402
+import overlays  # noqa: E402
 import ui_assets  # noqa: E402
 
 TEMPLATE = REPO / 'DP3_V137.img'
@@ -65,9 +74,10 @@ class Refused(Exception):
     pass
 
 
-def allowed_spans(template, candidate, decoders=False, assets=False):
-    """Byte ranges that replacing module 0, with `decoders` modules 71..80
-    and with `assets` module 61's code, may change, as (start, end)."""
+def allowed_spans(template, candidate, decoders=False, assets=False, overlay_blob=False):
+    """Byte ranges that replacing module 0, with `decoders` modules 71..80,
+    with `assets` module 61's code and with `overlay_blob` module 39's
+    code, may change, as (start, end)."""
     t = Image(template)
     c = Image(candidate)
     mirror = t.u32(0x1F4)
@@ -85,6 +95,8 @@ def allowed_spans(template, candidate, decoders=False, assets=False):
         spans += [core1_programs.stock_region(t), core1_programs.RECORDS]
     if assets:
         spans.append(ui_assets.region(t))
+    if overlay_blob:
+        spans.append(overlays.region(t))
     return sorted(spans)
 
 
@@ -153,7 +165,12 @@ def gate(candidate, template):
         assets = ui_assets.check_packed(t, c)
     except ui_assets.Bad as e:
         raise Refused(f'interface assets: {e}') from e
-    spans = allowed_spans(template, candidate, decoders != 'stock', assets != 'stock')
+    try:
+        linked = overlays.check_packed(t, c)
+    except overlays.Bad as e:
+        raise Refused(f'overlays: {e}') from e
+    spans = allowed_spans(template, candidate, decoders != 'stock', assets != 'stock',
+                          linked != 'stock')
     at = first_foreign_difference(template, candidate, spans)
     if at is not None:
         raise Refused(f'byte {at:#x} ({owner(template, at)}) differs from the flashed template')
@@ -163,10 +180,11 @@ def gate(candidate, template):
     report = {'candidate_sha256': pkg['sha256'],
               'header_date': pkg['header_date'],
               'template_header_date': image_date(template).isoformat(),
-              'package': 'passed', 'outside_modules_0_61_and_71_80': 'identical to stock V137',
+              'package': 'passed', 'outside_modules_0_39_61_and_71_80': 'identical to stock V137',
               'core1_modules': decoders if decoders == 'stock' else
               {str(i): entry for i, entry in decoders.items()},
               'ui_assets': assets,
+              'overlays': linked,
               'stock_modules_unchanged': sorted(STOCK_MODULES.values()),
               'module0': check_module0(candidate),
               'scope': 'flash and boot-path acceptance only; runtime behaviour is not checked'}

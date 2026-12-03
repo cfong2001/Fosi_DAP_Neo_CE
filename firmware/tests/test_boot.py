@@ -43,8 +43,8 @@ from unicorn.arm_const import (UC_ARM_REG_BASEPRI, UC_ARM_REG_CONTROL, UC_ARM_RE
 
 FIRMWARE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FIRMWARE / 'tests'))
-from machine import (CORE1_HOLD, ENTRY_VECTOR, GPIO2_DR, HIGH_RAM, POWER_HOLD, POWER_KEY, OK_KEY,  # noqa: E402
-                     REGISTERS, SOFTRST3, STACK, SYST_CSR, VTOR, WHEEL_A, WHEEL_B, CODE_BASE, Board)
+from machine import (CORE1_HOLD, ENTRY_VECTOR, GPIO2_DR, HIGH_RAM, OVERLAY_WINDOW, POWER_HOLD,  # noqa: E402
+                     POWER_KEY, OK_KEY, REGISTERS, SOFTRST3, STACK, SYST_CSR, VTOR, WHEEL_A, WHEEL_B, CODE_BASE, Board)
 from stock_oracle import FIXTURES, stale_fixtures  # noqa: E402
 import mmc_model  # noqa: E402
 
@@ -304,6 +304,25 @@ def check_battery(raw):
     return off_usb
 
 
+def check_update_overlay(board, raw):
+    """At boot the update path runs as an overlay: the window holds it,
+    byte for byte as module 39 stores it."""
+    sys.path.insert(0, str(FIRMWARE / 'tools'))
+    from rknano_image import Image
+    import overlays
+    start, _ = overlays.region(Image(raw))
+    count = struct.unpack_from('<I', raw, start + 20)[0]
+    for k in range(count):
+        entry = raw[start + overlays.HEADER + overlays.ENTRY * k:][:overlays.ENTRY]
+        if entry[:overlays.NAME].rstrip(b'\0') == b'update':
+            offset, size, _ = struct.unpack_from('<III', entry, overlays.NAME)
+            code = raw[start + offset:start + offset + size]
+            assert bytes(board.uc.mem_read(OVERLAY_WINDOW[0], size)) == code, \
+                'the window does not hold the update overlay'
+            return size
+    raise AssertionError('the image has no update overlay')
+
+
 def check_core1_held(board):
     assert board.word(SOFTRST3) == CORE1_HOLD, 'core 1 is not held in reset at idle'
 
@@ -332,6 +351,8 @@ def main():
     idle_laps(board, 3)
     check_core1_held(board)
     print(f'eMMC: the package and its core-1 programs found in {reads} block reads; core 1 held in reset')
+    size = check_update_overlay(board, raw)
+    print(f'overlays: the update path ran as an overlay; the window holds its {size} bytes as module 39 has them')
     check_inputs(board)
     print('inputs: wheel steps redraw the volume on stock\'s edges; idle passes draw nothing')
     entries, commands, blocks, laps = check_storage(board)
@@ -345,7 +366,8 @@ def main():
     print(f'battery: a 3.9 V cell draws the gauge; at 3.2 V it stays on over USB for 15 s '
           f'and switches off {off_ms} ms after USB goes')
     print(f'accesses checked: fetch code {board.code[0]:#010x}..{board.code[1]:#010x}; write stack, '
-          f'.bss, HIGHRAM and {len(REGISTERS)} registers from registers.txt; HIGH_RAM untouched')
+          f'.bss, HIGHRAM and {len(REGISTERS)} registers from registers.txt; HIGH_RAM untouched '
+          f'but for the overlay window')
     print('test_boot: passed')
 
 

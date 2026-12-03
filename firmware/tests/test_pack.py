@@ -73,6 +73,26 @@ class Refusals(unittest.TestCase):
                      ('.bss', pack.SHT_NOBITS, pack.DATA_EXEC + 8, pack.RAM_END)])
         self.refused(TEMPLATE, image, 'leaves RAM')
 
+    def test_overlay_off_the_window(self):
+        overlay = ('.overlay.x', pack.SHT_PROGBITS, pack.overlays.WINDOW + 4, bytes(8))
+        self.refused(TEMPLATE, module(extra=[overlay]), 'not code at the window')
+
+    def test_overlay_larger_than_the_window(self):
+        size = pack.overlays.WINDOW_END - pack.overlays.WINDOW + 4
+        overlay = ('.overlay.x', pack.SHT_PROGBITS, pack.overlays.WINDOW, bytes(size))
+        self.refused(TEMPLATE, module(extra=[overlay]), 'overflows the window')
+
+    def test_overlays_go_to_module_39(self):
+        code = VECTOR + bytes(0x40)
+        overlay = ('.overlay.x', pack.SHT_PROGBITS, pack.overlays.WINDOW, b'\x01\x02\x03')
+        image, *_rest, linked = pack.pack(TEMPLATE, module(code=code, extra=[overlay]))
+        stock = pack.Image(TEMPLATE)
+        start, end = pack.overlays.region(stock)
+        self.assertEqual(linked, [('x', b'\x01\x02\x03')])
+        report = pack.overlays.check_packed(stock, pack.Image(image))
+        self.assertEqual(report['overlays'], {'x': 3})
+        self.assertEqual(image[:start], pack.pack(TEMPLATE, module(code=code))[0][:start])
+
 
 if __name__ == '__main__':
     unittest.main()

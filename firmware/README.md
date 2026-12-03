@@ -60,7 +60,8 @@ What is proven, and how:
 - `tests/stock_oracle.py` runs stock DP3_V137's own routines under Unicorn and records their register accesses; the Rust drivers replay each one on a recording fake (`crates/hal/tests/`).
   Board init, key init, the backlight, the key scan, the wheel decoder, the panel init bytes, the audio path (DAC, I2C, I2S, DMA), the storage driver (SD and eMMC), the SARADC key ladder and core 1's reset, start and mailbox (stock 0x0306cb2c) all match stock.
 - `crates/hal/tests/package.rs` reads the decoders the way stock's segment loader does (0x0306777a): device 3 at eMMC sector 0x2000, the module table, fw1 then the fw2 candidates.
-- `tools/flash_gate.py` accepts the image: outside modules 0, 61 and 71..80 it is stock, each of modules 71..80 holds a valid CE decoder image inside stock's decoder bytes, and module 61's code bytes hold the interface's asset blob (its record and data stock; neither the boot validator nor the installer loads module 61).
+- `tools/flash_gate.py` accepts the image: outside modules 0, 39, 61 and 71..80 it is stock, each of modules 71..80 holds a valid CE decoder image inside stock's decoder bytes, module 61's code bytes hold the interface's asset blob and module 39's the overlays linked with this module 0 (records and data stock; neither the boot validator nor the installer loads module 39 or 61).
+- `tools/overlay_link.py` checks every build: module 0 enters an overlay only through its table, no overlay refers to another, and no overlay or interrupt handler can reach the overlay loader; `tests/test_overlay_link.py` shows each refusal. The update path and the EQ design run as overlays from RAM at 0x0307A000 (DESIGN.md, "Overlays").
 
 Deliberate differences from stock, each explained in its module:
 
@@ -113,7 +114,8 @@ The stock updater installs files with those names.
 - `crates/rt`: the interrupt priorities, the engine lock and the queues between the contexts.
 - `core1`: the decoder programs that run on core 1 (`core1/ABI.md`, `core1/PORTING.md`).
 - `device`: the module 0 binary for the system core, with its linker script `neo.ld`.
-- `tools/pack.py`: packs the device ELF and the ten core-1 programs into a DP3 image built from stock `DP3_V137.img`; `tools/core1_programs.py` places the programs in modules 71 to 80.
+- `tools/pack.py`: packs the device ELF and the ten core-1 programs into a DP3 image built from stock `DP3_V137.img`; `tools/core1_programs.py` places the programs in modules 71 to 80, `tools/overlays.py` module 0's overlays in module 39.
+- `tools/build-device.sh` and `tools/overlay_link.py`: link module 0 twice, plan its overlays from the first link's call graph and check the final link.
 - `tools/gen_font.py`: writes `crates/hal/src/font.rs` from Barlow Condensed SemiBold.
 - `tools/gen_sort_fixture.py`: writes the sort fixture from CE's host reference.
 - `tests/machine.py`: the emulated player both boot tests run on.
@@ -143,6 +145,7 @@ cargo test -p neo-hal --no-default-features
 ./build.sh --check
 python3 tools/gen_sort_fixture.py --check
 python3 tests/test_pack.py
+python3 -m pytest -q tests/test_flash_gate.py tests/test_overlay_link.py
 python3 tests/stock_oracle.py --check
 python3 tests/test_boot.py
 make -C core1 vectors

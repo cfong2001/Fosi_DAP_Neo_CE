@@ -76,7 +76,7 @@ simulator's goldens for the same card and keys pixel for pixel
 ## Release blockers
 
 - **Update path.** Done (unit 3c). At boot the firmware looks for `RKNANOFW.IMG` or the highest `DP3_Vnnn.IMG` on DAP Sys, as stock module 1 does, and runs stock's installer (module 8, byte-identical, its calls relinked). In emulation it makes the same 53,280 eMMC writes as stock's own run, in the same order with the same data. It refuses a damaged file before any write, and it leaves a file that is already installed alone. Stock reinstalls such a file at every boot. Not yet run on hardware.
-- **Module 0 code space.** Solved (unit 3d). With the interface, the interrupt-driven audio (3f), the display's DMA path with neo-ui at opt-level "s" (3e) and the EQ on core 1 with the cached cover (3g), module 0 holds 156,316 of 171,028 bytes. Unit 4a (card writes, the index on the card, resume) brought it to 170,816; the build flags of 2026-11-30 took it to 158,416, and unit 4b (jump by letter, the queue) to 165,296. Fonts and icons sit in stock module 61, the voice-recorder overlay, which neither the boot validator nor the installer loads (flash gate rule 5). Font B is read from the package on demand.
+- **Module 0 code space.** Solved (unit 3d). With the interface, the interrupt-driven audio (3f), the display's DMA path with neo-ui at opt-level "s" (3e) and the EQ on core 1 with the cached cover (3g), module 0 holds 156,316 of 171,028 bytes. Unit 4a (card writes, the index on the card, resume) brought it to 170,816; the build flags of 2026-11-30 took it to 158,416, and unit 4b (jump by letter, the queue) to 165,296, and unit 4c's overlays to 147,632, with the limit itself lifted: code past it runs from RAM. Fonts and icons sit in stock module 61, the voice-recorder overlay, which neither the boot validator nor the installer loads (flash gate rule 5). Font B is read from the package on demand.
 
 Unit 3d status (2026-11-29): done. Every simulator screen runs on the device; 11 of them equal ui-sim's goldens pixel for pixel in dual-core emulation (tests/test_ui.py). Baseline JPEG covers decode on core 0. PNG and progressive JPEG covers show the no-art tile, because a 32 KiB inflate window does not fit. Stack peaks at 14,848 of 16,384 bytes. Not yet run on hardware.
 
@@ -207,6 +207,35 @@ ring (a short track) it is made once playback goes
 on, though a track the player reached leaves the queue at once. Not yet
 run on hardware.
 
+Unit 4c status (2026-12-03): done in emulation. Overlays lift module 0's
+code limit (DESIGN.md, "Overlays"). Core 0 loads an overlay from stock
+module 39's code bytes of the booted package into a 17,724-byte window at
+0x0307A000, RAM that no module record of this image loads, checks its
+CRC-32 and runs it; nothing else used that RAM, so no buffer shrank. A
+feature is ordinary Rust: `overlay!` declares a table of entry points,
+and the build links twice, giving each overlay every function and
+constant only its table reaches (tools/overlay_link.py), then refuses the
+image if module 0 refers into an overlay other than through its table, an
+overlay into another, or an overlay or a handler can reach the loader.
+pack.py writes the overlays and flash gate rule 6 accepts module 39 with
+them. Two overlays prove it: the update path (6,905 bytes, loaded at each
+boot in 0.78 ms at an assumed 200 MHz) and the EQ design (11,528 bytes,
+about 1.3 ms once after boot). Module 0 holds 147,632 of 171,028 bytes
+(17,664 fewer, 23,396 left); .bss grew 416 bytes for the directory,
+HIGH_RAM nothing. test_update installs as stock does, test_play's EQ
+equals the model bit for bit through the overlay, test_frame's longest
+frame stays 15.98 ms, test_ui's 19 screens equal the goldens, and
+test_latency keeps keys within 7 ms and a skip within one decoder at
+16 ms (a reload 66 ms, a rate change 147 ms), with no underrun.
+`tests/test_library.py` on 20,000 tracks: the rebuild takes 18.2 s, the
+reuse 2.3 s, jumps by letter are drawn within 21 ms and scroll detents
+within 18 ms. The install path's stack peaks at 15,076 of 16,384 bytes.
+`tests/machine.py` hooks a `wfi` that an overlay brings, as it does
+module 0's.
+Limits: one window, so two overlays used in turn reload each other; a
+pointer into the window must not outlive the call (not checked). Not yet
+run on hardware.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
@@ -289,5 +318,10 @@ reset. Check: battery current measured against patched CE.
 | 2026-12-03 | Large initials as the body face magnified three times with bilinear coverage | a 3x face would not fit the asset blob's 844 bytes of headroom; the tile is drawn only while OK is held |
 | 2026-12-03 | The queue lives in the play order, kept after the cursor (`neo_playback::upnext`), changed only while the player is settled | 2 bytes a place like any track; the player's own successor logic plays it gapless, and `Player::requeue` already reopens the successor without touching the sound |
 | 2026-12-03 | The queue persists as `/NEOCE.CFG`'s last line, with the index fingerprint, at most 32 tracks | the firmware writes no other file; the line drops on a card whose library changed, and a file without room keeps the queue's head |
+| 2026-12-03 | Overlays run in `0x0307A000..0x0307E53C`, the RAM below stock module 8's code | no record of this image loads it; sharing STAGED, COVER or ARENA would tie overlays to when those idle, and taking 17.7 KB from the arena would cost about 4,400 tracks |
+| 2026-12-03 | Module 0 and its overlays in one link, overlay contents planned from a first link's call graph | every call is resolved by the linker, so no entry table into module 0 can drift; a feature needs only `overlay!`, and the check after the final link makes any unsafe reference a build failure |
+| 2026-12-03 | Overlays in stock module 39's code bytes, one gate rule (6) | stock's case-folding helpers for stock module 0; module 1 loads only modules 2 and 4, module 8 none; 138,928 bytes, the largest unused region |
+| 2026-12-03 | The update path and the EQ design are the first overlays | the update runs once a boot; the EQ design only on an EQ or rate change, from the thread; together 18,424 bytes |
+| 2026-12-03 | neo-playback's `deferred-designs` feature for the device | the engine's own call to `Design::new` would reach an overlay from a handler; with it the player only asks, and a flat EQ needs no design |
 | 2026-12-03 | Module 0's cargo build and flags in `tools/build-device.sh`, used by build.sh and test_settings_write's read-only build | the read-only image built without the flags overflowed module 0 by 2,128 bytes; one place for the flags |
 | 2026-11-30 | Module 0 builds with per-crate levels (eq, hal, link at "s"; theater, update at 2), no cross-crate inlining and MIR level 1 | a coordinate descent over every crate's level and nine compiler flags, about 650 builds, took module 0 from 160,160 to 158,416 bytes with test_frame's longest frame unchanged at 15.98 ms; a 2,000 bytes-per-ms weight found 15.16 ms for 160,016 bytes, not taken |
