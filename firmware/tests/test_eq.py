@@ -201,8 +201,9 @@ def main():
     # Off to Bass boost: the graph at once, the sound once the wheel rests.
     base = t.level_before()
     now, at, word, count = t.detent(1)
-    redraw = [t.first_frame_after(now, count)]
+    # The frame may come a pass after the detent's: look once time has run.
     heard = t.heard(at, word, base, 0.01, AUDITION_MS + 100)
+    redraw = [t.first_frame_after(now, count)]
     assert heard is not None, 'Bass boost was never heard'
     t.ms(200)
     db, onset = click(t.board.played, word)
