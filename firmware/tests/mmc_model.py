@@ -45,20 +45,23 @@ INIT_HZ = 400_000           # identification clock, spec 4.2 (at most 400 kHz)
 # clocks (spec 4.12, Timings, NCR), and its own 48 bits (R1, R1b, R3, R6,
 # R7; R2's 136 bits come only at identification).
 COMMAND_CLOCKS = 48 + 64 + 48
-# NAC, the read access time to a block's first data bit: TAAC + NSAC. A
-# CSD 2.0 card fixes TAAC at 0Eh, 1 ms, and NSAC at 0 (spec 5.3.3), and the
-# spec reads TAAC as "a typical delay for the first data bit of a data block
-# or stream" (5.3.2). Real cards are often faster (a flash page read is
-# about 0.1 ms), so this is the conservative end of typical.
-ACCESS_S = 1e-3
+# NAC, the read access time to a block's first data bit. A CSD 2.0 card
+# fixes TAAC at 0Eh, 1 ms, and NSAC at 0 (spec 5.3.3), but as a nominal
+# value: the host is told not to derive timing from it, and uses a fixed
+# 100 ms read timeout instead (4.6.2.1). The figure a card is held to is
+# the A1 class's (Application Performance Class 1, spec 4.16 in 6.00):
+# at least 1,500 random 4 KiB reads a second. One such read takes NAC
+# and 8 blocks at the sequential rate below, so NAC is what is left of
+# 1/1,500 s: 257 us, the slowest an A1 card may answer.
+ACCESS_S = 1 / 1500 - 4096 / 10_000_000
 # A block on 4 lines: start bit, 1,024 clocks of data (8 a 32-bit word),
 # 16 of CRC, end bit (spec 3.6, data packet format, wide bus).
 WORD_CLOCKS = 8
 BLOCK_EXTRA_CLOCKS = 1 + 16 + 1
 # Within one multiple-block transfer, blocks follow at no more than the
-# sustained sequential rate an A1 card must keep, 10 MB/s (Application
-# Performance Class 1, spec 5.1 and later): 51.2 us a block where the bus alone
-# would take 21.7 us. Only the first block of a command waits NAC.
+# sustained sequential rate an A1 card must keep, 10 MB/s (the same
+# class): 51.2 us a block where the bus alone would take 21.7 us. Only
+# the first block of a command waits NAC.
 SEQUENTIAL_BYTES_S = 10_000_000
 # After a write command's last block the card is busy programming. An A1
 # card must take 500 random 4 KiB writes a second (the same class), 2 ms a
