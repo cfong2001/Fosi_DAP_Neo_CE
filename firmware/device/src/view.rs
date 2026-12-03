@@ -869,6 +869,13 @@ impl View {
     /// when they show.
     pub fn follow(&mut self) {
         let snap = Snap::take();
+        // A new track's cover and lyrics wait for its first PCM: their
+        // reads take the engine lock, which the start needs first (a skip
+        // to a track with a 977 KiB cover waited 7 ms behind the cover's
+        // first read on a timed card).
+        if snap.transport == Transport::Playing && snap.audible.is_none() {
+            return;
+        }
         let library = library::get();
         let position = library.position_at(snap.place);
         self.follow_cover(position);
