@@ -282,15 +282,17 @@ def growth(raw):
     n = len(log)
     tap_volume(board)
     log2 = writes(board, n)
-    assert sorted(lba for lba, _ in log2) == sectors, \
-        f'wrote {[lba for lba, _ in log2]}, not the settings file in place at {sectors}'
+    # Only the blocks that changed are written (a volume tap: the first).
+    wrote = [lba for lba, _ in log2]
+    assert wrote and set(wrote) <= set(sectors) and len(set(wrote)) == len(wrote), \
+        f'wrote {wrote}, not the settings file in place at {sectors}'
     final = {**after, **dict(log2)}
     check_clean(final, total, 'settings rewritten')
     keys = settings_keys(b''.join(final[lba] for lba in sectors))
     assert keys['volume'] in ('39', '41'), keys
     assert (keys['eq'], keys['replaygain'], keys['repeat']) == ('on', 'album', 'all'), keys
     print(f'growth: a 512-byte /NEOCE.IDX written anew in {cuts[0]} block writes, its old cluster '
-          f'freed, every cut state accepted; /NEOCE.CFG rewritten in place (blocks {sectors}, a '
+          f'freed, every cut state accepted; /NEOCE.CFG changed in place (block {wrote} of {sectors}, a '
           f'fragmented chain) with volume {keys["volume"]} and every other key kept')
 
 
