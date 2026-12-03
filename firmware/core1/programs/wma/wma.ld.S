@@ -10,10 +10,14 @@
  * stack. The 8 KiB input ring is 200 ms at 320 kbit/s, the 32 KiB PCM ring
  * 124 ms at 44.1 kHz in 24-bit stereo.
  *
+ * The limiter's line holds 96 frames, 2 ms at 48 kHz, the highest rate
+ * WMA plays.
+ *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #define CE_IN_RING_BYTES 0x2000
 #define CE_OUT_RING_BYTES 0x8000
 #define CE_STACK_SIZE 0x1000
 #define CE_ARENA_SIZE 0
+#define CE_LIM_FRAMES 96
 #include "core1.ld.S"

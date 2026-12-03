@@ -8,6 +8,7 @@
 
 #include "ce_runtime.h"
 #include "eq.h"
+#include "limit.h"
 #include "raise.h"
 
 typedef struct runtime {
@@ -205,6 +206,23 @@ static ce_status out_copy(const uint8_t *src, uint32_t bytes)
 	return CE_OK;
 }
 
+/* The frames the limiter holds, out before a bypass or at the stream's end. */
+static ce_status out_flush(void)
+{
+	uint32_t bytes = ce_eq_held() * rt.frame_bytes;
+	while (bytes > 0 && out_space(bytes) < bytes) {
+		if (interrupted())
+			return CE_INTERRUPTED;
+		ce_port_wait();
+	}
+	if (bytes > 0) {
+		barrier();
+		out_publish(ce_eq_flush(rt.bytes_per_sample, rt.channels, rt.sh.out_ring, rt.sh.out_ring_bytes - 1,
+					rt.out_head & (rt.sh.out_ring_bytes - 1)));
+	}
+	return CE_OK;
+}
+
 /* Through the EQ, a block at a time, each block once the ring has room for
  * all of it, so a command never interrupts a block half filtered. */
 static ce_status out_filtered(const uint8_t *src, uint32_t bytes)
@@ -220,7 +238,9 @@ static ce_status out_filtered(const uint8_t *src, uint32_t bytes)
 		uint32_t chunk = smaller(bytes, CE_EQ_BLOCK * rt.frame_bytes);
 		if (ce_eq_bypass()) {
 			/* A block at a time, so a change takes as soon. */
-			ce_status st = out_copy(src, chunk);
+			ce_status st = out_flush();
+			if (st == CE_OK)
+				st = out_copy(src, chunk);
 			if (st != CE_OK)
 				return st;
 			ce_eq_follow(src, chunk / rt.frame_bytes, rt.bytes_per_sample, rt.channels);
@@ -235,9 +255,8 @@ static ce_status out_filtered(const uint8_t *src, uint32_t bytes)
 			continue;
 		}
 		barrier();
-		ce_eq_block(src, chunk / rt.frame_bytes, rt.bytes_per_sample, rt.channels, rt.sh.out_ring,
-			    rt.sh.out_ring_bytes - 1, rt.out_head & (rt.sh.out_ring_bytes - 1));
-		out_publish(chunk);
+		out_publish(ce_eq_block(src, chunk / rt.frame_bytes, rt.bytes_per_sample, rt.channels, rt.sh.out_ring,
+					rt.sh.out_ring_bytes - 1, rt.out_head & (rt.sh.out_ring_bytes - 1)));
 		src += chunk;
 		bytes -= chunk;
 	}
@@ -349,6 +368,7 @@ static ce_status cmd_open(void)
 			total = raised < CE_FRAMES_UNKNOWN ? (uint32_t)raised : CE_FRAMES_UNKNOWN - 1;
 		}
 	}
+	ce_lim_open(rate);
 	dsp->sample_rate = rate;
 	dsp->channels = format.channels;
 	dsp->bits = format.bits;
@@ -401,6 +421,9 @@ static ce_status (*const commands[CE_CMD_COUNT])(void) = {
 static void decode_once(void)
 {
 	ce_status status = rt.codec->decode();
+	/* A filtered stream ends with what the limiter holds. */
+	if (status == CE_END && rt.eq && out_flush() != CE_OK)
+		return;
 	if (status == CE_OK || interrupted())
 		return;
 	barrier();

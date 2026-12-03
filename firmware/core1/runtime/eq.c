@@ -7,8 +7,8 @@
  * and every stage saturates at CE_EQ_LIMIT (2^29). The gain is Q4.28. Each
  * band is a Direct Form I biquad in Q2.30 whose input history is the
  * previous band's output history, with the remainders of its last two
- * shifts fed back with weights 2 and -1. The output rounds to the stream's
- * depth and saturates there.
+ * shifts fed back with weights 2 and -1. The limiter then rounds the output
+ * to the stream's depth with dither (limit.c).
  *
  * Block by band: a block's samples sit in one buffer per channel and pass
  * through each band in turn, so a band's coefficients and state stay in
@@ -34,6 +34,7 @@
 #include <string.h>
 
 #include "eq.h"
+#include "limit.h"
 
 #define WORK_OFFSET 0x100
 #define BUF_OFFSET 0x400
@@ -54,7 +55,7 @@ typedef struct eq_work {
 
 _Static_assert(WORK_OFFSET >= CE_DSP_BYTES && WORK_OFFSET + sizeof(eq_work) <= BUF_OFFSET, "EQ work fits");
 _Static_assert(CE_DSP_BLOCK + BUF_OFFSET + 2 * BUF_BYTES <= CE_EQ_STATE, "EQ buffers fit");
-_Static_assert((2 * STATE_WORDS + 1) * 4 <= CE_EQ_STATE_BYTES, "the state keeps its band count");
+_Static_assert((2 * STATE_WORDS + 3) * 4 <= CE_EQ_STATE_BYTES, "the state keeps its band count and the limiter's two words");
 _Static_assert(BUF_BYTES == 1024 && BUF_OFFSET % 1024 == 0, "eq_band.S ends a block on a 1 KiB boundary");
 
 static struct {
@@ -94,6 +95,7 @@ void ce_eq_init(const volatile ce_host_block *host, volatile ce_dsp_block *page)
 	eq.live = (uint32_t *)(void *)(eq.state[2]);
 	eq.fading = 0;
 	memset(eq.work, 0, sizeof *eq.work);
+	ce_lim_init(eq.live + 1);
 }
 
 /* Bands `from` to `to` start running: their output history is the input
@@ -166,6 +168,7 @@ int ce_eq_take(uint32_t seg)
 				if (at != w->seg && (flags & CE_EQ_RESET)) {
 					memset(eq.state, 0, 2 * sizeof eq.state[0]);
 					had = bands;
+					ce_lim_reset();
 				}
 			}
 			if (bands > had)
@@ -191,7 +194,12 @@ int ce_eq_take(uint32_t seg)
 
 int ce_eq_bypass(void)
 {
-	return !eq.fading && eq.work->bands == 0 && eq.work->gain == UNITY;
+	return !eq.fading && eq.work->bands == 0 && eq.work->gain == UNITY && ce_lim_idle();
+}
+
+uint32_t ce_eq_held(void)
+{
+	return ce_lim_held();
 }
 
 static int32_t eq_clamp(int64_t v, int32_t lo, int32_t hi)
@@ -338,18 +346,18 @@ static void eq_load(int32_t *buf, const uint8_t *s, uint32_t frames, uint32_t by
 	x[i] = gained((int32_t)((uint32_t)s[0] << 8 | (uint32_t)s[1] << 16 | (uint32_t)s[2] << 24) >> 8, gain);
 }
 
-/* Frames `from` to `to` of the buffers, at the stream's depth, to `d`. */
+/* Frames `from` to `to` of the buffers, already at the stream's depth, to `d`. */
 static void eq_store(uint8_t *d, uint32_t from, uint32_t to, uint32_t frames, uint32_t bytes, uint32_t channels)
 {
 	const int32_t *x0 = eq.buf[0] + CE_EQ_BLOCK - frames, *x1 = eq.buf[1] + CE_EQ_BLOCK - frames;
 	if (bytes == 2 && channels == 2) {
 		for (uint32_t i = from; i < to; i++, d += 4) {
-			uint32_t w = (uint16_t)SAT((x0[i] + 128) >> 8, 16) | (uint32_t)SAT((x1[i] + 128) >> 8, 16) << 16;
+			uint32_t w = (uint16_t)SAT(x0[i], 16) | (uint32_t)SAT(x1[i], 16) << 16;
 			__builtin_memcpy(d, &w, 4);
 		}
 	} else if (bytes == 2) {
 		for (uint32_t i = from; i < to; i++, d += 2) {
-			int16_t h = (int16_t)SAT((x0[i] + 128) >> 8, 16);
+			int16_t h = (int16_t)SAT(x0[i], 16);
 			__builtin_memcpy(d, &h, 2);
 		}
 	} else if (channels == 2) {
@@ -398,8 +406,30 @@ static void eq_ring_copy(uint8_t *ring, uint32_t ring_mask, uint32_t at, uint8_t
 	}
 }
 
-void ce_eq_block(const uint8_t *src, uint32_t frames, uint32_t bytes, uint32_t channels, uint8_t *ring,
-		 uint32_t ring_mask, uint32_t at)
+/* Frames `from` to `frames` of the buffers' last `frames` out to the ring
+ * at `at`: those before its end, one that may cross it, then the rest from
+ * its start. Returns the bytes written. */
+static uint32_t eq_out(uint32_t from, uint32_t frames, uint32_t bytes, uint32_t channels, uint8_t *ring,
+		       uint32_t ring_mask, uint32_t at)
+{
+	const uint32_t frame_bytes = bytes * channels;
+	uint32_t before = (ring_mask + 1 - at) / frame_bytes + from;
+	before = before < frames ? before : frames;
+	eq_store(ring + at, from, before, frames, bytes, channels);
+	if (before < frames) {
+		uint8_t frame[6];
+		at += (before - from) * frame_bytes;
+		eq_store(frame, before, before + 1, frames, bytes, channels);
+		for (uint32_t b = 0; b < frame_bytes; b++)
+			ring[(at + b) & ring_mask] = frame[b];
+		at = (at + frame_bytes) & ring_mask;
+		eq_store(ring + at, before + 1, frames, frames, bytes, channels);
+	}
+	return (frames - from) * frame_bytes;
+}
+
+uint32_t ce_eq_block(const uint8_t *src, uint32_t frames, uint32_t bytes, uint32_t channels, uint8_t *ring,
+		     uint32_t ring_mask, uint32_t at)
 {
 	const uint32_t frame_bytes = bytes * channels;
 	eq.ran = 1;
@@ -429,18 +459,15 @@ void ce_eq_block(const uint8_t *src, uint32_t frames, uint32_t bytes, uint32_t c
 		eq.fade_at += frames;
 		eq.fading = eq.fade_at < eq.warm + FADE_FRAMES;
 	}
-	/* Out to the ring: the frames before its end, one that may cross it,
-	 * then the rest from its start. */
-	uint32_t before = (ring_mask + 1 - at) / frame_bytes;
-	before = before < frames ? before : frames;
-	eq_store(ring + at, 0, before, frames, bytes, channels);
-	if (before < frames) {
-		uint8_t frame[6];
-		at += before * frame_bytes;
-		eq_store(frame, before, before + 1, frames, bytes, channels);
-		for (uint32_t b = 0; b < frame_bytes; b++)
-			ring[(at + b) & ring_mask] = frame[b];
-		at = (at + frame_bytes) & ring_mask;
-		eq_store(ring + at, before + 1, frames, frames, bytes, channels);
-	}
+	int32_t *x0 = eq.buf[0] + CE_EQ_BLOCK - frames, *x1 = eq.buf[1] + CE_EQ_BLOCK - frames;
+	uint32_t skip = ce_lim_run(x0, x1, frames, bytes, channels);
+	return eq_out(skip, frames, bytes, channels, ring, ring_mask, at);
+}
+
+uint32_t ce_eq_flush(uint32_t bytes, uint32_t channels, uint8_t *ring, uint32_t ring_mask, uint32_t at)
+{
+	uint32_t held = ce_lim_held();
+	int32_t *x0 = eq.buf[0] + CE_EQ_BLOCK - held, *x1 = eq.buf[1] + CE_EQ_BLOCK - held;
+	ce_lim_flush(x0, x1, bytes, channels);
+	return eq_out(0, held, bytes, channels, ring, ring_mask, at);
 }

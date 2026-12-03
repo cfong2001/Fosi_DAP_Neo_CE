@@ -27,7 +27,7 @@ HOST_CFLAGS := -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recove
 	-fno-omit-frame-pointer $(WARN) -Iinclude -Iruntime
 DEPFLAGS := -MMD -MP
 
-RUNTIME_SRC := runtime/runtime.c runtime/eq.c runtime/raise.c
+RUNTIME_SRC := runtime/runtime.c runtime/eq.c runtime/limit.c runtime/raise.c
 TARGET_SRC := runtime/startup.c runtime/mailbox.c runtime/port_target.c runtime/libc.c $(RUNTIME_SRC)
 # Assembly for core 1 only; the host builds eq.c's C kernel instead.
 TARGET_ASM := runtime/eq_band.S

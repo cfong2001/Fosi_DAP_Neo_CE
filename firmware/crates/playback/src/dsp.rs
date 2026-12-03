@@ -11,8 +11,10 @@
 //! band feeds the remainders of its last two shifts back with weights 2
 //! and -1 (second-order error feedback), which puts a double zero at DC
 //! in the rounding noise, so the 20 Hz band's poles, almost on the unit
-//! circle, amplify it to about one LSB instead of hundreds. The output rounds to the stream's
-//! depth and saturates there.
+//! circle, amplify it to about one LSB instead of hundreds. [`Dsp::process`]
+//! rounds the output to the stream's depth and saturates there; on core 1
+//! the chain's output goes on through [`Limiter`] instead, a look-ahead
+//! peak limiter with TPDF dither (`core1/runtime/limit.c`).
 //!
 //! The preamp keeps the EQ from clipping: [`Preamp::Auto`] attenuates by
 //! the peak of the realised response of the bands
@@ -31,6 +33,9 @@
 
 use neo_eq::{BANDS, Biquad, COEFF_SHIFT, design, fixed, response};
 use neo_link::Format;
+use neo_link::abi::{
+    CE_LIM_CEILING_16, CE_LIM_CEILING_24, CE_LIM_FRAMES_MAX, CE_LIM_RATE_DIV, CE_LIM_SEED,
+};
 
 /// Gains are Q4.28: 1.0 is `1 << GAIN_SHIFT`, the largest just under 8.
 pub const GAIN_SHIFT: u32 = 28;
@@ -456,13 +461,7 @@ impl Dsp {
             }
         };
         if self.is_identity() {
-            let frames = pcm.len() / (bytes * channels);
-            if frames >= 2 {
-                for ch in 0..channels {
-                    let at = |f: usize| read(&pcm[(f * channels + ch) * bytes..]);
-                    self.chain.input[ch] = [at(frames - 1), at(frames - 2)];
-                }
-            }
+            self.follow(pcm, format);
             return;
         }
         for frame in pcm.chunks_exact_mut(bytes * channels) {
@@ -490,6 +489,316 @@ impl Dsp {
             }
         }
     }
+}
+
+impl Dsp {
+    /// The identity's work: the input history follows the PCM, as core
+    /// 1's bypass keeps it.
+    pub fn follow(&mut self, pcm: &[u8], format: Format) {
+        if format.channels > 2 {
+            return;
+        }
+        let channels = usize::from(format.channels);
+        let bytes = usize::from(format.bits / 8);
+        let read = |sample: &[u8]| {
+            if bytes == 2 {
+                i32::from(i16::from_le_bytes([sample[0], sample[1]])) << 8
+            } else {
+                i32::from_le_bytes([0, sample[0], sample[1], sample[2]]) >> 8
+            }
+        };
+        let frames = pcm.len() / (bytes * channels);
+        if frames >= 2 {
+            for ch in 0..channels {
+                let at = |f: usize| read(&pcm[(f * channels + ch) * bytes..]);
+                self.chain.input[ch] = [at(frames - 1), at(frames - 2)];
+            }
+        }
+    }
+
+    /// The chain's output for interleaved PCM at 24-bit scale, a frame at
+    /// a time (the right channel 0 for mono), before any rounding: what
+    /// core 1 hands its [`Limiter`]. The chain runs even when it is the
+    /// identity, as core 1's does once the limiter is not at unity gain.
+    pub fn filter(&mut self, pcm: &[u8], format: Format, mut emit: impl FnMut([i32; 2])) {
+        let channels = usize::from(format.channels.min(2));
+        let bytes = usize::from(format.bits / 8);
+        for frame in pcm.chunks_exact(bytes * usize::from(format.channels)) {
+            let mut y = [0; 2];
+            for (ch, sample) in frame.chunks_exact(bytes).take(channels).enumerate() {
+                let x = if bytes == 2 {
+                    i32::from(i16::from_le_bytes([sample[0], sample[1]])) << 8
+                } else {
+                    i32::from_le_bytes([0, sample[0], sample[1], sample[2]]) >> 8
+                };
+                y[ch] = self.chain.sample(ch, x);
+                if let Some(t) = self.fade {
+                    let old = self.old.sample(ch, x);
+                    y[ch] = mix(old, y[ch], t, self.warm);
+                }
+            }
+            if let Some(t) = self.fade {
+                self.fade = (t + 1 < self.warm + (1 << FADE_SHIFT)).then_some(t + 1);
+            }
+            emit(y);
+        }
+    }
+}
+
+/// The limiter's unity gain, Q30.
+pub const LIM_ONE: i32 = 1 << 30;
+
+/// Core 1's last stage for a filtered stream (`core1/runtime/limit.c`,
+/// which must equal it bit for bit): a look-ahead peak limiter, then TPDF
+/// dither and rounding to the stream's depth.
+///
+/// Each frame goes into a line [`Limiter::look`] frames long (2 ms, at
+/// most 256 frames: 1.33 ms at 192 kHz) and the frame from that many
+/// frames before comes out, times the gain (Q30). A frame whose larger
+/// channel is over the ceiling (one LSB of the output depth under full
+/// scale, the room the dither needs) lowers the gain the limiter heads
+/// for to ceiling / peak, and the gain falls to it in a straight line
+/// within the look-ahead, so it is there when that frame leaves. It holds
+/// until the look-ahead after the last frame over the ceiling, then rises
+/// by 1/2^11 to 1/2^13 of its distance from unity a frame (about 45 ms at
+/// every rate) and snaps to unity once that step is under one. Both
+/// channels take the same gain, and a signal under the ceiling leaves
+/// the line as it came.
+///
+/// The dither is the sum of two uniform values of one LSB of the output
+/// depth each, from a xorshift32 generator stepped once a sample; the
+/// generator and the gain start afresh at a segment from silence
+/// (`CE_EQ_RESET`, [`Limiter::reset`]) and run on otherwise, across
+/// tracks and program reloads.
+#[derive(Clone)]
+pub struct Limiter {
+    gain: i32,
+    seed: u32,
+    floor: i32,
+    step: i32,
+    hold: u32,
+    fill: u32,
+    at: usize,
+    look: u32,
+    release: u32,
+    line: [[i32; 2]; CE_LIM_FRAMES_MAX as usize],
+    /// Samples the final saturation changed: none while the limiter
+    /// does its work.
+    pub clamped: u32,
+    /// The lowest gain so far, Q30.
+    pub lowest: i32,
+}
+
+impl Default for Limiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Limiter {
+    pub const fn new() -> Self {
+        Limiter {
+            gain: LIM_ONE,
+            seed: CE_LIM_SEED,
+            floor: LIM_ONE,
+            step: 0,
+            hold: 0,
+            fill: 0,
+            at: 0,
+            look: 1,
+            release: 11,
+            line: [[0; 2]; CE_LIM_FRAMES_MAX as usize],
+            clamped: 0,
+            lowest: LIM_ONE,
+        }
+    }
+
+    /// A segment from silence: unity gain, the generator seeded, the
+    /// line empty.
+    pub fn reset(&mut self) {
+        let look = self.look;
+        let release = self.release;
+        *self = Limiter {
+            clamped: self.clamped,
+            ..Limiter::new()
+        };
+        (self.look, self.release) = (look, release);
+    }
+
+    /// A stream at `rate`, in a program whose line holds `frames`
+    /// ([`CE_LIM_FRAMES_MAX`] in all but mp4's 128 and wma's 96).
+    pub fn open(&mut self, rate: u32, frames: u32) {
+        let look = (rate / CE_LIM_RATE_DIV).min(frames).max(1);
+        if look != self.look {
+            (self.fill, self.at) = (0, 0);
+        }
+        self.look = look;
+        self.release = match rate {
+            ..=48_000 => 11,
+            ..=96_000 => 12,
+            _ => 13,
+        };
+    }
+
+    /// Frames of look-ahead.
+    pub fn look(&self) -> u32 {
+        self.look
+    }
+
+    /// The gain, Q30.
+    pub fn gain(&self) -> i32 {
+        self.gain
+    }
+
+    /// At unity gain: core 1 may bypass once the line is out.
+    pub fn idle(&self) -> bool {
+        self.gain == LIM_ONE
+    }
+
+    /// Frames in the line.
+    pub fn held(&self) -> u32 {
+        self.fill
+    }
+
+    /// One frame at 24-bit scale in; the frame that leaves the line, at
+    /// the output depth, or `None` while the line fills.
+    pub fn push(&mut self, x: [i32; 2], format: Format) -> Option<[i32; 2]> {
+        let valid = self.fill == self.look;
+        if !valid {
+            self.fill += 1;
+        }
+        self.frame(x, format, valid)
+    }
+
+    /// Every frame the line holds, out with no new input; then it is
+    /// empty, as at the end of a filtered stream on core 1.
+    pub fn flush(&mut self, format: Format, mut emit: impl FnMut([i32; 2])) {
+        let held = self.fill;
+        if held == 0 {
+            return;
+        }
+        for i in 0..self.look {
+            if let Some(y) = self.frame([0, 0], format, i >= self.look - held) {
+                emit(y);
+            }
+        }
+        (self.fill, self.at, self.floor, self.step, self.hold) = (0, 0, self.gain, 0, 0);
+    }
+
+    fn frame(&mut self, x: [i32; 2], format: Format, valid: bool) -> Option<[i32; 2]> {
+        let stereo = format.channels == 2;
+        let c = if format.bits == 16 {
+            CE_LIM_CEILING_16
+        } else {
+            CE_LIM_CEILING_24
+        };
+        let x = [x[0], if stereo { x[1] } else { 0 }];
+        let p = x[0].unsigned_abs().max(x[1].unsigned_abs());
+        if p > c {
+            if i64::from(p) * i64::from(self.floor) > i64::from(c) << 30 {
+                let r = ratio(c, p);
+                let need = ((self.gain - r) as u32).div_ceil(self.look) as i32;
+                self.step = self.step.max(need);
+                self.floor = r;
+            }
+            self.hold = self.look + 1;
+        }
+        if self.gain > self.floor {
+            self.gain -= self.step;
+            if self.gain <= self.floor {
+                (self.gain, self.step) = (self.floor, 0);
+            }
+        } else if self.hold > 0 {
+            self.hold -= 1;
+        } else if self.gain < LIM_ONE {
+            let up = (LIM_ONE - self.gain) >> self.release;
+            self.gain = if up > 0 { self.gain + up } else { LIM_ONE };
+            self.floor = self.gain;
+        }
+        self.lowest = self.lowest.min(self.gain);
+        let y = core::mem::replace(&mut self.line[self.at], x);
+        self.at = if self.at + 1 == self.look as usize {
+            0
+        } else {
+            self.at + 1
+        };
+        if !valid {
+            return None;
+        }
+        let a = self.out(y[0], format.bits);
+        let b = if stereo { self.out(y[1], format.bits) } else { 0 };
+        Some([a, b])
+    }
+
+    fn out(&mut self, x: i32, bits: u8) -> i32 {
+        let v = ((i64::from(x) * i64::from(self.gain)) >> 22) as i32;
+        let mut r = self.seed;
+        r ^= r << 13;
+        r ^= r >> 17;
+        r ^= r << 5;
+        self.seed = r;
+        let (y, hi) = if bits == 16 {
+            let d = (r >> 16) as i32 + (r & 0xFFFF) as i32 - 0xFFFF;
+            ((v + d + 0x8000) >> 16, i32::from(i16::MAX))
+        } else {
+            let d = (r >> 24) as i32 + (r >> 16 & 0xFF) as i32 - 0xFF;
+            ((v + d + 0x80) >> 8, (1 << 23) - 1)
+        };
+        let s = y.clamp(-hi - 1, hi);
+        if s != y {
+            self.clamped += 1;
+        }
+        s
+    }
+
+    /// Core 1's PCM for `pcm` in steady settings: bypassed bit for bit
+    /// while `dsp` is the identity and the gain is unity (the line out
+    /// first), else the chain and this stage. `end` flushes the line, as
+    /// at a stream's end.
+    pub fn run(
+        &mut self,
+        dsp: &mut Dsp,
+        pcm: &[u8],
+        format: Format,
+        end: bool,
+        out: &mut impl FnMut(&[u8]),
+    ) {
+        let mut put = |y: [i32; 2]| {
+            let mut b = [0u8; 6];
+            let size = usize::from(format.bits / 8);
+            for (ch, v) in y.iter().take(usize::from(format.channels)).enumerate() {
+                b[ch * size..ch * size + size].copy_from_slice(&v.to_le_bytes()[..size]);
+            }
+            out(&b[..size * usize::from(format.channels)]);
+        };
+        if dsp.is_identity() && self.idle() {
+            self.flush(format, &mut put);
+            // The bypass: the bytes as they are, the input history following.
+            dsp.follow(pcm, format);
+            drop(put);
+            out(pcm);
+            return;
+        }
+        let mut lim = core::mem::take(self);
+        dsp.filter(pcm, format, |x| {
+            if let Some(y) = lim.push(x, format) {
+                put(y);
+            }
+        });
+        if end {
+            lim.flush(format, &mut put);
+        }
+        *self = lim;
+    }
+}
+
+/// A gain in Q30 under `c * 2^30 / p` for `c < 2^23 < p <= 2^29`, within
+/// 2^-16 of it, in 32-bit divisions as core 1 makes it.
+fn ratio(c: u32, p: u32) -> i32 {
+    let (n, d) = (c << 8, (p >> 6) + 1);
+    let q1 = n / d;
+    let q2 = ((n - q1 * d) << 8) / d;
+    ((q1 << 16) + (q2 << 8)) as i32
 }
 
 /// Frame `t` of a crossfade from `old` to `new`: none of `new` for
