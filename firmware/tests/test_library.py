@@ -116,8 +116,9 @@ def tree(root):
             for t in range(TRACKS):
                 title = f'Track Title {t:03d} of an album with long track titles'
                 (folder / lib_name(a, b, t)).write_bytes(minimal_flac(tags(title, album, artist, t + 1)))
+    # The screen stays on: the timed rebuild outlasts the 30 s default.
     (root / 'NEOCE.CFG').write_bytes(
-        f'neo-settings 1\nlast /Big/{big_name(0)}\nfocus off\n'.encode().ljust(2048, b'\n'))
+        f'neo-settings 1\nlast /Big/{big_name(0)}\nfocus off\nscreen-off 0\n'.encode().ljust(2048, b'\n'))
 
 
 def make_card(path):
