@@ -147,7 +147,7 @@ SDMMC, EMMC = 0x60020000, 0x60030000
 CARD_DETECT = 11
 JACK_SENSE = 13
 GPIO2_DR, GPIO2_EXT_PORT = 0x50030000, 0x50030050
-PWM0_CTRL = 0x400F000C
+PWM0_DUTY, PWM0_CTRL = 0x400F0008, 0x400F000C
 I2C0 = 0x40040000
 I2C_CON, I2C_MRXADDR, I2C_MTXCNT, I2C_MRXCNT, I2C_IPD = (I2C0 + o for o in (0, 8, 0x10, 0x14, 0x1C))
 I2C_TXDATA, I2C_RXDATA = I2C0 + 0x100, I2C0 + 0x200
@@ -449,6 +449,8 @@ class Board:
         self.gpio2_writes = []      # GPIO2.DR values, in order
         self.panel_at_hold = None   # panel bytes sent when the power hold first went high
         self.pwm_ctrl = []
+        self.pwm_duty = []          # (ms, value) per PWM0.DUTY write
+        self.vop_run_ms = []        # the millisecond each entry of `vop_runs` started in
         self.ipd = 0                # I2C0 pending events
         self.dac = {}               # CS43198 register file, map bytes -> value
         self.address_phase = None
@@ -930,6 +932,7 @@ class Board:
         per_word = (self.vop_done - start) / words
         self.vop_fed = self.vop_done - min(words, VOP_FIFO) * per_word
         self.vop_runs.append((at, self.now(), self.vop_done, words))
+        self.vop_run_ms.append(self.ms)
 
     def _on_register_write(self, address, value):
         if address == GPIO2_DR:
@@ -940,6 +943,8 @@ class Board:
                 self.panel_at_hold = len(self.panel)
         elif address == PWM0_CTRL:
             self.pwm_ctrl.append(value)
+        elif address == PWM0_DUTY:
+            self.pwm_duty.append((self.ms, value))
         elif I2C0 <= address < I2C0 + 0x300:
             self._on_i2c_write(address, value)
         elif address == SOFTRST3 and self.core1:

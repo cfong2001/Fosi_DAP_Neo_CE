@@ -333,6 +333,48 @@ core 1 and the DMA and retiming the panel, tick and card clocks around
 each change as stock does. One instruction per cycle stays an
 assumption. Not yet run on hardware.
 
+Unit 4h status (2026-12-03): done in emulation. Boot waited about
+890 ms on the panel, stock's waits copied, and then 181 ms on the DAC
+with nothing else running. The panel now gets one reset pulse, after
+its bus pins, and the ST7789V datasheet's waits: 20 us low, 120 ms
+after reset (table 9, reset in sleep-out mode, since stock's installer
+may restart the player with the panel awake), 10 ms after sleep out
+(9.1.12) and none after memory write, about 132 ms on the 1 ms tick
+(crates/hal/src/panel.rs names each source). Boot steps the DAC's
+power-up through the 120 ms (`Panel::reset`, `Reset::init`). A
+switch-off and the update path's restart send sleep in first; a
+switch-off within 240 ms of sleep out waits that long. The DAC's
+power-up (`dac::Sequence`, `output::Rising`) starts before the panel
+and runs a wait at a time on the tick, which now counts from boot
+(SysTick's handler only counts until the player is built); boot steps
+it between its stages and the engine finishes it while the card mounts.
+Its register order and every wait are stock's or longer, and no output
+starts before it ends (DESIGN.md, "Boot order"). The backlight starts
+dark and from then on writes only PWM0.DUTY: 150 ms fades on a gamma
+2.2 curve for the boot, a wake, a change of level and the dark screen,
+and a dim stage at 30 % of the light 5 s before the screen goes off;
+`backlight::level` maps 0 to 100 onto 16 even steps, from 1 % lit, for
+the settings slider to take later. Old against new, emulated from
+reset: the first frame drawn 1,206 to 255 ms (test_boot), the backlight
+lit at 937 ms on a black screen to a fade from 261 ms, at its level at
+405; the first sample 1,334 to 384 ms (test_play's first track). test_boot idles 30 s: the
+light dims to 30 % 5,001 ms before it fades dark in 148 ms, OK brings it
+back in 149 ms, and the PWM never restarts. Unchanged: test_ui's 21
+screens, test_play, test_update; test_frame's longest frame 15.36 ms
+(15.30, a full screen 12.96 median); test_latency keeps keys within 8 ms,
+a skip within 17 ms (16, one tick), a reload 54 ms, a rate change 122 ms,
+no underrun, the handlers' stack peak 3,972 of 6,144 bytes (3,868).
+Module 0 holds 153,024 of its 159,744 bytes (988 more, 6,720 left);
+`.bss` 16 bytes more. Limits: the PWM stays at 1 kHz, since the LED
+driver behind GPIO2.4 is not identified and only 1 kHz is shown on a
+Neo (the SDK uses 4 kHz); the DAC ends about 50 ms after its waits,
+held by the engine lock while the card mounts and the track opens; the
+first boot after stock's own installer restarts the player may find the
+panel in sleep-out mode, where sleep out needs 120 ms after reset; the
+boot's black fill (about 10 ms) stays for the update path's
+screen; a switch-off cuts the light at once, with no fade. Not yet run
+on hardware.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a

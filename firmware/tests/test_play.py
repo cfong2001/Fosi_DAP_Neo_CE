@@ -376,6 +376,8 @@ def main():
               f'{when[begin]}..{when[end - 1]} ms')
         cursor = end
     assert underruns == 0, f'{underruns} underruns'
+    first_ms = next(ms for w, ms in board.played if w)
+    print(f'boot: the first sample of the first track at {first_ms} ms after reset')
     print(f'playback: {len(refs)} files in {clock.ms} ms emulated, {underruns} underruns, '
           f'programs loaded {[e.split()[1] for e in loads]}, longest core-0 pass {clock.busy} '
           f'instructions')

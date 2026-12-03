@@ -5,8 +5,9 @@
 //! a GPIO and the reset on GPIO2.15. A write to `VOP.CMD` is one command
 //! byte (DC low); a write to `VOP.DATA` is one data byte, or through the
 //! FIFO with a split mode two or four bytes. [`Panel::start`] is stock's Neo
-//! driver init (module 4, 0x0307cd22) access for access, after the bus
-//! timing, and [`Panel::window`] is its SetWindow (0x0307c832). Stock's
+//! driver init (module 4, 0x0307cd22) after the bus timing, with one reset
+//! pulse of stock's three and the datasheet's waits (about 132 ms, where
+//! stock's are 890), and [`Panel::window`] is its SetWindow (0x0307c832). Stock's
 //! panel ID probe (0x0307c98a) bit-bangs the bus to read an ID it only
 //! stores, so it is left out. analysis/vop_display.md has the trace.
 //!
@@ -34,7 +35,7 @@ pub const HEIGHT: u16 = 320;
 const FIRST_BUS_PIN: u8 = 16;
 const LAST_BUS_PIN: u8 = 25;
 
-/// One panel command, its parameter bytes and the wait after it.
+/// One panel command, its parameter bytes and the least wait after it.
 pub struct Command {
     pub code: u8,
     pub params: &'static [u8],
@@ -49,14 +50,17 @@ const fn cmd(code: u8, params: &'static [u8]) -> Command {
     }
 }
 
-/// Stock's Neo panel init (module 4, 0x0307ce64..0x0307d064), in order.
+/// Stock's Neo panel init (module 4, 0x0307ce64..0x0307d064), in order,
+/// with the datasheet's waits ([`SLEEP_OUT_MS`]) in place of stock's
+/// 120 ms after sleep out and 10 ms after memory write. Memory write takes
+/// no wait: the datasheet sets none.
 /// C6 0x11 is the ST7789V's 57 Hz refresh; with B2's porches of 5 lines
 /// its formula gives 10 MHz / (330 x 522) = 58 Hz.
 pub const INIT: &[Command] = &[
     Command {
         code: 0x11,
         params: &[],
-        delay_ms: 120,
+        delay_ms: SLEEP_OUT_MS,
     }, // sleep out
     cmd(0x36, &[0x00]), // memory access: portrait, RGB
     cmd(0x3A, &[0x05]), // 16-bit pixels
@@ -84,12 +88,39 @@ pub const INIT: &[Command] = &[
         ],
     ),
     cmd(0x29, &[]), // display on
-    Command {
-        code: 0x2C,
-        params: &[],
-        delay_ms: 10,
-    }, // memory write
+    cmd(0x2C, &[]), // memory write
 ];
+
+// The panel's waits, from the ST7789V datasheet (v1.3, 2014/03), each
+// doubled for margin. Stock waits about 890 ms here (two reset pulses,
+// 50 + 150 + 30 + 10 + 50 + 150 + 120 + 200 ms, then 120 ms after sleep out
+// and 10 ms after memory write); nothing in stock's trace
+// (analysis/vop_display.md) gives a reason for its second pulse.
+
+/// RESX low: table 9 asks at least tRW = 10 us (a pulse under 5 us is
+/// rejected as a spike). Doubled, 20 us, which the 1 ms tick rounds up.
+const RESET_LOW_MS: u32 = 1;
+/// After RESX rises: table 9 gives tRT, the reset cancel, 5 ms when the
+/// reset comes in sleep-in mode, and 120 ms before sleep out when it comes
+/// in sleep-out mode (notes 6 and 7). This image sends sleep in before every
+/// switch-off and before the update path's restart ([`Panel::sleep`]), but
+/// stock's installer may restart the player with the panel awake, so boot
+/// keeps the 120 ms case. Boot steps the DAC's power-up through it
+/// ([`Panel::reset`]), so the wait costs only the first frame.
+pub const RESET_CANCEL_MS: u32 = 120;
+/// After sleep out: section 9.1.12 asks 5 ms before the next command.
+/// Doubled.
+pub const SLEEP_OUT_MS: u32 = 10;
+/// Sections 9.1.11 and 9.1.12: sleep in waits 120 ms after sleep out.
+/// Doubled. [`Panel::sleep_after`] keeps it.
+pub const SLEEP_IN_AFTER_MS: u32 = 240;
+
+/// Waits at least `ms`. [`Bus::delay_ms`] counts SysTick wraps after
+/// clearing the flag, so its first millisecond can end at once: `n` lasts
+/// between `n - 1` and `n` ms, and one more makes `ms` a floor.
+fn wait_at_least(bus: &mut impl Bus, ms: u32) {
+    bus.delay_ms(ms + 1);
+}
 
 const COLUMNS: u8 = 0x2A;
 const ROWS: u8 = 0x2B;
@@ -223,18 +254,42 @@ pub const IDLE_POLLS: u32 = 200_000;
 /// The panel after [`Panel::start`].
 pub struct Panel(());
 
-impl Panel {
-    /// Sets the bus timing, then resets the panel and sends [`INIT`] with
-    /// stock's sequence and waits.
-    pub fn start(bus: &mut impl Bus, timing: Timing) -> Self {
-        bus.write(vop::TIMING, timing.word());
-        reset_pin(bus);
-        bus.delay_ms(50);
-        gpio::drive(bus, PANEL_RESET, Level::Low);
-        bus.delay_ms(150);
-        gpio::drive(bus, PANEL_RESET, Level::High);
-        bus.delay_ms(30);
+/// A panel out of reset that has not had [`INIT`] yet.
+#[must_use]
+pub struct Reset(());
 
+impl Reset {
+    /// Sends stock's bypass and [`INIT`], with the datasheet's waits.
+    pub fn init(self, bus: &mut impl Bus) -> Panel {
+        bus.write(vop::CON, BYPASS);
+        let panel = Panel(());
+        for command in INIT {
+            panel.command(bus, command.code, command.params);
+            if command.delay_ms > 0 {
+                wait_at_least(bus, command.delay_ms);
+            }
+        }
+        split(bus, SPLIT_TWO);
+        panel
+    }
+}
+
+impl Panel {
+    /// Sets the bus timing, puts the bus pins on the VOP, gives the panel
+    /// one reset pulse and sends [`INIT`], with the datasheet's waits.
+    /// Stock resets first and again after the pins (three pulses in all);
+    /// here the one pulse comes once the bus is driven, as stock's last.
+    pub fn start(bus: &mut impl Bus, timing: Timing) -> Self {
+        let reset = Self::reset(bus, timing);
+        wait_at_least(bus, RESET_CANCEL_MS);
+        reset.init(bus)
+    }
+
+    /// [`Panel::start`] up to the reset's release. The caller waits at least
+    /// [`RESET_CANCEL_MS`] plus a tick, doing other work, and then calls
+    /// [`Reset::init`].
+    pub fn reset(bus: &mut impl Bus, timing: Timing) -> Reset {
+        bus.write(vop::TIMING, timing.word());
         gpio::mux(bus, PANEL_READ, Function::Gpio);
         gpio::direction(bus, PANEL_READ, Direction::Out);
         gpio::drive(bus, PANEL_READ, Level::High);
@@ -246,25 +301,9 @@ impl Panel {
         gpio::mux(bus, PANEL_RESET, Function::Gpio);
         gpio::direction(bus, PANEL_RESET, Direction::Out);
         gpio::drive(bus, PANEL_RESET, Level::Low);
-        bus.delay_ms(10);
+        wait_at_least(bus, RESET_LOW_MS);
         gpio::drive(bus, PANEL_RESET, Level::High);
-        bus.delay_ms(50);
-        gpio::drive(bus, PANEL_RESET, Level::Low);
-        bus.delay_ms(150);
-        gpio::drive(bus, PANEL_RESET, Level::High);
-        bus.delay_ms(120);
-        bus.write(vop::CON, BYPASS);
-        bus.delay_ms(200);
-
-        let panel = Self(());
-        for command in INIT {
-            panel.command(bus, command.code, command.params);
-            if command.delay_ms > 0 {
-                bus.delay_ms(command.delay_ms);
-            }
-        }
-        split(bus, SPLIT_TWO);
-        panel
+        Reset(())
     }
 
     /// Waits until DMA channel 0 and the VOP have finished. Stock never
@@ -364,6 +403,15 @@ impl Panel {
         split(bus, SPLIT_TWO);
         bus.delay_ms(5);
     }
+
+    /// [`Panel::sleep`], `awake_ms` at least after [`Panel::start`]
+    /// returned, held back until [`SLEEP_IN_AFTER_MS`] have passed.
+    pub fn sleep_after(&self, bus: &mut impl Bus, awake_ms: u32) {
+        if awake_ms < SLEEP_IN_AFTER_MS {
+            wait_at_least(bus, SLEEP_IN_AFTER_MS - awake_ms);
+        }
+        self.sleep(bus);
+    }
 }
 
 /// Stock's SetSplit (0x0306d2a0).
@@ -398,12 +446,6 @@ pub fn start_dma(bus: &mut impl Bus, address: u32, words: u32) {
     let enabled_hi = bus.read(dmac::CH_EN_HI);
     bus.write(dmac::CH_EN, enabled | WRITE_ENABLE | CHANNEL);
     bus.write(dmac::CH_EN_HI, enabled_hi);
-}
-
-fn reset_pin(bus: &mut impl Bus) {
-    gpio::mux(bus, PANEL_RESET, Function::Gpio);
-    gpio::direction(bus, PANEL_RESET, Direction::Out);
-    gpio::drive(bus, PANEL_RESET, Level::High);
 }
 
 #[cfg(test)]

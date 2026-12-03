@@ -96,6 +96,28 @@ fn backlight_matches_stock() {
     exact("backlight_off", backlight::off);
 }
 
+/// The boot start is stock's but for the duty: the whole period low, dark,
+/// for the main loop to fade in from (unit 4h).
+#[test]
+fn backlight_starts_as_stock_but_dark() {
+    let mut f = fixture("backlight_on");
+    let pclk_hz = LOSSLESS.clocks().pclk_hz;
+    backlight::Backlight::start(&mut f.recorder, pclk_hz);
+    let period = pclk_hz / backlight::PWM_HZ;
+    let stock: Vec<String> = f
+        .lines
+        .iter()
+        .map(|line| {
+            if line.starts_with("w 0x400f0008 ") {
+                format!("w 0x400f0008 {period:#010x}")
+            } else {
+                line.clone()
+            }
+        })
+        .collect();
+    assert_same("backlight_on", &stock, &events(&f.recorder.text()));
+}
+
 #[test]
 fn key_scan_matches_stock() {
     let f = fixture("key_scan");
@@ -144,14 +166,45 @@ fn panel() -> Panel {
     Panel::start(&mut Recorder::new(), Timing::stock(24_000_000))
 }
 
+/// Stock's panel init but for the reset and the waits (unit 4h): stock's
+/// bus pins block as it is, then one reset pulse where stock gives three
+/// (low 20 us and 120 ms after, rounded to the tick), then stock's bypass
+/// and every command and data byte in order, with 10 ms after sleep out in
+/// place of 200 + 120 ms and no wait after memory write in place of 10 ms
+/// (crates/hal/src/panel.rs gives each wait's datasheet source).
 #[test]
-fn panel_init_is_stocks_after_the_bus_timing() {
+fn panel_init_is_stocks_after_the_bus_timing_but_for_the_reset_and_waits() {
     let mut f = fixture("lcd_init");
     let timing = Timing::safe(LOSSLESS.clocks().system_hz);
     Panel::start(&mut f.recorder, timing);
     let ours = events(&f.recorder.text());
     assert_eq!(ours[0], format!("w 0x60070008 {:#010x}", timing.word()));
-    assert_same("lcd_init", &f.lines, &ours[1..]);
+    let at = |line: &str| f.lines.iter().position(|l| l == line).unwrap();
+    let pins = at("w 0x50010004 0x03000000")..=at("w 0x50010004 0xc0004000");
+    let bypass = at("w 0x60070000 0x00000800");
+    let mut want: Vec<String> = f.lines[pins].to_vec();
+    want.extend(
+        [
+            "w 0x50010044 0xc0000000",
+            "r 0x50030004 0x80000001",
+            "w 0x50030004 0x80008001",
+            "r 0x50030000 0x80000001",
+            "w 0x50030000 0x80000001",
+            "d 2",
+            "r 0x50030000 0x80000001",
+            "w 0x50030000 0x80008001",
+            "d 121",
+        ]
+        .map(String::from),
+    );
+    for line in &f.lines[bypass..] {
+        match line.as_str() {
+            "d 200" | "d 10" => {}
+            "d 120" => want.push("d 11".into()),
+            _ => want.push(line.clone()),
+        }
+    }
+    assert_same("lcd_init", &want, &ours[1..]);
 }
 
 #[test]

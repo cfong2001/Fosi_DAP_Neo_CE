@@ -37,7 +37,7 @@ mod view;
 use core::arch::naked_asm;
 use core::cell::UnsafeCell;
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use neo_hal::clock;
 use neo_hal::core1::Core1;
@@ -45,7 +45,8 @@ use neo_hal::jack::{self, Jack};
 use neo_hal::keys;
 use neo_hal::mmc::Source;
 use neo_hal::panel::{self, Panel, Timing};
-use neo_hal::{adc, backlight, board as pins, nvic};
+use neo_hal::backlight::{self, Backlight};
+use neo_hal::{adc, board as pins, nvic};
 use neo_hal_regs::mmio::{self, Highram};
 use neo_hal_regs::{Bus, nvic as nvic_regs, scb, syst};
 use neo_link::{Format, Link};
@@ -57,9 +58,9 @@ use board::{Board, Clock, Slot};
 use input::Keyboard;
 use library::{Library, SdFile, Tracks};
 use neo_playback::dsp::{Design, EqSettings};
-use neo_playback::settings::{Look, Path};
+use neo_playback::settings::Path;
 use neo_ui::input::Raw;
-use output::Output;
+use output::{Output, Rising};
 use programs::Store;
 use view::View;
 
@@ -159,10 +160,16 @@ const RELEASE_MS: u32 = 50;
 /// A changed setting is written to the card this long after the last
 /// change (not in the `read-only` build).
 const SAVE_AFTER_MS: u32 = 3000;
+/// The backlight dims this long before the screen goes off (at most half
+/// the time to it).
+const DIM_MS: u32 = 5000;
 
 static PLAYER: Slot<Play> = Slot::new();
 static VIEW: Slot<View> = Slot::new();
 static KEYBOARD: Slot<Keyboard> = Slot::new();
+/// The keyboard and the player are built: until then SysTick only counts
+/// the milliseconds boot times the DAC's power-up by.
+static READY: AtomicBool = AtomicBool::new(false);
 /// What the player reported, for the thread.
 static NOTICES: Spsc<Notice, 32> = Spsc::new();
 
@@ -281,7 +288,8 @@ unsafe extern "C" fn reset() -> ! {
 /// Leaves the loader's interrupt state behind, in stock's order
 /// (module 0, 0x030556e4..0x0305571a), sets stock's priority grouping and
 /// this image's priorities and lines (`neo_rt::prio`), then runs the
-/// player. Interrupts stay masked until the player is built.
+/// player. Interrupts stay masked until the tick starts; its handler only
+/// counts until the player is built ([`READY`]).
 extern "C" fn start() -> ! {
     let Some(mut bus) = Board::take() else { halt() };
     bus.write(scb::SHCSR, 0);
@@ -326,6 +334,9 @@ extern "C" fn engine() {
 /// Every millisecond: the clock and the keys, then the engine.
 extern "C" fn sys_tick() {
     let now = board::tick();
+    if !READY.load(Ordering::Acquire) {
+        return;
+    }
     // SAFETY: the keyboard is SysTick's alone.
     let keyboard = unsafe { KEYBOARD.get() };
     keyboard.poll(now);
@@ -343,16 +354,30 @@ fn run(mut bus: Board) -> ! {
     // for lossless playback, which it also runs at its cap.
     let clocks = clock::apply(&mut bus, clock::LOSSLESS);
     clock::start_tick(&mut bus, clocks.system_hz);
+    // The tick counts from here, so the DAC's power-up waits on it while
+    // the panel, the eMMC and the card come up.
+    mmio::enable_interrupts();
     let wheel = keys::init(&mut bus);
     pins::run(&mut bus, jack::INIT);
     let jack = Jack::new(jack::read(&mut bus));
     adc::init(&mut bus);
-    let panel = Panel::start(&mut bus, Timing::for_clock(clocks.system_hz));
+    let mut dac = Rising::begin(&mut bus, clocks.pclk_hz);
+    let reset = Panel::reset(&mut bus, Timing::for_clock(clocks.system_hz));
+    let released = board::now_ms();
+    // The DAC's waits run on through the panel's reset cancel.
+    while board::now_ms().wrapping_sub(released) <= panel::RESET_CANCEL_MS {
+        dac.poll(&mut bus);
+        bus.delay_ms(1);
+    }
+    let panel = reset.init(&mut bus);
+    let awake_at = board::now_ms();
+    dac.poll(&mut bus);
     panel.fill(&mut bus, 0, 0, panel::WIDTH, panel::HEIGHT, 0);
-    let mut lit = view::low_percent(Look::default().brightness);
-    backlight::on(&mut bus, clocks.pclk_hz, lit);
+    // Dark until the first frame is drawn, then faded in.
+    let mut light = Backlight::start(&mut bus, clocks.pclk_hz);
     let source = Source::for_clocks(&clocks);
     let store = Store::open(bus, source);
+    dac.poll(&mut bus);
     let package = store.package();
     overlay::open(package.as_ref());
     if let Some(booted) = &package {
@@ -360,15 +385,15 @@ fn run(mut bus: Board) -> ! {
     }
     let decoders = store.status().map_or(0, |n| n as u32);
     let view = make_view(&store);
-    make_player(bus, store, clocks.pclk_hz, source);
+    make_player(bus, store, source, dac);
     KEYBOARD.put_with(|| Keyboard::new(bus, wheel, jack));
-    // SAFETY: the handlers have not run yet.
+    // SAFETY: the engine has not run yet.
     let player = unsafe { PLAYER.get() };
-    player.sink_mut().power_up();
     // The thread designs the EQ (`design_eq`): 31 bands are 20 million
     // instructions, too long for the engine.
     player.defer_designs();
-    mmio::enable_interrupts();
+    // The engine finishes the DAC's power-up (`Output::service`).
+    READY.store(true, Ordering::Release);
     neo_rt::engine(|| library::get_mut().mount());
     start_card(view);
     let report = REPORT.put_with(|| Report {
@@ -396,8 +421,7 @@ fn run(mut bus: Board) -> ! {
             if dark {
                 // The first input after the screen went dark only wakes it.
                 if matches!(raw, Raw::Down(_)) {
-                    (dark, lit) = (false, View::brightness());
-                    backlight::on(&mut bus, clocks.pclk_hz, lit);
+                    dark = false;
                 }
                 continue;
             }
@@ -476,19 +500,24 @@ fn run(mut bus: Board) -> ! {
         ]);
         if !dark {
             view.tick(ms, plugged, &mut bus, &panel);
-            let level = View::brightness();
-            if level != lit {
-                lit = level;
-                backlight::on(&mut bus, clocks.pclk_hz, lit);
-            }
         }
         // An input can come after `ms` was read: no idle time then.
         let idle_ms = (board::now_ms().wrapping_sub(input_at) as i32).max(0) as u32;
         let off_ms = View::screen_off_ms();
         if !dark && off_ms > 0 && idle_ms >= off_ms {
             dark = true;
-            backlight::off(&mut bus);
         }
+        // The light fades to the set level, to a dim stage before the
+        // screen goes off, or to dark; only its duty register changes.
+        let target = if dark {
+            backlight::DARK
+        } else {
+            let set = backlight::position_for_low(View::brightness());
+            let dim = off_ms > 0 && idle_ms >= off_ms - DIM_MS.min(off_ms / 2);
+            if dim { backlight::dimmed(set) } else { set }
+        };
+        light.aim(target, ms);
+        light.tick(&mut bus, ms);
         tick_settings(ms);
         let power_off_ms = View::power_off_ms();
         let idle_off =
@@ -502,7 +531,7 @@ fn run(mut bus: Board) -> ! {
                 player.sink_mut().shut_down();
                 player.core1_mut().link.stop();
             });
-            power_off(&mut bus, &panel);
+            power_off(&mut bus, &panel, board::now_ms().wrapping_sub(awake_at));
         }
         mmio::wait_for_interrupt();
     }
@@ -559,7 +588,7 @@ fn make_view(store: &Store) -> &'static mut View {
 /// The player, built in its static: everything it owns is too large for
 /// the 16 KiB stack twice over. Not inlined, so the temporaries go with it.
 #[inline(never)]
-fn make_player(bus: Board, store: Store, pclk_hz: u32, source: Source) {
+fn make_player(bus: Board, store: Store, source: Source, dac: Rising) {
     Library::start(bus, source);
     let Some(ram) = Highram::take() else { halt() };
     let mut link = Link::new(Core1::new(bus, ram));
@@ -567,7 +596,7 @@ fn make_player(bus: Board, store: Store, pclk_hz: u32, source: Source) {
     // run's card reads stay well under a millisecond.
     link.set_input_per_poll(4 * 1024);
     let engine = Engine::new(link, store);
-    let output = Output::new(bus, pclk_hz);
+    let output = Output::new(bus, dac);
     PLAYER.put_with(|| Player::new(engine, output, Tracks, Clock));
 }
 
@@ -673,10 +702,12 @@ pub fn step_volume(player: &mut Play, up: bool) {
 
 /// Darkens the screen, waits for the power key to come up (while it is down
 /// it keeps the rail on by itself), then lets go of the power hold.
-fn power_off(bus: &mut Board, panel: &Panel) -> ! {
+/// `awake_ms`: the time since `Panel::start` returned, which the panel's
+/// sleep in must wait for (`Panel::sleep_after`).
+fn power_off(bus: &mut Board, panel: &Panel, awake_ms: u32) -> ! {
     mmio::disable_interrupts();
     backlight::off(bus);
-    panel.sleep(bus);
+    panel.sleep_after(bus, awake_ms);
     let mut released_ms = 0;
     while released_ms < RELEASE_MS {
         wait_tick(bus);
