@@ -169,8 +169,8 @@ impl Queued {
 }
 
 /// What the interface keeps: theme, theater and focus mode, lyrics or
-/// the cover on Now Playing, the DAC filter, the power values and the
-/// Bluetooth auto-off.
+/// the cover on Now Playing, the DAC filter, gain and balance, the power
+/// values and the Bluetooth auto-off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
     /// `theme light`; dark by default.
@@ -182,6 +182,12 @@ pub struct Look {
     pub lyrics: bool,
     /// `neo_hal::dac::Filter::ALL` index.
     pub dac_filter: u8,
+    /// `dac-gain high`: the DAC's 2 V output, for high-impedance
+    /// headphones; low by default, as stock.
+    pub dac_gain_high: bool,
+    /// `balance N`, -12 (left louder) to 12, 0 centred: dB between the
+    /// channels (`neo_hal::dac::Balance::from_offset`).
+    pub balance: i8,
     pub brightness: u8,
     pub screen_off_s: u16,
     /// 0: never.
@@ -199,6 +205,8 @@ impl Default for Look {
             focus: true,
             lyrics: false,
             dac_filter: 0,
+            dac_gain_high: false,
+            balance: 0,
             brightness: 60,
             screen_off_s: 30,
             power_off_min: 10,
@@ -330,6 +338,12 @@ impl Settings {
                         s.look.dac_filter = f;
                     }
                 }
+                "dac-gain" => s.look.dac_gain_high = value == "high",
+                "balance" => {
+                    if let Some(b) = tenths().filter(|b| (-12..=12).contains(b)) {
+                        s.look.balance = b as i8;
+                    }
+                }
                 "brightness" => {
                     if let Some(b) = value.parse::<u8>().ok().filter(|b| (1..=100).contains(b)) {
                         s.look.brightness = b;
@@ -443,6 +457,11 @@ impl Settings {
             ("focus", Value::Text(on(l.focus))),
             ("lyrics", Value::Text(on(l.lyrics))),
             ("dac-filter", Value::Number(l.dac_filter.into())),
+            (
+                "dac-gain",
+                Value::Text(if l.dac_gain_high { "high" } else { "low" }),
+            ),
+            ("balance", Value::Number(l.balance.into())),
             ("brightness", Value::Number(l.brightness.into())),
             ("screen-off", Value::Number(l.screen_off_s.into())),
             ("power-off", Value::Number(l.power_off_min.into())),

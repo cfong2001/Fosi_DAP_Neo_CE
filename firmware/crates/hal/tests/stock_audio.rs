@@ -497,3 +497,52 @@ fn i2c_reports_a_missing_or_refusing_dac() {
     assert_eq!(gpio2 >> 1 & 1, 1, "DAC reset held");
     assert_eq!(gpio2 >> 2 & 1, 0, "DAC enable B off");
 }
+
+/// Not stock's: stock writes the gain only at power-up. A change sets
+/// PDN_HP first and waits 8 ms, writes the gain with the outputs down,
+/// then powers them up the pop-free way and waits 12 ms (DS1156F2 7.5.1,
+/// 4.3, 5.6.1), leaving the power register as it found it.
+#[test]
+fn a_gain_change_powers_the_outputs_down_around_the_write() {
+    let mut rig = Rig::default();
+    rig.dac.insert(vec![0x02, 0x00, 0x00], 0xA6);
+    dac::set_gain(&mut rig, dac::Gain::High).unwrap();
+    let sent: Vec<String> = rig
+        .take()
+        .into_iter()
+        .filter(|line| line.starts_with("i2c w") || line.starts_with("d "))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            "i2c w 0x66 02000001b6",
+            "d 8",
+            "i2c w 0x66 0800000131",
+            "i2c w 0x66 0100100199",
+            "i2c w 0x66 0800320120",
+            "i2c w 0x66 02000001a6",
+            "d 12",
+            "i2c w 0x66 0800320100",
+            "i2c w 0x66 0100100100",
+        ]
+    );
+    dac::set_gain(&mut rig, dac::Gain::Low).unwrap();
+    assert_eq!(rig.dac[&vec![0x08, 0x00, 0x00]], 0x10);
+    assert_eq!(rig.dac[&vec![0x02, 0x00, 0x00]], 0xA6);
+}
+
+/// Balance trims the two volume registers half a dB a step each way:
+/// left (channel A) louder below centre.
+#[test]
+fn balance_trims_the_channels_in_opposite_directions() {
+    let mut rig = Rig::default();
+    let volume = Volume::new(100).unwrap();
+    let mut regs = |offset: i8| {
+        dac::set_volume(&mut rig, volume, Balance::from_offset(offset)).unwrap();
+        (rig.dac[&vec![0x09, 0x00, 0x01]], rig.dac[&vec![0x09, 0x00, 0x02]])
+    };
+    let (b, a) = regs(0);
+    assert_eq!(b, a);
+    assert_eq!(regs(-4), (b + 4, a - 4));
+    assert_eq!(regs(12), (b - 12, a + 12));
+}

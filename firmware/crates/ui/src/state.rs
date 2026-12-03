@@ -402,6 +402,10 @@ pub struct Settings {
     /// Now Playing shows the lyrics instead of the cover, when the track
     /// has them.
     pub lyrics: bool,
+    /// The DAC's high output gain, for high-impedance headphones.
+    pub gain_high: bool,
+    /// -12 (left louder) to 12 (right louder) dB between the channels.
+    pub balance: i8,
 }
 
 /// Points on the EQ graph (`neo_eq::response::GRAPH`): 61 about a sixth
@@ -510,6 +514,8 @@ pub enum Command {
     /// Hear the EQ off (true) or on, to compare.
     CompareEq(bool),
     SetDacFilter(DacFilter),
+    SetGain(bool),
+    SetBalance(i8),
     SetPower(PowerProfile),
     SetTheme(Theme),
     SetTheater(bool),

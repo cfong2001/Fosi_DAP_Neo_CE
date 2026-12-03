@@ -84,6 +84,8 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
             play_mode: PlayMode::All,
             bt_auto_off: BtAutoOff::Min5,
             lyrics: false,
+            gain_high: false,
+            balance: 0,
         },
         eq: EQ,
         playlists: &[],

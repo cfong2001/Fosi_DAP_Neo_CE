@@ -60,6 +60,8 @@ pub extern "C" fn _start() -> ! {
             play_mode: PlayMode::All,
             bt_auto_off: BtAutoOff::Min5,
             lyrics: false,
+            gain_high: false,
+            balance: 0,
         },
         eq: black_box(EqView::EMPTY),
         playlists: black_box(&[]),

@@ -38,21 +38,29 @@
 //! 128 kHz to one of them) is consumed without output and shown on the
 //! screen.
 //!
-//! Volume is the DAC's: a step reaches it at once, over I2C. Core 1
-//! applies the EQ and ReplayGain before the PCM gets here
-//! (`neo_playback::dsp`, `core1/runtime/eq.c`).
+//! Volume is the DAC's: a step reaches it at once, over I2C, and so does
+//! the balance, which trims the two channels' volumes. Core 1 applies the
+//! EQ, ReplayGain and the limiter before the PCM gets here
+//! (`neo_playback::dsp`, `core1/runtime/eq.c`, `core1/runtime/limit.c`).
+//!
+//! The output gain changes only with the DAC's outputs powered down
+//! ([`dac::GAIN_CHANGE`]), so a change holds the ring as a pause does
+//! until it plays silence, mutes, runs the change's 20 ms of waits on the
+//! thread, and unmutes and lets the ring ramp back up. The power-up writes
+//! the low gain; a high one follows it the same way, before any start.
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use neo_hal::dac::{self, Balance, Filter, Sequence, Settings, Step, Volume};
+use neo_hal::dac::{self, Balance, Filter, Gain, Sequence, Settings, Step, Volume};
 use neo_hal::dma::{self, Descriptor};
 use neo_hal::i2s::{self, Rate};
-use neo_hal::{dma_irq, i2c, nvic};
+use neo_hal::{Bus, dma_irq, i2c, nvic};
 use neo_link::Format;
 use neo_playback::Sink;
 use neo_playback::output::{Feed, Staging, Width};
+use neo_playback::settings::Look;
 
 use crate::board::{self, Board};
 
@@ -215,6 +223,10 @@ enum Run {
     Running,
 }
 
+/// From a hold to silence in the ring: the half queued (2.9 ms at most),
+/// then the next one's 2 ms ramp, with margin.
+const HOLD_MS: u32 = 8;
+
 /// I2S words per frame: two 24-bit words, whatever the stream.
 const WPF: usize = Width::Word24.words_per_frame();
 
@@ -253,7 +265,11 @@ pub struct Output {
     /// Offer the whole queue ([`Sink::reserve`]).
     deep: bool,
     volume: Volume,
+    balance: Balance,
     filter: Filter,
+    /// The gain asked for, and the one the DAC has.
+    gain: Gain,
+    dac_gain: Gain,
     pub underruns: u32,
     /// The DAC did not answer when it powered up.
     pub dac_failed: bool,
@@ -284,14 +300,17 @@ impl Output {
             start_words: 0,
             deep: false,
             volume: Volume::DEFAULT,
+            balance: Balance::CENTRE,
             filter: BOOT_FILTER,
+            gain: Gain::Low,
+            dac_gain: Gain::Low,
             underruns: 0,
             dac_failed: false,
         }
     }
 
     /// Goes on with the DAC's power-up; once it ends, the DAC takes the
-    /// filter asked for meanwhile. A failed power-up counts as up, so the
+    /// filter and the gain asked for meanwhile. A failed power-up counts as up, so the
     /// next transfer tries again, as before.
     fn raise(&mut self) {
         let Some(rising) = self.rising.as_mut() else {
@@ -306,8 +325,11 @@ impl Output {
         self.dac_up = true;
         if done.is_err() {
             self.dac_failed = true;
-        } else if held != Some(self.filter) {
-            let _ = dac::set_filter(&mut self.bus, self.filter);
+        } else {
+            if held != Some(self.filter) {
+                let _ = dac::set_filter(&mut self.bus, self.filter);
+            }
+            self.regain();
         }
     }
 
@@ -320,6 +342,51 @@ impl Output {
         self.filter = filter;
         if self.dac_up {
             let _ = dac::set_filter(&mut self.bus, filter);
+        }
+    }
+
+    /// The DAC's filter, output gain and balance from the settings.
+    pub fn set_look(&mut self, look: &Look) {
+        self.set_filter(Filter::ALL[usize::from(look.dac_filter.min(4))]);
+        self.set_gain(look.dac_gain_high);
+        self.set_balance(look.balance);
+    }
+
+    /// The output gain, high or low.
+    pub fn set_gain(&mut self, high: bool) {
+        self.gain = if high { Gain::High } else { Gain::Low };
+        if self.dac_up {
+            self.regain();
+        }
+    }
+
+    /// Changes the DAC's gain to the one asked for: the ring held until it
+    /// plays silence and the DAC muted around [`dac::GAIN_CHANGE`]. A
+    /// start that settles unmutes when it ends, as ever.
+    fn regain(&mut self) {
+        if self.gain == self.dac_gain {
+            return;
+        }
+        let bus = &mut self.bus;
+        let playing = self.run == Run::Running;
+        if playing {
+            HOLD.store(true, Ordering::Release);
+            bus.delay_ms(HOLD_MS);
+        }
+        let _ = dac::mute(bus, true);
+        let _ = dac::set_gain(bus, self.gain);
+        self.dac_gain = self.gain;
+        if playing {
+            let _ = dac::mute(bus, false);
+            HOLD.store(self.paused, Ordering::Release);
+        }
+    }
+
+    /// -12 (left louder) to 12 dB between the channels.
+    pub fn set_balance(&mut self, offset: i8) {
+        self.balance = Balance::from_offset(offset);
+        if self.dac_up {
+            let _ = dac::set_volume(&mut self.bus, self.volume, self.balance);
         }
     }
 
@@ -377,7 +444,7 @@ impl Output {
         let _ = dac::mute(bus, true);
         i2s::hold_reset(bus);
         let _ = dac::set_rate(bus, rate);
-        let _ = dac::set_volume(bus, self.volume, Balance::CENTRE);
+        let _ = dac::set_volume(bus, self.volume, self.balance);
         i2s::start(bus, rate, i2s::Width::Bits24);
         // SAFETY: the channel is stopped, so the ring is the engine's.
         let ring = unsafe { ring() };
@@ -538,7 +605,7 @@ impl Sink for Output {
         };
         self.volume = volume;
         if self.dac_up {
-            let _ = dac::set_volume(&mut self.bus, volume, Balance::CENTRE);
+            let _ = dac::set_volume(&mut self.bus, volume, self.balance);
         }
     }
 }

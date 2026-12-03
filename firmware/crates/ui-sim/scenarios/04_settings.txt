@@ -32,3 +32,15 @@ wait 1500
 shot settings_bt_on
 theme light
 shot settings_light
+theme dark
+wheel 7                     # Output gain, then Balance, at the end
+press ok                    # high
+shot settings_gain_high
+wheel 1
+press ok                    # Balance
+shot balance
+wheel -3
+press ok                    # left 3 dB louder
+shot balance_left_3
+press back
+shot settings_balance

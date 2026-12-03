@@ -91,6 +91,8 @@ fn state<'a>(
             play_mode: PlayMode::All,
             bt_auto_off: BtAutoOff::Never,
             lyrics: false,
+            gain_high: false,
+            balance: 0,
         },
         eq: EqView::EMPTY,
         playlists: lists,

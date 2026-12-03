@@ -662,6 +662,8 @@ impl Model {
                 theater: look.theater,
                 focus: look.focus,
                 lyrics: look.lyrics,
+                gain_high: look.dac_gain_high,
+                balance: look.balance,
                 play_mode,
                 bt_auto_off: match look.bt_auto_off {
                     0 => BtAutoOff::Never,
@@ -859,7 +861,7 @@ impl View {
         // The EQ screens' code is in the "eq" overlay: they are built and
         // painted, and the scene cleared, while it is in the window, so
         // no node outlives it. Without the overlay they show their header.
-        let drawn = ui.eq_shown().is_some() && crate::eq::EQ.call(|t| paint(t.screens)).is_some();
+        let drawn = ui.overlaid() && crate::eq::EQ.call(|t| paint(t.screens)).is_some();
         if !drawn {
             paint(no_eq);
         }
@@ -1097,6 +1099,14 @@ impl View {
             Command::SetTheater(on) => library::get_mut().settings.look.theater = on,
             Command::SetFocus(on) => library::get_mut().settings.look.focus = on,
             Command::SetLyrics(on) => library::get_mut().settings.look.lyrics = on,
+            Command::SetGain(high) => {
+                library::get_mut().settings.look.dac_gain_high = high;
+                player.sink_mut().set_gain(high);
+            }
+            Command::SetBalance(b) => {
+                library::get_mut().settings.look.balance = b;
+                player.sink_mut().set_balance(b);
+            }
             Command::SetBtAutoOff(v) => {
                 library::get_mut().settings.look.bt_auto_off = match v {
                     BtAutoOff::Min5 => 5,

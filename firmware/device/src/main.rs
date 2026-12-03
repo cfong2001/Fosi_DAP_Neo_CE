@@ -624,8 +624,7 @@ fn start_card(view: &mut View) {
         player.set_eq(settings.eq);
         player.set_replay_gain(settings.rg);
         player.set_repeat(settings.repeat);
-        let filter = neo_hal::dac::Filter::ALL[usize::from(settings.look.dac_filter.min(4))];
-        player.sink_mut().set_filter(filter);
+        player.sink_mut().set_look(&settings.look);
         if library::get_mut().resume() {
             start_at(player, 0, settings.last_frame);
         }

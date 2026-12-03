@@ -43,7 +43,12 @@ const INCREMENT: u8 = 0x01;
 pub const VOLUME_B: u32 = 0x09_0001;
 pub const VOLUME_A: u32 = 0x09_0002;
 pub const FILTER: u32 = 0x09_0000;
-const GAIN: u32 = 0x08_0000;
+/// Analog output control 1 (DS1156F2 7.5.1): OUT_FS and +1dB_EN, which
+/// "must only be updated when PDN_HP is set".
+pub const GAIN: u32 = 0x08_0000;
+/// Power down control (7.1.10) and its PDN_HP bit: the outputs off.
+pub const POWER: u32 = 0x02_0000;
+pub const PDN_HP: u8 = 0x10;
 /// PCM path signal control 1 (DS1156F2 7.5.5).
 const SIGNAL: u32 = 0x09_0003;
 /// Stock's value: ramp down on a filter change, soft ramp, auto-mute
@@ -68,6 +73,8 @@ pub enum Step {
     /// Stock's read-modify-write of the power control register: read, wait
     /// 100 us twice, write the value with `bits` cleared (0x03051912).
     Clear(u32, u8),
+    /// The same with `bits` set.
+    Set(u32, u8),
     Ms(u32),
     /// The PCM filter register, from [`Settings::filter`].
     Filter,
@@ -108,7 +115,11 @@ impl Filter {
     }
 }
 
-/// Headphone amplifier gain (settings byte +0x2E4).
+/// Headphone amplifier gain (settings byte +0x2E4), stock's two values of
+/// analog output control 1. High is OUT_FS 1.73 V with +1dB_EN, 2 Vrms
+/// with HV_EN set, as [`POWER_UP`] sets it. Low's OUT_FS 01 is reserved in
+/// the CS43198 datasheet (DS1156F2 7.5.1); the CS43131's, the same
+/// register, gives 1 V there. Stock uses it, so it stays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Gain {
     #[default]
@@ -117,7 +128,7 @@ pub enum Gain {
 }
 
 impl Gain {
-    const fn register(self) -> u8 {
+    pub const fn register(self) -> u8 {
         match self {
             Gain::Low => 0x10,
             Gain::High => 0x31,
@@ -177,7 +188,8 @@ impl Volume {
 }
 
 /// Stock's channel balance, 0 to 24 with 12 centred (SAVEINFO +0x2E8).
-/// dac_write trims the two volume registers by its distance from 12.
+/// dac_write trims the two volume registers by its distance from 12, half
+/// a dB a step each way: below 12 channel A (left) is louder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Balance(u8);
 
@@ -186,6 +198,13 @@ impl Balance {
 
     pub const fn new(value: u8) -> Option<Self> {
         if value <= 24 { Some(Self(value)) } else { None }
+    }
+
+    /// From -12 (left louder) to 12 (right louder), 0 centred: the
+    /// difference between the channels in dB, but near full volume, where
+    /// the louder channel cannot rise.
+    pub fn from_offset(offset: i8) -> Self {
+        Self((offset.clamp(-12, 12) + 12) as u8)
     }
 
     /// The register values for channels B and A, as dac_write computes
@@ -206,7 +225,7 @@ impl Balance {
     }
 }
 
-use Step::{Clear, Ms, Pin, Read, Write};
+use Step::{Clear, Ms, Pin, Read, Set, Write};
 use board::Step::{Dir, Drive, Mux};
 
 /// The DAC open: reset pulse, power and amplifier pins, then stock's DAC
@@ -285,11 +304,11 @@ fn run_step(bus: &mut impl MicroDelay, step: Step, settings: Settings) -> Result
         Read(map) => {
             read(bus, map)?;
         }
-        Clear(map, bits) => {
-            let value = read(bus, map)?;
+        Clear(map, bits) | Set(map, bits) => {
+            let value = read(bus, map)? & !bits;
             bus.delay_us(100);
             bus.delay_us(100);
-            write(bus, map, value & !bits)?;
+            write(bus, map, if let Set(..) = step { value | bits } else { value })?;
         }
         Ms(ms) => bus.delay_ms(ms),
         Step::Filter => write(bus, FILTER, settings.filter.register())?,
@@ -388,6 +407,25 @@ pub fn mute(bus: &mut impl MicroDelay, muted: bool) -> Result<(), i2c::Error> {
         write(bus, SIGNAL, quick)?;
         write(bus, SIGNAL, SIGNAL_PLAYING)
     }
+}
+
+/// A change of output gain, with the DAC muted and silence playing. OUT_FS
+/// and +1dB_EN "must only be updated when PDN_HP is set" (DS1156F2 7.5.1):
+/// PDN_HP set, then the 8 ms the external VCP_FILT power-down needs after
+/// the acknowledge (4.3, figure 4-7); the gain; then the pop-free power-up
+/// (5.6.1) as [`POWER_UP`] ends it, its two settings, PDN_HP cleared, the
+/// turn-on time (12 ms at most, table 3-5) and the settings back.
+#[rustfmt::skip]
+pub const GAIN_CHANGE: &[Step] = &[
+    Set(POWER, PDN_HP), Ms(8),
+    Step::Gain, Write(0x01_0010, 0x99), Write(0x08_0032, 0x20),
+    Clear(POWER, PDN_HP), Ms(12),
+    Write(0x08_0032, 0x00), Write(0x01_0010, 0x00),
+];
+
+/// Runs [`GAIN_CHANGE`] for `gain`: 20 ms of waits.
+pub fn set_gain(bus: &mut impl MicroDelay, gain: Gain) -> Result<(), i2c::Error> {
+    run(bus, GAIN_CHANGE, Settings { gain, ..Settings::default() })
 }
 
 pub fn set_filter(bus: &mut impl MicroDelay, filter: Filter) -> Result<(), i2c::Error> {
