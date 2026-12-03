@@ -372,9 +372,15 @@ fn step(p: &mut P, notices: &mut Vec<Notice>) {
     }
 }
 
+/// Steps until `done`, handing over any EQ design the player asks for at
+/// once. With the `deferred-designs` feature on, as `cargo test --workspace`
+/// turns it on for the device crate, the player never designs one itself.
 fn run_until(p: &mut P, notices: &mut Vec<Notice>, mut done: impl FnMut(&P) -> bool) {
     for _ in 0..100_000 {
         step(p, notices);
+        if let Some((eq, rate)) = p.wanted_design() {
+            p.install_design(eq, rate, &Design::new(&eq, rate));
+        }
         if done(p) || notices.last() == Some(&Notice::QueueEnded) {
             return;
         }
