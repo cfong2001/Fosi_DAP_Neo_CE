@@ -130,8 +130,18 @@ pub trait Core1 {
 /// The audio output: I2S and the DAC on the device. It duplicates mono
 /// and widens samples for I2S itself.
 pub trait Sink {
-    /// Sets rate, width and channels. Called only when nothing is pending.
+    /// Sets rate, width and channels. Called when nothing is pending, or
+    /// when [`Sink::change`] said the format can follow what is.
     fn configure(&mut self, format: Format);
+    /// The next PCM is in `next`, a format other than the sink's, and
+    /// something is pending. True if `next` can follow it without a gap,
+    /// and [`Sink::configure`] follows at once. Otherwise the sink is to
+    /// fade out the end of what is pending, and `configure` follows once
+    /// it has played. Called again on each poll until then.
+    fn change(&mut self, next: Format) -> bool {
+        let _ = next;
+        false
+    }
     /// Bytes of PCM, in the ring's format, that `write` takes now.
     fn space(&self) -> usize;
     fn write(&mut self, pcm: &[u8]);
@@ -1067,7 +1077,7 @@ where
             };
             let track = self.track_of(tag);
             if self.sink_format != Some(format) {
-                if self.sink.pending() > 0 {
+                if self.sink.pending() > 0 && !self.sink.change(format) {
                     return;
                 }
                 self.sink.configure(format);

@@ -14,6 +14,10 @@
 //!   taken from the queue. A resume fades the held frames back in.
 //! - A flush (a skip, a seek, a stop) fades out what is queued, drops the
 //!   rest, and fades in whatever is pushed after it.
+//! - An end ([`Staging::end_here`], before a change of format the output
+//!   cannot join without a gap) fades out the last frames queued before
+//!   it, plays every one of them, and plays what is pushed after it as
+//!   given. Running out after an end is no underrun.
 //! - Everything else, a start included, plays as given, bit for bit.
 //!
 //! Frame `k` of a fade-out (from 0) is scaled by `UNIT - (k + 1) * step`
@@ -106,6 +110,10 @@ pub struct Staging<const N: usize> {
     mark: AtomicU32,
     /// Flushes so far; the producer's.
     flushes: AtomicU32,
+    /// `head` at the last end; the producer's.
+    end: AtomicU32,
+    /// Ends so far; the producer's.
+    ends: AtomicU32,
 }
 
 // SAFETY: the producer writes only words in `head..tail + N` before
@@ -132,6 +140,8 @@ impl<const N: usize> Staging<N> {
             tail: AtomicU32::new(0),
             mark: AtomicU32::new(0),
             flushes: AtomicU32::new(0),
+            end: AtomicU32::new(0),
+            ends: AtomicU32::new(0),
         }
     }
 
@@ -172,6 +182,18 @@ impl<const N: usize> Staging<N> {
         self.flushes.fetch_add(1, Ordering::Release);
     }
 
+    /// Producer: the stream ends with what is queued now; the consumer
+    /// fades out its last frames. Calling it again with nothing pushed
+    /// since changes nothing.
+    pub fn end_here(&self) {
+        let head = self.head.load(Ordering::Relaxed);
+        if self.ends.load(Ordering::Relaxed) != 0 && self.end.load(Ordering::Relaxed) == head {
+            return;
+        }
+        self.end.store(head, Ordering::Relaxed);
+        self.ends.fetch_add(1, Ordering::Release);
+    }
+
     /// Drops everything, flushes noted or not. Only while no consumer runs.
     pub fn reset(&self) {
         let head = self.head.load(Ordering::Relaxed);
@@ -210,8 +232,12 @@ pub struct Feed {
     seen: u32,
     /// Fading out up to this mark, then dropping to it.
     flushing: Option<u32>,
-    /// Something was played since the last flush or start.
+    /// Something was played since the last flush, end or start.
     primed: bool,
+    /// The producer's end count last acted on.
+    ends_seen: u32,
+    /// Fading out the frames before this end.
+    ending: Option<u32>,
 }
 
 impl Feed {
@@ -224,6 +250,8 @@ impl Feed {
             seen: staging.flushes.load(Ordering::Acquire),
             flushing: None,
             primed: false,
+            ends_seen: staging.ends.load(Ordering::Acquire),
+            ending: None,
         }
     }
 
@@ -244,13 +272,23 @@ impl Feed {
             self.seen = flushes;
             self.flushing = Some(staging.mark.load(Ordering::Relaxed));
         }
+        let ends = staging.ends.load(Ordering::Acquire);
+        if ends != self.ends_seen {
+            self.ends_seen = ends;
+            self.ending = Some(staging.end.load(Ordering::Relaxed));
+        }
         let head = staging.head.load(Ordering::Acquire);
         let mut tail = staging.tail.load(Ordering::Relaxed);
         let wpf = self.width.words_per_frame();
         let mut filled = Filled::default();
-        // The common case, as a copy: playing at full gain, enough queued.
+        let ramp = self.fader.frames() as usize * wpf;
+        // The common case, as a copy: playing at full gain, enough queued,
+        // no end within reach.
         if play
             && self.flushing.is_none()
+            && self
+                .ending
+                .is_none_or(|end| end.wrapping_sub(tail) as usize >= half.len() + ramp)
             && self.fader.gain == UNIT
             && head.wrapping_sub(tail) as usize >= half.len()
         {
@@ -264,6 +302,19 @@ impl Feed {
             return filled;
         }
         for frame in half.chunks_exact_mut(wpf) {
+            if let Some(end) = self.ending {
+                let left = end.wrapping_sub(tail) as i32;
+                if left <= 0 {
+                    // The stream ended: what follows plays as given.
+                    self.ending = None;
+                    self.primed = false;
+                    self.fader.gain = UNIT;
+                } else if play && self.flushing.is_none() && left as usize <= ramp {
+                    let gain = self.fader.step(false);
+                    self.take(frame, staging, &mut tail, gain, &mut filled);
+                    continue;
+                }
+            }
             if let Some(mark) = self.flushing {
                 if self.fader.gain > 0 && mark.wrapping_sub(tail) as usize >= wpf {
                     let gain = self.fader.step(false);
@@ -407,6 +458,27 @@ mod tests {
             "two old frames fade out, the rest drop, the new fade in"
         );
         assert_eq!((f.words, f.short, s.len()), (6, false, 0));
+    }
+
+    #[test]
+    fn an_end_fades_out_its_last_frames_and_plays_the_next_as_given() {
+        let s: Staging<64> = Staging::new();
+        // 1 kHz: a ramp of two frames, step UNIT / 2.
+        let mut feed = Feed::new(Width::Word24, 1000, &s);
+        let w = 0x4000_0000;
+        push(&s, &[w; 8]);
+        s.end_here();
+        s.end_here();
+        let mut half = [0u32; 6];
+        let f = feed.fill(&mut half, &s, true);
+        assert_eq!(half, [w, w, w, w, 0x2000_0000, 0x2000_0000]);
+        assert!(!f.short);
+        let f = feed.fill(&mut half, &s, true);
+        assert_eq!(half, [0, 0, 0, 0, 0, 0], "the last frame at 0, then silence");
+        assert!(!f.short, "running out after an end is no underrun");
+        push(&s, &[w; 6]);
+        let f = feed.fill(&mut half, &s, true);
+        assert_eq!((half, f.short), ([w; 6], false), "the next plays as given");
     }
 
     #[test]
