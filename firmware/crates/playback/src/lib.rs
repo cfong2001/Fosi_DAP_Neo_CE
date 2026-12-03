@@ -1133,9 +1133,11 @@ pub struct Engine<P, R, I: Images> {
 }
 
 impl<P: Port, R: Reader, I: Images> Engine<P, R, I> {
-    /// Every stream it opens goes through core 1's EQ.
+    /// Every stream it opens goes through core 1's EQ, at a rate the DAC
+    /// takes ([`Link::raise_rates`]).
     pub fn new(mut link: Link<P, R>, images: I) -> Self {
         link.filter_streams(true);
+        link.raise_rates(true);
         Engine {
             link,
             images,

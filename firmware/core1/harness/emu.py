@@ -250,7 +250,7 @@ class Block:
 class Core0:
     """The reference core-0 algorithm, as ce_host.c implements it in C."""
 
-    def __init__(self, core1, codec, paths, out, seed, seek, io_error_at):
+    def __init__(self, core1, codec, paths, out, seed, seek, io_error_at, open_flags=0):
         self.c1 = core1
         u = core1.u
         self.host = Block(u, A["CE_HOST_BLOCK"], "CE_HOST_OFS_")
@@ -262,6 +262,7 @@ class Core0:
         self.rng = random.Random(seed)
         self.seek = seek
         self.io_error_at = io_error_at
+        self.open_flags = open_flags
         self.current = -1
         self.file = None
         self.file_pos = 0
@@ -298,6 +299,7 @@ class Core0:
         self.file_pos = 0
         self.host.set("open_codec", self.codec)
         self.host.set("open_size", len(self.file))
+        self.host.set("open_flags", self.open_flags)
         self.post("CE_CMD_OPEN")
 
     def serve_input(self):
@@ -445,12 +447,13 @@ def boot(elf, image, slice_blocks=CORE0_EVERY_BLOCKS):
 
 
 def play(elf, image, codec, paths, out_path, seed=1, seek=None, io_error_at=None,
-         slice_blocks=CORE0_EVERY_BLOCKS):
-    """Boot the program and play the inputs. Returns the report dict."""
+         slice_blocks=CORE0_EVERY_BLOCKS, open_flags=0):
+    """Boot the program and play the inputs, each OPEN with `open_flags`.
+    Returns the report dict."""
     core1 = boot(elf, image, slice_blocks)
     boot_instructions = core1.instructions
     with open(out_path, "wb") as out:
-        core0 = Core0(core1, codec, paths, out, seed, seek, io_error_at)
+        core0 = Core0(core1, codec, paths, out, seed, seek, io_error_at, open_flags)
         idle_waits = 0
         while not core0.done:
             at_wait = core1.pc == core1.wait

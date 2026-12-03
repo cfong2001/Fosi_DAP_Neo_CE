@@ -27,7 +27,7 @@ HOST_CFLAGS := -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recove
 	-fno-omit-frame-pointer $(WARN) -Iinclude -Iruntime
 DEPFLAGS := -MMD -MP
 
-RUNTIME_SRC := runtime/runtime.c runtime/eq.c
+RUNTIME_SRC := runtime/runtime.c runtime/eq.c runtime/raise.c
 TARGET_SRC := runtime/startup.c runtime/mailbox.c runtime/port_target.c runtime/libc.c $(RUNTIME_SRC)
 # Assembly for core 1 only; the host builds eq.c's C kernel instead.
 TARGET_ASM := runtime/eq_band.S
@@ -127,6 +127,7 @@ $(BUILD)/vectors/manifest.json: harness/gen_vectors.py $(wildcard codecs/*/vecto
 
 check-host: $(BUILD)/host/ce_host $(BUILD)/host/test_arena vectors $(foreach p,$(PROGRAMS),$(BUILD)/$(p).bin)
 	$(BUILD)/host/test_arena
+	$(PYTHON) tools/raise_coefs.py --check
 	$(PYTHON) harness/check.py host --build $(BUILD)
 
 check-emu: check-host

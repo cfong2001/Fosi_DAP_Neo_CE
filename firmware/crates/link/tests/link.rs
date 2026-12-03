@@ -255,6 +255,19 @@ fn commands_wait_their_turn() {
 }
 
 #[test]
+fn open_asks_for_raising_once_told_to() {
+    let mut link = ready_link();
+    link.filter_streams(true);
+    link.raise_rates(true);
+    link.open(Codec::Wav, &[0u8; 64][..], 3, Flush::Discard)
+        .unwrap();
+    let flags = link
+        .port_mut()
+        .read32(CE_HOST_BLOCK + CE_HOST_OFS_OPEN_FLAGS);
+    assert_eq!(flags, CE_OPEN_EQ | CE_OPEN_RAISE);
+}
+
+#[test]
 fn the_eq_goes_to_the_segment_core_1_writes() {
     let mut link = ready_link();
     let eq = |reset| Eq {
