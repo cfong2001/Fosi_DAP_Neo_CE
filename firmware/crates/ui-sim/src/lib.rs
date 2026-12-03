@@ -51,6 +51,10 @@ pub const PIXELS: usize = 240 * 320;
 /// the last: tests/test_ui.py's pace on the emulated wheel.
 const WHEEL_DETENT_MS: u32 = 2;
 const WHEEL_REST_MS: u32 = 20;
+/// test_ui's press: the key held this long, then [`KEY_REST_MS`] of rest,
+/// which also follows a hold and a `down` or `up`.
+const PRESS_MS: u32 = 60;
+const KEY_REST_MS: u32 = 20;
 
 pub fn crate_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -396,10 +400,14 @@ impl<'f> Run<'f> {
             }
             "at" => self.advance(num(arg)?),
             "wait" => self.advance(self.now + num::<u32>(arg)?),
+            // Keys take test_ui's time: held 60 ms for a press, then 20 ms
+            // of rest after every change.
             "press" => {
                 let b = button(arg.unwrap_or(""))?;
                 self.feed(Raw::Down(b));
+                self.advance(self.now + PRESS_MS);
                 self.feed(Raw::Up(b));
+                self.advance(self.now + KEY_REST_MS);
             }
             "hold" => {
                 let b = button(arg.unwrap_or(""))?;
@@ -407,9 +415,13 @@ impl<'f> Run<'f> {
                 self.feed(Raw::Down(b));
                 self.advance(self.now + ms);
                 self.feed(Raw::Up(b));
+                self.advance(self.now + KEY_REST_MS);
             }
-            "down" => self.feed(Raw::Down(button(arg.unwrap_or(""))?)),
-            "up" => self.feed(Raw::Up(button(arg.unwrap_or(""))?)),
+            "down" | "up" => {
+                let b = button(arg.unwrap_or(""))?;
+                self.feed(if cmd == "down" { Raw::Down(b) } else { Raw::Up(b) });
+                self.advance(self.now + KEY_REST_MS);
+            }
             "wheel" => {
                 // A detent at a time, 2 ms apart, then 20 ms of rest, as
                 // tests/test_ui.py turns the emulated wheel, so the wheel's

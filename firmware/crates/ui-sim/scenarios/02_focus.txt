@@ -3,7 +3,7 @@
 focus on
 play 0
 press ok
-wait 4990
+wait 4970                   # 4990 ms after the release, which ends 20 ms before
 shot focus_4990_visible
 wait 10
 shot focus_hidden
