@@ -29,6 +29,7 @@
 use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use neo_fs::{File, Volume};
 use neo_hal::card::{self, Detect, Drive, SdCard};
@@ -332,6 +333,32 @@ pub struct Media {
 /// An open file on the card, as the link's input.
 pub struct SdFile {
     file: File,
+    /// Names this open in [`AHEAD`]: never 0.
+    id: u32,
+}
+
+/// Bytes of track data read ahead: eight sectors.
+const AHEAD_BYTES: usize = 4096;
+
+/// What [`AHEAD_BYTES`] holds: `len` bytes of open `id` from `at`, a
+/// sector boundary; `id` 0 for nothing.
+struct Ahead {
+    id: u32,
+    at: u64,
+    len: usize,
+}
+
+static AHEAD: Shared<Ahead> = Shared(UnsafeCell::new(Ahead { id: 0, at: 0, len: 0 }));
+#[unsafe(link_section = ".tail_ram")]
+static AHEAD_DATA: Shared<MaybeUninit<[u8; AHEAD_BYTES]>> =
+    Shared(UnsafeCell::new(MaybeUninit::uninit()));
+static OPENS: AtomicU32 = AtomicU32::new(0);
+
+impl SdFile {
+    fn new(file: File) -> Self {
+        let id = OPENS.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1);
+        SdFile { file, id }
+    }
 }
 
 impl Reader for SdFile {
@@ -341,10 +368,33 @@ impl Reader for SdFile {
         self.file.size()
     }
 
+    /// The link reads 512 bytes at a time. Each read that [`AHEAD`]
+    /// does not hold fills it with the eight sectors from the one that
+    /// holds `offset`, one multiple-block read where the clusters follow
+    /// each other: on a timed card 0.67 ms where eight single-block reads
+    /// took 2.4 ms.
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, Self::Error> {
         let volume = volume().ok_or(neo_fs::Error::Device(neo_hal::mmc::Error::NoCard))?;
-        self.file.seek(offset);
-        volume.read(&mut self.file, buf)
+        if buf.len() > AHEAD_BYTES / 2 {
+            self.file.seek(offset);
+            return volume.read(&mut self.file, buf);
+        }
+        // SAFETY: the engine, and the thread inside the engine lock, are
+        // its only users, one call at a time, as for the volume; any bits
+        // are bytes, and only the `len` a read wrote are copied out.
+        let (ahead, data) = unsafe { (&mut *AHEAD.0.get(), (*AHEAD_DATA.0.get()).assume_init_mut()) };
+        let end = offset + buf.len() as u64;
+        if ahead.id != self.id || offset < ahead.at || end > ahead.at + ahead.len as u64 {
+            let at = offset & !511;
+            ahead.id = 0;
+            self.file.seek(at);
+            ahead.len = volume.read(&mut self.file, data)?;
+            (ahead.id, ahead.at) = (self.id, at);
+        }
+        let from = ((offset - ahead.at) as usize).min(ahead.len);
+        let n = buf.len().min(ahead.len - from);
+        buf[..n].copy_from_slice(&data[from..from + n]);
+        Ok(n)
     }
 }
 
@@ -431,13 +481,13 @@ impl Queue for Tracks {
         if let Some(r) = &library.resumed {
             let mut file = r.file.clone();
             file.seek(0);
-            return Some((r.codec, SdFile { file }));
+            return Some((r.codec, SdFile::new(file)));
         }
         let index = &library.index;
         let position = index.order(place)?;
         let entry = index.entry(&mut IdxCard, position)?;
         let file = library.open_track(position)?;
-        Some((entry.codec(), SdFile { file }))
+        Some((entry.codec(), SdFile::new(file)))
     }
 
     fn replay_gain(&self, place: usize) -> ReplayGain {

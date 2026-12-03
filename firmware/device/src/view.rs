@@ -1181,8 +1181,15 @@ struct Picture {
 }
 
 impl neo_cover::Host for Picture {
+    /// A read that ends on a sector boundary, so that from the second
+    /// on each starts on one and the card sends it whole in one
+    /// multiple-block read (`neo_fs::Volume::read`).
     fn read(&mut self, buf: &mut [u8]) -> usize {
-        let want = buf.len().min((self.end - self.at) as usize);
+        let mut want = buf.len().min((self.end - self.at) as usize);
+        let over = ((self.at + want as u64) % 512) as usize;
+        if want > over {
+            want -= over;
+        }
         let file = &mut self.file;
         let at = self.at;
         let read = neo_rt::engine(|| {
