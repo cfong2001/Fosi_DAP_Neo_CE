@@ -135,7 +135,7 @@ Unit 4h cut the time from reset to the first frame from 1,206 ms to 255 ms, and 
 2. Keys, jack and SARADC, then the DAC's power-up starts (`output::Rising`): stock's open, unchanged step for step, run a wait at a time (`dac::Sequence`).
 3. The panel (`Panel::start`): one reset pulse and the ST7789V datasheet's waits, about 132 ms where stock's take 890 ms (crates/hal/src/panel.rs names each source). Boot steps the DAC's power-up through the 120 ms after the reset (`Panel::reset`, `Reset::init`). Then a black fill, and the backlight's PWM starts dark.
 4. The eMMC package, the overlays and the update path, the view, the player. Boot steps the DAC between these stages.
-5. `READY`: the engine finishes the DAC's power-up (`Output::service`) while the card mounts and the library comes up. No output starts before the DAC is up.
+5. `READY`: the engine finishes the DAC's power-up (`Output::service`) while the card mounts and the library comes up. No output starts before the DAC is up. Each start then runs muted and unmutes 4 ms after the bit clock ("Audio output").
 6. The main loop draws the first frame, and the backlight fades in from dark.
 
 The DAC's own waits stay stock's: each next step runs at least its wait plus a millisecond of tick later, never sooner, and the waits that follow each other (2, 1 and 8 ms) run as one.
@@ -376,6 +376,67 @@ Non-Latin text comes from stock's Font B through the same glyph cache as titles.
 When the line playing changes, the lines move one line's pitch (24 px) in 300 ms, easing out (a quadratic), from where they stood; a jump of several lines moves one pitch too, so a seek never scrolls through the lyrics.
 Each line is a node of its own that paints at an absolute top and clips to the lyric box, so the retained scene redraws only the lines that moved.
 The line playing, if too wide, waits and scrolls across like a long title, its clock starting when it became the line playing.
+
+## Audio output
+
+Unit 4k's output (`device/src/output.rs`, `crates/hal/src/i2s.rs`, `crates/hal/src/dac.rs`, `core1/runtime/raise.c`).
+
+### Rates
+
+The CS43198 takes nine rates (ASP_SPRATE, DS1156F2 7.1.7): 32, 44.1, 48, 88.2, 96, 176.4, 192, 352.8 and 384 kHz. It has no 64 or 128 kHz mode and nothing under 32 kHz.
+The ACODEC PLL and I2S1's divider clock LRCK for each of the seven up to 192 kHz; `i2s.rs` holds a row per rate, and the 32 kHz row is stock's own (the SDK's 40.96 MHz PLL).
+`tests/machine.py` makes LRCK from the PLL, the divider and CKR, and faults when the DAC is told another rate, so a test hears every word at the clock it was sent at.
+
+Core 1 raises the rest (core1/ABI.md, "Raising"). Core 0 asks for it with `CE_OPEN_RAISE` on every OPEN:
+
+| Stream | Factor | Plays at |
+|---|---|---|
+| 8, 11.025, 12 kHz | 4 | 32, 44.1, 48 kHz |
+| 16, 22.05, 24 kHz | 2 | 32, 44.1, 48 kHz |
+| 64 kHz | 3 | 192 kHz |
+| 128 kHz | 3/2 | 192 kHz |
+
+The filters are polyphase Kaiser-windowed sincs with images 80 dB down (`core1/tools/raise_coefs.py`): 48 taps for 2, 32 for 3, 40 for 4, in Q30, each phase summing to one.
+128 kHz goes to 192 kHz, not to 128 kHz: the PLL can clock 128 kHz, but the DAC cannot take it. Stock's 64 and 128 kHz rows clock LRCK at 128 kHz and tell the DAC 32 kHz; they are not used.
+352.8 and 384 kHz never reach core 0 (core 1's `CE_PCM_RATE_MAX` is 192 kHz). 37.8 kHz and other odd rates have no small factor; they stay silent and the screen shows their rate.
+The screen shows the rate that plays, the raised one.
+
+### One clock per rate
+
+The ring always holds two 24-bit words a frame, left-justified; a 16-bit sample fills the top 16 bits, and mono goes to both channels. I2S1 always runs 24-bit words.
+So a stream in another width or channel count at the same rate joins the one before it with no restart (`Sink::change`, `crates/playback`): no mute, no bit clock stop, no gap.
+The cost is staging time: STAGED's 64 KiB hold 186 ms of 16-bit 44.1 kHz stereo, where packed 16-bit frames held 371 ms. The engine keeps 20 ms staged, and a program reload at 192 kHz needs 38 ms; both sizes hold that.
+
+### A change of rate
+
+Before a change of rate the player marks where the stream ends (`Staging::end_here`), and the last 2 ms fade out in a straight line, so the stop starts from silence. Then `Output::start`:
+
+1. mutes the DAC (`dac::mute`: PCM path signal control 0x090003 = 0x8F, soft ramp off and both mute bits), then stops and resets I2S1;
+2. sets the DAC's rate and volume, and I2S1's clocks and word size, as stock's track start does;
+3. zeroes the ring and closes the gate, so the DMA sends only silence, then starts the DMA and the bit clock at once;
+4. after `SETTLE_MS` (4 ms) opens the gate and unmutes (0x8C, then 0xAC).
+
+Stock waits 80 ms between the DMA and the bit clock (mod33 0x03088fe8). No document says what that guards, and the SDK's I2S start has no such wait.
+After its clocks start the DAC needs its clock switch (150 us) and its interpolation filter filled with the silence sent, at most 39.5 frames, 1.23 ms at 32 kHz. 4 ms covers both with margin, and the DAC stays muted throughout.
+A halt also mutes first. Power-off writes the same mute before stock's close.
+
+### Clicks and times
+
+`tests/test_output.py` plays 1 kHz tones at -6 dBFS: three at 44.1 kHz (16-bit stereo, 24-bit stereo, 16-bit mono), then one at each rate from 8 to 192 kHz. It compares what the DAC plays (silence while muted) with an ideal: the tone fading out over 2 ms, silence, the next tone as given.
+
+- Every tone plays word for word at its LRCK, raised where the table says.
+- The three 44.1 kHz tones join without a clock or mute change.
+- Every rate change runs mute, bit clock off, bit clock on, unmute. It takes 19 to 24 ms (median 21) from the last frame to the next tone's first. The worst click is -53.3 dBFS, at 88.2 to 96 kHz (target -50).
+- `tests/test_latency.py`: a skip to a track in another program at another rate now takes 53 ms (122 before).
+
+The emulation cannot show the analog click, the DAC's own clock lock, or whether its serial port needs more than 4 ms on hardware.
+
+### Two register values
+
+`POWER_UP` writes 0x090003 = 0xAC and 0x0B0000 = 0x1F, where stock's 73-pair table at 0x0306ddac lists 0xA8 and 0x1E, the datasheet's defaults.
+Stock's executed init writes 0xAC and 0x1F (`tests/stock/dac_power_up.txt`). Only the routine at 0x03051718 reads the table, and nothing calls it.
+0xAC adds PCM_AMUTEBEQA: the DAC's auto-mute acts only when both channels are silent, so one silent channel does not mute the other.
+0x1F adds EXT_VCPFILT: VCP_FILT comes from the external supply that the amplifier enable brings up. The datasheet wants 8 ms after setting the bit; stock waits 80 ms.
 
 ## Equalizer
 

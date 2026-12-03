@@ -3,7 +3,7 @@
  * in-process. Decodes files to raw PCM exactly as core 0 would consume it.
  *
  *   ce_host [--codec NAME] [--seed N] [--seek AT:TO] [--io-error-at OFFSET]
- *           [--split IN:OUT:ARENA] OUT.raw IN [IN ...]
+ *           [--split IN:OUT:ARENA] [--open-flags FLAGS] OUT.raw IN [IN ...]
  *
  * The inputs play back to back: core 0 opens the next one as soon as the
  * current one ends, so the PCM ring carries both, as in gapless playback.
@@ -12,6 +12,8 @@
  * --io-error-at makes every storage read at that offset fail.
  * --split sets the input ring, PCM ring and arena bytes, which should be
  * those of the core-1 program that carries the codec (default 65536:65536:0).
+ * --open-flags sets open_flags for every OPEN (default 0); with
+ * CE_OPEN_RAISE the format reported is the raised one.
  * Core 0 fills and drains the rings in pseudo-random chunk sizes and runs at
  * pseudo-random points between core-1 steps, seeded by --seed.
  *
@@ -63,6 +65,7 @@ static struct core0 {
 	uint32_t file_pos;
 	int serving;
 	uint32_t io_error_at;
+	uint32_t open_flags;
 	FILE *out;
 	uint64_t out_bytes;
 	uint32_t rng;
@@ -157,6 +160,7 @@ static void open_next(void)
 	c0.reports[c0.current].path = c0.paths[c0.current];
 	c0.host->open_codec = c0.codec;
 	c0.host->open_size = c0.file_size;
+	c0.host->open_flags = c0.open_flags;
 	post(CE_CMD_OPEN);
 }
 
@@ -368,6 +372,8 @@ int main(int argc, char **argv)
 			c0.seek_armed = 1;
 		else if (strcmp(argv[arg], "--io-error-at") == 0)
 			c0.io_error_at = (uint32_t)strtoul(argv[arg + 1], NULL, 0);
+		else if (strcmp(argv[arg], "--open-flags") == 0)
+			c0.open_flags = (uint32_t)strtoul(argv[arg + 1], NULL, 0);
 		else if (strcmp(argv[arg], "--split") == 0 &&
 			 sscanf(argv[arg + 1], "%u:%u:%u", &c0.in_size, &c0.out_size, &arena_bytes) == 3) {
 			if (!CE_RING_OK(c0.in_size) || !CE_RING_OK(c0.out_size) || arena_bytes % 8 != 0)

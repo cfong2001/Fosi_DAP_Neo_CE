@@ -502,6 +502,43 @@ Limits: entries of a playlist are not checked before the census agrees;
 a stopped player still gets the resumed track back after a rebuild, as
 before. Not yet run on hardware.
 
+Unit 4k status (2026-12-03): done in emulation. Every rate the decoders
+emit plays (DESIGN.md, "Audio output"). The DAC runs at 32, 44.1, 48,
+88.2, 96, 176.4 and 192 kHz; 32 kHz is new (stock's PLL row). Core 1
+raises 8, 11.025 and 12 kHz by 4, 16, 22.05 and 24 kHz by 2, 64 kHz by 3
+and 128 kHz by 3/2 (`core1/runtime/raise.c`, polyphase Kaiser sincs with
+images 80 dB down, equal bit for bit to `harness/raise_model.py`: the
+host check passes 1,218 of 1,218 and the 33 raise scenarios under
+emulation equal it byte for byte). Before, 8 to 24, 64 and 128 kHz were
+silent. I2S always runs 24-bit words, so a change of width or channels
+at the same rate joins without a restart (`Sink::change`); before, every
+change of format stopped the clocks. A change of rate fades the last
+2 ms out, mutes the DAC (0x090003 = 0x8F), restarts the bit clock on
+silence and unmutes 4 ms later; stock's 80 ms wait between the DMA and
+the bit clock guarded nothing documented. `tests/test_output.py` plays
+a 1 kHz tone at every rate from 8 to 192 kHz: each plays word for word
+at its LRCK, the three 44.1 kHz tones join with no clock or mute
+change, each rate change takes 19 to 24 ms (median 21) from the last
+frame to the next tone's first, and the worst click is -53.3 dBFS from
+an ideal fade (88.2 to 96 kHz; target -50). `tests/test_latency.py`:
+a skip to a track in another program at another rate 53 ms (123
+before), keys within 9 ms (8), skips within 18 ms (11), a reload 54 ms
+(41), no underrun. The skips' flush to first sample is unchanged (41 ms
+for the AAC both times, 12 against 9 ms at 96 kHz); the long press now
+lands at another point of the thread's work, which acts on it up to
+13 ms later. test_ui's 27 screens equal the goldens pixel for pixel;
+test_frame's longest frame 15.28 ms; test_boot, test_play, test_eq,
+test_update and test_settings_write pass. Module 0 holds 156,788 of its
+159,744 bytes (148 more, 2,956 left); free RAM 33,732 bytes (24 less);
+the mp4 program has 300 bytes of RAM left. STAGED now holds 186 ms of
+16-bit 44.1 kHz stereo, 371 before. Limits: 37.8 kHz and other odd
+rates stay silent; 352.8 and 384 kHz never reach core 0; the screen
+shows the raised rate; the filter state does not survive a program
+reload; a queue of five or more short tracks fails the fifth
+(`LinkError::Busy`, the link's four streams; found, not fixed). Not yet
+run on hardware: the analog click, the DAC's clock lock and whether
+4 ms is enough for its serial port are not measured.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
@@ -614,3 +651,7 @@ reset. Check: battery current measured against patched CE.
 | 2026-12-03 | Crossfades on core 1: the new chain settles 120 ms (a preset) or 12 ms (an edit), then 1,024 frames | -88.6 and -51.2 dBFS from an ideal crossfade on the host model; the AAC pool gives 1 KiB (144 to 143 KiB) for the crossfade's statics in the mp4 program |
 | 2026-12-03 | What plays is matched to a preset only when a screen names it | a boot then loads no overlay for it, and the update overlay stays in the window, as test_boot checks |
 | 2026-11-30 | Module 0 builds with per-crate levels (eq, hal, link at "s"; theater, update at 2), no cross-crate inlining and MIR level 1 | a coordinate descent over every crate's level and nine compiler flags, about 650 builds, took module 0 from 160,160 to 158,416 bytes with test_frame's longest frame unchanged at 15.98 ms; a 2,000 bytes-per-ms weight found 15.16 ms for 160,016 bytes, not taken |
+| 2026-12-03 | Core 1 raises 8 to 24, 64 and 128 kHz by a small factor to a rate the DAC takes (`CE_OPEN_RAISE`) | the CS43198 has no 64 or 128 kHz mode and nothing under 32 kHz; a raise on core 1 costs module 0 nothing and runs before the EQ; 128 kHz goes to 192 by 3/2, since the DAC cannot take the 128 kHz the PLL can clock |
+| 2026-12-03 | I2S always runs two 24-bit words a frame | a change of width or channels at the same rate then needs no restart; STAGED holds 186 ms of 16-bit 44.1 kHz, still past the 38 ms a reload at 192 kHz needs |
+| 2026-12-03 | A rate change mutes, restarts on silence and unmutes after 4 ms, where stock waits 80 ms before the bit clock | the DAC's filters fill in at most 39.5 frames (1.23 ms at 32 kHz) and its clock switch takes 150 us; nothing documents what 80 ms guards; the rate change took 123 ms and now 53 |
+| 2026-12-03 | The last 2 ms before a change of rate fade out (`Staging::end_here`) | the stop then starts from silence; with the mute the worst click is -53.3 dBFS from an ideal fade |

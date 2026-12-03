@@ -58,9 +58,14 @@ The board is modelled only as far as the image needs:
 - I2S1's FIFO clear self-clears. DMA channel 5 honours its enable's
   write-enable bits, reports its FIFO empty when suspended, and, while I2S1
   transmits, reads the descriptor chain from RAM at the DAC's rate and
-  width, word by word into `played`, moving SAR5 as it goes. That rate
-  holds only while I2S1 takes MCLK from the ACODEC PLL (CLKSEL3 bit 15),
-  which no CRU clock word moves; any other source is a fault.
+  width, word by word into `played`, moving SAR5 as it goes. The rate is
+  LRCK as the clock tree makes it: the ACODEC PLL from 24 MHz, I2S1's
+  divider in CLKSEL3 and CKR's MCLK and frame dividers. It holds only
+  while I2S1 takes MCLK from the ACODEC PLL (CLKSEL3 bit 15), which no CRU
+  clock word moves, and it must be the rate the DAC was told (ASP_SPRATE);
+  anything else is a fault. `audio_events` logs each start and stop of
+  the bit clock and each mute and unmute of the DAC (PCM signal control,
+  both MUTE bits) against the index into `played`.
 - The SARADC finishes a conversion as soon as it starts, reading `ladder`
   on channel 1 and `battery` on channel 0 (0, no cell, by default).
 - The microSD slot and the eMMC are tests/mmc_model.py's DW-MMC controllers
@@ -82,6 +87,7 @@ The board is modelled only as far as the image needs:
 """
 import ctypes
 import struct
+from fractions import Fraction
 import sys
 from pathlib import Path
 
@@ -183,7 +189,17 @@ SOFTRST3, CORE1_HOLD, CORE1_RELEASE = 0x401800CC, 0x00040004, 0x00040000
 POWER_HOLD, POWER_KEY, OK_KEY, WHEEL_A, WHEEL_B = 6, 5, 14, 12, 13
 DAC_RESET = 1
 DAC_RATE = bytes([0x01, 0x00, 0x0B])
-DAC_RATES = {1: 44100, 2: 48000, 3: 88200, 4: 96000, 5: 176400, 6: 192000}
+# ASP_SPRATE codes (DS1156F2 7.1.7).
+DAC_RATES = {0: 32000, 1: 44100, 2: 48000, 3: 88200, 4: 96000, 5: 176400, 6: 192000,
+             7: 352800, 8: 384000}
+DAC_SIGNAL = bytes([0x09, 0x00, 0x03])
+DAC_SIGNAL_DEFAULT = 0xA8
+DAC_MUTES = 0x03
+ACODEC_PLL = 0x40090200
+PLL_INPUT_HZ = 24_000_000
+# PLLCFG4 bits 7:6 and 5:4: the PLL's two output dividers.
+PLL_OUTDIV_HIGH = {0: 5, 2: 3, 1: 10, 3: 6}
+PLL_OUTDIV_LOW = {0: 3, 2: 2, 1: 1, 3: 1}
 DEVICE3 = 0x2000
 EMMC_BLOCKS = 0x20000
 CORE1_BUILD = FIRMWARE / 'target' / 'core1'
@@ -490,6 +506,8 @@ class Board:
         self.waits = {}             # vector -> most instructions it waited, pending, to be taken
         self.i2c_ms = []            # the millisecond of each line of `i2c`
         self.played = []            # (word, ms) per word the DMA moved to the FIFO
+        # (len(played), ms, 'tx on' | 'tx off' | 'mute' | 'unmute', LRCK, words a frame)
+        self.audio_events = []
         self.dma_credit = 0.0
         self.core1_events = []
         self.cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
@@ -839,6 +857,10 @@ class Board:
             self.mailbox.write(offset, value)
             return
         self._on_register_write(address, value)
+        if address == I2S_XFER and (value ^ self.word(I2S_XFER)) & 1:
+            on = value & 1
+            self.audio_events.append((len(self.played), self.ms, 'tx on' if on else 'tx off',
+                                      self.lrck() if on else None, self.words_per_frame() if on else None))
         if page == VOP:
             self._on_vop_write(address, value)
         if address == I2S_CLR:
@@ -953,7 +975,9 @@ class Board:
         if address == GPIO2_DR:
             self.gpio2_writes.append(value)
             if value >> DAC_RESET & 1:
+                muted = self.dac_muted()
                 self.dac.clear()  # reset returns the CS43198's registers to their defaults
+                self._log_mute(muted)
             if value >> POWER_HOLD & 1 and self.panel_at_hold is None:
                 self.panel_at_hold = len(self.panel)
         elif address == PWM0_CTRL:
@@ -981,7 +1005,9 @@ class Board:
             data = b''.join(self.word(I2C_TXDATA + 4 * i).to_bytes(4, 'little') for i in range(8))[:value]
             frame = data[1:]
             if len(frame) == 5:
+                muted = self.dac_muted()
                 self.dac[frame[:3]] = frame[4]
+                self._log_mute(muted)
                 self.i2c.append(f'i2c w {data[0]:#04x} {frame.hex()}')
                 self.i2c_ms.append(self.ms)
             else:
@@ -1004,12 +1030,35 @@ class Board:
     def transmitting(self):
         return bool(self.dma) and self.word(I2S_XFER) & 1 and self.word(CH_EN) & CHANNEL5
 
+    def dac_muted(self):
+        return self.dac.get(DAC_SIGNAL, DAC_SIGNAL_DEFAULT) & DAC_MUTES == DAC_MUTES
+
+    def _log_mute(self, was):
+        if self.dac_muted() != was:
+            self.audio_events.append((len(self.played), self.ms, 'mute' if not was else 'unmute', None, None))
+
+    def lrck(self):
+        """LRCK in Hz, exact, from the ACODEC PLL, I2S1's divider and CKR."""
+        cfg = [self.word(ACODEC_PLL + 4 * i) & 0xFF for i in range(6)]
+        if cfg[3] == 0:
+            return Fraction(0)
+        vco = Fraction(PLL_INPUT_HZ, cfg[3]) * (cfg[2] * 8 + cfg[1])
+        pll = vco / (PLL_OUTDIV_HIGH[cfg[4] >> 6 & 3] * PLL_OUTDIV_LOW[cfg[4] >> 4 & 3])
+        mclk = pll / ((self.word(CRU_CLKSEL3) & 0x7F) + 1)
+        ckr = self.word(I2S_CKR)
+        return mclk / ((ckr >> 16 & 0xFF) + 1) / ((ckr & 0xFF) + 1)
+
     def output_rate(self):
-        """Words per second the I2S link takes: the DAC's rate, the width."""
+        """Words per second the I2S link takes: LRCK, which must be the
+        DAC's rate, by the width."""
         assert self.word(CRU_CLKSEL3) & I2S1_FROM_ACODEC, 'I2S1 is not clocked from the ACODEC PLL'
-        rate = DAC_RATES.get(self.dac.get(DAC_RATE, 0), 0)
-        words = 2 if self.word(I2S_TXCR) == 0x401F else 1
-        return rate * words
+        rate = DAC_RATES.get(self.dac.get(DAC_RATE, 0))
+        lrck = self.lrck()
+        assert lrck == rate, f'LRCK at {float(lrck):.1f} Hz with the DAC set to {rate} Hz'
+        return rate * self.words_per_frame()
+
+    def words_per_frame(self):
+        return 2 if self.word(I2S_TXCR) == 0x401F else 1
 
     def advance(self, ms, now):
         """Moves the DMA on by `ms` of emulated time ending at `now`."""

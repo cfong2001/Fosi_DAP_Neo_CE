@@ -13,9 +13,10 @@ The image must list the root, start playing the first file at boot, and
 play every audio file in directory order. The DMA model takes words from
 the I2S ring at each stream's rate as emulated time passes. For each file
 the words it took must equal, word for word, core1/harness/emu.py's
-reference PCM for that file, packed as I2S words (16-bit frames one word,
-left in the low half; 24-bit samples one word each, left-justified; mono
-on both channels). Silence between streams, where the output drains and
+reference PCM for that file, packed as I2S words (each sample one word,
+left-justified, 16-bit ones in the top half; mono on both channels). The
+reference opens each file as core 0 does, with CE_OPEN_RAISE, so a rate the
+DAC lacks comes raised. Silence between streams, where the output drains and
 restarts at a new rate, is skipped; inside a stream any gap is a mismatch.
 The image's own underrun count must be zero.
 
@@ -75,6 +76,8 @@ FILES = [
 LAP_LIMIT = 40_000_000
 PLAY_LIMIT_MS = 6000
 MUTE = ['i2c w 0x66 09000101ff', 'i2c w 0x66 09000201ff']
+# The output's own mute before it stops the clocks (neo_hal::dac::mute).
+PCM_MUTE = ['i2c w 0x66 090003018f']
 
 
 # A FAT32 volume, written directly: 512-byte clusters, files contiguous.
@@ -122,7 +125,17 @@ def fat32(entries):
                 table += dirent(name.encode(), 0x10, first, 0)
         return bytes(table)
 
-    blocks[DATA] = directory(entries, None, 0).ljust(SECTOR, b'\0')
+    # The root starts at cluster 2; past 16 entries it chains on into
+    # clusters after the files.
+    root = directory(entries, None, 0)
+    blocks[DATA] = root[:SECTOR].ljust(SECTOR, b'\0')
+    last = 2
+    for at in range(SECTOR, len(root), SECTOR):
+        cluster = next_cluster[0]
+        next_cluster[0] += 1
+        fat[last], fat[cluster] = cluster, EOC
+        blocks[DATA + cluster - 2] = root[at:at + SECTOR].ljust(SECTOR, b'\0')
+        last = cluster
     boot = bytearray(SECTOR)
     boot[0:3] = b'\xEB\x58\x90'
     boot[3:11] = b'MSWIN4.1'
@@ -164,33 +177,41 @@ def reference(vector):
     import emu
     from abi import ABI
     info = json.loads((VECTORS / 'manifest.json').read_text())['vectors'][vector]
+    import raise_model
     elf, image = check.program_for(CORE1_BUILD, info['decoder'])
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / 'ref.raw'
         emu.play(elf, image, ABI[f'CE_CODEC_{info["decoder"].upper()}'],
-                 [str(VECTORS / info['file'])], out)
+                 [str(VECTORS / info['file'])], out, open_flags=ABI['CE_OPEN_RAISE'])
         pcm = out.read_bytes()
+    info = {**info, 'rate': raise_model.raised_rate(info['rate']),
+            'frames': raise_model.raised_frames(info['frames'], info['rate'])}
     return info, i2s_words(pcm, info['bits'], info['channels']), pcm
 
 
 def i2s_words(pcm, bits, channels):
+    """Two words a frame, each sample left-justified."""
     words = []
-    frame = bits // 8 * channels
+    size = bits // 8
+    frame = size * channels
     for at in range(0, len(pcm) - frame + 1, frame):
-        if bits == 16:
-            left = pcm[at:at + 2]
-            right = pcm[at + 2:at + 4] if channels == 2 else left
-            words.append(int.from_bytes(left + right, 'little'))
-        else:
-            left = int.from_bytes(pcm[at:at + 3], 'little') << 8
-            right = int.from_bytes(pcm[at + 3:at + 6], 'little') << 8 if channels == 2 else left
-            words += [left, right]
+        left = int.from_bytes(pcm[at:at + size], 'little') << (32 - bits)
+        right = int.from_bytes(pcm[at + size:at + 2 * size], 'little') << (32 - bits) if channels == 2 else left
+        words += [left, right]
     return words
 
 
-def match(played, cursor, expected):
+def match(played, cursor, expected, fade_rate=None):
     """Where `expected` (from its first non-zero word) starts in `played` at
-    or after `cursor`, past silence only; or a message saying why not."""
+    or after `cursor`, past silence only; or a message saying why not. With
+    `fade_rate`, the stream's last frames fade out over the ramp at that
+    rate, as before a change of rate (two words a frame)."""
+    if fade_rate:
+        frames, step = ramp(fade_rate)
+        expected = list(expected)
+        start = len(expected) - 2 * frames
+        for i in range(max(0, start), len(expected)):
+            expected[i] = scale(expected[i], 24, max(0, UNIT - ((i - start) // 2 + 1) * step))
     lead = next((i for i, w in enumerate(expected) if w), len(expected))
     body = expected[lead:]
     at = cursor
@@ -219,18 +240,17 @@ def ramp(rate):
 
 
 def scale(word, bits, gain):
-    signed = lambda v, n: v - (1 << n) if v >> (n - 1) & 1 else v  # noqa: E731
-    if bits == 16:
-        half = lambda h: ((signed(h, 16) * gain) >> 15) & 0xFFFF  # noqa: E731
-        return half(word & 0xFFFF) | half(word >> 16) << 16
-    return (((signed(word, 32) >> 8) * gain >> 15) << 8) & 0xFFFFFFFF
+    """One I2S word through the gain, as the output's 24-bit words take it
+    whatever the stream's depth."""
+    signed = word - (1 << 32) if word >> 31 else word
+    return (((signed >> 8) * gain >> 15) << 8) & 0xFFFFFFFF
 
 
 def match_ramped(played, cursor, expected, bits, rate):
     """Like `match`, but the stream may fade in at its start, and fade out
     and back in (a pause) anywhere, each ramp exactly as documented.
     Returns (begin, end, error, ramps)."""
-    wpf = 1 if bits == 16 else 2
+    wpf = 2
     frames, step = ramp(rate)
     lead = next((i for i, w in enumerate(expected) if w), len(expected)) // wpf * wpf
     body = expected[lead:]
@@ -282,6 +302,9 @@ def match_ramped(played, cursor, expected, bits, rate):
         else:
             return begin, None, (f'word {lead + j} is {played[i]:#010x}, reference {body[j]:#010x}, '
                                  'and no ramp explains it'), ramps
+        if j >= len(body):
+            # The stream's own end, faded out before a change of rate.
+            return begin, i, None, ramps + 1
         while i < len(played) and frame(played, i) == zero:
             i += wpf
         end = fade_in_from(i, j)
@@ -367,11 +390,15 @@ def main():
     played = [w for w, _ in board.played]
     when = [ms for _, ms in board.played]
     cursor = 0
+    order = [v for _, v in FILES if v]
     for name, vector in FILES:
         if vector is None:
             continue
         info, words, _ = refs[vector]
-        begin, end, error = match(played, cursor, words)
+        # A track before one at another rate fades out (Sink::change).
+        k = order.index(vector)
+        later = refs[order[k + 1]][0]['rate'] if k + 1 < len(order) else info['rate']
+        begin, end, error = match(played, cursor, words, info['rate'] if later != info['rate'] else None)
         assert error is None, f'{vector}: {error} (from DMA word {begin})'
         print(f'  {vector}: {info["decoder"]} {info["rate"]} Hz {info["bits"]}-bit '
               f'{info["channels"]} ch, {len(words)} words equal emu.py, played '
@@ -423,7 +450,9 @@ def check_controls(clock, refs):
     assert silent_after(board, len(board.played), 200), 'sound went on while paused'
     press(clock, OK_KEY)
     assert report(board)[0] == 1, 'OK did not resume'
-    clock.until(lambda: len(board.played) - replay >= len(first) + 20000, 3000, "the first file")
+    # The rest of the file, from the resume on, two words a frame.
+    resumed = len(board.played)
+    clock.until(lambda: len(board.played) - resumed >= len(first), 3000, "the first file")
     played = [w for w, _ in board.played]
     _, _, error, ramps = match_ramped(played, replay, first, first_info['bits'], first_info['rate'])
     assert error is None, f'the replayed first file, paused and resumed: {error}'
@@ -458,7 +487,8 @@ def check_controls(clock, refs):
     turned = board.i2c[sent:]
     assert turned and all(t.startswith('i2c w 0x66 090001') or t.startswith('i2c w 0x66 090002')
                           for t in turned), f'the wheel did not set the volume: {turned}'
-    # Long press: stop with stock's mute and power-down, then off.
+    # Long press: stop with stock's mute, the output's, stock's power-down,
+    # then off.
     board.pins[POWER_KEY] = 0
     for _ in range(5):
         clock.lap()
@@ -469,8 +499,8 @@ def check_controls(clock, refs):
         if board.pwm_ctrl[-1] & 1 == 0:
             break
     down = test_boot.stock_i2c_lines('dac_power_down')
-    tail = board.i2c[-(len(MUTE) + len(down)):]
-    assert tail == MUTE + down, f'power off did not mute and power down as stock: {tail}'
+    tail = board.i2c[-(len(MUTE) + len(PCM_MUTE) + len(down)):]
+    assert tail == MUTE + PCM_MUTE + down, f'power off did not mute and power down as stock: {tail}'
     assert board.word(machine.SOFTRST3) == machine.CORE1_HOLD, 'core 1 not held at power off'
     print('controls: OK replays the queue; a pause and resume inside the first file loses no '
           'sample (equal to emu.py but for its 2 ms ramps); holding Vol+ skips to the next file; '
@@ -586,10 +616,13 @@ def play_card(raw, card, what, watch=(0, 0)):
 
 
 def check_words(board, expected, what):
+    """`expected` is (vector, words, rate) in play order; a track before
+    one at another rate fades out."""
     played = [w for w, _ in board.played]
     cursor = 0
-    for vector, words in expected:
-        begin, end, error = match(played, cursor, words)
+    for k, (vector, words, rate) in enumerate(expected):
+        later = expected[k + 1][2] if k + 1 < len(expected) else rate
+        begin, end, error = match(played, cursor, words, rate if later != rate else None)
         assert error is None, f'{what}, {vector}: {error} (from DMA word {begin})'
         cursor = end
 
@@ -626,7 +659,7 @@ def check_library(raw, refs):
         gain, bands = dsp_params(cfg, info['rate'], tags)
         out = dsp(pcm, info['bits'], info['channels'], bands, gain, state)
         assert out != pcm
-        expected.append((vector, i2s_words(out, info['bits'], info['channels'])))
+        expected.append((vector, i2s_words(out, info['bits'], info['channels']), info['rate']))
         samples += len(pcm) // (info['bits'] // 8)
     assert active == len(bands), f'{active} EQ bands in use, the host designs {len(bands)}'
     check_words(board, expected, 'nested card')

@@ -48,7 +48,7 @@ I2S1_TXDR = 0x40030024
 DMAC = 0x60000000
 DMA_CONFIG = 0x03005784          # stock's channel-5 control word for I2S TX
 RING = 0x03030000                # any RAM address: the routine only stores it
-RATES = (44100, 48000, 88200, 96000, 176400, 192000)
+RATES = (32000, 44100, 48000, 88200, 96000, 176400, 192000)
 VOLUMES = (0, 1, 2, 3, 4, 5, 50, 119, 120)
 BALANCES = ((1, 0), (50, 6), (120, 18), (2, 24), (0, 0))
 

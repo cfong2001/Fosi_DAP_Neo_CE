@@ -1,6 +1,7 @@
 //! A test tone written into a DMA ring as I2S FIFO words: 441 Hz in the
-//! 44.1 kHz family and 480 Hz in the 48 kHz family, so one period is 100,
-//! 200 or 400 frames and the ring repeats it with no seam.
+//! 44.1 kHz family, 480 Hz in the 48 kHz family and 400 Hz at 32 kHz, so
+//! one period is 80, 100, 200 or 400 frames and the ring repeats it with
+//! no seam.
 
 use crate::i2s::{Rate, Width};
 
@@ -16,6 +17,8 @@ pub const fn period_frames(rate: Rate) -> u32 {
     let hz = rate.hz();
     if hz.is_multiple_of(44_100) {
         hz / 441
+    } else if hz == 32_000 {
+        hz / 400
     } else {
         hz / 480
     }
@@ -87,7 +90,8 @@ mod tests {
     fn periods_give_441_and_480_hz() {
         for rate in Rate::ALL {
             let hz = rate.hz() / period_frames(rate);
-            assert!(hz == 441 || hz == 480, "{rate:?}");
+            assert!(matches!(hz, 400 | 441 | 480), "{rate:?}");
+            assert!(period_frames(rate).is_multiple_of(4));
         }
     }
 

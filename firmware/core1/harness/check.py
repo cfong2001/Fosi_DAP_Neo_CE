@@ -6,7 +6,10 @@
 
 A scenario is a list of inputs for one decoder, played back to back, with an
 optional seek or storage error. Every vector is a scenario. Each codec's
-vectors.json adds its "seeks", "gapless" and "io_errors" scenarios. Both
+vectors.json adds its "seeks", "gapless" and "io_errors" scenarios. Every
+vector at a rate core 1 raises (raise_model.py) plays again with
+CE_OPEN_RAISE, against its reference raised by the model; two of them seek
+while raised, and two in the same format play gapless as one raised stream. Both
 runs use the program that carries the decoder: build/<decoder>.elf when its
 header lists the codec, else the first build/*.bin that does. The host run
 gives ce_host that program's ring and arena sizes and checks each scenario
@@ -31,7 +34,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import gen_vectors  # noqa: E402
+import raise_model  # noqa: E402
 HOST_SEEDS = (1, 2, 3)
+RAISE = ["--open-flags", "2"]
+# (vector, output frame of the seek, output frame it seeks to) while raised:
+# core 1 restarts the filter from silence at the source frame the target
+# falls in, at the target's phase.
+RAISED_GAPLESS = ("l3_cbr64_24k_js", "l3_tags")
+RAISED_SEEKS = (("flac_8k_s16_1ch", 3001, 20002), ("ape_same_22k05_s16_2ch_c3000", 5000, 9001))
 MIN_LOAD_SECONDS = 0.2
 
 
@@ -59,6 +69,34 @@ def scenarios(vectors, vectors_dir, specs):
         return vectors[name].get("min_snr_db")
 
     out = [(name, [name], [], ref(name), [stream(name)], floor(name)) for name in vectors]
+    def raised(name, end="END"):
+        v = stream(name, end)
+        return {**v, "rate": raise_model.raised_rate(v["rate"]),
+                "total_frames": raise_model.raised_frames(v["total_frames"], v["rate"])}
+
+    def raise_ref(name, start=0, skip=0):
+        v = vectors[name]
+        return raise_model.raise_pcm(ref(name)[start * frame(name):], v["rate"], v["channels"], v["bits"], skip)
+
+    def raised_floor(name):
+        # Raising weights a lossy decoder's error by the filter's response:
+        # 1 dB of slack on its floor.
+        return None if floor(name) is None else floor(name) - 1
+
+    for name, v in vectors.items():
+        if v["open"] == "OK" and raise_model.factor(v["rate"]):
+            out.append((f"raise_{name}", [name], RAISE, raise_ref(name), [raised(name)], raised_floor(name)))
+    first, second = RAISED_GAPLESS
+    v = vectors[first]
+    out.append((f"raise_gapless_{first}_{second}", [first, second], RAISE,
+                raise_model.raise_pcm(ref(first) + ref(second), v["rate"], v["channels"], v["bits"]),
+                [raised(first), raised(second)], raised_floor(first)))
+    for name, at, to in RAISED_SEEKS:
+        up, down = raise_model.factor(vectors[name]["rate"])
+        f = frame(name)
+        expect = raise_ref(name)[:at * f] + raise_ref(name, to * down // up, to * down % up)
+        out.append((f"raise_seek_{name}_{at}_{to}", [name], RAISE + ["--seek", f"{at}:{to}"], expect,
+                    [raised(name)], raised_floor(name)))
     for _, spec in specs:
         for seek in spec.get("seeks", []):
             name, at, to = seek["vector"], seek["at"], seek["to"]
@@ -190,12 +228,14 @@ def run_emu(build, vectors, vectors_dir, scenario_list, host_dir, out_dir):
         host_raw = host_dir / f"{name}.raw"
         host_report = json.loads((host_dir / f"{name}.json").read_text())
         raw = out_dir / f"{name}.raw"
-        seek = tuple(int(v) for v in options[1].split(":")) if "--seek" in options else None
-        io_error_at = int(options[1]) if "--io-error-at" in options else None
+        given = dict(zip(options[::2], options[1::2]))
+        seek = tuple(int(v) for v in given["--seek"].split(":")) if "--seek" in given else None
+        io_error_at = int(given["--io-error-at"]) if "--io-error-at" in given else None
         try:
             report = emu.play(elf, image, ABI[f"CE_CODEC_{decoder.upper()}"],
                               [str(vectors_dir / vectors[n]["file"]) for n in inputs], raw,
-                              seed=HOST_SEEDS[0], seek=seek, io_error_at=io_error_at)
+                              seed=HOST_SEEDS[0], seek=seek, io_error_at=io_error_at,
+                              open_flags=int(given.get("--open-flags", "0"), 0))
         except emu.Failure as error:
             failures += 1
             print(f"FAIL {name}: {error}")

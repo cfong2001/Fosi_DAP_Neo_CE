@@ -6,8 +6,8 @@ use crate::abi::{
     CE_DSP_BLOCK, CE_DSP_MAGIC, CE_EQ_BANDS_MAX, CE_EQ_COEFS, CE_EQ_RESET, CE_EQ_STATE,
     CE_EQ_STATE_BYTES, CE_ERR_IO, CE_FRAMES_UNKNOWN, CE_HOST_BLOCK, CE_MB_A2B_CMD0, CE_MB_A2B_DAT0,
     CE_MB_B2A_CMD0, CE_MB_B2A_DAT0, CE_MB_B2A_STATUS, CE_MB_BASE, CE_MB_CHANNEL0, CE_MB_KICK,
-    CE_MB_READY, CE_OK, CE_OPEN_EQ, CE_STATE_FAULT, CE_STATE_IDLE, Codec, Format, Status, dsp,
-    host,
+    CE_MB_READY, CE_OK, CE_OPEN_EQ, CE_OPEN_RAISE, CE_STATE_FAULT, CE_STATE_IDLE, Codec, Format,
+    Status, dsp, host,
 };
 use crate::image::{CRC_FIELD, Crc32, HEADER_END, ImageError, Program};
 use crate::{Fifo, Micros, Port, Reader};
@@ -226,6 +226,8 @@ pub struct Link<P, R> {
     input_per_poll: usize,
     /// OPEN asks core 1 to filter the stream ([`Link::filter_streams`]).
     filter: bool,
+    /// OPEN asks core 1 to raise a rate the DAC lacks ([`Link::raise_rates`]).
+    raise: bool,
     /// The last `eq_seq` written; even between publications.
     eq_seq: u32,
     /// `out_lead`, written again at each load.
@@ -255,6 +257,7 @@ impl<P: Port, R: Reader> Link<P, R> {
             waiting: false,
             input_per_poll: INPUT_PER_POLL,
             filter: false,
+            raise: false,
             eq_seq: 0,
             lead: 0,
         }
@@ -264,6 +267,13 @@ impl<P: Port, R: Reader> Link<P, R> {
     /// the EQ, and each of its segments then waits for [`Link::set_eq`].
     pub fn filter_streams(&mut self, on: bool) {
         self.filter = on;
+    }
+
+    /// With `on`, every OPEN from now asks core 1 to raise a stream under
+    /// 32 kHz, or at 64 or 128 kHz, to a rate the DAC takes; the format
+    /// it publishes is the raised one.
+    pub fn raise_rates(&mut self, on: bool) {
+        self.raise = on;
     }
 
     /// Publishes the EQ for the segment core 1 writes now: the OPEN or
@@ -474,7 +484,8 @@ impl<P: Port, R: Reader> Link<P, R> {
         let size = u32::try_from(input.size()).map_err(|_| LinkError::TooLarge)?;
         self.port.write32(host!(open_codec), codec as u32);
         self.port.write32(host!(open_size), size);
-        let flags = if self.filter { CE_OPEN_EQ } else { 0 };
+        let flags =
+            if self.filter { CE_OPEN_EQ } else { 0 } | if self.raise { CE_OPEN_RAISE } else { 0 };
         self.port.write32(host!(open_flags), flags);
         self.input = Some(Input {
             reader: input,
