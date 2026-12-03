@@ -42,7 +42,10 @@ redraws of the cover and the theater ground) and presses keys:
 
 Times are emulated milliseconds, to the millisecond. It also reports the
 longest wait of each interrupt (pending to taken), the thread's longest
-pass, the DSP's share of core 0, and both stacks' peaks.
+pass, the DSP's share of core 0, and both stacks' peaks. On every card
+and through the re-index it checks the image's clock: the SysTick
+entries must count every emulated millisecond (drift 0 ms, so under the
+1 ms the clock may lose), with the card timed and the cover decoding.
 
 Needs: ./build.sh (out/neo.img, target/core1), the core-1 vectors and PIL.
 

@@ -72,6 +72,8 @@ unsafe impl<T> Sync for HighRam<T> {}
 static WORK: HighRam<neo_cover::Scratch> = HighRam(UnsafeCell::new(MaybeUninit::uninit()));
 
 /// Pixels in each of WORK's two strips, an even number.
+/// How long `View::follow` waits for a new track's first PCM.
+const START_WAIT_MS: u32 = 50;
 const STRIP: usize = (core::mem::size_of::<neo_cover::Scratch>() / 4) & !1;
 const _: () = assert!(STRIP >= 240 * 8 && core::mem::align_of::<neo_cover::Scratch>() >= 4);
 
@@ -473,6 +475,8 @@ pub struct View {
     last_frame: u32,
     /// Something happened that the next frame must show.
     pub urgent: bool,
+    /// The place `follow` last saw start, and the millisecond it did.
+    starting: (usize, u32),
     seed: u32,
 }
 
@@ -523,6 +527,7 @@ impl View {
             },
             last_frame: 0,
             urgent: true,
+            starting: (usize::MAX, 0),
             seed: 0x9E37_79B9,
         }
     }
@@ -869,12 +874,18 @@ impl View {
     /// when they show.
     pub fn follow(&mut self) {
         let snap = Snap::take();
-        // A new track's cover and lyrics wait for its first PCM: their
-        // reads take the engine lock, which the start needs first (a skip
-        // to a track with a 977 KiB cover waited 7 ms behind the cover's
-        // first read on a timed card).
+        // A new track's cover and lyrics wait for its first PCM, at most
+        // START_WAIT_MS: their reads take the engine lock, which the
+        // start needs first (a skip to a track with a 977 KiB cover waited
+        // 7 ms behind the cover's first read on a timed card).
         if snap.transport == Transport::Playing && snap.audible.is_none() {
-            return;
+            let now = crate::board::now_ms();
+            if self.starting.0 != snap.place {
+                self.starting = (snap.place, now);
+            }
+            if now.wrapping_sub(self.starting.1) < START_WAIT_MS {
+                return;
+            }
         }
         let library = library::get();
         let position = library.position_at(snap.place);

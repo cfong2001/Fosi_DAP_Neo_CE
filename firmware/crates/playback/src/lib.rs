@@ -845,9 +845,8 @@ where
             }
             _ => {}
         }
-        self.sink.reserve(
-            self.deep && self.lead_ms == 0 || matches!(self.stage, Stage::Reloading(_)),
-        );
+        self.sink
+            .reserve(self.deep && self.lead_ms == 0 || matches!(self.stage, Stage::Reloading(_)));
         if self.transport == Transport::Playing {
             self.drain();
         }

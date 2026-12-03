@@ -355,7 +355,11 @@ struct Ahead {
     len: usize,
 }
 
-static AHEAD: Shared<Ahead> = Shared(UnsafeCell::new(Ahead { id: 0, at: 0, len: 0 }));
+static AHEAD: Shared<Ahead> = Shared(UnsafeCell::new(Ahead {
+    id: 0,
+    at: 0,
+    len: 0,
+}));
 #[unsafe(link_section = ".tail_ram")]
 static AHEAD_DATA: Shared<MaybeUninit<[u8; AHEAD_BYTES]>> =
     Shared(UnsafeCell::new(MaybeUninit::uninit()));
@@ -389,7 +393,8 @@ impl Reader for SdFile {
         // SAFETY: the engine, and the thread inside the engine lock, are
         // its only users, one call at a time, as for the volume; any bits
         // are bytes, and only the `len` a read wrote are copied out.
-        let (ahead, data) = unsafe { (&mut *AHEAD.0.get(), (*AHEAD_DATA.0.get()).assume_init_mut()) };
+        let (ahead, data) =
+            unsafe { (&mut *AHEAD.0.get(), (*AHEAD_DATA.0.get()).assume_init_mut()) };
         let end = offset + buf.len() as u64;
         if ahead.id != self.id || offset < ahead.at || end > ahead.at + ahead.len as u64 {
             let at = offset & !511;
