@@ -265,7 +265,7 @@ class Player:
         from its first frame, found from index `mark` by the frames after
         its fade-in, which play as given. With `after_gap`, the search
         starts at the flush's silent frame, for a track that follows itself."""
-        wpf = 1 if info['bits'] == 16 else 2
+        wpf = 2
         if after_gap:
             played = self.board.played
             mark = next(i for i in range(mark - mark % wpf, len(played) - wpf, wpf)

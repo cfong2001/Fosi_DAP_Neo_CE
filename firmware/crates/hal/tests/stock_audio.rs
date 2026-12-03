@@ -342,7 +342,29 @@ fn volume_mute_filter_and_rate_match_stock() {
         }
         assert_same(&case.args.join(" "), &case.lines, &rig.take());
     }
-    assert_eq!(seen, [14, 5, 6]);
+    assert_eq!(seen, [14, 5, 7]);
+}
+
+/// Not stock's: stock never mutes around a clock change. Immediate mute
+/// (PCM_SZC 00, both mute bits), then immediate unmute and stock's 0xAC.
+#[test]
+fn mute_switches_at_once_and_gives_back_stocks_signal_control() {
+    let mut rig = Rig::default();
+    dac::mute(&mut rig, true).unwrap();
+    dac::mute(&mut rig, false).unwrap();
+    let sent: Vec<String> = rig
+        .take()
+        .into_iter()
+        .filter(|line| line.starts_with("i2c"))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            "i2c w 0x66 090003018f",
+            "i2c w 0x66 090003018c",
+            "i2c w 0x66 09000301ac"
+        ]
+    );
 }
 
 #[test]
@@ -384,7 +406,7 @@ fn i2s_start_and_stop_match_stock_at_every_rate_and_width() {
         }
         assert_same(&case.args.join(" "), &case.lines, &rig.take());
     }
-    assert_eq!(started, 12);
+    assert_eq!(started, 14);
 }
 
 #[test]

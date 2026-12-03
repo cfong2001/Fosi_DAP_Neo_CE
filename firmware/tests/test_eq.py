@@ -71,15 +71,23 @@ def tone_wav():
     return b'RIFF' + struct.pack('<I', len(body)) + body
 
 
+# The output plays two 24-bit words a frame, left first, a 16-bit sample in
+# each word's top half: indices below count frames.
+WPF = 2
+
+
+def frame_count(played):
+    return len(played) // WPF
+
+
 def levels(played, start):
-    """(ms of the window's last word, RMS of the left channel) per
-    millisecond from DMA word `start`."""
+    """(ms of the window's last frame, RMS of the left channel) per
+    millisecond from frame `start`."""
     out = []
     step = RATE // 1000
-    for at in range(start, len(played) - WINDOW, step):
-        window = played[at:at + WINDOW]
-        left = [struct.unpack('<h', struct.pack('<H', w & 0xFFFF))[0] for w, _ in window]
-        out.append((window[-1][1], math.sqrt(sum(s * s for s in left) / WINDOW)))
+    for at in range(start, frame_count(played) - WINDOW, step):
+        left_ = [left(played, i) for i in range(at, at + WINDOW)]
+        out.append((played[WPF * (at + WINDOW - 1)][1], math.sqrt(sum(s * s for s in left_) / WINDOW)))
     return out
 
 
@@ -88,12 +96,13 @@ FADE = 1024                     # core1/runtime/eq.c: the crossfade's frames
 
 
 def left(played, i):
-    return struct.unpack('<h', struct.pack('<H', played[i][0] & 0xFFFF))[0]
+    """Frame i's left sample."""
+    return struct.unpack('<h', struct.pack('<H', played[WPF * i][0] >> 16))[0]
 
 
 def fit(played, lo, hi):
-    """The 1 kHz sine closest to the left channel over words lo..hi, as a
-    function of the word."""
+    """The 1 kHz sine closest to the left channel over frames lo..hi, as a
+    function of the frame."""
     ss = sc = cc = ys = yc = 0.0
     for i in range(lo, hi):
         sn, cs, y = math.sin(OMEGA * i), math.cos(OMEGA * i), left(played, i)
@@ -105,18 +114,18 @@ def fit(played, lo, hi):
 
 def click(played, word):
     """The worst distance, in dBFS, of the output around the first change
-    after DMA word `word` from an ideal crossfade between the sines before
+    after frame `word` from an ideal crossfade between the sines before
     and after it, and the millisecond the ramp that fits best starts: when
     the change is first heard."""
     ya = fit(played, word - 4400, word)
-    c = next(i for i in range(word, len(played)) if abs(left(played, i) - ya(i)) > 4)
+    c = next(i for i in range(word, frame_count(played)) if abs(left(played, i) - ya(i)) > 4)
     yb = fit(played, c + FADE + 400, c + FADE + 4800)
     span = range(c - 400, c + FADE + 400)
     worst, t0 = min(
         (max(abs(left(played, i) - (ya(i) + (yb(i) - ya(i)) * min(max((i - t0) / FADE, 0), 1)))
              for i in span), t0)
         for t0 in range(c - 64, c + 2))
-    return 20 * math.log10(max(worst, 0.5) / 32768), played[t0][1]
+    return 20 * math.log10(max(worst, 0.5) / 32768), played[WPF * t0][1]
 
 
 class Eq:
@@ -152,7 +161,7 @@ class Eq:
             dev.board.pins.update({WHEEL_A: a, WHEEL_B: b})
             # The pass that takes the last phase may draw the frame too:
             # the detent counts from its start.
-            at = (self.board.now(), self.board.ms, len(self.board.played), len(dev.frames))
+            at = (self.board.now(), self.board.ms, frame_count(self.board.played), len(dev.frames))
             dev.lap()
             done = dev.mirror.poll(a, b)
         return at
@@ -160,12 +169,12 @@ class Eq:
     def level_before(self, ms=100):
         """The output's level over the last `ms`."""
         played = self.board.played
-        start = max(0, len(played) - RATE * ms // 1000)
+        start = max(0, frame_count(played) - RATE * ms // 1000)
         return statistics.median(v for _, v in levels(played, start))
 
     def heard(self, at_ms, word, base, ratio, within):
         """Runs up to `within` ms past `at_ms`; the delay from `at_ms` to
-        the first window from DMA word `word` whose level is off `base` by
+        the first window from frame `word` whose level is off `base` by
         more than `ratio`, or None."""
         self.ms(max(0, at_ms + within + 40 - self.board.ms))
         for ms, v in levels(self.board.played, max(0, word - WINDOW)):

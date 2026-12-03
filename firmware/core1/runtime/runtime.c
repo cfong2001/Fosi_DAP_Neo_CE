@@ -8,6 +8,7 @@
 
 #include "ce_runtime.h"
 #include "eq.h"
+#include "raise.h"
 
 typedef struct runtime {
 	ce_shared sh;
@@ -28,6 +29,7 @@ typedef struct runtime {
 	uint32_t bytes_per_sample;
 	uint32_t channels;
 	int eq; /* the stream was opened with CE_OPEN_EQ */
+	uint32_t up, down; /* raised by up / down (CE_OPEN_RAISE); 0 when not */
 } runtime;
 
 static runtime rt;
@@ -242,11 +244,33 @@ static ce_status out_filtered(const uint8_t *src, uint32_t bytes)
 	return CE_OK;
 }
 
+static ce_status out_write(const uint8_t *src, uint32_t bytes)
+{
+	return rt.eq ? out_filtered(src, bytes) : out_copy(src, bytes);
+}
+
+/* Raised a few frames at a time, each lot written before the next. */
+static ce_status out_raised(const uint8_t *src, uint32_t bytes)
+{
+	static uint8_t raised[CE_RAISE_OUT_MAX * 2 * 3];
+	uint32_t frames = bytes / rt.frame_bytes;
+	while (frames > 0) {
+		uint32_t n = smaller(frames, CE_RAISE_CHUNK);
+		uint32_t out = ce_raise_run(src, n, raised);
+		ce_status st = out_write(raised, out * rt.frame_bytes);
+		if (st != CE_OK)
+			return st;
+		src += n * rt.frame_bytes;
+		frames -= n;
+	}
+	return CE_OK;
+}
+
 ce_status ce_out_write(const void *pcm, uint32_t bytes)
 {
 	if (rt.frame_bytes == 0 || bytes % rt.frame_bytes != 0)
 		return CE_ERR_INTERNAL;
-	return rt.eq ? out_filtered(pcm, bytes) : out_copy(pcm, bytes);
+	return rt.up != 0 ? out_raised(pcm, bytes) : out_write(pcm, bytes);
 }
 
 void *ce_arena_alloc(uint32_t bytes)
@@ -295,7 +319,10 @@ static ce_status cmd_open(void)
 {
 	const volatile ce_host_block *host = rt.sh.host;
 	volatile ce_dsp_block *dsp = rt.sh.dsp;
+	/* A raised stream that ended runs on into the next, if it matches. */
+	int follow = rt.state == CE_STATE_ENDED && rt.up != 0;
 	close_stream();
+	rt.up = 0;
 	const ce_codec *codec = find_codec(host->open_codec);
 	if (codec == NULL)
 		return CE_ERR_UNSUPPORTED;
@@ -311,12 +338,23 @@ static ce_status cmd_open(void)
 		codec->close();
 		return CE_ERR_INTERNAL;
 	}
-	dsp->sample_rate = format.sample_rate;
+	uint32_t rate = format.sample_rate, total = format.total_frames;
+	if (host->open_flags & CE_OPEN_RAISE)
+		ce_raise_factor(rate, &rt.up, &rt.down);
+	if (rt.up != 0) {
+		ce_raise_open(rate, format.channels, format.bits / 8, follow);
+		rate = rate * rt.up / rt.down;
+		if (total != CE_FRAMES_UNKNOWN) {
+			uint64_t raised = ((uint64_t)total * rt.up + rt.down - 1) / rt.down;
+			total = raised < CE_FRAMES_UNKNOWN ? (uint32_t)raised : CE_FRAMES_UNKNOWN - 1;
+		}
+	}
+	dsp->sample_rate = rate;
 	dsp->channels = format.channels;
 	dsp->bits = format.bits;
-	dsp->total_frames = format.total_frames;
+	dsp->total_frames = total;
 	rt.codec = codec;
-	rt.total_frames = format.total_frames;
+	rt.total_frames = total;
 	rt.frame_bytes = format.channels * format.bits / 8;
 	rt.bytes_per_sample = format.bits / 8;
 	rt.channels = format.channels;
@@ -332,7 +370,15 @@ static ce_status cmd_seek(void)
 	uint32_t frame = rt.sh.host->seek_frame;
 	ce_status status = CE_ERR_RANGE;
 	if (rt.total_frames == CE_FRAMES_UNKNOWN || frame <= rt.total_frames) {
-		status = rt.codec->seek(frame);
+		uint32_t source = frame;
+		if (rt.up != 0) {
+			/* The source frame the output frame falls in, and its phase
+			 * there; a raised stream restarts from silence. */
+			uint64_t upsampled = (uint64_t)frame * rt.down;
+			source = (uint32_t)(upsampled / rt.up);
+			ce_raise_reset((uint32_t)(upsampled % rt.up));
+		}
+		status = rt.codec->seek(source);
 		status = status == CE_OK ? CE_OK : as_abi_error(status);
 	}
 	start_segment(frame, status);

@@ -118,6 +118,7 @@
  * only for parameters with CE_EQ_RESET, and core 0 leaves it alone when it
  * zeroes the core-1 block, so it runs on across a program reload. */
 #define CE_OPEN_EQ 0x1                /* open_flags: filter this stream */
+#define CE_OPEN_RAISE 0x2             /* open_flags: raise a rate the DAC lacks (ABI.md "Raising") */
 #define CE_EQ_RESET 0x1               /* eq_flags: the segment starts from silence */
 #define CE_EQ_FADE_WARM 256           /* frames a change runs unheard before its crossfade, unless eq_warm says */
 #define CE_EQ_FADE_SHIFT 10           /* the crossfade lasts 2^CE_EQ_FADE_SHIFT frames */
@@ -213,7 +214,7 @@ typedef struct ce_host_block {
 	uint32_t in_epoch_pos; /* in_head at which the bytes for in_want_offset start */
 	uint32_t in_status;    /* CE_OK, or CE_ERR_IO: no more bytes will come this epoch */
 	uint32_t out_tail;     /* bytes consumed from the PCM ring */
-	uint32_t open_flags;   /* OPEN: CE_OPEN_EQ */
+	uint32_t open_flags;   /* OPEN: CE_OPEN_EQ, CE_OPEN_RAISE */
 	uint32_t eq_seq;       /* odd while core 0 writes the EQ fields below, even after */
 	uint32_t eq_seg;       /* seg_id of the segment the EQ fields are for */
 	uint32_t eq_flags;     /* CE_EQ_RESET */

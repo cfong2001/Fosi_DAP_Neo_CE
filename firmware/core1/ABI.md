@@ -302,6 +302,38 @@ of format. The rest of the core-1 page after the block is core 1's own
 (`runtime/eq.h`). Hosts that never set `CE_OPEN_EQ`, such as the harnesses,
 see no change.
 
+## Raising
+
+The DAC takes 32, 44.1, 48, 88.2, 96, 176.4 and 192 kHz. An OPEN with
+`CE_OPEN_RAISE` in `open_flags` raises a stream at another rate core 1 can
+reach by a small factor, before the EQ:
+
+| Stream | Factor | Plays at |
+|---|---|---|
+| 8, 11.025, 12 kHz | 4 | 32, 44.1, 48 kHz |
+| 16, 22.05, 24 kHz | 2 | 32, 44.1, 48 kHz |
+| 64 kHz | 3 | 192 kHz |
+| 128 kHz | 3/2 | 192 kHz |
+
+Any other rate, such as 37.8 kHz, plays as it is. The format published
+after OPEN is the raised one: `sample_rate` is the rate it plays at and
+`total_frames` is the source's frames times the factor, rounded up. Every
+frame number core 0 sees or sends, `seek_frame` and `seg_frame` included,
+counts raised frames. A seek lands exactly on `seek_frame`: core 1 seeks
+the codec to the source frame it falls in and restarts the filter from
+silence at the right phase.
+
+The filter is a polyphase FIR per factor, Kaiser-windowed sincs cut off
+just under the source's Nyquist frequency (images 80 dB down from 0.55
+times the source rate), written by `tools/raise_coefs.py` into
+`runtime/raise_coefs.h`; `harness/raise_model.py` is the model core 1
+must equal bit for bit. Samples run at 24-bit scale (16-bit shifted up 8),
+taps are Q30, and the output rounds to the stream's depth, saturating. A
+stream that follows one that ended (`CE_END`) in the same format runs on
+from its filter state, as one gapless stream would; any other OPEN, and
+every SEEK, starts from silence. The state does not outlive a program
+reload.
+
 ## Errors
 
 | Code | Name | Meaning | Reported in |
@@ -345,6 +377,7 @@ words, so single reads and writes of them are atomic.
 
 ## Versions
 
+- 2, with raising: `CE_OPEN_RAISE`; an OPEN without it behaves as before.
 - 2, with the EQ crossfade: `out_lead` and `eq_warm` extend the core-0
   block from 684 to 692 bytes; zero in both behaves as before but for the
   crossfade.

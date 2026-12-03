@@ -295,12 +295,23 @@ struct TestSink {
     paused: bool,
     formats: Vec<Format>,
     volume: u8,
+    /// Each change asked for while something was pending, and the bytes
+    /// pending then.
+    changes: Vec<(Format, usize)>,
+    /// Plays 200 bytes per poll, slower than core 1 decodes.
+    slow: bool,
 }
 
 impl Sink for TestSink {
     fn configure(&mut self, format: Format) {
-        assert!(self.pending.is_empty());
+        // A change of rate waits for the sink to play out; the rest joins.
+        let joins = self.formats.last().is_some_and(|f| f.rate == format.rate);
+        assert!(joins || self.pending.is_empty());
         self.formats.push(format);
+    }
+    fn change(&mut self, next: Format) -> bool {
+        self.changes.push((next, self.pending.len()));
+        self.formats.last().is_some_and(|f| f.rate == next.rate)
     }
     fn space(&self) -> usize {
         8192 - self.pending.len()
@@ -366,7 +377,7 @@ fn step(p: &mut P, notices: &mut Vec<Notice>) {
     }
     let sink = p.sink_mut();
     if !sink.paused {
-        let n = sink.pending.len().min(1000);
+        let n = sink.pending.len().min(if sink.slow { 200 } else { 1000 });
         let played: Vec<u8> = sink.pending.drain(..n).collect();
         sink.played.extend(played);
     }
@@ -461,6 +472,28 @@ fn another_program_or_format_waits_for_the_ring_and_the_sink() {
     assert_eq!(p.sink().formats, [F44, F8K]);
     assert_eq!(p.core1_mut().loads, [Codec::Wav, Codec::Mp3]);
     assert_eq!(p.transport(), Transport::Stopped);
+}
+
+#[test]
+fn a_format_the_sink_joins_is_set_at_once_and_one_it_cannot_after_an_end() {
+    let mono = Format { channels: 1, ..F44 };
+    let ts = [
+        track(1, Codec::Mp3, F44, 1500),
+        track(2, Codec::Mp3, mono, 700),
+        track(3, Codec::Mp3, F8K, 900),
+    ];
+    let mut p = player(ts.iter().copied().map(Some).collect());
+    p.sink_mut().slow = true;
+    run(&mut p);
+    let want: Vec<u8> = ts.iter().flat_map(|t| pcm(t, 0..t.frames)).collect();
+    assert_eq!(p.sink().played, want);
+    assert_eq!(p.sink().formats, [F44, mono, F8K]);
+    let changes = &p.sink().changes;
+    // The channel change: asked once, with track 1 still pending.
+    assert_eq!(changes.iter().filter(|c| c.0 == mono).count(), 1);
+    // The rate change: asked on each poll until track 2 has played out.
+    let to_8k: Vec<usize> = changes.iter().filter(|c| c.0 == F8K).map(|c| c.1).collect();
+    assert!(to_8k.len() > 1 && to_8k.iter().all(|&n| n > 0), "{to_8k:?}");
 }
 
 #[test]

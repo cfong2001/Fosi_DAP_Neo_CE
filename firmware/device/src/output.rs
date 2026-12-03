@@ -7,11 +7,18 @@
 //! before the panel, steps it between its own stages, and the engine
 //! finishes it, so its 181 ms of waits pass while the panel, the eMMC,
 //! the card and the library come up. No start runs before it ends. A
-//! start then follows the
-//! overlay's track start (mod33 0x03088e92: I2S reset, DAC rate, volume,
-//! I2S open, DMA, 80 ms, transmit), except that the 80 ms pass while the
-//! engine goes on ([`Output::service`]). Stop is the overlay's close
-//! (0x0308a926).
+//! start follows the overlay's track start (mod33 0x03088e92: I2S reset,
+//! DAC rate, volume, I2S open, DMA, transmit) with the DAC muted
+//! ([`dac::mute`]) and the ring fed silence, and unmutes [`SETTLE_MS`]
+//! later, while the engine goes on ([`Output::service`]). Stock waits
+//! 80 ms between the DMA and the bit clock; nothing it guards is
+//! documented, and DESIGN.md, "Audio output", gives the bound used here.
+//! Stop mutes first, then is the overlay's close (0x0308a926).
+//!
+//! Only a change of rate stops the clocks. A stream in another width or
+//! channel count at the same rate joins the one before it in the ring
+//! ([`Sink::change`]); before a change of rate the last 2 ms queued fade
+//! out (`Staging::end_here`), so the stop starts from silence.
 //!
 //! DMA channel 5 loops over two descriptors, the two halves of the ring
 //! (`crates/hal/src/dma_irq.rs`), and the DMAC's block interrupt, the most
@@ -24,11 +31,12 @@
 //! when core 1's PCM must all move out first, it takes up to its 64 KiB
 //! (85 ms at 96 kHz and 24 bits), so the reload stays gapless.
 //!
-//! The ring holds I2S FIFO words: 16-bit frames as one word, left in the
-//! low half; 24-bit samples as one word each, left-justified. Mono is
-//! written to both channels. A rate I2S cannot clock (it runs at 44.1, 48,
-//! 88.2, 96, 176.4 and 192 kHz) is consumed without output and shown on
-//! the screen.
+//! The ring holds I2S FIFO words, always 24-bit ones, a sample a word,
+//! left-justified: 16-bit samples fill the top 16 bits. Mono is written
+//! to both channels. A rate the DAC cannot take (it runs at 32, 44.1, 48,
+//! 88.2, 96, 176.4 and 192 kHz; core 1 raises 8 to 24 kHz and 64 and
+//! 128 kHz to one of them) is consumed without output and shown on the
+//! screen.
 //!
 //! Volume is the DAC's: a step reaches it at once, over I2C. Core 1
 //! applies the EQ and ReplayGain before the PCM gets here
@@ -54,11 +62,14 @@ const HALF_MAX: usize = 1024;
 /// What the engine keeps staged.
 pub const TARGET_MS: u32 = 20;
 /// A start with less than both halves staged waits this long for more.
-/// Both halves are enough: the 80 ms before the bit clock
-/// (`DMA_SETTLE_MS`) stage the rest of the target.
+/// Both halves are enough: the ring plays silence for [`SETTLE_MS`] and
+/// more stages meanwhile.
 const SHORT_START_MS: u32 = 20;
-/// Stock's wait between starting the DMA and the bit clock (mod33 0x03088fe8).
-const DMA_SETTLE_MS: u32 = 80;
+/// From the bit clock's start to the unmute: the DAC's filters fill with
+/// the silence fed meanwhile, 39.5 frames at most, 1.23 ms at 32 kHz, and
+/// its clock switch takes 150 us; the rest is margin. Stock waits 80 ms
+/// between the DMA and the bit clock (mod33 0x03088fe8).
+const SETTLE_MS: u32 = 4;
 
 static STAGED: Staging<STAGING_WORDS> = Staging::new();
 
@@ -127,6 +138,9 @@ static HOLD: AtomicBool = AtomicBool::new(false);
 static IN_RING: AtomicU32 = AtomicU32::new(0);
 /// A refill ran out while a stream played.
 static SHORT: AtomicBool = AtomicBool::new(false);
+/// The refill writes silence and leaves the queue alone: while the DAC
+/// settles after a start.
+static GATE: AtomicBool = AtomicBool::new(false);
 /// The channel runs and the ring is the interrupt's.
 static LIVE: AtomicBool = AtomicBool::new(false);
 
@@ -178,11 +192,13 @@ pub fn refill() {
     };
     let at = (dma::source(&mut bus).wrapping_sub(ring.words.as_ptr() as u32) / 4) as usize;
     let done = usize::from(at < half);
-    let filled = feed.fill(
-        &mut ring.words[done * half..(done + 1) * half],
-        &STAGED,
-        !HOLD.load(Ordering::Acquire),
-    );
+    let words = &mut ring.words[done * half..(done + 1) * half];
+    let filled = if GATE.load(Ordering::Acquire) {
+        words.fill(0);
+        Default::default()
+    } else {
+        feed.fill(words, &STAGED, !HOLD.load(Ordering::Acquire))
+    };
     ring.real[done] = filled.words as u32;
     IN_RING.store(ring.real[0] + ring.real[1], Ordering::Release);
     if filled.short {
@@ -193,19 +209,18 @@ pub fn refill() {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Run {
     Stopped,
-    /// The DMA runs; the bit clock starts at this millisecond.
+    /// The clocks run, the DAC is muted and the ring plays silence; at
+    /// this millisecond the DAC unmutes and the ring takes the queue.
     Settling(u32),
     Running,
 }
 
-/// The I2S mode for a stream, if I2S can clock it.
-fn mode(format: Format) -> Option<(Rate, i2s::Width, Width)> {
-    let rate = Rate::ALL.into_iter().find(|r| r.hz() == format.rate)?;
-    Some(if format.bits == 16 {
-        (rate, i2s::Width::Bits16, Width::Packed16)
-    } else {
-        (rate, i2s::Width::Bits24, Width::Word24)
-    })
+/// I2S words per frame: two 24-bit words, whatever the stream.
+const WPF: usize = Width::Word24.words_per_frame();
+
+/// The DAC rate for a stream, if it plays.
+fn mode(format: Format) -> Option<Rate> {
+    Rate::ALL.into_iter().find(|r| r.hz() == format.rate)
 }
 
 /// Frames in a half at `rate`: about 2.9 ms.
@@ -222,7 +237,7 @@ fn half_frames(rate: u32) -> usize {
 pub struct Output {
     bus: Board,
     format: Option<Format>,
-    mode: Option<(Rate, i2s::Width, Width)>,
+    mode: Option<Rate>,
     dac_up: bool,
     /// The power-up, until it ends.
     rising: Option<Rising>,
@@ -318,10 +333,6 @@ impl Output {
         self.format.map(|f| (f, self.mode.is_some()))
     }
 
-    fn words_per_frame(&self) -> usize {
-        self.mode.map_or(1, |(_, _, w)| w.words_per_frame())
-    }
-
     fn frame_bytes(&self) -> u64 {
         self.format.map_or(4, |f| u64::from(f.frame_bytes()))
     }
@@ -338,7 +349,8 @@ impl Output {
             }
             Run::Settling(at) => {
                 if board::now_ms().wrapping_sub(at) as i32 >= 0 {
-                    i2s::start_tx(&mut self.bus);
+                    GATE.store(false, Ordering::Release);
+                    let _ = dac::mute(&mut self.bus, false);
                     self.run = Run::Running;
                 }
             }
@@ -355,28 +367,26 @@ impl Output {
         }
     }
 
-    /// Starts the DMA on the words staged, both halves filled first; the
-    /// bit clock follows once it has settled.
+    /// Starts the clocks and the DMA on silence with the DAC muted; the
+    /// DAC unmutes and the ring takes the queue once it has settled.
     fn start(&mut self) {
-        let Some((rate, width, _)) = self.mode else {
+        let Some(rate) = self.mode else {
             return;
         };
         let bus = &mut self.bus;
+        let _ = dac::mute(bus, true);
         i2s::hold_reset(bus);
         let _ = dac::set_rate(bus, rate);
         let _ = dac::set_volume(bus, self.volume, Balance::CENTRE);
-        i2s::start(bus, rate, width);
+        i2s::start(bus, rate, i2s::Width::Bits24);
         // SAFETY: the channel is stopped, so the ring is the engine's.
         let ring = unsafe { ring() };
         let half = ring.half;
-        let play = !HOLD.load(Ordering::Relaxed);
-        if let Some(feed) = ring.feed.as_mut() {
-            for (k, words) in ring.words[..2 * half].chunks_exact_mut(half).enumerate() {
-                ring.real[k] = feed.fill(words, &STAGED, play).words as u32;
-            }
-        }
-        IN_RING.store(ring.real[0] + ring.real[1], Ordering::Release);
+        ring.words[..2 * half].fill(0);
+        ring.real = [0; 2];
+        IN_RING.store(0, Ordering::Release);
         SHORT.store(false, Ordering::Release);
+        GATE.store(true, Ordering::Release);
         ring.bus = Some(*bus);
         let items_address = ring.items.as_ptr() as u32;
         dma_irq::ring(
@@ -390,12 +400,15 @@ impl Output {
             LIVE.store(false, Ordering::Release);
             return;
         }
-        self.run = Run::Settling(board::now_ms().wrapping_add(DMA_SETTLE_MS));
+        i2s::start_tx(bus);
+        self.run = Run::Settling(board::now_ms().wrapping_add(SETTLE_MS));
     }
 
-    /// Stops the bit clock and the DMA and drops what was staged.
+    /// Mutes the DAC, stops the bit clock and the DMA and drops what was
+    /// staged.
     fn halt(&mut self) {
         if self.run != Run::Stopped {
+            let _ = dac::mute(&mut self.bus, true);
             // A refill that comes now leaves the ring alone.
             LIVE.store(false, Ordering::Release);
             i2s::stop_tx(&mut self.bus);
@@ -424,20 +437,33 @@ impl Output {
 
 impl Sink for Output {
     fn configure(&mut self, format: Format) {
-        self.halt();
+        let rate = mode(format);
+        let joins = rate.is_some() && rate == self.mode;
         self.format = Some(format);
-        self.mode = mode(format);
-        if let Some((_, _, width)) = self.mode {
-            let wpf = width.words_per_frame();
-            let per_ms = format.rate as usize * wpf / 1000;
+        if joins {
+            return;
+        }
+        self.halt();
+        self.mode = rate;
+        if rate.is_some() {
+            let per_ms = format.rate as usize * WPF / 1000;
             self.target_words = per_ms * TARGET_MS as usize;
             // SAFETY: halted above, so the ring is the engine's.
             let ring = unsafe { ring() };
-            ring.half = half_frames(format.rate) * wpf;
+            ring.half = half_frames(format.rate) * WPF;
             self.start_words = (2 * ring.half).min(self.target_words);
-            ring.feed = Some(Feed::new(width, format.rate, &STAGED));
+            ring.feed = Some(Feed::new(Width::Word24, format.rate, &STAGED));
             ring.real = [0; 2];
         }
+    }
+
+    /// The clocks stay for the same rate; another fades out first.
+    fn change(&mut self, next: Format) -> bool {
+        if self.mode.is_some() && mode(next) == self.mode {
+            return true;
+        }
+        STAGED.end_here();
+        false
     }
 
     fn space(&self) -> usize {
@@ -450,11 +476,11 @@ impl Sink for Output {
             self.target_words
         };
         let room = target.saturating_sub(STAGED.len());
-        room.min(STAGED.free()) / self.words_per_frame() * self.frame_bytes() as usize
+        room.min(STAGED.free()) / WPF * self.frame_bytes() as usize
     }
 
     fn write(&mut self, pcm: &[u8]) {
-        let Some((format, (_, _, width))) = self.format.zip(self.mode) else {
+        let Some(format) = self.format.filter(|_| self.mode.is_some()) else {
             return;
         };
         if self.dry {
@@ -464,23 +490,14 @@ impl Sink for Output {
         let bytes = format.frame_bytes() as usize;
         let frames = pcm.len() / bytes;
         let stereo = format.channels == 2;
-        match width {
-            Width::Packed16 => STAGED.push(frames, |i| {
-                let f = &pcm[i * bytes..];
-                let left = u32::from(u16::from_le_bytes([f[0], f[1]]));
-                let right = if stereo {
-                    u32::from(u16::from_le_bytes([f[2], f[3]]))
-                } else {
-                    left
-                };
-                left | right << 16
-            }),
-            Width::Word24 => STAGED.push(2 * frames, |i| {
-                let at = i / 2 * bytes + if stereo { i % 2 * 3 } else { 0 };
-                let s = &pcm[at..at + 3];
-                u32::from(s[0]) << 8 | u32::from(s[1]) << 16 | u32::from(s[2]) << 24
-            }),
-        }
+        // Bytes per sample, 2 or 3; a 16-bit sample is the top of a word.
+        let size = usize::from(format.bits / 8);
+        STAGED.push(WPF * frames, |i| {
+            let at = i / 2 * bytes + if stereo { i % 2 * size } else { 0 };
+            let s = &pcm[at..at + size];
+            let low = if size == 3 { u32::from(s[0]) << 8 } else { 0 };
+            low | u32::from(s[size - 2]) << 16 | u32::from(s[size - 1]) << 24
+        });
         self.waited_ms = 0;
     }
 
@@ -489,7 +506,7 @@ impl Sink for Output {
             return 0;
         }
         let words = STAGED.len() + IN_RING.load(Ordering::Acquire) as usize;
-        words / self.words_per_frame() * self.frame_bytes() as usize
+        words / WPF * self.frame_bytes() as usize
     }
 
     /// A pause ramps down and holds, with the DMA running on silence, so
