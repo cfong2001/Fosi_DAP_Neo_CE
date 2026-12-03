@@ -59,7 +59,7 @@ use board::{Board, Clock, Slot};
 use input::Keyboard;
 use library::{Library, SdFile, Tracks};
 use neo_playback::dsp::Design;
-use neo_playback::settings::{Look, Path};
+use neo_playback::settings::Path;
 use neo_ui::input::Raw;
 use output::{Output, Rising};
 use programs::Store;
@@ -570,11 +570,23 @@ pub fn settings_changed() {
     UNSAVED_SINCE.store(board::now_ms().max(1), Ordering::Relaxed);
 }
 
+/// A save under way: the main loop writes one changed block a pass, each
+/// in its own engine lock, so a frame or a key waits for one card write at
+/// most, not for the file.
+static SAVING: AtomicBool = AtomicBool::new(false);
+
 fn tick_settings(now: u32) {
     let since = UNSAVED_SINCE.load(Ordering::Relaxed);
     if since != 0 && now.wrapping_sub(since) > SAVE_AFTER_MS {
         UNSAVED_SINCE.store(0, Ordering::Relaxed);
-        with_player(save);
+        with_player(note);
+        SAVING.store(true, Ordering::Relaxed);
+    }
+    if SAVING.load(Ordering::Relaxed) {
+        // Done or failed: a failure waits for the next change, as before.
+        if neo_rt::engine(|| library::get_mut().save_step()) != Some(false) {
+            SAVING.store(false, Ordering::Relaxed);
+        }
     }
 }
 
@@ -686,13 +698,6 @@ fn note(player: &mut Play) {
         library.settings.last_frame = heard;
     }
     library.settings.volume = volume;
-}
-
-/// [`note`], then writes the settings file if it changed.
-#[inline(never)]
-fn save(player: &mut Play) {
-    note(player);
-    library::get_mut().save();
 }
 
 pub fn step_volume(player: &mut Play, up: bool) {

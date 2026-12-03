@@ -133,8 +133,15 @@ fn cfg_text() -> &'static mut [u8; MAX_BYTES] {
     unsafe { &mut *CFG_TEXT.0.get() }
 }
 
-/// FNV-1a of the settings' text, to know a change without a second copy
-/// of the settings.
+/// Blocks in a full `/NEOCE.CFG`.
+const CFG_BLOCKS: usize = MAX_BYTES / 512;
+
+/// FNV-1a of block `i` of the settings' text, to know a change without a
+/// second copy of the settings.
+fn block_hash(text: &[u8; MAX_BYTES], i: usize) -> u32 {
+    text_hash(&text[i * 512..i * 512 + 512])
+}
+
 fn text_hash(text: &[u8]) -> u32 {
     text.iter().fold(0x811C_9DC5, |h, &b| {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
@@ -576,10 +583,10 @@ pub struct Library {
     /// A path being built, here rather than on the stack, since what uses
     /// it (a playlist's import) goes deep.
     path: [u8; 384],
-    /// The hash of the settings' text as the card holds it, so only a
-    /// change is written.
+    /// The hash of each block of `/NEOCE.CFG` as the card holds it, 0 where
+    /// not known, so only a changed block is written.
     #[cfg_attr(feature = "read-only", allow(dead_code))]
-    stored: Option<u32>,
+    on_card: [u32; CFG_BLOCKS],
     /// The index's card, as `Census::fingerprint` (low word): a queue the
     /// settings keep is of this card's library positions only.
     fingerprint: u32,
@@ -632,7 +639,7 @@ impl Library {
             resumed: None,
             settings: Settings::default(),
             path: [0; 384],
-            stored: None,
+            on_card: [0; CFG_BLOCKS],
             fingerprint: 0,
             up_next: UpNext::new(),
             edits: [None; EDITS],
@@ -744,12 +751,10 @@ impl Library {
         }
         // In place: a Settings by value would cost the mount's stack its
         // size twice over.
-        if !read_settings(&mut self.settings) {
+        self.on_card = [0; CFG_BLOCKS];
+        if !read_settings(&mut self.settings, &mut self.on_card) {
             self.settings.read(b"");
         }
-        self.stored = self
-            .settings_text()
-            .map(|(text, len)| text_hash(&text[..len]));
         let census = Census::new(vol);
         // An index file whose header is sound is used at once, before the
         // census says whether it still fits the card.
@@ -1327,42 +1332,53 @@ impl Library {
     #[cfg(not(feature = "read-only"))]
     #[inline(never)]
     pub fn save(&mut self) -> bool {
-        let Some((text, len)) = self.settings_text() else {
-            return false;
-        };
-        let hash = text_hash(&text[..len]);
-        if self.stored == Some(hash) {
-            return true;
+        loop {
+            match self.save_step() {
+                Some(true) => return true,
+                Some(false) => {}
+                None => return false,
+            }
         }
-        let Some(vol) = volume() else {
-            return false;
-        };
-        let saved = match open_root(SETTINGS) {
+    }
+
+    /// Writes the first block of `/NEOCE.CFG` that differs from the
+    /// settings, so a caller can take the engine lock a block at a time:
+    /// Some(true) once the card holds them, None on a failure.
+    #[cfg(not(feature = "read-only"))]
+    pub fn save_step(&mut self) -> Option<bool> {
+        let (text, len) = self.settings_text()?;
+        let vol = volume()?;
+        match open_root(SETTINGS) {
             Some(mut file) if file.size() >= len as u64 => {
                 let end = (file.size() as usize).min(MAX_BYTES).div_ceil(512);
-                (0..end).all(|i| {
-                    let block: &[u8; 512] =
-                        text[i * 512..i * 512 + 512].try_into().unwrap_or(&[0; 512]);
-                    vol.rewrite(&mut file, block).is_ok()
-                })
+                let Some(i) = (0..end).find(|&i| block_hash(text, i) != self.on_card[i]) else {
+                    return Some(true);
+                };
+                let block: &[u8; 512] = text[i * 512..i * 512 + 512].try_into().ok()?;
+                file.seek((i * 512) as u64);
+                vol.rewrite(&mut file, block).ok()?;
+                self.on_card[i] = block_hash(text, i);
+                Some(false)
             }
-            _ if self.staged.file.is_none() => vol
-                .create(b"NEOCE   CFG")
-                .and_then(|mut file| {
-                    vol.write_at(&mut file, 0, &text[..])?;
-                    vol.commit(file, MAX_BYTES as u64)
-                })
-                .is_ok(),
-            _ => false,
-        };
-        if saved {
-            self.stored = Some(hash);
+            _ if self.staged.file.is_none() => {
+                vol.create(b"NEOCE   CFG")
+                    .and_then(|mut file| {
+                        vol.write_at(&mut file, 0, &text[..])?;
+                        vol.commit(file, MAX_BYTES as u64)
+                    })
+                    .ok()?;
+                for (i, hash) in self.on_card.iter_mut().enumerate() {
+                    *hash = block_hash(text, i);
+                }
+                Some(true)
+            }
+            _ => None,
         }
-        saved
     }
 
     /// The settings' text, then newlines to MAX_BYTES (the reader looks at
     /// that much at most), and its length.
+    #[cfg_attr(feature = "read-only", allow(dead_code))]
     fn settings_text(&self) -> Option<(&'static mut [u8; MAX_BYTES], usize)> {
         let text = cfg_text();
         let len = self.settings.write(text)?;
@@ -1372,6 +1388,11 @@ impl Library {
     #[cfg(feature = "read-only")]
     pub fn save(&mut self) -> bool {
         false
+    }
+
+    #[cfg(feature = "read-only")]
+    pub fn save_step(&mut self) -> Option<bool> {
+        None
     }
 
     /// Before the power goes: a half-written index file gives its
@@ -1390,9 +1411,9 @@ fn open_root(path: &str) -> Option<File> {
     vol.open_file(&entry).ok()
 }
 
-/// Reads `/NEOCE.CFG` into `into`; false, leaving it as it was, without
-/// one.
-fn read_settings(into: &mut Settings) -> bool {
+/// Reads `/NEOCE.CFG` into `into` and the hash of each of its blocks
+/// into `on_card`; false, leaving both as they were, without one.
+fn read_settings(into: &mut Settings, on_card: &mut [u32; CFG_BLOCKS]) -> bool {
     let Some(mut file) = open_root(SETTINGS) else {
         return false;
     };
@@ -1403,6 +1424,9 @@ fn read_settings(into: &mut Settings) -> bool {
     let Ok(n) = vol.read(&mut file, text) else {
         return false;
     };
+    for (i, hash) in on_card.iter_mut().enumerate().take(n / 512) {
+        *hash = block_hash(text, i);
+    }
     into.read(&text[..n]);
     true
 }
