@@ -232,6 +232,20 @@ impl Bank {
         Some(slot as u8)
     }
 
+    /// Gives custom preset `slot` new gains.
+    pub fn set(&mut self, slot: u8, gains: &[i16; 31]) {
+        if let Some(Some(c)) = self.slots.get_mut(usize::from(slot)) {
+            c.gains = *gains;
+        }
+    }
+
+    /// Empties `slot`.
+    pub fn remove(&mut self, slot: u8) {
+        if let Some(s) = self.slots.get_mut(usize::from(slot)) {
+            *s = None;
+        }
+    }
+
     fn has(&self, name: &Name) -> bool {
         self.slots.iter().flatten().any(|c| c.name == *name) || NAMES.contains(&name.as_str())
     }

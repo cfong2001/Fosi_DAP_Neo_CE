@@ -1,7 +1,9 @@
 //! The settings file: what it writes reads back, and what it cannot use
 //! stays at its default.
 
+use neo_eq::presets::{self, Bank, Choice, Name, SLOTS};
 use neo_playback::Repeat;
+use neo_playback::dsp::Design;
 use neo_playback::dsp::{Preamp, RgMode};
 use neo_playback::settings::{MAX_BYTES, Path, ScopeKind, Settings};
 
@@ -40,6 +42,12 @@ fn every_setting_reads_back_and_the_file_keeps_its_length() {
     s.playlist = s.last;
     s.order_first = s.last;
     s.eq.gains = [-120; 31];
+    s.eq_preset = Name::new(&"é".repeat(20));
+    for slot in 0..SLOTS {
+        s.eq_bank.add(Choice::Card, &[-120; 31]);
+        let c = s.eq_bank.slots[slot].as_mut().unwrap();
+        c.name = Name::new(&format!("{slot}{}", "é".repeat(20)));
+    }
     let mut big = [0u8; MAX_BYTES];
     assert!(s.write(&mut big).is_some());
     assert_eq!(Settings::parse(&big), s);
@@ -69,4 +77,82 @@ fn unknown_or_bad_lines_keep_defaults() {
             .look
             .lyrics
     );
+}
+
+#[test]
+fn custom_presets_and_the_preset_name_read_back() {
+    let mut s = Settings::default();
+    let rock = presets::gains(11);
+    let mut edited = rock;
+    edited[3] = -35;
+    let slot = s.eq_bank.add(Choice::BuiltIn(11), &edited).unwrap();
+    s.eq_bank.add(Choice::Card, &[5; 31]).unwrap();
+    s.eq_bank.add(Choice::Card, &[9; 31]).unwrap();
+    s.eq_bank.remove(1);
+    let reused = s.eq_bank.add(Choice::Off, &[-7; 31]).unwrap();
+    assert_eq!(reused, 1, "a freed slot is reused");
+    s.eq.enabled = true;
+    s.eq.gains = edited;
+    s.eq_preset = Name::new("Rock edit");
+    let mut file = [0u8; MAX_BYTES];
+    let len = s.write(&mut file).unwrap();
+    let text = core::str::from_utf8(&file[..len]).unwrap();
+    assert!(text.contains("\neq-preset Rock edit\n"), "{text}");
+    assert!(text.contains("\neq-custom-2 Custom 1: -7 -7 "), "{text}");
+    assert!(text.contains("\neq-custom-3 Custom 2: 9 9 "), "{text}");
+    let back = Settings::parse(&file);
+    assert_eq!(back, s);
+    assert_eq!(back.eq_bank.len(), 3);
+    assert_eq!(
+        back.eq_bank
+            .choose(true, &back.eq.gains, Some(back.eq_preset.as_str())),
+        Choice::Custom(slot)
+    );
+    // A second write of what was read is the same file.
+    let mut again = [0u8; MAX_BYTES];
+    assert_eq!(back.write(&mut again), Some(len));
+    assert_eq!(file, again);
+}
+
+#[test]
+fn an_older_file_sounds_the_same() {
+    // Written before custom presets: no eq-preset, no eq-custom lines.
+    let gains = "60 55 48 40 30 20 10 5 -10 -15 -20 -18 -12 -5 3 5 12 20 30 25 15 8 -20 -35 -50 -30 10 40 60 80 -40";
+    let old = format!("neo-settings 1\nvolume 40\neq on\neq-gains {gains}\neq-preamp -35\n");
+    let s = Settings::parse(old.as_bytes());
+    assert!(s.eq.enabled);
+    assert_eq!(s.eq.gains[29], 80);
+    assert_eq!(s.eq.preamp, Preamp::Fixed(-35));
+    assert_eq!(s.eq_bank, Bank::EMPTY);
+    assert_eq!(s.eq_preset.as_str(), "");
+    assert_eq!(s.eq_bank.choose(true, &s.eq.gains, None), Choice::Card);
+    // The same design, so the same sound, after a round trip.
+    let mut file = [0u8; MAX_BYTES];
+    s.write(&mut file).unwrap();
+    let back = Settings::parse(&file);
+    for rate in [44100, 48000, 96000] {
+        let (a, b) = (Design::new(&s.eq, rate), Design::new(&back.eq, rate));
+        assert_eq!(a.bands, b.bands);
+        assert_eq!(a.preamp, b.preamp);
+    }
+    // An old file's built-in shapes that match no preset now read as the
+    // card's own curve; flat with EQ off stays off.
+    let off = Settings::parse(b"neo-settings 1\neq off\n");
+    assert_eq!(
+        off.eq_bank.choose(off.eq.enabled, &off.eq.gains, None),
+        Choice::Off
+    );
+}
+
+#[test]
+fn bad_custom_lines_are_ignored() {
+    let s = Settings::parse(
+        b"neo-settings 1\neq-custom-0 A: 1\neq-custom-9 B: 1\neq-custom-2 : 1 2\n\
+          eq-custom-3 Short: 1 2 3\neq-custom-4 No colon 1 2 3\neq-customs-1 C: 1\n",
+    );
+    assert_eq!(s.eq_bank, Bank::EMPTY);
+    let line = format!("neo-settings 1\neq-custom-8 Loud: {}\n", "999 ".repeat(31));
+    let s = Settings::parse(line.as_bytes());
+    assert_eq!(s.eq_bank.slots[7].unwrap().gains, [120; 31], "gains clamp");
+    assert_eq!(s.eq_bank.slots[7].unwrap().name.as_str(), "Loud");
 }
