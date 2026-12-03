@@ -94,8 +94,8 @@ def volume_card(volume):
     return mmc_model.sparse((IMAGES / f'{volume}.sparse').read_bytes()) if volume else None
 
 
-def boot(raw, initial_sp=None, volume=VOLUME, card=None, core1=False, watch=(0, 0)):
-    board = Board(raw, card=card or volume_card(volume), core1=core1)
+def boot(raw, initial_sp=None, volume=VOLUME, card=None, core1=False, watch=(0, 0), retained=None):
+    board = Board(raw, card=card or volume_card(volume), core1=core1, retained=retained)
     board.watch = watch
     # Power key down (it was pressed to switch on), OK up, wheel at rest.
     board.pins = {POWER_KEY: 1, OK_KEY: 1, WHEEL_A: 0, WHEEL_B: 0}

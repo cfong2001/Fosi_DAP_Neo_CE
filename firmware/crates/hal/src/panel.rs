@@ -251,7 +251,9 @@ pub const MAX_WORDS: u32 = crate::dma::MAX_BLOCK_WORDS;
 /// 200 MHz, against 1.2 ms for the largest transfer at the slowest timing.
 pub const IDLE_POLLS: u32 = 200_000;
 
-/// The panel after [`Panel::start`].
+/// The panel after [`Panel::start`]. Copied only so that the guard
+/// (device `guard`) can put it to sleep before a reset.
+#[derive(Clone, Copy)]
 pub struct Panel(());
 
 /// A panel out of reset that has not had [`INIT`] yet.

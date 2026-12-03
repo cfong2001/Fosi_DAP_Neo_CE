@@ -232,6 +232,8 @@ pub struct Link<P, R> {
     eq_seq: u32,
     /// `out_lead`, written again at each load.
     lead: u32,
+    /// See [`Link::silent`].
+    silent: bool,
 }
 
 impl<P: Port, R: Reader> Link<P, R> {
@@ -260,6 +262,7 @@ impl<P: Port, R: Reader> Link<P, R> {
             raise: false,
             eq_seq: 0,
             lead: 0,
+            silent: false,
         }
     }
 
@@ -356,6 +359,13 @@ impl<P: Port, R: Reader> Link<P, R> {
     pub fn can_follow(&mut self) -> bool {
         self.note_played();
         self.streams.len() < MAX_STREAMS
+    }
+
+    /// Core 1 did not answer READY in time after its last release and has
+    /// not answered since: it runs nothing. A hang inside a stream ends in
+    /// a stall timeout instead, and the reload after it answers.
+    pub fn silent(&self) -> bool {
+        self.silent
     }
 
     /// Checks `image`, places it and releases core 1 (ABI.md "Load and
@@ -589,6 +599,7 @@ impl<P: Port, R: Reader> Link<P, R> {
             });
         }
         if p.read32(CE_MB_BASE + CE_MB_B2A_STATUS) & CE_MB_CHANNEL0 == 0 {
+            self.silent |= now > deadline;
             return if now > deadline {
                 Err(LinkError::Timeout(Wait::Ready))
             } else {
@@ -613,6 +624,7 @@ impl<P: Port, R: Reader> Link<P, R> {
             return Err(LinkError::Protocol(Violation::Identity));
         }
         self.boot = Boot::Ready;
+        self.silent = false;
         self.since = now;
         self.events.push(Event::Ready);
         Ok(())

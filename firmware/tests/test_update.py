@@ -15,10 +15,13 @@ disk with its FAT32 volume 64 sectors in.
    release/DP3_V137_CE_minimal.img on DAP Sys. It must make exactly
    stock's writes in stock's order, leave both slots (device-3 sectors 0
    and 0x18000) holding the file's 13 MiB transfer, start the watchdog
-   with the shortest timeout and say so on the screen.
-3. No update file: no write, and boot reaches the main loop.
+   with the shortest timeout, say so on the screen, and the watchdog
+   resets the chip.
+3. No update file: no write, and boot reaches the main loop. The watchdog
+   starts only after the update path, as the guard's (TORR 0xD).
 4. A file with a bad magic (DP3_V137.IMG) and one whose mirror differs
-   (RKNANOFW.IMG): no write, the reason on the screen, then the main loop.
+   (RKNANOFW.IMG): no write, the reason on the screen, then the main loop,
+   again with only the guard's watchdog.
 5. The next boot with the file still on DAP Sys. Stock, on the eMMC its
    install left, with module 0's RAM reset, SAVEINFO as its settings save
    kept it and module 21's own Service handler 0x0307d2c4 run: it detects
@@ -57,7 +60,7 @@ import ram_map  # noqa: E402
 import stock_oracle  # noqa: E402
 import stock_storage  # noqa: E402
 import test_play  # noqa: E402
-from machine import Board  # noqa: E402
+from machine import Board, ChipReset  # noqa: E402
 from rknano_image import Image  # noqa: E402
 
 UPDATE = REPO / 'release' / 'DP3_V137_CE_minimal.img'
@@ -73,6 +76,8 @@ PARTITION = 0x40
 TRANSFER = 0xD00000              # (mirror + 0x104000) & ~0xFFFFF for the file
 MODULE8_CODE = (0x0307E53C, 0x0307E95C)   # module 8 and the two context words
 WDT = {0x40120000: 'CR', 0x40120004: 'TORR', 0x4012000C: 'CRR'}
+# The guard's start after the update path returns (device/src/guard.rs).
+GUARD_START = [('CR', 0x16), ('TORR', 0xD), ('CRR', 0x76), ('CR', 0x17)]
 BOOT_LIMIT = 40_000_000
 INSTALL_LIMIT = 4_000_000_000
 
@@ -251,6 +256,11 @@ def lines(panel):
     return out
 
 
+def guard_only(watchdog):
+    """The guard started the watchdog and fed it; nothing set the shortest timeout."""
+    return watchdog[:4] == GUARD_START and ('TORR', 0) not in watchdog
+
+
 def boot(fw1, files, limit=BOOT_LIMIT):
     board = Board(fw1, emmc=emmc(fw1, files), overlay=MODULE8_CODE, emmc_blocks_total=EMMC_BLOCKS)
     watchdog = []
@@ -296,12 +306,18 @@ def main():
     assert watchdog == [('CR', 0x16), ('TORR', 0), ('CRR', 0x76), ('CR', 0x17)], watchdog
     shown = lines(board.panel)
     assert 'Installed. Restarting.' in shown, shown
+    try:
+        board.run_for(100)
+        raise AssertionError('the watchdog did not reset the chip after the install')
+    except ChipReset:
+        pass
     print(f'this image: the same {len(order)} block writes in stock\'s order and data ({seconds:.0f} s); '
           f'fw1 and fw2 (sector {FW2:#x}) hold the file\'s {TRANSFER >> 20} MiB; watchdog started '
-          f'with TORR 0; screen: {shown[-1]!r}; stack {board.stack_used()} of 16384 bytes used')
+          f'with TORR 0 and reset the chip; screen: {shown[-1]!r}; stack {board.stack_used()} of 16384 bytes '
+          f'used')
 
     board, watchdog, _ = boot(fw1, files[:1])
-    assert not board.emmc.card.written and not watchdog, 'wrote without an update file'
+    assert not board.emmc.card.written and guard_only(watchdog), 'wrote without an update file'
     print(f'no update file: no write, main loop wfi at {board.stop_at:#010x}')
 
     header = bytearray(update[:0x200000])
@@ -311,7 +327,7 @@ def main():
     for name, data, reason in (('DP3_V137IMG', bytes(header), 'not a firmware image'),
                                ('RKNANOFWIMG', bytes(mirror), 'its header copy differs')):
         board, watchdog, _ = boot(fw1, files[:1] + [(name, data)])
-        assert not board.emmc.card.written and not watchdog, f'{name}: wrote a refused file'
+        assert not board.emmc.card.written and guard_only(watchdog), f'{name}: wrote a refused file'
         shown = lines(board.panel)
         assert 'Not installed:' in shown and reason in shown, shown
         print(f'{name[:8].rstrip()}.{name[8:]} ({reason}): no write, the reason shown, then the '
