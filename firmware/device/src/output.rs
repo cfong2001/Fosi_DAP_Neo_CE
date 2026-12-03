@@ -2,8 +2,12 @@
 //! there through a two-half DMA ring to I2S1 and the CS43198, as
 //! `neo-playback`'s [`Sink`].
 //!
-//! The DAC powers up once at boot, before the interrupts run, as stock's
-//! playback overlay opens it (mod33 0x03089e2e). A start then follows the
+//! The DAC powers up once at boot, as stock's playback overlay opens it
+//! (mod33 0x03089e2e), but a wait at a time ([`Rising`]): boot starts it
+//! before the panel, steps it between its own stages, and the engine
+//! finishes it, so its 181 ms of waits pass while the panel, the eMMC,
+//! the card and the library come up. No start runs before it ends. A
+//! start then follows the
 //! overlay's track start (mod33 0x03088e92: I2S reset, DAC rate, volume,
 //! I2S open, DMA, 80 ms, transmit), except that the 80 ms pass while the
 //! engine goes on ([`Output::service`]). Stop is the overlay's close
@@ -34,7 +38,7 @@ use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use neo_hal::dac::{self, Balance, Filter, Settings, Volume};
+use neo_hal::dac::{self, Balance, Filter, Sequence, Settings, Step, Volume};
 use neo_hal::dma::{self, Descriptor};
 use neo_hal::i2s::{self, Rate};
 use neo_hal::{dma_irq, i2c, nvic};
@@ -57,6 +61,64 @@ const SHORT_START_MS: u32 = 20;
 const DMA_SETTLE_MS: u32 = 80;
 
 static STAGED: Staging<STAGING_WORDS> = Staging::new();
+
+/// The interpolation filter until the settings give one.
+const BOOT_FILTER: Filter = Filter::FastLowLatency;
+
+/// The DAC's power-up under way: stock's open ([`dac::POWER_UP`]) a wait
+/// at a time. Each wait is kept whole: the next steps run at least its
+/// length plus a millisecond later on the 1 ms tick, so none is shorter
+/// than stock's, only later.
+pub struct Rising {
+    sequence: Sequence<'static>,
+    /// `board::now_ms` from which the next steps may run.
+    due: u32,
+    /// The filter its filter step wrote, once it ran.
+    filter: Option<Filter>,
+    /// How it ended: at its last step or at a failed transfer.
+    outcome: Option<Result<(), i2c::Error>>,
+}
+
+impl Rising {
+    /// Opens I2C0 and runs the steps up to the first wait.
+    pub fn begin(bus: &mut Board, pclk_hz: u32) -> Self {
+        i2c::init(bus, pclk_hz);
+        let mut rising = Self {
+            sequence: Sequence::new(dac::POWER_UP),
+            due: board::now_ms(),
+            filter: None,
+            outcome: None,
+        };
+        rising.poll(bus);
+        rising
+    }
+
+    /// Runs the next steps if their wait has passed: for boot, between
+    /// its stages.
+    pub fn poll(&mut self, bus: &mut Board) {
+        self.poll_with(bus, BOOT_FILTER);
+    }
+
+    fn poll_with(&mut self, bus: &mut Board, filter: Filter) {
+        if self.outcome.is_some() || (board::now_ms().wrapping_sub(self.due) as i32) < 0 {
+            return;
+        }
+        let settings = Settings {
+            filter,
+            ..Settings::default()
+        };
+        let had = self.sequence.passed(Step::Filter);
+        let step = self.sequence.advance(bus, settings);
+        if !had && self.sequence.passed(Step::Filter) {
+            self.filter = Some(filter);
+        }
+        match step {
+            Ok(Some(ms)) => self.due = board::now_ms().wrapping_add(ms + 1),
+            Ok(None) => self.outcome = Some(Ok(())),
+            Err(error) => self.outcome = Some(Err(error)),
+        }
+    }
+}
 
 /// The engine asks for a hold (a pause) rather than play. False, so it
 /// lives in .bss.
@@ -159,10 +221,11 @@ fn half_frames(rate: u32) -> usize {
 
 pub struct Output {
     bus: Board,
-    pclk_hz: u32,
     format: Option<Format>,
     mode: Option<(Rate, i2s::Width, Width)>,
     dac_up: bool,
+    /// The power-up, until it ends.
+    rising: Option<Rising>,
     run: Run,
     paused: bool,
     /// A refill ran short and no flush or format change came since: the
@@ -182,8 +245,8 @@ pub struct Output {
 }
 
 impl Output {
-    /// Call once, before the interrupts run.
-    pub fn new(bus: Board, pclk_hz: u32) -> Self {
+    /// Call once, before the engine runs.
+    pub fn new(bus: Board, rising: Rising) -> Self {
         // SAFETY: called once from `run`, before any context uses the ring.
         // .bss is zero, which is the rest of an idle ring (words, items,
         // half, real), so only the options are written, in place.
@@ -194,10 +257,10 @@ impl Output {
         }
         Self {
             bus,
-            pclk_hz,
             format: None,
             mode: None,
             dac_up: false,
+            rising: Some(rising),
             run: Run::Stopped,
             paused: false,
             dry: false,
@@ -206,23 +269,30 @@ impl Output {
             start_words: 0,
             deep: false,
             volume: Volume::DEFAULT,
-            filter: Filter::FastLowLatency,
+            filter: BOOT_FILTER,
             underruns: 0,
             dac_failed: false,
         }
     }
 
-    /// Powers the DAC up, muted: at boot, before the interrupts run, since
-    /// its sequence waits 80 ms.
-    pub fn power_up(&mut self) {
-        i2c::init(&mut self.bus, self.pclk_hz);
-        self.dac_up = true;
-        let settings = Settings {
-            filter: self.filter,
-            ..Settings::default()
+    /// Goes on with the DAC's power-up; once it ends, the DAC takes the
+    /// filter asked for meanwhile. A failed power-up counts as up, so the
+    /// next transfer tries again, as before.
+    fn raise(&mut self) {
+        let Some(rising) = self.rising.as_mut() else {
+            return;
         };
-        if dac::power_up(&mut self.bus, settings).is_err() {
+        rising.poll_with(&mut self.bus, self.filter);
+        let Some(done) = rising.outcome else {
+            return;
+        };
+        let held = rising.filter;
+        self.rising = None;
+        self.dac_up = true;
+        if done.is_err() {
             self.dac_failed = true;
+        } else if held != Some(self.filter) {
+            let _ = dac::set_filter(&mut self.bus, self.filter);
         }
     }
 
@@ -259,6 +329,7 @@ impl Output {
     /// Once per engine run: starts the output once enough is staged, and
     /// the bit clock once the DMA has settled.
     pub fn service(&mut self) {
+        self.raise();
         match self.run {
             Run::Running => {
                 if SHORT.swap(false, Ordering::AcqRel) {
@@ -273,7 +344,7 @@ impl Output {
             }
             Run::Stopped => {
                 let held = STAGED.len();
-                if self.paused || held == 0 || self.mode.is_none() {
+                if !self.dac_up || self.paused || held == 0 || self.mode.is_none() {
                     return;
                 }
                 self.waited_ms += 1;
@@ -343,7 +414,7 @@ impl Output {
             let _ = dac::set_volume(&mut self.bus, Volume::MUTED, Balance::CENTRE);
         }
         self.halt();
-        if self.dac_up {
+        if self.dac_up || self.rising.take().is_some() {
             let _ = dac::power_down(&mut self.bus);
             i2s::hold_reset(&mut self.bus);
             self.dac_up = false;

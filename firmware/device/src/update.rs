@@ -17,7 +17,8 @@ use neo_hal::card::{Drive, FirmwareArea, Internal};
 use neo_hal::mmc::Source;
 use neo_hal::package::{Device3, Module, Package};
 use neo_hal::panel::{Panel, WIDTH};
-use neo_hal::{text, watchdog};
+use neo_hal::{backlight, text, watchdog};
+use neo_playback::settings::Look;
 use neo_hal_regs::mmio;
 use neo_update::check::{self, Reject};
 use neo_update::dap_sys::{self, Found};
@@ -109,6 +110,8 @@ fn run(mut bus: Board, source: Source, panel: &Panel, booted: &(Device3<Emmc>, P
     let Ok(Some(found)) = dap_sys::find(&mut volume) else {
         return;
     };
+    // Boot keeps the backlight dark until the main loop: light it now.
+    backlight::show(&mut bus, crate::view::low_percent(Look::default().brightness));
     say(panel, &mut bus, 0, "Firmware update");
     let mut name = [0u8; 12];
     say(panel, &mut bus, 1, file_name(&found.name, &mut name));
@@ -206,12 +209,18 @@ fn install_with(
     progress(0);
     bus.delay_ms(SETTLE_MS);
     let mut imports = Imports::new(volume, slots, progress);
+    // Module 8 takes over RAM the handlers use: no interrupt from here.
+    mmio::disable_interrupts();
     // SAFETY: nothing after this returns to the player, so the stock RAM
     // module 8 takes over (see `stock::install`) holds nothing still needed;
-    // interrupts have been off since reset.
+    // interrupts are off.
     let result = unsafe { stock::install(code, found.version, install.fw2, &mut imports) };
     if result == 0 {
         say(panel, &mut bus, 3, "Installed. Restarting.");
+        // Sleep in first, so the next boot resets the panel in sleep-in
+        // mode, as `Panel::start`'s short waits need. The install took far
+        // longer than the 240 ms sleep in must follow sleep out by.
+        panel.sleep(&mut bus);
         watchdog::reset_soon(&mut bus);
     } else {
         say(panel, &mut bus, 3, "Install failed.");

@@ -60,6 +60,9 @@ SETTLE_LAPS = 50
 POWER_OFF_HOLD_MS = 2000
 UP_LIMIT_MS = 20_000
 UP_SETTLE_MS = 150
+SCREEN_OFF_MS = 30_000      # the settings' default (neo_playback::settings)
+FADE_MS = 150               # neo_hal::backlight::FADE_MS
+PWM0_PERIOD = 0x400F0004
 
 
 def stock_panel_bytes():
@@ -323,6 +326,68 @@ def check_update_overlay(board, raw):
     raise AssertionError('the image has no update overlay')
 
 
+def boot_times(board):
+    """Emulated ms from reset to the first full frame the interface sent
+    (the DMA runs after the init's black fill, a screen's worth of words),
+    and to the backlight's fade-in starting and reaching its level."""
+    words, frame_ms = 0, None
+    for (_, _, _, run), ms in zip(board.vop_runs, board.vop_run_ms):
+        words += run
+        if 2 * words >= PIXELS:
+            frame_ms = ms + 1   # the run's own transfer ends within the next ms
+            break
+    duties = board.pwm_duty
+    dark = duties[0][1]
+    fade = [(ms, duty) for ms, duty in duties[1:]]
+    assert fade and fade[0][1] < dark, 'the backlight never faded in'
+    lit = next(ms for ms, duty in fade if duty == fade[-1][1])
+    return frame_ms, fade[0][0], lit
+
+
+def lit(board, duty):
+    """The share of the PWM period the backlight is lit at a duty (its low time)."""
+    return 1 - duty / board.word(PWM0_PERIOD)
+
+
+def check_screen_off(raw):
+    """Idle for the default 30 s screen-off: 5 s before it the light fades
+    to 30 % of its level, then to dark; OK brings the set level back. Each
+    fade lasts about 150 ms and writes PWM0.DUTY alone."""
+    board, _, _ = boot(raw)
+    settle(board)
+    board.pins[POWER_KEY] = 0
+    for _ in range(300):
+        board.lap(REDRAW_LIMIT)
+    ctrl, writes = len(board.pwm_ctrl), len(board.pwm_duty)
+    level = board.pwm_duty[-1][1]
+    start = board.ms
+    while board.ms - start < SCREEN_OFF_MS + 1000:
+        board.lap(REDRAW_LIMIT)
+    idle = board.pwm_duty[writes:]
+    dark = board.word(PWM0_PERIOD)
+    assert idle and idle[-1][1] == dark, f'the screen did not go dark: {idle[-3:]}'
+    dim_from = idle[0][0]
+    dim = next(duty for ms, duty in idle if ms >= dim_from + FADE_MS)
+    dark_from = next(ms for ms, duty in idle if lit(board, duty) < lit(board, dim) - 0.001)
+    dark_at = next(ms for ms, duty in idle if duty == dark)
+    share = lit(board, dim) / lit(board, level)
+    assert abs(share - 0.30) < 0.01, f'the dim stage is {share:.3f} of the level'
+    assert 4990 <= dark_from - dim_from <= 5010, f'dimmed {dark_from - dim_from} ms before dark'
+    assert FADE_MS - 5 <= dark_at - dark_from <= FADE_MS + 5, f'faded out in {dark_at - dark_from} ms'
+    writes = len(board.pwm_duty)
+    board.pins[OK_KEY] = 0
+    for _ in range(20):
+        board.lap(REDRAW_LIMIT)
+    board.pins[OK_KEY] = 1
+    for _ in range(300):
+        board.lap(REDRAW_LIMIT)
+    wake = board.pwm_duty[writes:]
+    assert wake and wake[-1][1] == level, f'OK did not bring the level back: {wake[-3:]}'
+    back = next(ms for ms, duty in wake if duty == level) - wake[0][0]
+    assert len(board.pwm_ctrl) == ctrl, 'the PWM was restarted, not only its duty written'
+    return share, dark_from - dim_from, dark_at - dark_from, back
+
+
 def check_core1_held(board):
     assert board.word(SOFTRST3) == CORE1_HOLD, 'core 1 is not held in reset at idle'
 
@@ -346,6 +411,9 @@ def main():
           f'(bound {BOOT_LIMIT}); .bss cleared first; power hold high before the first panel byte')
     print(f'panel: stock init ({init} bytes) then {len(board.panel) - init} screen bytes; '
           f'backlight PWM CTRL {board.pwm_ctrl[-1]:#x}')
+    frame_ms, fade_ms, lit_ms = boot_times(board)
+    print(f'boot: the first frame drawn {frame_ms} ms after reset; the backlight fades in from '
+          f'{fade_ms} ms and is at its level at {lit_ms} ms')
     reads = sum(1 for e in board.emmc_events if e.startswith('block r'))
     settle(board)
     idle_laps(board, 3)
@@ -362,6 +430,9 @@ def main():
     held = check_power_off(board)
     print(f'power: the power-on press never switches off; a {held} ms hold darkens the backlight '
           f'and sleeps the panel; the hold drops only after the key is up')
+    share, before, out, back = check_screen_off(raw)
+    print(f'screen off: after 30 s idle the light dims to {share:.0%} of its level {before} ms '
+          f'before it fades dark in {out} ms; OK brings it back in {back} ms; only PWM0.DUTY written')
     off_ms = check_battery(raw)
     print(f'battery: a 3.9 V cell draws the gauge; at 3.2 V it stays on over USB for 15 s '
           f'and switches off {off_ms} ms after USB goes')
