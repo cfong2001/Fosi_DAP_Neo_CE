@@ -126,6 +126,33 @@ A change while running must then do what stock does around the switch: hold core
 The emulator (`tests/machine.py`) runs each core at one instruction per cycle of the clock the CRU words describe at that moment, so the timing tests measure the clocks this image sets, not an assumed 200 MHz.
 One instruction per cycle is still an assumption: SRAM response cycles, bus contention and multi-cycle instructions are not modelled.
 
+## Boot order
+
+Unit 4h cut the time from reset to the first frame from 1,206 ms to 138 ms, and to the resumed track's first sample from 1,299 ms to 351 ms (emulated, `tests/test_boot.py` and `tests/test_ui.py`).
+`run` in `device/src/main.rs` now goes:
+
+1. Power hold, the clocks, then the tick, with interrupts on from here. Until the keyboard and the player exist, SysTick's handler only counts milliseconds (`READY`), so boot can time waits on `board::now_ms` while it does other work.
+2. Keys, jack and SARADC, then the DAC's power-up starts (`output::Rising`): stock's open, unchanged step for step, run a wait at a time (`dac::Sequence`).
+3. The panel (`Panel::start`): one reset pulse and the ST7789V datasheet's waits, doubled, about 22 ms where stock's take 890 ms (crates/hal/src/panel.rs names each source). Then a black fill, and the backlight's PWM starts dark.
+4. The eMMC package, the overlays and the update path, the view, the player. Boot steps the DAC between these stages.
+5. `READY`: the engine finishes the DAC's power-up (`Output::service`) while the card mounts and the library comes up. No output starts before the DAC is up.
+6. The main loop draws the first frame, and the backlight fades in from dark.
+
+The DAC's own waits stay stock's: each next step runs at least its wait plus a millisecond of tick later, never sooner, and the waits that follow each other (2, 1 and 8 ms) run as one.
+Its register order is stock's (`stock_audio.rs` checks both the blocking and the stepped forms); only the panel's and the eMMC's accesses now fall inside its waits.
+The engine lock delays the steps by up to about 25 ms when a mount or a track's open holds it, so the DAC ends about 50 ms after its 181 ms of waits.
+
+Two rules keep the panel's short waits valid.
+Table 9 of the datasheet allows 5 ms after reset only when the reset comes in sleep-in mode (a reset in sleep-out mode blanks for up to 120 ms, and sleep out must wait that long).
+The panel powers up in sleep-in mode, every switch-off sends sleep in first, and the update path now sends sleep in before its watchdog restart.
+Sleep in must also follow sleep out by 120 ms (240 with the margin): `Panel::sleep_after` holds a switch-off that early.
+The update path masks interrupts itself before module 8 takes over RAM, since the tick now runs from boot.
+
+The backlight (`crates/hal/src/backlight.rs`) runs stock's start once, dark, and from then on writes only the duty register: a fade of 150 ms along a gamma 2.2 curve for the boot, a wake, a change of level, a dim stage to 30 % of the light 5 s before the screen goes off (half the time when that is under 10 s), and the dark screen.
+Stock restarts the PWM with a 1 ms reset on every change and wake.
+`backlight::level` maps 0 to 100 onto 16 steps of equal perceived light, from 1 % lit to all of it, for the settings slider to take; the slider still maps to stock's five steps.
+The PWM stays at 1 kHz: the LED driver behind GPIO2.4 is not identified, and 1 kHz is the only rate shown on a Neo.
+
 ## Overlays
 
 Module 1 loads at most 171,028 bytes of module 0's code, and module 0 had 5,732 of them left.
