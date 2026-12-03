@@ -70,6 +70,8 @@ VOLUME_MB = 256
 BROWSE_MS, DETENT_MS, START_MS, NOW_MS, JUMP_MS = 100, 30, 100, 100, 100
 LOAD_MS, REBUILD_MS = 100, 90_000
 USABLE_MS, CHECK_MS, KEY_MS = 100, 20_000, 9
+# Rows a list shows (neo_ui::ui::visible_rows): a quick turn's step.
+ROWS = 7
 LAP = 40_000_000
 
 
@@ -194,9 +196,10 @@ class Device(test_ui.Device):
     def drawn(self):
         return len(self.board.panel)
 
-    def until_drawn(self, since, limit_ms, quiet=12):
+    def until_drawn(self, since, limit_ms, quiet=12, may_rest=False):
         """Laps until `quiet` ms pass without a byte for the panel; the ms of
-        the last byte after mark `since` (ms, panel length)."""
+        the last byte after mark `since` (ms, panel length), or None when
+        `may_rest` and nothing was drawn."""
         start_ms, start_len = since
         length, idle = self.drawn(), 0
         # The lap that took the input may have drawn already.
@@ -208,6 +211,8 @@ class Device(test_ui.Device):
                 length, last, idle = self.drawn(), self.board.ms, 0
             else:
                 idle += 1
+        if may_rest and last is None and length == start_len:
+            return None
         assert last is not None and length > start_len, 'nothing was drawn'
         return last - start_ms
 
@@ -281,9 +286,17 @@ def reuse(raw, card):
     dev.laps(40)
     jump = max(jumps)
     assert jump <= JUMP_MS, f'a jump by letter drew in {jump} ms'
+    # A quick turn steps a page a detent on a list this long
+    # (neo_ui::input::list_steps): turn until the cursor rests on the last
+    # row, where a detent draws nothing.
     detents = []
-    for _ in range(BIG - 1):
-        detents.append(dev.until_drawn(dev.detent(1), DETENT_MS, quiet=3))
+    while len(detents) < BIG:
+        took = dev.until_drawn(dev.detent(1), DETENT_MS, quiet=3, may_rest=True)
+        if took is None:
+            break
+        detents.append(took)
+    pages = -(-(BIG - 2) // ROWS) + 1
+    assert len(detents) <= pages, f'{len(detents)} detents to the last of {BIG} rows, not a page each'
     worst = max(detents)
     assert worst <= DETENT_MS, f'a scroll detent drew in {worst} ms'
     mark = dev.press()
@@ -316,7 +329,8 @@ def reuse(raw, card):
           f'it reaching the DAC within {max(keys)} ms, no underrun; browse /Big {browse} ms; '
           f'jump by letter: 50 jumps each drawn within {jump} ms (median '
           f'{sorted(jumps)[len(jumps) // 2]}); '
-          f'scroll 999 rows of 1,000: every detent drawn within {worst} ms (median '
+          f'scroll 999 rows of 1,000 in {len(detents)} detents, a page each when quick: every detent '
+          f'drawn within {worst} ms (median '
           f'{sorted(detents)[len(detents) // 2]}); start the last track {start} ms; Now Playing '
           f'{now} ms; stack {board.stack_used()} of 16384 bytes; {time.monotonic() - started:.0f} s')
     return load, usable, census, max(keys), browse, jump, worst, start, now
