@@ -201,9 +201,17 @@ def i2s_words(pcm, bits, channels):
     return words
 
 
-def match(played, cursor, expected):
+def match(played, cursor, expected, fade_rate=None):
     """Where `expected` (from its first non-zero word) starts in `played` at
-    or after `cursor`, past silence only; or a message saying why not."""
+    or after `cursor`, past silence only; or a message saying why not. With
+    `fade_rate`, the stream's last frames fade out over the ramp at that
+    rate, as before a change of rate (two words a frame)."""
+    if fade_rate:
+        frames, step = ramp(fade_rate)
+        expected = list(expected)
+        start = len(expected) - 2 * frames
+        for i in range(max(0, start), len(expected)):
+            expected[i] = scale(expected[i], 24, max(0, UNIT - ((i - start) // 2 + 1) * step))
     lead = next((i for i, w in enumerate(expected) if w), len(expected))
     body = expected[lead:]
     at = cursor
@@ -294,6 +302,9 @@ def match_ramped(played, cursor, expected, bits, rate):
         else:
             return begin, None, (f'word {lead + j} is {played[i]:#010x}, reference {body[j]:#010x}, '
                                  'and no ramp explains it'), ramps
+        if j >= len(body):
+            # The stream's own end, faded out before a change of rate.
+            return begin, i, None, ramps + 1
         while i < len(played) and frame(played, i) == zero:
             i += wpf
         end = fade_in_from(i, j)
@@ -379,11 +390,15 @@ def main():
     played = [w for w, _ in board.played]
     when = [ms for _, ms in board.played]
     cursor = 0
+    order = [v for _, v in FILES if v]
     for name, vector in FILES:
         if vector is None:
             continue
         info, words, _ = refs[vector]
-        begin, end, error = match(played, cursor, words)
+        # A track before one at another rate fades out (Sink::change).
+        k = order.index(vector)
+        later = refs[order[k + 1]][0]['rate'] if k + 1 < len(order) else info['rate']
+        begin, end, error = match(played, cursor, words, info['rate'] if later != info['rate'] else None)
         assert error is None, f'{vector}: {error} (from DMA word {begin})'
         print(f'  {vector}: {info["decoder"]} {info["rate"]} Hz {info["bits"]}-bit '
               f'{info["channels"]} ch, {len(words)} words equal emu.py, played '
@@ -435,7 +450,9 @@ def check_controls(clock, refs):
     assert silent_after(board, len(board.played), 200), 'sound went on while paused'
     press(clock, OK_KEY)
     assert report(board)[0] == 1, 'OK did not resume'
-    clock.until(lambda: len(board.played) - replay >= len(first) + 20000, 3000, "the first file")
+    # The rest of the file, from the resume on, two words a frame.
+    resumed = len(board.played)
+    clock.until(lambda: len(board.played) - resumed >= len(first), 3000, "the first file")
     played = [w for w, _ in board.played]
     _, _, error, ramps = match_ramped(played, replay, first, first_info['bits'], first_info['rate'])
     assert error is None, f'the replayed first file, paused and resumed: {error}'
@@ -599,10 +616,13 @@ def play_card(raw, card, what, watch=(0, 0)):
 
 
 def check_words(board, expected, what):
+    """`expected` is (vector, words, rate) in play order; a track before
+    one at another rate fades out."""
     played = [w for w, _ in board.played]
     cursor = 0
-    for vector, words in expected:
-        begin, end, error = match(played, cursor, words)
+    for k, (vector, words, rate) in enumerate(expected):
+        later = expected[k + 1][2] if k + 1 < len(expected) else rate
+        begin, end, error = match(played, cursor, words, rate if later != rate else None)
         assert error is None, f'{what}, {vector}: {error} (from DMA word {begin})'
         cursor = end
 
@@ -639,7 +659,7 @@ def check_library(raw, refs):
         gain, bands = dsp_params(cfg, info['rate'], tags)
         out = dsp(pcm, info['bits'], info['channels'], bands, gain, state)
         assert out != pcm
-        expected.append((vector, i2s_words(out, info['bits'], info['channels'])))
+        expected.append((vector, i2s_words(out, info['bits'], info['channels']), info['rate']))
         samples += len(pcm) // (info['bits'] // 8)
     assert active == len(bands), f'{active} EQ bands in use, the host designs {len(bands)}'
     check_words(board, expected, 'nested card')
