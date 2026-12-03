@@ -476,7 +476,14 @@ fn run(mut bus: Board) -> ! {
             arriving = None;
         }
         // The queue follows the player, and takes the changes asked for.
-        with_player(sync_queue);
+        // While the library comes up its slices may hold the engine lock
+        // longer than the output's usual 20 ms (finding a free cluster
+        // for the index file and writing the FAT took 25 ms on a timed
+        // card), so the output stages all it holds meanwhile.
+        with_player(|player| {
+            player.stage_deep(library::get().coming_up());
+            sync_queue(player);
+        });
         while let Some(notice) = NOTICES.pop() {
             match notice {
                 Notice::TrackFailed(..) => failed += 1,
