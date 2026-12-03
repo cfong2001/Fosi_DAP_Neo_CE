@@ -163,6 +163,12 @@ pub enum Paint<'a> {
         fill: u16,
         track: u16,
     },
+    /// Body text at [`crate::text::BIG`] times its size, centred in the
+    /// rectangle: the jump by letter's initial.
+    Big {
+        text: Label<'a>,
+        color: u16,
+    },
 }
 
 impl Hash for Paint<'_> {
@@ -222,6 +228,7 @@ impl Hash for Paint<'_> {
                 fill,
                 track,
             } => (fraction, fill, track).hash(h),
+            Paint::Big { text, color } => (text.as_str(), color).hash(h),
         }
     }
 }
@@ -523,6 +530,7 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
                 c.round_rect(Rect::new(r.x, r.y, w.max(r.h), r.h), r.h / 2, fill);
             }
         }
+        Paint::Big { text, color } => fonts.draw_big(c, r, text.as_str(), color),
     }
 }
 

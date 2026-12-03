@@ -19,6 +19,12 @@
 //! upper part of the arena instead, so the library is bounded by RAM, as
 //! before. The card is written only in its root, only those two files,
 //! and only through `neo_fs`'s writer (firmware/DESIGN.md, "Card writes").
+//!
+//! The listener's queue ("Play next", "Add to queue") lives in the play
+//! order itself (`neo_playback::upnext`) and in the settings, so it comes
+//! back at power-on through `/NEOCE.CFG` alone. The interface asks for
+//! changes ([`Library::edit_queue`]); the thread makes them between the
+//! player's stream changes ([`Library::sync_queue`]).
 
 use core::cell::UnsafeCell;
 use core::fmt::Write;
@@ -33,7 +39,8 @@ use neo_playback::dsp::ReplayGain;
 use neo_playback::library::{
     self, Builder, Card, Census, Counts, Found, Index, Item, Out, Scope, Step,
 };
-use neo_playback::settings::{MAX_BYTES, Path, ScopeKind, Settings};
+use neo_playback::settings::{MAX_BYTES, Path, QUEUE, ScopeKind, Settings};
+use neo_playback::upnext::UpNext;
 use neo_tags::Tags;
 
 use crate::board::{Board, Slot};
@@ -448,6 +455,24 @@ impl Staged {
     }
 }
 
+/// A change to the queue the interface asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    /// Library position `position`, at the queue's head when `next`.
+    Put { position: u16, next: bool },
+    /// The queue's track `i` leaves it.
+    Remove(u8),
+}
+
+/// Queue changes waiting for the player to settle: more than a listener
+/// makes between two passes of the main loop.
+const EDITS: usize = 4;
+
+const _: () = assert!(
+    neo_ui::state::QUEUE == QUEUE,
+    "the interface lists the whole queue"
+);
+
 pub struct Library {
     listing: &'static mut Listing,
     index: Index<'static>,
@@ -469,6 +494,14 @@ pub struct Library {
     /// The settings as the card holds them, so only a change is written.
     #[cfg_attr(feature = "read-only", allow(dead_code))]
     stored: Option<Settings>,
+    /// The index's card, as `Census::fingerprint` (low word): a queue the
+    /// settings keep is of this card's library positions only.
+    fingerprint: u32,
+    /// Where the queued tracks stand in the play order.
+    up_next: UpNext,
+    edits: [Option<Edit>; EDITS],
+    /// Counts the queue's changes, for the interface's view of it.
+    pub queue_serial: u32,
 }
 
 /// What [`Library::step`] reports.
@@ -509,6 +542,10 @@ impl Library {
             settings: Settings::default(),
             path: [0; 384],
             stored: None,
+            fingerprint: 0,
+            up_next: UpNext::new(),
+            edits: [None; EDITS],
+            queue_serial: 0,
         });
     }
 
@@ -563,6 +600,8 @@ impl Library {
         set_volume(None);
         set_store(Store::None, None);
         self.index.clear();
+        self.up_next.forget();
+        self.edits = [None; EDITS];
         (self.ready, self.resumed, self.job) = (false, None, Job::Idle);
         if let Some(card) = self.card.take() {
             card.close(&mut self.bus);
@@ -844,6 +883,8 @@ impl Library {
     fn up(&mut self, built: library::Built, how: u32) -> Up {
         self.job = Job::Idle;
         self.ready = true;
+        self.fingerprint = built.fingerprint as u32;
+        self.up_next.forget();
         self.listing.index = [
             built.folders,
             built.tracks,
@@ -891,10 +932,90 @@ impl Library {
         } else {
             place
         };
+        let queue = &mut self.settings.queue;
+        if queue.index != self.fingerprint {
+            queue.clear();
+        }
+        self.splice(place.unwrap_or(0));
         match place {
             Some(p) => (p, self.settings.last_frame),
             None => (0, 0),
         }
+    }
+
+    /// The play order was made afresh, the player to start at `place`:
+    /// the queue goes back in after it.
+    fn splice(&mut self, place: usize) -> usize {
+        let tracks = self.index.tracks();
+        let before = self.settings.queue;
+        if self.index.order_len() > 0 {
+            self.up_next
+                .splice(&mut self.index, &mut self.settings.queue, place, tracks);
+        }
+        self.queue_changed(&before);
+        place
+    }
+
+    fn queue_changed(&mut self, before: &neo_playback::settings::Queued) {
+        if self.settings.queue != *before {
+            self.queue_serial = self.queue_serial.wrapping_add(1);
+            crate::settings_changed();
+        }
+    }
+
+    /// Asks for a change to the queue, made at the next
+    /// [`Library::sync_queue`]. False when too many wait.
+    pub fn edit_queue(&mut self, edit: Edit) -> bool {
+        match self.edits.iter_mut().find(|e| e.is_none()) {
+            Some(slot) => {
+                *slot = Some(edit);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The tracks queued, by library position, in turn.
+    pub fn queued(&self) -> &[u16] {
+        self.settings.queue.tracks()
+    }
+
+    /// Follows the player's cursor and makes the changes asked for, when
+    /// the player is `settled` (`Player::settled`). True when the places
+    /// after the cursor changed: the player must requeue at `cursor`.
+    /// Before the play order is up, the changes go to the settings alone;
+    /// while the player is not settled, only the tracks it reached leave.
+    #[inline(never)]
+    pub fn sync_queue(&mut self, settled: bool, cursor: usize) -> bool {
+        let up = self.ready && self.resumed.is_none();
+        let before = self.settings.queue;
+        if up && !settled {
+            self.up_next.passed(&mut self.settings.queue, cursor);
+            self.queue_changed(&before);
+            return false;
+        }
+        let queue = &mut self.settings.queue;
+        let mut moved = up && self.up_next.follow(&mut self.index, queue, cursor);
+        for i in 0..EDITS {
+            let Some(edit) = self.edits[i].take() else {
+                continue;
+            };
+            let order = &mut self.index;
+            match edit {
+                // A position is of the index: none to queue until it is up.
+                Edit::Put { position, next } if up => {
+                    moved |= self.up_next.put(order, queue, usize::from(position), next);
+                    queue.index = self.fingerprint;
+                }
+                Edit::Put { .. } => {}
+                Edit::Remove(i) if up => moved |= self.up_next.remove(order, queue, usize::from(i)),
+                Edit::Remove(i) => {
+                    queue.remove(usize::from(i));
+                }
+            }
+        }
+        self.queue_changed(&before);
+        moved
     }
 
     /// The index, for the interface to browse.
@@ -915,7 +1036,8 @@ impl Library {
         let place = self
             .index
             .set_scope(&mut IdxCard, Scope::Folder, Some(position));
-        self.shuffled(place, seed)
+        let place = self.shuffled(place, seed);
+        self.splice(place)
     }
 
     /// Plays the playlist `playlist`; `None` if it holds no track.
@@ -931,7 +1053,8 @@ impl Library {
         }
         self.settings.scope = ScopeKind::Playlist;
         self.settings.playlist = Path::new(path);
-        Some(self.shuffled(Some(0), seed))
+        let place = self.shuffled(Some(0), seed);
+        Some(self.splice(place))
     }
 
     /// What playlist `playlist` resolves to, leaving the order alone.
@@ -966,7 +1089,8 @@ impl Library {
             ScopeKind::Album => self.index.set_scope(card, Scope::Album, Some(position)),
             ScopeKind::All => self.index.set_scope(card, Scope::All, Some(position)),
         };
-        self.shuffled(place, seed)
+        let place = self.shuffled(place, seed);
+        self.splice(place)
     }
 
     /// Shuffles with `seed`, the track at `place` first, and keeps both in

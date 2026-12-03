@@ -428,6 +428,8 @@ fn run(mut bus: Board) -> ! {
         {
             arriving = None;
         }
+        // The queue follows the player, and takes the changes asked for.
+        with_player(sync_queue);
         while let Some(notice) = NOTICES.pop() {
             match notice {
                 Notice::TrackFailed(..) => failed += 1,
@@ -604,6 +606,16 @@ fn arrive(view: &mut View, place: usize, frame: u64) -> bool {
         view.card_changed();
     }
     done
+}
+
+/// Follows the player with the listener's queue and makes the changes the
+/// interface asked for, between stream changes; the player then opens
+/// the new successor of its track without a break.
+pub fn sync_queue(player: &mut Play) {
+    let cursor = player.position().0;
+    if library::get_mut().sync_queue(player.settled(), cursor) {
+        player.requeue(cursor);
+    }
 }
 
 /// Records where playback stands, at the frame last heard, and the

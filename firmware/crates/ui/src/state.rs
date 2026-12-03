@@ -4,8 +4,12 @@
 
 use core::cmp::Ordering;
 
+pub use neo_core::sort::Initial;
 pub use neo_playlist::Stats as PlaylistStats;
 pub use neo_theater::Theme;
+
+/// Tracks the queue holds at most (`neo_playback::settings::QUEUE`).
+pub const QUEUE: usize = 32;
 
 #[derive(Clone, Copy, Debug)]
 pub struct AppState<'a> {
@@ -17,6 +21,8 @@ pub struct AppState<'a> {
     pub headphones: bool,
     pub bluetooth: bool,
     pub library: Folder<'a>,
+    /// The tracks queued to play next, in order.
+    pub queue: Folder<'a>,
     pub playing: Option<NowPlaying<'a>>,
     pub settings: Settings,
     pub eq_presets: &'a [EqPreset<'a>],
@@ -41,10 +47,33 @@ pub struct Folder<'a> {
     pub len: usize,
     pub first: usize,
     pub entries: &'a [Entry<'a>],
+    /// The list sorts in two runs, rows `..split` (its folders) and
+    /// `split..`, each in natural order; `None` for a list in an order of
+    /// its own (a playlist's), which the jump by letter leaves alone.
+    pub split: Option<usize>,
+    /// Reads any row's initial for the jump by letter; `None` takes it
+    /// from `entries`' labels, which must then hold every row.
+    pub initials: Option<Rows<'a>>,
+}
+
+/// The initials of a windowed list's rows, read one at a time.
+pub trait Initials {
+    /// The initial of the name row `row` sorts by.
+    fn initial(&self, row: usize) -> Initial;
+}
+
+#[derive(Clone, Copy)]
+pub struct Rows<'a>(pub &'a dyn Initials);
+
+impl core::fmt::Debug for Rows<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Rows")
+    }
 }
 
 impl<'a> Folder<'a> {
-    /// Every entry at once, as the simulator holds them.
+    /// Every entry at once, as the simulator holds them, folders first and
+    /// each run sorted ([`sort_entries`]).
     pub fn whole(title: &'a str, depth: u8, entries: &'a [Entry<'a>]) -> Self {
         Self {
             title,
@@ -52,6 +81,23 @@ impl<'a> Folder<'a> {
             len: entries.len(),
             first: 0,
             entries,
+            split: Some(
+                entries
+                    .iter()
+                    .take_while(|e| e.kind == EntryKind::Folder)
+                    .count(),
+            ),
+            initials: None,
+        }
+    }
+
+    /// The initial of row `i`.
+    pub fn initial(&self, i: usize) -> Initial {
+        match self.initials {
+            Some(rows) => rows.0.initial(i),
+            None => self
+                .entry(i)
+                .map_or(Initial::default(), |e| Initial::of_utf8(e.label())),
         }
     }
 
@@ -368,4 +414,13 @@ pub enum Command {
     SetPlayMode(PlayMode),
     SetBtAutoOff(BtAutoOff),
     ToggleBluetooth,
+    /// Queue `library.entries[i]`, or the track playing when `None`: at
+    /// the queue's head when `next` ("Play next"), else at its tail ("Add
+    /// to queue").
+    Enqueue {
+        entry: Option<usize>,
+        next: bool,
+    },
+    /// Take `queue.entries[i]` out of the queue.
+    Unqueue(usize),
 }

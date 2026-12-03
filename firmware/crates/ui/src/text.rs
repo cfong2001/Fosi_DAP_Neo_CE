@@ -126,6 +126,54 @@ impl GlyphSource for StockFont<'_> {
     }
 }
 
+/// [`Fonts::draw_big`]'s magnification of the body face.
+pub const BIG: i16 = 3;
+
+/// Coverage (0..=15) of a glyph's pixel, 0 outside its box.
+fn coverage(g: &GlyphImage, x: i16, y: i16) -> u32 {
+    if x < 0 || y < 0 || x >= i16::from(g.width) || y >= i16::from(g.height) {
+        return 0;
+    }
+    let (x, y) = (x as usize, y as usize);
+    match g.bitmap {
+        Bitmap::Alpha4(data) => {
+            let byte = data[y * usize::from(g.width).div_ceil(2) + x / 2];
+            u32::from(if x % 2 == 0 { byte >> 4 } else { byte & 15 })
+        }
+        Bitmap::Mono16(rows) => 15 * u32::from(rows[y] >> (15 - x) & 1),
+    }
+}
+
+/// A glyph [`BIG`] times its size with its box's top-left at (x, y), each
+/// pixel's coverage interpolated between the four nearest source pixels.
+fn magnify<F: Framebuffer + ?Sized>(
+    c: &mut Canvas<'_, F>,
+    x: i16,
+    y: i16,
+    g: &GlyphImage,
+    color: u16,
+) {
+    // A source pixel spans 2 * BIG half-steps of the output grid.
+    let n = 2 * BIG;
+    let clip = c.clip();
+    let w = i16::from(g.width) * BIG;
+    let h = i16::from(g.height) * BIG;
+    let along = |o: i16| {
+        let v = 2 * o + 1 - BIG;
+        (v.div_euclid(n), v.rem_euclid(n) as u32)
+    };
+    let n = n as u32;
+    for oy in (clip.y - y).max(0)..(clip.bottom() - y).min(h) {
+        let (sy, fy) = along(oy);
+        for ox in (clip.x - x).max(0)..(clip.right() - x).min(w) {
+            let (sx, fx) = along(ox);
+            let row = |sy| coverage(g, sx, sy) * (n - fx) + coverage(g, sx + 1, sy) * fx;
+            let sum = row(sy) * (n - fy) + row(sy + 1) * fy;
+            c.blend_pixel(x + ox, y + oy, color, (sum * 17 / (n * n)) as u8);
+        }
+    }
+}
+
 /// The faces and icons (the asset blob, when the device has read it) plus
 /// the optional fallback, for one draw. Without the blob every character
 /// goes to the fallback and icons are left out; the metrics stay the same.
@@ -215,6 +263,31 @@ impl<'a> Fonts<'a> {
             }
         }
         (text.len(), true)
+    }
+
+    /// Draws `text` in the body face, [`BIG`] times its size, centred in
+    /// `rect`.
+    pub fn draw_big<F: Framebuffer + ?Sized>(
+        &self,
+        canvas: &mut Canvas<'_, F>,
+        rect: Rect,
+        text: &str,
+        color: u16,
+    ) {
+        let face = Face::Body;
+        let mut x = rect.x + (rect.w - self.measure(face, text) * BIG) / 2;
+        let y = rect.y + (rect.h - face.line_height() * BIG) / 2;
+        for ch in text.chars() {
+            match self.find(face, ch) {
+                Found::Glyph(g, shift) => {
+                    let gx = x + i16::from(g.left) * BIG;
+                    let gy = y + (shift + i16::from(g.top)) * BIG;
+                    magnify(canvas, gx, gy, &g, color);
+                    x += i16::from(g.advance) * BIG;
+                }
+                Found::Missing => x += Self::tofu(face) * BIG,
+            }
+        }
     }
 
     /// Draws `text` with its line top at `y`, pen starting at `x`; returns

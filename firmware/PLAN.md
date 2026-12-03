@@ -76,7 +76,7 @@ simulator's goldens for the same card and keys pixel for pixel
 ## Release blockers
 
 - **Update path.** Done (unit 3c). At boot the firmware looks for `RKNANOFW.IMG` or the highest `DP3_Vnnn.IMG` on DAP Sys, as stock module 1 does, and runs stock's installer (module 8, byte-identical, its calls relinked). In emulation it makes the same 53,280 eMMC writes as stock's own run, in the same order with the same data. It refuses a damaged file before any write, and it leaves a file that is already installed alone. Stock reinstalls such a file at every boot. Not yet run on hardware.
-- **Module 0 code space.** Solved (unit 3d). With the interface, the interrupt-driven audio (3f), the display's DMA path with neo-ui at opt-level "s" (3e) and the EQ on core 1 with the cached cover (3g), module 0 holds 156,316 of 171,028 bytes. Unit 4a (card writes, the index on the card, resume) brings it to 170,816: 212 bytes are left. Fonts and icons sit in stock module 61, the voice-recorder overlay, which neither the boot validator nor the installer loads (flash gate rule 5). Font B is read from the package on demand.
+- **Module 0 code space.** Solved (unit 3d). With the interface, the interrupt-driven audio (3f), the display's DMA path with neo-ui at opt-level "s" (3e) and the EQ on core 1 with the cached cover (3g), module 0 holds 156,316 of 171,028 bytes. Unit 4a (card writes, the index on the card, resume) brought it to 170,816; the build flags of 2026-11-30 took it to 158,416, and unit 4b (jump by letter, the queue) to 165,296. Fonts and icons sit in stock module 61, the voice-recorder overlay, which neither the boot validator nor the installer loads (flash gate rule 5). Font B is read from the package on demand.
 
 Unit 3d status (2026-11-29): done. Every simulator screen runs on the device; 11 of them equal ui-sim's goldens pixel for pixel in dual-core emulation (tests/test_ui.py). Baseline JPEG covers decode on core 0. PNG and progressive JPEG covers show the no-art tile, because a 32 KiB inflate window does not fit. Stack peaks at 14,848 of 16,384 bytes. Not yet run on hardware.
 
@@ -175,6 +175,38 @@ skip within one decoder 1 to 4 ms later and SysTick's longest wait 0.3 to
 all still inside 3f's targets; exFAT cards keep their index in RAM. Not
 yet run on hardware.
 
+Unit 4b status (2026-12-03): done in emulation. Two features on the
+Neo's five keys, with OK held as a shift until its 0.7 s long press:
+OK held and the wheel jump a list to the first row of the next or
+previous initial, and OK held with Vol+ or Vol- plays a track next or
+adds it to the queue (README, "Keys"; DESIGN.md, "Jump by letter" and
+"The queue"). The jump binary-searches the folder's two sorted runs on
+`neo_core::sort::Initial`, reading a row's name from the index file only
+for the rows it looks at; the landed row goes to the top and a tile shows
+the initial three times the body size while OK is held. The queue is up
+to 32 tracks in the play order itself, right after the cursor, so the
+player opens a queued track as its gapless successor (`Player::requeue`)
+without touching the sound; Now Playing's queue view (OK held and the
+wheel) lists it and OK takes a track out. It is kept as the last line of
+`/NEOCE.CFG` with the index's fingerprint, and no other file is written.
+`tests/test_ui.py` now walks 19 screens, the letter tile, both toasts, the
+queue view, a skip to the queued track and the queue after a second boot
+on the card the first left, each equal to ui-sim's goldens pixel for
+pixel. `tests/test_library.py`, core 0 at an assumed 200 MHz: on /Big's
+1,000 rows, 25 jumps forward through A to Z and 25 back are each drawn
+within 22 ms of the detent (median 19), where a scroll detent takes 18.
+test_frame's longest frame stays 15.98 ms; test_latency keeps keys
+within 7 ms and a skip within one decoder at 16 ms, with no underrun.
+Module 0 holds 165,296 of 171,028 bytes (6,880 more); .bss grew 248
+bytes and HIGH_RAM nothing. Limits: the wheel must turn within 0.7 s of
+OK going down, or OK's hold goes back as before; the initial is the file
+name's, which the folder is sorted by, not the title tag a row may show;
+a playlist's own order has no jump; a queue edit waits for the player to
+settle, so while paused with the next track already decoded into the
+ring (a short track) it is made once playback goes
+on, though a track the player reached leaves the queue at once. Not yet
+run on hardware.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
@@ -183,8 +215,8 @@ candidate for wave 4 or later, in rough order of value for effort.
 - Sample-exact gapless for every format (done) and optional crossfade, since core 0 now mixes PCM.
 - ReplayGain (done) and a true-peak limiter instead of clipping.
 - Instant resume: last track, position and queue restored at power-on (done, unit 4a).
-- Queue editing: add next, add to end, reorder, save as M3U.
-- Search and fast-scroll by letter over the library index.
+- Queue editing: add next, add to end (done, unit 4b), reorder, save as M3U.
+- Search, and fast-scroll by letter over the library index (done, unit 4b).
 - Smooth scrolling lists, Cover Flow and animated transitions, once 3e lands.
 - Synchronised LRC lyrics on Now Playing.
 - Battery time estimate from measured discharge curves.
@@ -252,4 +284,10 @@ reset. Check: battery current measured against patched CE.
 | 2026-11-29 | Covers: own baseline JPEG decoder, no PNG | JPEG fits 13 KB of RAM and 5 KB of code; PNG's 32 KB inflate window does not fit beside the 190 px cover |
 | 2026-11-29 | Release profile at opt-level z | 15.5 KB smaller; the DSP runs faster, drawing about 40% more instructions |
 | 2026-11-30 | EQ fit adds adjacent pair moves, ridge 0.05, a per-band response cache | a parameter search on synthetic AutoEQ curves cut mean error from 0.707 to 0.567 dB; never worse than eqfit.py on its fixtures; 46% fewer band responses |
+| 2026-12-03 | OK held is a shift until its long press: with the wheel the jump by letter, with Vol+ play next, with Vol- add to queue | every existing gesture keeps its meaning (OK alone, hold OK as Back, the wheel, Vol taps and holds); OK is under the thumb that turns the wheel |
+| 2026-12-03 | The jump binary-searches initials (`neo_core::sort::Initial`), the first unit of the sort key | the device holds only the visible rows of a folder; about 2 log2(n) names are read, 20 for 1,000 rows, and no letter table needs RAM or rebuilding |
+| 2026-12-03 | Large initials as the body face magnified three times with bilinear coverage | a 3x face would not fit the asset blob's 844 bytes of headroom; the tile is drawn only while OK is held |
+| 2026-12-03 | The queue lives in the play order, kept after the cursor (`neo_playback::upnext`), changed only while the player is settled | 2 bytes a place like any track; the player's own successor logic plays it gapless, and `Player::requeue` already reopens the successor without touching the sound |
+| 2026-12-03 | The queue persists as `/NEOCE.CFG`'s last line, with the index fingerprint, at most 32 tracks | the firmware writes no other file; the line drops on a card whose library changed, and a file without room keeps the queue's head |
+| 2026-12-03 | Module 0's cargo build and flags in `tools/build-device.sh`, used by build.sh and test_settings_write's read-only build | the read-only image built without the flags overflowed module 0 by 2,128 bytes; one place for the flags |
 | 2026-11-30 | Module 0 builds with per-crate levels (eq, hal, link at "s"; theater, update at 2), no cross-crate inlining and MIR level 1 | a coordinate descent over every crate's level and nine compiler flags, about 650 builds, took module 0 from 160,160 to 158,416 bytes with test_frame's longest frame unchanged at 15.98 ms; a 2,000 bytes-per-ms weight found 15.16 ms for 160,016 bytes, not taken |

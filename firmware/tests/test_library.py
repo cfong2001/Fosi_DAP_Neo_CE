@@ -18,6 +18,10 @@ resumes the first track of /Big.
    that asks for it to the last byte of the frame that shows it:
    - browse a folder: OK on /Big in the root list until its first rows
      are drawn;
+   - jump by letter: /Big's names start A to Z, about 38 to a letter;
+     with OK held, each wheel detent of 25 forward and 25 back until the
+     row it lands on and the letter are drawn (the binary search reads a
+     few names from /NEOCE.IDX, not the folder's 1,000);
    - scroll a 1,000-entry list: every detent of 999 down /Big, each until
      its frame is drawn;
    - start a track: OK on the last row until its first sample plays;
@@ -55,13 +59,16 @@ VOLUME_MB = 256
 # interface's 100 ms; a scroll detent is drawn within a 16 ms frame
 # period and the millisecond laps this test counts in (20); the index
 # loads within 2.5 s of the first pass, and rebuilds within a minute.
-BROWSE_MS, DETENT_MS, START_MS, NOW_MS = 100, 20, 100, 100
+BROWSE_MS, DETENT_MS, START_MS, NOW_MS, JUMP_MS = 100, 20, 100, 100, 100
 LOAD_MS, REBUILD_MS = 2500, 60_000
 LAP = 40_000_000
 
 
 def big_name(i):
-    return f'Big Band Session Recording Number {i:04d} - A Rather Long Track Title For Testing.flac'
+    # The initials A to Z rise with i, so the order and the last row stay.
+    letter = chr(ord('A') + i * 26 // BIG)
+    return (f'{letter} Big Band Session Recording Number {i:04d} - A Rather Long Track Title '
+            'For Testing.flac')
 
 
 def lib_name(a, b, t):
@@ -230,6 +237,15 @@ def reuse(raw, card):
     # The root lists Big, then Library.
     browse = dev.until_drawn(dev.press(), BROWSE_MS)
     assert browse <= BROWSE_MS, f'/Big drew in {browse} ms'
+    # The jump: OK held, through the 26 letters and back to row 0, which
+    # the scroll below then starts from.
+    board.pins[OK_KEY] = 0
+    dev.laps(20)
+    jumps = [dev.until_drawn(dev.detent(sign), JUMP_MS, quiet=3) for sign in [1] * 25 + [-1] * 25]
+    board.pins[OK_KEY] = 1
+    dev.laps(40)
+    jump = max(jumps)
+    assert jump <= JUMP_MS, f'a jump by letter drew in {jump} ms'
     detents = []
     for _ in range(BIG - 1):
         detents.append(dev.until_drawn(dev.detent(1), DETENT_MS, quiet=3))
@@ -261,10 +277,12 @@ def reuse(raw, card):
     out.mkdir(exist_ok=True)
     (out / 'library_now_playing.png').write_bytes(test_ui.panel.to_png(dev.frame()))
     print(f'reuse: the index loaded {load} ms after the first pass; browse /Big {browse} ms; '
+          f'jump by letter: 50 jumps each drawn within {jump} ms (median '
+          f'{sorted(jumps)[len(jumps) // 2]}); '
           f'scroll 999 rows of 1,000: every detent drawn within {worst} ms (median '
           f'{sorted(detents)[len(detents) // 2]}); start the last track {start} ms; Now Playing '
           f'{now} ms; stack {board.stack_used()} of 16384 bytes; {time.monotonic() - started:.0f} s')
-    return load, browse, worst, start, now
+    return load, browse, jump, worst, start, now
 
 
 def main():
@@ -294,8 +312,9 @@ def main():
                 Path(cache).mkdir(parents=True, exist_ok=True)
                 shutil.copy(path, Path(cache) / 'card.img')
                 (Path(cache) / 'written.pickle').write_bytes(pickle.dumps(card.written))
-        load, browse, worst, start, now = reuse(raw, card)
+        load, browse, jump, worst, start, now = reuse(raw, card)
     print(f'test_library: 20,000 tracks; rebuild {took:,} ms, reuse {load} ms, browse {browse} ms, '
+          f'jump by letter within {jump} ms, '
           f'scroll detents within {worst} ms, start {start} ms, Now Playing {now} ms')
 
 

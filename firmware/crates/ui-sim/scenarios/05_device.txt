@@ -20,11 +20,24 @@ preset Vocal | -30 -30 -20 -20 -10 -10 0 0 0 0 0 10 20 30 30 40 40 30 30 20 10 1
 preset Treble lift | 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 10 10 20 20 30 30 40 40 40 40 40
 preset Card EQ | 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 folder Horizons
+folder Letters
 track Horizons/01 Ember.flac | Ember | Demonstration Ensemble | Horizons | FLAC | 44100 16 339 42458 1000 | dawn.jpg
 track Horizons/02 Tide.flac | Tide | Demonstration Ensemble | Horizons | FLAC | 44100 16 267 6827 204 | 
 track Untitled.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
 track Время.flac | Время |  |  | FLAC | 44100 16 216 5517 204 | 
 track 東京.flac | 東京の夜 |  |  | FLAC | 44100 16 216 5519 204 | 
+track Letters/2 Two.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/10 Ten.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Apple.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Avocado.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Banana.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Cherry.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Date.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Élan.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Fig.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/The Grape.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Kiwi.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Lime.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
 playlist Road trip.m3u | Road trip | 3 2 1
 play 0
 elapsed 0
@@ -62,7 +75,45 @@ press ok
 shot dev_power
 hold ok 800
 hold ok 800
-wheel -3
+wheel -2
 press ok
+wheel 1
+press ok
+down ok
+wheel 4
+shot dev_letter
+up ok
+shot dev_letter_landed
+down ok
+press volup
+up ok
+shot dev_queue_next
+wheel 2
+down ok
+press voldown
+up ok
+wait 2000
+hold ok 800
+hold ok 800
+wheel -1
+press ok
+down ok
+press voldown
+wheel 1
+up ok
+wait 2000
+shot dev_queue
+wheel 1
+press ok
+shot dev_queue_removed
+hold ok 800
+hold volup 800
+shot dev_queue_plays
+down ok
+wheel 1
+up ok
+wait 2000
+shot dev_queue_after
+hold ok 800
 press power
 shot dev_lock

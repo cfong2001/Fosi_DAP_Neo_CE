@@ -84,6 +84,79 @@ pub struct Settings {
     pub order_seed: u32,
     pub order_first: Path,
     pub look: Look,
+    /// The tracks queued to play after the current one.
+    pub queue: Queued,
+}
+
+/// Tracks the listener queued ("Play next", "Add to queue"), at most this
+/// many.
+pub const QUEUE: usize = 32;
+
+/// The queue, by library position, and the index those positions belong
+/// to (the low word of its fingerprint): a rebuilt index numbers its
+/// tracks afresh, so a queue for another index is dropped. The file has
+/// it as `queue <index> <position>...`, written last and cut to fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Queued {
+    pub index: u32,
+    len: u8,
+    tracks: [u16; QUEUE],
+}
+
+impl Queued {
+    pub const EMPTY: Queued = Queued {
+        index: 0,
+        len: 0,
+        tracks: [0; QUEUE],
+    };
+
+    pub fn tracks(&self) -> &[u16] {
+        &self.tracks[..usize::from(self.len)]
+    }
+
+    pub fn len(&self) -> usize {
+        usize::from(self.len)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.len() == QUEUE
+    }
+
+    /// Puts `position` at `i`; false when full or `i` is past the end.
+    pub fn insert(&mut self, i: usize, position: u16) -> bool {
+        let n = self.len();
+        if n == QUEUE || i > n {
+            return false;
+        }
+        self.tracks.copy_within(i..n, i + 1);
+        self.tracks[i] = position;
+        self.len += 1;
+        true
+    }
+
+    /// Takes out the first `n` tracks (all of them, at most).
+    pub fn drop_front(&mut self, n: usize) {
+        let len = self.len();
+        let n = n.min(len);
+        self.tracks.copy_within(n..len, 0);
+        self.len -= n as u8;
+    }
+
+    pub fn remove(&mut self, i: usize) -> Option<u16> {
+        let len = self.len();
+        let position = *self.tracks[..len].get(i)?;
+        self.tracks.copy_within(i + 1..len, i);
+        self.len -= 1;
+        Some(position)
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
 }
 
 /// What the interface keeps: theme, theater and focus mode, the DAC
@@ -136,6 +209,7 @@ impl Default for Settings {
             order_seed: 0,
             order_first: Path::EMPTY,
             look: Look::default(),
+            queue: Queued::EMPTY,
         }
     }
 }
@@ -250,6 +324,18 @@ impl Settings {
                         v => v.parse().unwrap_or(s.look.bt_auto_off),
                     }
                 }
+                "queue" => {
+                    let mut words = value.split_whitespace();
+                    let mut q = Queued::EMPTY;
+                    q.index = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
+                    for w in words {
+                        match w.parse::<u16>() {
+                            Ok(p) if q.insert(q.len(), p) => {}
+                            _ => break,
+                        }
+                    }
+                    s.queue = q;
+                }
                 _ => {}
             }
         }
@@ -330,6 +416,20 @@ impl Settings {
         ];
         for (key, value) in lines {
             w.line(key, value);
+        }
+        // Last, as many tracks as fit: a long path elsewhere costs the
+        // queue its tail, never the settings.
+        if !self.queue.is_empty() && w.out.len() >= w.len + 18 {
+            w.put("queue ");
+            w.number(self.queue.index.into());
+            for &p in self.queue.tracks() {
+                if w.out.len() < w.len + 7 {
+                    break;
+                }
+                w.put(" ");
+                w.number(p.into());
+            }
+            w.put("\n");
         }
         let len = w.len;
         if !w.ok {

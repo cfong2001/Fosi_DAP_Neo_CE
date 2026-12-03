@@ -133,6 +133,28 @@ Meanwhile the library comes up in slices, each inside the engine lock, at most s
 
 Then the play order is arranged as the settings say, the shuffle made again from its saved seed and first track, and the player renumbers the resumed track into it (`Player::requeue`): the sound goes on without a break, and what follows comes from the new order.
 
+### Jump by letter
+
+A long list jumps to the first row of the next or previous initial while OK is held and the wheel turns (`crates/ui/src/jump.rs`).
+An initial is the first unit of the name's sort key (`neo_core::sort::Initial`): case and accents folded, a leading "The" dropped, and a leading digit run taken as its length and first digit, so "7" comes before "30" before "100".
+Initials never decrease down a list sorted by that key, so the first row of each initial is where a monotone test turns, and a binary search finds it.
+A folder sorts in two runs, its subfolders and then its files and playlists, each searched on its own; a jump reads about 2 log2(n) names, 20 for /Big's 1,000 rows, each from the index file's cache inside the engine lock, and no list is read whole.
+The initial comes from the file name the folder is sorted by, not the title tag a row may show.
+A playlist's own order is not sorted, so it has no jump; the Playlists screen (at most 32 names, held in RAM) is searched row by row.
+The row landed on goes to the top of the list, and a tile shows the initial, the body face magnified three times, while OK stays down.
+
+### The queue
+
+"Play next" and "Add to queue" put a track into the play order itself, right after the track playing, as 2 bytes a place like any other (`crates/playback/src/upnext.rs`).
+The queued tracks stay one run of places just after the cursor: a queued track the cursor reaches or passes leaves the queue, and when the cursor goes back (a previous track, a repeat starting over) the run moves to stay after it.
+A new play order (another folder, a playlist, a shuffle) gets the run again after its first place.
+The player then opens the new successor of its track (`Player::requeue`), so the sound is not touched and the gapless join goes to the queued track.
+It takes the change only between stream changes (`Player::settled`), so the interface asks (`Library::edit_queue`) and the main loop makes the change on its next pass when the player is settled (`Library::sync_queue`).
+
+The queue holds at most 32 tracks by library position, kept in `/NEOCE.CFG` as its last line, `queue`, with the index's fingerprint, so the queue comes back at power-on and is dropped on a card whose library changed.
+The line is written only while the 2 KiB file has room after every other setting; a queue that does not fit keeps its head.
+No other file is written for it.
+
 ## Milestones
 
 Each milestone ends in a check that a script reruns.

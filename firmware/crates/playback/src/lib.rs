@@ -47,6 +47,7 @@ pub mod dsp;
 pub mod library;
 pub mod output;
 pub mod settings;
+pub mod upnext;
 
 #[cfg(doc)]
 use dsp::Dsp;
@@ -467,15 +468,8 @@ where
     /// try again later.
     pub fn requeue(&mut self, place: usize) -> bool {
         let old = self.cursor;
-        let current = self.opened.filter(|_| self.stage == Stage::Decoding(old));
-        let settled = match self.stage {
-            Stage::Idle => true,
-            Stage::Decoding(_) => {
-                current.is_some_and(|tag| self.audible.is_none_or(|a| a.tag == tag))
-            }
-            _ => false,
-        };
-        if !settled || self.restart.is_some() || place >= self.queue.tracks() {
+        let current = self.current();
+        if !self.settled() || place >= self.queue.tracks() {
             return false;
         }
         self.alias = current.map(|tag| (tag, place));
@@ -492,6 +486,27 @@ where
             self.prepared = self.prepare_after(place);
         }
         true
+    }
+
+    /// The stream core 1 decodes for the cursor's track, if it is the
+    /// last one opened.
+    fn current(&self) -> Option<Tag> {
+        self.opened
+            .filter(|_| self.stage == Stage::Decoding(self.cursor))
+    }
+
+    /// No start, seek or change of stream is under way: the queue after
+    /// the cursor may change, followed by [`Player::requeue`] at the
+    /// cursor. Nothing after the cursor's track is opened in core 1 then.
+    pub fn settled(&self) -> bool {
+        let settled = match self.stage {
+            Stage::Idle => true,
+            Stage::Decoding(_) => self
+                .current()
+                .is_some_and(|tag| self.audible.is_none_or(|a| a.tag == tag)),
+            _ => false,
+        };
+        settled && self.restart.is_none()
     }
 
     fn track_of(&self, tag: Tag) -> usize {

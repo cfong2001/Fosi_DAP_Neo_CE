@@ -13,6 +13,11 @@
 //! strip of each rectangle at a time into HIGH_RAM, with DMA sending one
 //! strip to the panel's window while the next renders (`flush`). The fonts
 //! and icons come from the package (`crate::assets`).
+//!
+//! The jump by letter reads a row's name only for the rows its binary
+//! search looks at (`Initials for Browser`), each read inside the engine
+//! lock; the window holds the visible rows only. The queue view's rows
+//! come through the same window, read from the queued positions.
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
@@ -29,14 +34,15 @@ use neo_ui::input::{Button, Raw};
 use neo_ui::scene::{Retained, Scene, render};
 use neo_ui::state::Cover;
 use neo_ui::state::{
-    AppState, BtAutoOff, Command, DacFilter, Entry, EntryKind, EqPreset, EqSource, Folder,
-    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Settings, Theme,
+    AppState, BtAutoOff, Command, DacFilter, Entry, EntryKind, EqPreset, EqSource, Folder, Initial,
+    Initials, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Rows, Settings, Theme,
 };
 use neo_ui::text::{Fonts, GlyphSource};
 use neo_ui::{Assets, Ui};
 
 use crate::assets::FontB;
 use crate::board::Board;
+use crate::library::Edit;
 use crate::{Play, Snap, input, library};
 
 /// The interface redraws at most this often without an input: 62.5 frames
@@ -199,6 +205,25 @@ impl Browser {
     }
 }
 
+/// UTF-8 bytes of a name the jump by letter reads: past any spaces,
+/// article and digit run before its initial, in most names.
+const INITIAL_BYTES: usize = 48;
+
+impl Initials for Browser {
+    /// Row `row`'s initial, from the name the list is sorted by (the file
+    /// name, not the title tag), read from the index file in the lock.
+    fn initial(&self, row: usize) -> Initial {
+        neo_rt::engine(|| {
+            let library = library::get();
+            let mut name = [0u8; INITIAL_BYTES];
+            match self.entry(library.index(), row) {
+                Some((_, item)) => Initial::of_utf8(utf8(library.text(item, 0, &mut name))),
+                None => Initial::default(),
+            }
+        })
+    }
+}
+
 /// Text cut to fit the window: whole names of 255 single-byte
 /// characters, and every interface field.
 const CUT: usize = 255;
@@ -284,6 +309,10 @@ static WINDOW_RAM: WindowRam = WindowRam(UnsafeCell::new(Window {
 
 const KINDS: [EntryKind; 3] = [EntryKind::Folder, EntryKind::Track, EntryKind::Playlist];
 
+/// The window's key for the queue view's rows (a browser place is 1 for
+/// a folder, 2 and up for a playlist's order).
+const QUEUE_ROWS: u32 = u32::MAX;
+
 impl Window {
     fn forget(&mut self) {
         self.key[0] = 0;
@@ -307,11 +336,20 @@ impl Window {
         self.now.checked_sub(1)
     }
 
-    /// Reads what changed since the last call, inside the engine lock.
+    /// Reads what changed since the last call, inside the engine lock:
+    /// the browser's rows, or the queue's when `queue`.
     #[inline(never)]
-    fn refresh(&mut self, browser: &Browser, top: u16, serial: u32, playing: Option<usize>) {
+    fn refresh(
+        &mut self,
+        browser: &Browser,
+        queue: bool,
+        top: u16,
+        serial: u32,
+        playing: Option<usize>,
+    ) {
         let first = usize::from(top).saturating_sub(1);
         let (place, value) = match browser.place {
+            _ if queue => (QUEUE_ROWS, 0),
             Place::Folder(f) => (1, f),
             Place::Queue { playlist, depth } => (2 + u32::from(depth), playlist),
         };
@@ -325,8 +363,14 @@ impl Window {
             if self.key != key {
                 self.key = key;
                 self.count = 0;
+                let queued = library::get().queued();
                 for (i, row) in self.rows.iter_mut().enumerate() {
-                    let Some((kind, item)) = browser.entry(index, first + i) else {
+                    let entry = match queued.get(first + i) {
+                        _ if !queue => browser.entry(index, first + i),
+                        Some(&p) => Some((EntryKind::Track, Item::Track(usize::from(p)))),
+                        None => None,
+                    };
+                    let Some((kind, item)) = entry else {
                         break;
                     };
                     row.0 = KINDS.iter().position(|&k| k == kind).unwrap_or(0) as u8;
@@ -513,10 +557,14 @@ impl View {
 
     /// Reads what the next app state shows from the card.
     fn refresh(&mut self, snap: &Snap) {
-        let playing = library::get().position_at(snap.place);
+        let library = library::get();
+        let playing = library.position_at(snap.place);
         let top = self.ui.level().top;
+        let queue = self.ui.screen() == neo_ui::Screen::Queue;
+        // The queue changes as tracks play too: its count goes in the key.
+        let serial = self.m.changes ^ library.queue_serial << 16;
         let m = &mut self.m;
-        m.window.refresh(&m.browser, top, m.changes, playing);
+        m.window.refresh(&m.browser, queue, top, serial, playing);
     }
 }
 
@@ -535,7 +583,7 @@ impl Model {
         &'a self,
         snap: &Snap,
         headphones: bool,
-        top: u16,
+        (top, queue): (u16, bool),
         scratch: &'a mut Scratch<'a>,
     ) -> AppState<'a> {
         let library = library::get();
@@ -579,7 +627,12 @@ impl Model {
             };
         }
         let scratch: &'a Scratch<'a> = scratch;
-        let entries = &scratch.entries[..n];
+        let rows = &scratch.entries[..n];
+        let (entries, queued) = if queue {
+            (&rows[..0], rows)
+        } else {
+            (rows, &rows[..0])
+        };
         let play_mode = match (s.shuffle, s.repeat) {
             (true, _) => PlayMode::Shuffle,
             (false, Repeat::Off) => PlayMode::Once,
@@ -610,6 +663,21 @@ impl Model {
                 len: self.browser.len(index),
                 first,
                 entries,
+                // A playlist's own order has no letter order to jump in.
+                split: match self.browser.place {
+                    Place::Folder(_) => Some(self.browser.folders),
+                    Place::Queue { .. } => None,
+                },
+                initials: Some(Rows(&self.browser)),
+            },
+            queue: Folder {
+                title: "Queue",
+                depth: 0,
+                len: library.queued().len(),
+                first,
+                entries: queued,
+                split: None,
+                initials: None,
             },
             playing: self.now_playing(snap),
             settings: Settings {
@@ -689,15 +757,19 @@ impl View {
             let snap = Snap::take();
             self.refresh(&snap);
             let mut scratch = Scratch::new();
-            let state = self
-                .m
-                .state(&snap, headphones, self.ui.level().top, &mut scratch);
+            let state = self.m.state(&snap, headphones, self.list(), &mut scratch);
             self.ui.raw(raw, now, &state)
         };
         self.urgent = true;
         if let Some(cmd) = cmd {
             self.run(cmd, now);
         }
+    }
+
+    /// The list's top row, and whether it is the queue view's.
+    fn list(&self) -> (u16, bool) {
+        let queue = self.ui.screen() == neo_ui::Screen::Queue;
+        (self.ui.level().top, queue)
     }
 
     /// Applies `cmd` inside the engine lock, unless the keys' handler
@@ -743,9 +815,7 @@ impl View {
             let snap = Snap::take();
             self.refresh(&snap);
             let mut scratch = Scratch::new();
-            let state = self
-                .m
-                .state(&snap, headphones, self.ui.level().top, &mut scratch);
+            let state = self.m.state(&snap, headphones, self.list(), &mut scratch);
             self.ui.tick(now, &state)
         };
         if let Some(cmd) = cmd {
@@ -773,9 +843,7 @@ impl View {
         let snap = Snap::take();
         self.refresh(&snap);
         let mut scratch = Scratch::new();
-        let state = self
-            .m
-            .state(&snap, headphones, self.ui.level().top, &mut scratch);
+        let state = self.m.state(&snap, headphones, self.list(), &mut scratch);
         let fonts = self.m.fonts();
         // SAFETY: `new` initialised SCENE and this is its only borrow. A
         // Scene's lifetime only bounds what its nodes borrow; it is cleared
@@ -1009,6 +1077,28 @@ impl View {
                 }
             }
             Command::ToggleBluetooth => self.m.bluetooth = !self.m.bluetooth,
+            Command::Enqueue { entry, next } => {
+                let library = library::get_mut();
+                let position = match entry {
+                    Some(i) => match self.m.browser.entry(library.index(), i) {
+                        Some((_, Item::Track(p))) => Some(p),
+                        _ => None,
+                    },
+                    // The resumed track is outside the library until it is up.
+                    None => library
+                        .position_at(player.position().0)
+                        .filter(|&p| p != library::RESUMED),
+                };
+                if let Some(p) = position {
+                    let position = p as u16;
+                    library.edit_queue(Edit::Put { position, next });
+                }
+                crate::sync_queue(player);
+            }
+            Command::Unqueue(i) => {
+                library::get_mut().edit_queue(Edit::Remove(i as u8));
+                crate::sync_queue(player);
+            }
             Command::SetPlayMode(mode) => {
                 let (shuffle, repeat) = match mode {
                     PlayMode::Once => (false, Repeat::Off),

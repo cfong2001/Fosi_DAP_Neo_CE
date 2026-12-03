@@ -19,14 +19,8 @@ target_dir=${CARGO_TARGET_DIR:-target}
 mkdir -p "$target_dir"
 core1_build=$(cd "$target_dir" && pwd)/core1
 make -C core1 --no-print-directory -j"$(nproc)" BUILD="$core1_build" programs
-# Module 0 builds with a pinned nightly: core rebuilt for size with panics as
-# a trap, the machine outliner and no inlining by threshold. Together they
-# take 10.7 KB off module 0; test_frame and test_latency hold their targets.
-# No cross-crate inlining of small functions and MIR optimisation level 1,
-# with the per-crate levels in Cargo.toml, take 1.7 KB more.
-RUSTFLAGS="-Zunstable-options -Cpanic=immediate-abort -Cllvm-args=-enable-machine-outliner=always -Cllvm-args=-inline-threshold=0 -Zcross-crate-inline-threshold=never -Zmir-opt-level=1" \
-  cargo "+$(cat device-toolchain.txt)" build --release --locked -p neo-device \
-  --target thumbv7m-none-eabi -Zbuild-std=core -Zbuild-std-features=optimize_for_size
+# Module 0, with the pinned nightly and its flags.
+tools/build-device.sh
 python3 tools/pack.py --elf "$target_dir/thumbv7m-none-eabi/release/neo-device" \
   --core1 "$core1_build" --out out/neo.img
 

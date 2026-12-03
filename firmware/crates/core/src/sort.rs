@@ -166,3 +166,58 @@ fn article_len(content: &[u16]) -> usize {
         .take_while(|&&unit| unit == SPACE)
         .count()
 }
+
+/// Where a name's key starts, for a jump by letter: its first key unit,
+/// or for a leading digit run the run's length and first digit. Initials
+/// order as the keys they start do, so in a list sorted by [`compare`]
+/// the rows that share an initial are one run, and a binary search finds
+/// where each run starts. A name with no key (empty, or all spaces) has
+/// the lowest initial.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Initial(u32);
+
+/// UTF-16 units of a UTF-8 name that [`Initial::of_utf8`] reads: enough
+/// for the spaces, the article and a digit run before the first unit.
+const INITIAL_UNITS: usize = 64;
+
+impl Initial {
+    pub fn of(name: &[u16]) -> Initial {
+        let mut units = key(name);
+        Initial(match units.next() {
+            None => 0,
+            Some(MARK) => {
+                let count = units.next().unwrap_or(0).min(0xFF);
+                let digit = units.next().unwrap_or(0x30) & 0xFF;
+                MARK << 16 | count << 8 | digit
+            }
+            Some(unit) => unit << 16,
+        })
+    }
+
+    /// The initial of a UTF-8 name, from its first 64 UTF-16 units.
+    pub fn of_utf8(name: &str) -> Initial {
+        let mut units = [0u16; INITIAL_UNITS];
+        let mut n = 0;
+        for (slot, unit) in units.iter_mut().zip(name.encode_utf16()) {
+            *slot = unit;
+            n += 1;
+        }
+        Initial::of(&units[..n])
+    }
+
+    /// The folded character the key starts with, unless it starts with a
+    /// digit run or is empty.
+    pub fn letter(self) -> Option<char> {
+        let unit = self.0 >> 16;
+        if unit <= MARK {
+            return None;
+        }
+        Some(char::from_u32(unit).unwrap_or(char::REPLACEMENT_CHARACTER))
+    }
+
+    /// A leading digit run's count of significant digits (at most 255)
+    /// and its first digit.
+    pub fn digits(self) -> Option<(u8, char)> {
+        (self.0 >> 16 == MARK).then(|| ((self.0 >> 8) as u8, char::from(self.0 as u8)))
+    }
+}

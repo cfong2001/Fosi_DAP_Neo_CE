@@ -53,8 +53,9 @@ CUT_OK = ('Reclaimed ', 'FATs differ but appear to be intact.', 'Using first FAT
 
 def build_read_only():
     env = dict(os.environ, CARGO_TARGET_DIR=str(READ_ONLY))
-    subprocess.run(['cargo', 'build', '-q', '--release', '--locked', '-p', 'neo-device', '--target',
-                    'thumbv7m-none-eabi', '--features', 'read-only'], cwd=FIRMWARE, env=env, check=True)
+    # Built as build.sh builds module 0, which only fits with its flags.
+    subprocess.run(['tools/build-device.sh', '-q', '--features', 'read-only'], cwd=FIRMWARE, env=env,
+                   check=True)
     elf = READ_ONLY / 'thumbv7m-none-eabi' / 'release' / 'neo-device'
     out = READ_ONLY / 'neo-read-only.img'
     subprocess.run([sys.executable, 'tools/pack.py', '--elf', str(elf), '--core1', str(CORE1_BUILD),

@@ -4,7 +4,7 @@
 
 use neo_ui::state::{
     AppState, Battery, BtAutoOff, Command, Cover, DacFilter, Entry, EntryKind, EqPreset, EqSource,
-    Folder, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, Settings, Theme,
+    Folder, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, Settings, Theme,
     sort_entries,
 };
 
@@ -54,7 +54,13 @@ pub struct Sim {
     pub playlists: Vec<Playlist<'static>>,
     /// The folder each playlist opens as.
     pub playlist_folders: Vec<usize>,
+    /// Tracks queued to play next, in turn.
+    pub queue: Vec<usize>,
+    /// The track of the play order the queue was put after; Next goes
+    /// back to the order after it once the queue is played.
+    pub base: usize,
     entries: Vec<Entry<'static>>,
+    queued: Vec<Entry<'static>>,
 }
 
 type Names = (
@@ -347,7 +353,10 @@ impl Sim {
             eq,
             playlists,
             playlist_folders: vec![3, 2],
+            queue: Vec::new(),
+            base: 0,
             entries: Vec::new(),
+            queued: Vec::new(),
         };
         for f in &mut sim.folders {
             sort_items(&mut f.items);
@@ -365,6 +374,15 @@ impl Sim {
                 kind: i.kind,
                 file_name: i.file,
                 title: i.title,
+            })
+            .collect();
+        self.queued = self
+            .queue
+            .iter()
+            .map(|&t| Entry {
+                kind: EntryKind::Track,
+                file_name: self.tracks[t].file,
+                title: self.tracks[t].title,
             })
             .collect();
     }
@@ -400,6 +418,7 @@ impl Sim {
                 (self.path.len() - 1) as u8,
                 &self.entries,
             ),
+            queue: Folder::whole("Queue", 0, &self.queued),
             playing,
             settings: self.settings,
             eq_presets: &self.eq,
@@ -416,6 +435,7 @@ impl Sim {
                 };
                 match it.kind {
                     EntryKind::Track => {
+                        self.base = it.target;
                         self.playing = Some(it.target);
                         self.paused = false;
                         self.elapsed_ms = 0;
@@ -439,12 +459,40 @@ impl Sim {
             Command::Next | Command::Prev => {
                 if let Some(p) = self.playing {
                     let n = self.tracks.len();
-                    self.playing = Some(if cmd == Command::Next {
-                        (p + 1) % n
-                    } else {
-                        (p + n - 1) % n
+                    self.playing = Some(match cmd {
+                        Command::Next if !self.queue.is_empty() => self.queue.remove(0),
+                        Command::Next => {
+                            self.base = (self.base + 1) % n;
+                            self.base
+                        }
+                        // Back from a queued track to the one it followed.
+                        _ if p != self.base => self.base,
+                        _ => {
+                            self.base = (self.base + n - 1) % n;
+                            self.base
+                        }
                     });
                     self.elapsed_ms = 0;
+                }
+            }
+            Command::Enqueue { entry, next } => {
+                let folder = &self.folders[*self.path.last().unwrap()];
+                let track = match entry {
+                    Some(i) => folder
+                        .items
+                        .get(i)
+                        .filter(|it| it.kind == EntryKind::Track)
+                        .map(|it| it.target),
+                    None => self.playing,
+                };
+                if let Some(t) = track.filter(|_| self.queue.len() < QUEUE) {
+                    self.queue
+                        .insert(if next { 0 } else { self.queue.len() }, t);
+                }
+            }
+            Command::Unqueue(i) => {
+                if i < self.queue.len() {
+                    self.queue.remove(i);
                 }
             }
             Command::Seek(s) => {
@@ -482,6 +530,7 @@ impl Sim {
         }];
         self.path = vec![0];
         self.playing = None;
+        self.queue.clear();
         self.eq.clear();
         self.playlists.clear();
         self.playlist_folders.clear();

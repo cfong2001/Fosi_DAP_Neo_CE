@@ -6,8 +6,12 @@ a folder with two tagged FLAC tracks, one with a baseline JPEG cover in a
 PICTURE block and one with a PNG cover (which this firmware does not
 decode, so it shows the no-art tile), three tracks in the root with
 Latin, Cyrillic and CJK titles (the last two drawn from stock's Font B,
-read from the package on the eMMC), an M3U with a missing entry, and
-/NEOCE.CFG (focus mode off, resume at the first track).
+read from the package on the eMMC), a folder of untagged tracks with
+varied initials for the jump by letter, an M3U with a missing entry, and
+/NEOCE.CFG (focus mode off, resume at the first track). The steps end
+with the jump's overlay, "Play next", "Add to queue", the queue view, a
+skip to the queued track, and the queue again after a second boot on the
+card as the first left it (the settings written, the power cut).
 
 The same card, as the device will read it (titles, album artist, codec,
 rate, depth, size, the bitrate and length the device works out), is
@@ -34,7 +38,7 @@ sys.path.insert(0, str(FIRMWARE / 'tests'))
 sys.path.insert(0, str(FIRMWARE / 'core1' / 'harness'))
 import panel  # noqa: E402
 import test_boot  # noqa: E402
-from machine import OK_KEY, POWER_KEY, WHEEL_A, WHEEL_B  # noqa: E402
+from machine import NO_KEY, OK_KEY, POWER_KEY, WHEEL_A, WHEEL_B  # noqa: E402
 
 SIM = FIRMWARE / 'crates' / 'ui-sim'
 SCRIPT = SIM / 'scenarios' / '05_device.txt'
@@ -49,7 +53,11 @@ TRACKS = [
     ('Untitled.flac', SHORT, None, None),
     ('Время.flac', SHORT, 'Время', None),
     ('東京.flac', SHORT, '東京の夜', None),
-]
+] + [(f'Letters/{name}.flac', SHORT, None, None) for name in (
+    '2 Two', '10 Ten', 'Apple', 'Avocado', 'Banana', 'Cherry', 'Date', 'Élan', 'Fig',
+    'The Grape', 'Kiwi', 'Lime')]
+# The ladder's readings for Vol+ and Vol- (crates/hal adc bands).
+LADDER = {'volup': 20, 'voldown': 150}
 PLAYLIST = ('Road trip.m3u', 'Road trip', ['Horizons/02 Tide.flac', 'Horizons/01 Ember.flac',
                                           'missing.flac'])
 # The device's presets (device/src/view.rs), in tenths of a dB.
@@ -98,10 +106,56 @@ press ok
 shot dev_power
 hold ok 800
 hold ok 800
-wheel -3
+wheel -2
 press ok
+wheel 1
+press ok
+down ok
+wheel 4
+shot dev_letter
+up ok
+shot dev_letter_landed
+down ok
+press volup
+up ok
+shot dev_queue_next
+wheel 2
+down ok
+press voldown
+up ok
+wait 2000
+hold ok 800
+hold ok 800
+wheel -1
+press ok
+down ok
+press voldown
+wheel 1
+up ok
+wait 2000
+shot dev_queue
+wheel 1
+press ok
+shot dev_queue_removed
+hold ok 800
+hold volup 800
+shot dev_queue_plays
+down ok
+wheel 1
+up ok
+wait 2000
+shot dev_queue_after
+hold ok 800
 press power
 shot dev_lock
+'''
+# After a power cut: the second boot's steps, to the same queue view.
+AFTER = '''press ok
+down ok
+wheel 1
+up ok
+wait 2000
+shot dev_queue_after
 '''
 
 
@@ -251,7 +305,7 @@ def card():
                         'headphones on', 'theme dark', 'theater on', 'focus off', 'mode once',
                         'autooff 10', 'eq 0', 'dac 0', 'power 60 30 10', 'noart off']
     lines += [f'preset {name} | {" ".join(map(str, gains))}' for name, gains in PRESETS]
-    lines.append('folder Horizons')
+    lines += ['folder Horizons', 'folder Letters']
     for path, vector, title, cover in TRACKS:
         comments = [f'TITLE={title}'] if title else []
         if path.startswith('Horizons/'):
@@ -337,6 +391,39 @@ class Device:
         self.board.pins[OK_KEY] = 1
         self.laps(20)
 
+    def key(self, name, down):
+        if name == 'ok':
+            self.board.pins[OK_KEY] = 0 if down else 1
+        else:
+            self.board.ladder = LADDER[name] if down else NO_KEY
+        self.laps(20)
+
+    def step(self, line):
+        """One line of STEPS but a shot."""
+        cmd, *rest = line.split()
+        if cmd == 'press' and rest[0] == 'ok':
+            self.ok(60)
+        elif cmd == 'press' and rest[0] == 'power':
+            self.power()
+        elif cmd == 'press':
+            self.board.ladder = LADDER[rest[0]]
+            self.laps(60)
+            self.board.ladder = NO_KEY
+            self.laps(20)
+        elif cmd in ('down', 'up'):
+            self.key(rest[0], cmd == 'down')
+        elif cmd == 'hold' and rest[0] == 'ok':
+            self.ok(int(rest[1]))
+        elif cmd == 'hold':
+            self.board.ladder = LADDER[rest[0]]
+            self.laps(int(rest[1]))
+            self.board.ladder = NO_KEY
+            self.laps(20)
+        elif cmd == 'wheel':
+            self.wheel(int(rest[0]))
+        elif cmd == 'wait':
+            self.laps(int(rest[0]))
+
     def power(self):
         self.board.pins[POWER_KEY] = 1
         self.laps(60)
@@ -385,29 +472,46 @@ def main():
     print(f'boot: main loop after {dev.steps} instructions; Ember playing after {first} ms')
     out = Path('/tmp/neo-ui-shots')
     failures, shots = [], 0
-    for line in STEPS.splitlines():
-        cmd, *rest = line.split()
-        if cmd == 'press':
-            dev.ok(60) if rest[0] == 'ok' else dev.power()
-        elif cmd == 'hold':
-            dev.ok(int(rest[1]))
-        elif cmd == 'wheel':
-            dev.wheel(int(rest[0]))
-        elif cmd == 'shot':
+
+    def walk(dev, steps, tag=''):
+        nonlocal shots
+        for line in steps.splitlines():
+            cmd, *rest = line.split()
+            dev.step(line)
+            if cmd != 'shot':
+                continue
             shots += 1
             got = dev.frame()
             want = panel.png_pixels((SIM / 'goldens' / f'{rest[0]}.png').read_bytes())
             bad = sum(1 for a, b in zip(got, want) if a != b)
             if bad:
                 out.mkdir(exist_ok=True)
-                (out / f'{rest[0]}.png').write_bytes(panel.to_png(got))
-                failures.append(f'{rest[0]}: {bad} pixels differ (device frame in {out})')
+                (out / f'{rest[0]}{tag}.png').write_bytes(panel.to_png(got))
+                failures.append(f'{rest[0]}{tag}: {bad} pixels differ (device frame in {out})')
             else:
-                print(f'  {rest[0]}: equal to the golden, {len(got)} pixels')
+                print(f'  {rest[0]}{tag}: equal to the golden, {len(got)} pixels')
+
+    walk(dev, STEPS)
     assert report()[0] == 2, 'playback is not paused at the end'
+    # The power cut: once the settings are written (3 s after the last
+    # change), the image boots again on the card as the first boot left it
+    # and shows the same queue, from /NEOCE.CFG.
+    dev.laps(4000)
+    written = dict(dev.board.sd.card.written)
+    lba, cfg = next((n, b) for n, b in written.items() if b.startswith(b'neo-settings'))
+    assert b'\nqueue ' in cfg, 'the settings written hold no queue'
+    # The resumed track lasts 0.2 s: repeated, so the queue stays to be seen.
+    assert b'\nrepeat off\n' in cfg
+    written[lba] = cfg.replace(b'\nrepeat off\n', b'\nrepeat one\n')
+    block, total = volume
+    again = Device(path.read_bytes(), (lambda n: written.get(n) or block(n), total))
+    again.laps(2000)
+    walk(again, AFTER, ' (second boot)')
     assert not failures, '; '.join(failures)
-    print(f'test_ui: {shots} screens equal ui-sim\'s goldens pixel for pixel; longest main-loop '
-          f'pass {dev.busy} instructions; stack {dev.board.stack_used()} of 16384 bytes; '
+    queue = next(line for line in cfg.decode().splitlines() if line.startswith('queue '))
+    print(f'test_ui: {shots} screens equal ui-sim\'s goldens pixel for pixel, the last after a '
+          f'second boot (settings line "{queue}"); longest main-loop pass {dev.busy} '
+          f'instructions; stack {dev.board.stack_used()} of 16384 bytes; '
           f'{time.monotonic() - started:.0f} s')
 
 

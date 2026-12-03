@@ -152,13 +152,7 @@ def main():
     while not any(w for w, _ in board.played):
         dev.lap()
     for i, line in enumerate(test_ui.STEPS.splitlines()):
-        cmd, *rest = line.split()
-        if cmd == 'press':
-            dev.ok(60) if rest[0] == 'ok' else dev.power()
-        elif cmd == 'hold':
-            dev.ok(int(rest[1]))
-        elif cmd == 'wheel':
-            dev.wheel(int(rest[0]))
+        dev.step(line)
         if i == 2:
             # On Now Playing, paused (test_ui's first OK): play for 3 s, the
             # title scrolling and the bar and time moving, then pause again.

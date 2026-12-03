@@ -4,7 +4,8 @@
 
 use crate::input::{Button, Gestures, Input, Raw};
 use crate::state::{
-    AppState, BtAutoOff, Command, DacFilter, EntryKind, PlayMode, PowerProfile, Theme,
+    AppState, BtAutoOff, Command, DacFilter, EntryKind, Initial, PlayMode, PowerProfile, QUEUE,
+    Theme,
 };
 
 /// Idle time after which focus mode hides the player's controls.
@@ -43,6 +44,8 @@ pub enum Screen {
     Power,
     NowPlaying,
     TrackInfo,
+    /// The tracks queued to play next, from Now Playing.
+    Queue,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -107,6 +110,18 @@ impl Level {
 pub enum Toast {
     /// Bluetooth switched on (true) or off.
     Bluetooth(bool),
+    /// A track was queued, or the queue was full.
+    Queue(Queued),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Queued {
+    /// "Play next": at the queue's head.
+    Next,
+    /// "Add to queue": at its tail.
+    Added,
+    /// The queue holds [`QUEUE`] tracks already.
+    Full,
 }
 
 const DEPTH: usize = 8;
@@ -124,6 +139,8 @@ pub struct Ui {
     scroll_since: u32,
     track: Option<u32>,
     toast: Option<(Toast, u32)>,
+    /// The initial the jump by letter landed on, shown while OK is held.
+    letter: Option<Initial>,
 }
 
 pub(crate) fn next_mode(mode: PlayMode) -> PlayMode {
@@ -172,6 +189,7 @@ impl Ui {
             scroll_since: now,
             track: None,
             toast: None,
+            letter: None,
         }
     }
 
@@ -226,7 +244,15 @@ impl Ui {
         }
     }
 
+    /// The initial the jump by letter landed on, while OK is still held.
+    pub fn letter(&self) -> Option<Initial> {
+        self.letter.filter(|_| self.gestures.chord())
+    }
+
     pub fn raw(&mut self, raw: Raw, now: u32, state: &AppState) -> Option<Command> {
+        if raw == Raw::Up(Button::Ok) {
+            self.letter = None;
+        }
         let input = self.gestures.raw(raw, now)?;
         self.input(input, now, state)
     }
@@ -291,6 +317,12 @@ impl Ui {
             Input::Long(Button::VolDown) => return Some(Command::Prev),
             Input::Press(Button::VolUp) => return Some(Command::Volume(1)),
             Input::Press(Button::VolDown) => return Some(Command::Volume(-1)),
+            Input::WithOk(button) => return self.enqueue(button == Button::VolUp, state, now),
+            Input::Letter(_) if self.screen() == Screen::NowPlaying => {
+                self.push(Screen::Queue, now);
+                return None;
+            }
+            Input::Letter(steps) => return self.jump(steps, state, now),
             _ => {}
         }
         match self.screen() {
@@ -436,8 +468,67 @@ impl Ui {
             Screen::Eq => (cursor < state.eq_presets.len()).then_some(Command::SetEq(cursor)),
             Screen::DacFilter => Some(Command::SetDacFilter(DacFilter::ALL[cursor])),
             Screen::Power => Some(Command::SetPower(PowerProfile::ALL[cursor])),
+            Screen::Queue => {
+                let len = state.queue.len;
+                if cursor >= len {
+                    return None;
+                }
+                if cursor + 1 == len && cursor > 0 {
+                    self.set_cursor(cursor as u16 - 1, len - 1, now);
+                }
+                Some(Command::Unqueue(cursor))
+            }
             Screen::NowPlaying | Screen::TrackInfo => None,
         }
+    }
+
+    /// "Play next" (`next`) or "Add to queue": the track row at the
+    /// cursor, or on Now Playing the track playing.
+    fn enqueue(&mut self, next: bool, state: &AppState, now: u32) -> Option<Command> {
+        let entry = match self.screen() {
+            Screen::Browse => {
+                let cursor = usize::from(self.level().cursor);
+                let e = state.library.entry(cursor)?;
+                (e.kind == EntryKind::Track).then_some(Some(cursor))?
+            }
+            Screen::NowPlaying => state.playing.map(|_| None)?,
+            _ => return None,
+        };
+        let shown = match (state.queue.len >= QUEUE, next) {
+            (true, _) => Queued::Full,
+            (false, true) => Queued::Next,
+            (false, false) => Queued::Added,
+        };
+        self.toast = Some((Toast::Queue(shown), now + TOAST_MS));
+        (shown != Queued::Full).then_some(Command::Enqueue { entry, next })
+    }
+
+    /// The jump by letter, `steps` initials on from the cursor: the row it
+    /// lands on goes to the top of the list.
+    fn jump(&mut self, steps: i8, state: &AppState, now: u32) -> Option<Command> {
+        let screen = self.screen();
+        let len = list_len(screen, state);
+        let cursor = usize::from(self.level().cursor);
+        let (row, initial) = match screen {
+            _ if len == 0 => return None,
+            Screen::Browse => {
+                let library = &state.library;
+                let split = library.split?;
+                crate::jump::sorted(len, split, cursor, steps, &mut |i| library.initial(i))
+            }
+            Screen::Playlists => crate::jump::any(len, cursor, steps, &mut |i| {
+                Initial::of_utf8(state.playlists[i].name)
+            }),
+            _ => return None,
+        };
+        self.letter = Some(initial);
+        let rows = visible_rows(screen);
+        self.set_cursor(row as u16, len, now);
+        let level = &mut self.stack[self.depth - 1];
+        level.top = level
+            .cursor
+            .min(len.saturating_sub(usize::from(rows)) as u16);
+        None
     }
 
     fn push(&mut self, screen: Screen, now: u32) {
@@ -499,6 +590,7 @@ pub fn list_len(screen: Screen, state: &AppState) -> usize {
         Screen::Eq => state.eq_presets.len(),
         Screen::DacFilter => DacFilter::ALL.len(),
         Screen::Power => PowerProfile::ALL.len(),
+        Screen::Queue => state.queue.len,
         Screen::NowPlaying | Screen::TrackInfo => 0,
     }
 }

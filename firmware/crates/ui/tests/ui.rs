@@ -56,6 +56,7 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
         headphones: false,
         bluetooth: false,
         library: Folder::whole("Music", depth, entries),
+        queue: Folder::whole("Queue", 0, &entries[entries.len().saturating_sub(3)..]),
         playing: Some(NowPlaying {
             track: 1,
             file_name: "a.flac",

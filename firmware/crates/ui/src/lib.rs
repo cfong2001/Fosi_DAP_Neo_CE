@@ -11,6 +11,7 @@
 
 pub mod gfx;
 pub mod input;
+pub mod jump;
 pub mod scene;
 pub mod screens;
 pub mod state;

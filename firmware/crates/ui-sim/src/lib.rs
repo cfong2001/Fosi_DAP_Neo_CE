@@ -327,7 +327,7 @@ impl<'f> Run<'f> {
                 if t >= s.tracks.len() {
                     return Err(format!("no track {t}"));
                 }
-                s.playing = Some(t);
+                (s.playing, s.base) = (Some(t), t);
                 s.paused = words.next() == Some("paused");
             }
             "stop" => s.playing = None,

@@ -8,11 +8,12 @@ use neo_ui_assets as icons;
 use crate::gfx::{Rect, WIDTH};
 use crate::scene::{Align, Buf, Label, Overflow, Paint, Scene, dim};
 use crate::state::{
-    AppState, BtAutoOff, DacFilter, EntryKind, EqSource, NowPlaying, PlayMode, PowerProfile, Theme,
+    AppState, BtAutoOff, DacFilter, EntryKind, EqSource, Folder, Initial, NowPlaying, PlayMode,
+    PowerProfile, Theme,
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
-    HOME, HomeItem, SETTINGS, Screen, SettingsItem, Toast, Ui, list_len, scroll_offset,
+    HOME, HomeItem, Queued, SETTINGS, Screen, SettingsItem, Toast, Ui, list_len, scroll_offset,
     visible_rows,
 };
 
@@ -359,6 +360,7 @@ fn title_of(screen: Screen) -> &'static str {
         Screen::Power => "Power Profile",
         Screen::NowPlaying => "Now Playing",
         Screen::TrackInfo => "Track info",
+        Screen::Queue => "Queue",
     }
 }
 
@@ -447,25 +449,21 @@ fn lists<'a>(
         }),
         Screen::Browse => {
             if ctx.len == 0 {
-                scene.push(Rect::new(0, HEADER, WIDTH, 280), Paint::Fill(p.bg));
-                text(
+                hint(scene, p, "Empty folder", None);
+            } else {
+                rows(scene, &ctx, p, &state.library);
+            }
+        }
+        Screen::Queue => {
+            if ctx.len == 0 {
+                hint(
                     scene,
-                    Rect::new(0, 150, WIDTH, 20),
-                    Label::Str("Empty folder"),
-                    Face::Body,
-                    p.dim,
-                    Align::Center,
-                    Overflow::Clip,
+                    p,
+                    "Nothing queued",
+                    Some("Hold OK, press Vol+ or Vol- on a track"),
                 );
             } else {
-                list(scene, &ctx, p, |i| match state.library.entry(i) {
-                    Some(e) => {
-                        let mut r = Row::new(Label::Str(e.label()));
-                        r.chevron = e.kind != EntryKind::Track;
-                        r
-                    }
-                    None => Row::new(Label::Str("")),
-                });
+                rows(scene, &ctx, p, &state.queue);
             }
         }
         Screen::Playlists => list(scene, &ctx, p, |i| {
@@ -600,6 +598,63 @@ fn lists<'a>(
         }
         Screen::NowPlaying | Screen::TrackInfo => {}
     }
+}
+
+/// A list of folder entries, by label.
+fn rows<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, folder: &Folder<'a>) {
+    list(scene, ctx, p, |i| match folder.entry(i) {
+        Some(e) => {
+            let mut r = Row::new(Label::Str(e.label()));
+            r.chevron = e.kind != EntryKind::Track;
+            r
+        }
+        None => Row::new(Label::Str("")),
+    });
+}
+
+/// An empty list's message, and a smaller line under it.
+fn hint<'a>(scene: &mut Scene<'a>, p: &Palette, msg: &'a str, more: Option<&'a str>) {
+    scene.push(Rect::new(0, HEADER, WIDTH, 280), Paint::Fill(p.bg));
+    text(
+        scene,
+        Rect::new(0, 150, WIDTH, 20),
+        Label::Str(msg),
+        Face::Body,
+        p.dim,
+        Align::Center,
+        Overflow::Clip,
+    );
+    if let Some(more) = more {
+        text(
+            scene,
+            Rect::new(PAD, 176, WIDTH - 2 * PAD, 15),
+            Label::Str(more),
+            Face::Small,
+            p.dim,
+            Align::Center,
+            Overflow::Ellipsis,
+        );
+    }
+}
+
+/// An initial as the jump by letter shows it: the letter, or for a digit
+/// run its first digit and as many zeros as the run has digits after it
+/// ("30" for 30 to 39), and "10000+" past five digits.
+pub fn initial_label(initial: Initial) -> Buf {
+    use core::fmt::Write;
+    let mut b = Buf::default();
+    if let Some(c) = initial.letter() {
+        let _ = b.write_char(c);
+    } else if let Some((count, digit)) = initial.digits() {
+        let _ = b.write_char(digit);
+        for _ in 1..count.min(5) {
+            let _ = b.write_char('0');
+        }
+        if count > 5 {
+            let _ = b.write_char('+');
+        }
+    }
+    b
 }
 
 fn player<'a>(
@@ -946,7 +1001,29 @@ fn lock<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, p: &Palette) {
 /// The Bluetooth hold indicator and toast, over any screen.
 fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) {
     let pill = Rect::new(40, 46, 160, 40);
-    if let Some(progress) = ui.power_hold(now) {
+    if let Some(initial) = ui.letter() {
+        let label = initial_label(initial);
+        // A letter or two digits in a square-ish tile; "10000+" across.
+        let tile = if label.as_str().chars().count() <= 2 {
+            Rect::new(60, 112, 120, 96)
+        } else {
+            Rect::new(10, 112, 220, 96)
+        };
+        scene.push(
+            tile,
+            Paint::RoundRect {
+                color: p.panel,
+                radius: 16,
+            },
+        );
+        scene.push(
+            tile,
+            Paint::Big {
+                text: Label::Buf(label),
+                color: p.fg,
+            },
+        );
+    } else if let Some(progress) = ui.power_hold(now) {
         scene.push(
             pill,
             Paint::RoundRect {
@@ -1006,6 +1083,28 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
             Face::Body,
             p.fg,
             Align::Left,
+            Overflow::Clip,
+        );
+    } else if let Some(Toast::Queue(queued)) = ui.toast(now) {
+        scene.push(
+            pill,
+            Paint::RoundRect {
+                color: p.panel,
+                radius: 20,
+            },
+        );
+        let label = match queued {
+            Queued::Next => "Plays next",
+            Queued::Added => "Added to queue",
+            Queued::Full => "Queue full",
+        };
+        text(
+            scene,
+            Rect::new(pill.x, pill.y + 10, pill.w, 20),
+            Label::Str(label),
+            Face::Body,
+            p.fg,
+            Align::Center,
             Overflow::Clip,
         );
     }

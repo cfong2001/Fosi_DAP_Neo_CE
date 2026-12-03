@@ -897,3 +897,32 @@ fn a_rebuilt_queue_renumbers_the_playing_track_without_a_break() {
     assert!(!p.requeue(1));
     assert_eq!(p.position().0, 0);
 }
+
+#[test]
+fn a_track_queued_after_the_playing_one_follows_it_gapless() {
+    let a = track(1, Codec::Flac, F44, 3000);
+    let b = track(2, Codec::Flac, F44, 400);
+    let x = track(3, Codec::Flac, F44, 500);
+    let mut p = player(vec![Some(a), Some(b)]);
+    let mut notices = Vec::new();
+    p.play();
+    assert!(!p.settled(), "a start is under way");
+    run_until(&mut p, &mut notices, |p| {
+        p.stage() == Stage::Decoding(0) && p.sink().played.len() > 2000
+    });
+    assert!(p.settled());
+    // "Play next": x goes in at place 1, and what follows a is opened
+    // again at its new place.
+    let opened = p.queue().2;
+    p.queue_mut().0.insert(1, Some(x));
+    assert!(p.requeue(0));
+    assert_eq!(p.queue().2, opened + 1);
+    run_until(&mut p, &mut notices, |_| false);
+    let want: Vec<u8> = [a, x, b].iter().flat_map(|t| pcm(t, 0..t.frames)).collect();
+    assert_eq!(
+        p.sink().played,
+        want,
+        "one stream, the queued track in place"
+    );
+    assert_eq!(started(&notices), [0, 1, 2]);
+}

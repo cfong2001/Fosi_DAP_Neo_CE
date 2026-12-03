@@ -668,6 +668,42 @@ impl<'a> Index<'a> {
         true
     }
 
+    /// Puts library position `position` at place `at` of the play order;
+    /// the places from `at` on move up by one.
+    pub fn insert_order(&mut self, at: usize, position: usize) -> bool {
+        let base = self.h.fixed();
+        if position >= self.tracks() || at > self.order || base + self.order >= self.a.len() {
+            return false;
+        }
+        self.a
+            .copy_within(base + at..base + self.order, base + at + 1);
+        self.a[base + at] = position as u16;
+        self.order += 1;
+        true
+    }
+
+    /// Takes place `at` out of the play order: its library position.
+    pub fn remove_order(&mut self, at: usize) -> Option<usize> {
+        let position = self.order(at)?;
+        let base = self.h.fixed();
+        self.a
+            .copy_within(base + at + 1..base + self.order, base + at);
+        self.order -= 1;
+        Some(position)
+    }
+
+    /// Moves the last `by` of places `from..to` to `from`, the others up.
+    pub fn rotate_order(&mut self, from: usize, to: usize, by: usize) {
+        let base = self.h.fixed();
+        if from > to || to > self.order || by > to - from {
+            return;
+        }
+        let run = &mut self.a[base + from..base + to];
+        run.reverse();
+        run[..by].reverse();
+        run[by..].reverse();
+    }
+
     /// Fills the play order with `scope`, around library position
     /// `current` (for a folder or an album). Returns where `current` is.
     #[inline(never)]
