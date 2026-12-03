@@ -5,8 +5,13 @@ test_boot.py to boot the image with a card in the slot. The controller
 answers the registers stock and the Rust driver use; the card answers the
 SD or eMMC command set and serves 512-byte blocks from a block source.
 
-Timing is not modelled: a command completes as soon as CMD is written, the
-card is never busy, and clock changes take effect at once. The FIFO is 32
+Without a `Timing`, timing is not modelled: a command completes as soon
+as CMD is written, the card is never busy, and clock changes take effect at
+once. With one (machine.py gives the microSD slot one; the eMMC and
+stock_storage.py run untimed), each command, data word and busy period
+takes the time `CardTiming` gives it, in the host's core-0 cycles: a
+register read that would find nothing new holds the host until the next
+change, as a poll loop would spin until it. Either way the FIFO is 32
 words deep and refills from the card as the host drains it, so the receive
 watermark and data-over interrupts arrive in the order hardware raises them.
 
@@ -27,6 +32,48 @@ WRITE, DATA, CRC, LONG, RESPONSE = 1 << 10, 1 << 9, 1 << 8, 1 << 7, 1 << 6
 # RINTSTS bits.
 CD, DTO, TXDR, RXDR, RTO = 1 << 2, 1 << 3, 1 << 4, 1 << 5, 1 << 8
 DEPTH = 32
+
+
+# Card timing (only with a Timing). Every figure is the SD Physical Layer
+# Specification's (Simplified Specification, Part 1, versions 3.01 and
+# 6.00) for a high-capacity card, or follows from the bus the firmware
+# runs: 4 data lines at 48 MHz (crates/hal/src/mmc.rs, `dividers`: the
+# 1,440 MHz PLL / 30), the DW-MMC moved by the core in PIO, no DMA.
+CARD_HZ = 48_000_000        # mmc.rs card_khz(1_440_000, (30, 0)) == 48_000
+INIT_HZ = 400_000           # identification clock, spec 4.2 (at most 400 kHz)
+# A command: 48 bits on CMD, then the response after NCR, at most 64
+# clocks (spec 4.12, Timings, NCR), and its own 48 bits (R1, R1b, R3, R6,
+# R7; R2's 136 bits come only at identification).
+COMMAND_CLOCKS = 48 + 64 + 48
+# NAC, the read access time to a block's first data bit: TAAC + NSAC. A
+# CSD 2.0 card fixes TAAC at 0Eh, 1 ms, and NSAC at 0 (spec 5.3.3), and the
+# spec reads TAAC as "a typical delay for the first data bit of a data block
+# or stream" (5.3.2). Real cards are often faster (a flash page read is
+# about 0.1 ms), so this is the conservative end of typical.
+ACCESS_S = 1e-3
+# A block on 4 lines: start bit, 1,024 clocks of data (8 a 32-bit word),
+# 16 of CRC, end bit (spec 3.6, data packet format, wide bus).
+WORD_CLOCKS = 8
+BLOCK_EXTRA_CLOCKS = 1 + 16 + 1
+# Within one multiple-block transfer, blocks follow at no more than the
+# sustained sequential rate an A1 card must keep, 10 MB/s (Application
+# Performance Class 1, spec 5.1 and later): 51.2 us a block where the bus alone
+# would take 21.7 us. Only the first block of a command waits NAC.
+SEQUENTIAL_BYTES_S = 10_000_000
+# After a write command's last block the card is busy programming. An A1
+# card must take 500 random 4 KiB writes a second (the same class), 2 ms a
+# command; a multiple-block write's further blocks go at the sequential
+# rate above.
+PROGRAM_S = 2e-3
+
+
+class Timing:
+    """The host side of card timing: `now()` is the host's time in core-0
+    cycles, `hold(t)` stalls the host until cycle t, `hz()` is core 0's
+    clock."""
+
+    def __init__(self, now, hold, hz):
+        self.now, self.hold, self.hz = now, hold, hz
 
 APP_CMD = 1 << 5
 IDLE, READY, IDENT, STBY, TRAN, DATA_STATE, RCV = range(7)
@@ -257,13 +304,15 @@ class Emmc(Card):
 
 
 class Controller:
-    """One DW-MMC instance. read() and write() take register offsets."""
+    """One DW-MMC instance. read() and write() take register offsets. With
+    `timing`, the card takes the time the figures above give it."""
 
-    def __init__(self, base, card, events, log_registers=True):
+    def __init__(self, base, card, events, log_registers=True, timing=None):
         self.base = base
         self.card = card
         self.events = events
         self.log_registers = log_registers
+        self.timing = timing
         self.regs = {FIFOTH: 0x00FF0000, STATUS: 0}
         self.fifo = []                # words the host can read now
         self.pending = []             # words the card has still to send
@@ -271,19 +320,95 @@ class Controller:
         self.incoming = None          # [kind, lba, bytes left] of a write in progress
         self.written = bytearray()
         self.present = True
+        # With timing, in core-0 cycles: when the response is in and the
+        # bits it raises then, when a write's data is over, and until when
+        # the card is busy programming.
+        self.due = None               # (time, RINTSTS bits)
+        self.dto_at = None
+        self.busy_until = 0
+        self.arrival = None           # (first word, block period, word, words a block) of a read
+        self.sent = 0                 # words of the read moved into the FIFO
+        self.stall = 0                # cycles the card clock stopped on a full FIFO
+        self.drains = []              # when each written word in the FIFO leaves it
+        self.take_at = 0              # when the card has taken the last written word
+        self.taken = 0                # words of the write the card took
+
+    # Time, in core-0 cycles.
+
+    def _clocks(self, n):
+        hz = CARD_HZ if getattr(self.card, 'width', 4) == 4 else INIT_HZ
+        return n * self.timing.hz() / hz
+
+    def _seconds(self, s):
+        return s * self.timing.hz()
+
+    def _arrives(self, i):
+        """When word `i` of the read reaches the FIFO."""
+        first, period, word, per_block = self.arrival
+        return first + self.stall + i // per_block * period + (i % per_block + 1) * word
+
+    def _advance(self):
+        """What the card did up to now: the response, read words into the
+        FIFO (the card clock stops while it is full), a write's end."""
+        now = self.timing.now()
+        if self.due and now >= self.due[0]:
+            self._raise(self.due[1])
+            self.due = None
+        if self.reading and not self.due:
+            while self.pending and len(self.fifo) < DEPTH and self._arrives(self.sent) <= now:
+                self.fifo.append(self.pending.pop(0))
+                self.sent += 1
+            if self.pending and len(self.fifo) == DEPTH and self._arrives(self.sent) < now:
+                self.stall += now - self._arrives(self.sent)
+            if not self.pending:
+                self.reading = False
+                self._raise(DTO)
+        self.drains = [t for t in self.drains if t > now]
+        if self.dto_at is not None and now >= self.dto_at:
+            self.dto_at = None
+            self._raise(DTO)
+        self._levels()
+
+    def _wait(self):
+        """The host polls a register: hold it until what it waits on
+        changes, as its loop would spin until then."""
+        now, hold = self.timing.now(), None
+        if self.due:
+            hold = self.due[0]
+        elif self.reading and not self.fifo and self.pending:
+            hold = self._arrives(self.sent)
+        elif len(self.drains) >= DEPTH:
+            hold = self.drains[0]
+        elif self.dto_at is not None and not self.incoming:
+            hold = self.dto_at
+        elif self.busy_until > now and not self.reading and not self.incoming:
+            hold = self.busy_until
+        if hold is not None and hold > now:
+            self.timing.hold(hold)
+        self._advance()
 
     # The host's view.
 
     def read(self, offset):
+        timed = self.timing is not None
         if offset >= FIFO:
+            if timed:
+                self._advance()
             word = self.fifo.pop(0) if self.fifo else 0
-            self._refill()
+            if timed:
+                self._advance()
+            else:
+                self._refill()
             return word
+        if timed and offset in (RINTSTS, MINTSTS, STATUS):
+            self._wait()
         if offset == MINTSTS:
             value = self.regs.get(RINTSTS, 0) & self.regs.get(INTMASK, 0)
         elif offset == STATUS:
-            count = len(self.fifo)
-            value = count << 17 | (1 << 2 if count == 0 else 0) | (1 << 3 if count >= DEPTH else 0)
+            count = len(self.drains) if timed and self.incoming is not None else len(self.fifo)
+            busy = timed and self.busy_until > self.timing.now()
+            value = count << 17 | (1 << 2 if count == 0 else 0) | (1 << 3 if count >= DEPTH else 0) \
+                | (1 << 9 if busy else 0)
         elif offset == CDETECT:
             value = 0 if self.present else 1
         else:
@@ -305,6 +430,7 @@ class Controller:
         if offset == CTRL:
             if value & 2:
                 self.fifo, self.pending, self.reading, self.written = [], [], False, bytearray()
+                self.drains = []
             value &= ~7               # the reset bits clear themselves
         if offset == CMD and value & START:
             value &= ~START
@@ -325,20 +451,36 @@ class Controller:
         index, argument = cmd & 0x3F, self.regs.get(CMDARG, 0)
         self.events.append(f'cmd {index} {argument:#010x}')
         self.fifo, self.pending, self.incoming, self.reading = [], [], None, False
+        self.due, self.dto_at, self.drains = None, None, []
+        timed = self.timing is not None
+        now = self.timing.now() if timed else 0
         response, data, write = self.card.command(index, argument)
         if cmd & RESPONSE and response is None:
-            self._raise(RTO | CD)
+            if timed:
+                self.due = (now + self._clocks(COMMAND_CLOCKS), RTO | CD)
+            else:
+                self._raise(RTO | CD)
             return
         words = (response or []) + [0] * 4
         for i in range(4):
             self.regs[RESP0 + 4 * i] = words[i] if cmd & LONG or i == 0 else self.regs.get(RESP0 + 4 * i, 0)
-        self._raise(CD)
+        if timed:
+            self.due = (now + self._clocks(COMMAND_CLOCKS), CD)
+        else:
+            self._raise(CD)
         if not cmd & DATA:
             return
         length = self.regs.get(BYTCNT, 0)
+        block = self.regs.get(BLKSIZ, 0) or 512
         if cmd & WRITE:
             kind, lba = write or ('blocks', 0)
             self.incoming = [kind, lba, length]
+            if timed:
+                # Data goes out two clocks (NWR) after the response; words
+                # the host loaded before the command go first.
+                self.take_at, self.taken = self.due[0] + self._clocks(2), 0
+                for _ in range(len(self.written) // 4):
+                    self._take_word(block)
             self._take_written()
             return
         if isinstance(data, tuple):
@@ -346,7 +488,27 @@ class Controller:
         data = (data or bytes(length))[:length].ljust(length, b'\0')
         self.pending = list(struct.unpack(f'<{len(data) // 4}I', data))
         self.reading = True
-        self._refill()
+        if timed:
+            period = max(self._clocks(block * 2 + BLOCK_EXTRA_CLOCKS),
+                         self._seconds(block / SEQUENTIAL_BYTES_S))
+            first = now + self._clocks(48) + self._seconds(ACCESS_S)
+            self.arrival = (first, period, self._clocks(WORD_CLOCKS), max(block // 4, 1))
+            self.sent, self.stall = 0, 0
+            self._advance()
+        else:
+            self._refill()
+
+    def _take_word(self, block):
+        """The card takes one written word off the FIFO."""
+        self.take_at = max(self.take_at, self.timing.now()) + self._clocks(WORD_CLOCKS)
+        self.taken += 1
+        if self.taken % max(block // 4, 1) == 0:
+            # The block's CRC and end bit, and no faster than the card
+            # programs a sequential stream.
+            bus = self._clocks(block * 2 + BLOCK_EXTRA_CLOCKS)
+            self.take_at += self._clocks(BLOCK_EXTRA_CLOCKS) + max(
+                0, self._seconds(block / SEQUENTIAL_BYTES_S) - bus)
+        self.drains.append(self.take_at)
 
     def _refill(self):
         while self.pending and len(self.fifo) < DEPTH:
@@ -360,6 +522,8 @@ class Controller:
         """Data the host writes; it may arrive before the command, as stock
         fills the FIFO first (0x0305e4b8)."""
         self.written += struct.pack('<I', word)
+        if self.timing is not None and self.incoming:
+            self._take_word(self.regs.get(BLKSIZ, 0) or 512)
         self._take_written()
 
     def _take_written(self):
@@ -367,7 +531,12 @@ class Controller:
             kind, lba, length = self.incoming
             self.card.receive(kind, lba, bytes(self.written[:length]))
             self.written, self.incoming = bytearray(), None
-            self._raise(DTO)
+            if self.timing is not None:
+                # The card's CRC status token, then it programs the data.
+                self.dto_at = self.take_at + self._clocks(8)
+                self.busy_until = self.dto_at + self._seconds(PROGRAM_S)
+            else:
+                self._raise(DTO)
         self._levels()
 
     def _levels(self):

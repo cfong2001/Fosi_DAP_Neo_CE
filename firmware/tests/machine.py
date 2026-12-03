@@ -65,6 +65,10 @@ The board is modelled only as far as the image needs:
   on channel 1 and `battery` on channel 0 (0, no cell, by default).
 - The microSD slot and the eMMC are tests/mmc_model.py's DW-MMC controllers
   and cards. The eMMC holds the packed image as fw1, at device-3 sector 0.
+  The microSD card takes the SD specification's typical time for each
+  command, data word and busy period (mmc_model.py, "Card timing"): a
+  register poll that would find nothing new holds core 0 until the next
+  change, as its loop would spin. The eMMC answers at once.
 - HIGHRAM is one buffer that core 0 and core 1 both map, and the mailbox
   one register file both cores reach. CRU reset line 0x32 holds core 1;
   releasing it restarts core 1 at the reset vector of the image core 0
@@ -415,8 +419,11 @@ class Board:
         self.regs = {}
         self.sd_events = []         # 'cmd N ARG' and 'block r LBA', as the card sees them
         blocks, total = card if card else (lambda lba: bytes(512), 0)
+        # The card takes the time the SD specification gives it; the eMMC
+        # answers at once (mmc_model.py, "Card timing").
+        timing = mmc_model.Timing(self.now, self._hold, lambda: self.core0_hz)
         self.sd = mmc_model.Controller(SDMMC, mmc_model.SdCard(blocks, total, self.sd_events),
-                                       self.sd_events, log_registers=False)
+                                       self.sd_events, log_registers=False, timing=timing)
         self.card_in = card is not None
         self.jack_in = 1            # GPIO0.13, high while headphones are in
         self.emmc_events = []
