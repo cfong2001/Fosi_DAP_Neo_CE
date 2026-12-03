@@ -1,8 +1,4 @@
 # SHA-256 of build outputs. build.sh --check fails if a build differs.
 # Built by build.sh with the toolchain in rust-toolchain.toml and arm-none-eabi-gcc
 # 13.2.1 (the core-1 programs) from DP3_V137.img.
-<<<<<<< HEAD
 neo.img 6f0d690767c72a262d4ae0e4ea2cb0c380d20cb350864591067a117960952653
-=======
-neo.img 6f0d690767c72a262d4ae0e4ea2cb0c380d20cb350864591067a117960952653
->>>>>>> unit-4g-eq
