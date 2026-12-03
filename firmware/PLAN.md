@@ -333,6 +333,44 @@ core 1 and the DMA and retiming the panel, tick and card clocks around
 each change as stock does. One instruction per cycle stays an
 assumption. Not yet run on hardware.
 
+Unit 4i status (2026-12-03): done in emulation. The keys count once
+steady (`device/src/input.rs`): OK and Power after 3 equal samples a
+millisecond apart (`keys::Debounce`), where stock wants the same mask on
+two 10 ms ticks; Vol+ and Vol- enter a band after 2 readings 8 counts
+inside it and within 12 counts of each other, and leave it 8 counts
+outside (`adc::Ladder`), so a reading on a band's edge does not chatter
+and a press whose reading slides through the other key's band does not
+press that key (a host test sweeps ramps of 13 to 1,023 counts a
+millisecond). The wheel is decoded by position (`keys::Detents`): a step
+every two phases, as stock counts, and none for a bounce. Stock's decoder
+loses a detent to a bounce and counts each later one half a detent late;
+on 199 seeded traces of 60 detents with up to 3 bounces an edge, Detents
+gives every detent once, in order. The interface reads the wheel's speed
+from the time between detents (`Gestures::wheel_speed`: slow under 4 a
+second, fast over 12, held fast down to 8), and `list_steps` steps a
+page a detent when fast on lists over 40 rows. Neither is wired yet: the
+list code and the EQ editor sit in `crates/ui/src/ui.rs`, which unit 4g
+owns, and `crates/ui/src/input.rs` shows the two lines each needs. No
+key repeats while held: OK's hold goes back, Power's switches Bluetooth
+(and off at 2 s), Vol+ and Vol- skip, so no key has a hold free.
+`tests/test_latency.py`: keys within 9 ms (8 before; OK's pause to
+silence, 8 to 9 idle and 6 to 9 during a cover decode, the debounce's
+2 ms rounded up by the 2.9 ms DMA half-block), a Vol+ tap and a wheel
+detent still reach the DAC within 0 ms, skips within 12 ms (16), a
+reload 44 ms (54), a rate change 123 ms (122), no underrun. test_ui's 21
+screens equal the goldens pixel for pixel; test_frame's longest frame
+15.30 ms (15.30); on 20,000 tracks jumps within 18 ms (17), scroll
+detents within 13 ms (14); test_boot, test_play and
+test_settings_write pass. Module 0 holds 152,220 of its 159,744 bytes
+(184 more, 7,524 left); .bss 16 bytes more. Limits: the margins and the
+still bound are guesses, not readings of the Neo's ladder, whose Vol+
+and Vol- voltages are not measured; a reading that creeps through
+Vol-'s band slower than 12 counts a millisecond still presses it; and
+the simulator feeds a whole `wheel N` at one millisecond, which reads
+slow, where test_ui turns the emulated wheel at a detent every 2 ms,
+which reads fast, so a screen that uses the speed needs both to agree.
+Not yet run on hardware.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
@@ -420,6 +458,9 @@ reset. Check: battery current measured against patched CE.
 | 2026-12-03 | Overlays in stock module 39's code bytes, one gate rule (6) | stock's case-folding helpers for stock module 0; module 1 loads only modules 2 and 4, module 8 none; 138,928 bytes, the largest unused region |
 | 2026-12-03 | The update path and the EQ design are the first overlays | the update runs once a boot; the EQ design only on an EQ or rate change, from the thread; together 18,424 bytes |
 | 2026-12-03 | neo-playback's `deferred-designs` feature for the device | the engine's own call to `Design::new` would reach an overlay from a handler; with it the player only asks, and a flat EQ needs no design |
+| 2026-12-03 | OK and Power count after 3 samples a millisecond apart; Vol+ and Vol- after 2 still readings 8 counts inside their band | a bounce or a reading on its way to another band gives no key; a press reaches the interface 2 ms later, where stock takes 10 to 20 ms |
+| 2026-12-03 | The device counts wheel detents by position (`keys::Detents`), stock's decoder kept as the oracle's reference | stock's decoder loses a detent to a bounce and then counts late; Detents gives the same two steps per four edges with none lost |
+| 2026-12-03 | The wheel's speed is a reading on `Gestures`, not a new `Input` | every screen and test that matches `Input` stays as it is; a screen opts in |
 | 2026-12-03 | Module 0's cargo build and flags in `tools/build-device.sh`, used by build.sh and test_settings_write's read-only build | the read-only image built without the flags overflowed module 0 by 2,128 bytes; one place for the flags |
 | 2026-12-03 | OK held with Power switches Now Playing between lyrics and the cover | OK's shift had the wheel, Vol+ and Vol-; Power under OK had no meaning, and Power alone still locks; the choice persists as `lyrics` in `/NEOCE.CFG` |
 | 2026-12-03 | Lyrics as a table of 8-byte lines (time, text offset and length), the text read again from the card only for the ten lines around the one playing | 512 lines take 4 KiB of HIGH_RAM and a window 1,192 bytes of `.bss`; a seek is a binary search, and a frame never reads the card |
