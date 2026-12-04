@@ -488,6 +488,8 @@ impl Sim {
                 play_mode: PlayMode::All,
                 bt_auto_off: BtAutoOff::Min10,
                 lyrics: false,
+                gain_high: false,
+                balance: 0,
             },
             tracks,
             covers: crate::covers::all()
@@ -664,6 +666,8 @@ impl Sim {
             Command::SetTheater(on) => s.theater = on,
             Command::SetFocus(on) => s.focus = on,
             Command::SetLyrics(on) => s.lyrics = on,
+            Command::SetGain(high) => s.gain_high = high,
+            Command::SetBalance(b) => s.balance = b,
             Command::SetPlayMode(m) => s.play_mode = m,
             Command::SetBtAutoOff(v) => s.bt_auto_off = v,
             Command::ToggleBluetooth => self.bluetooth = !self.bluetooth,

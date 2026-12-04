@@ -8,7 +8,8 @@
 //! bluetooth on|off          headphones on|off    mode once|all|one|shuffle
 //! play <track> [paused]     stop                 elapsed <seconds>
 //! noart on|off              power <brightness> <screen s> <off min>
-//! eq off|<row>              dac <filter>
+//! eq off|<row>              dac <filter>         gain low|high
+//! balance <-12..12>
 //! preamp auto|<tenths>      (the EQ's preamp)
 //! lyrics on|off             lrc <track> <file>   (lyrics/<file> for a track)
 //! elapsed-ms <ms>
@@ -398,6 +399,8 @@ impl<'f> Run<'f> {
             "dac" => {
                 s.settings.dac_filter = *DacFilter::ALL.get(num::<usize>(arg)?).ok_or("dac 0..4")?
             }
+            "gain" => s.settings.gain_high = arg == Some("high"),
+            "balance" => s.settings.balance = num::<i8>(arg)?.clamp(-12, 12),
             "at" => self.advance(num(arg)?),
             "wait" => self.advance(self.now + num::<u32>(arg)?),
             // Keys take test_ui's time: held 60 ms for a press, then 20 ms

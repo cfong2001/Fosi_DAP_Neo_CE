@@ -147,7 +147,7 @@ def start_words(vector, cfg, eq, frames=1500):
     head = pcm[:frames * info['bits'] // 8 * info['channels']]
     if eq:
         gain, bands = tp.dsp_params(cfg, info['rate'])
-        head = tp.dsp(head, info['bits'], info['channels'], bands, gain, {})
+        head = tp.dsp(head, info['bits'], info['channels'], bands, gain, {}, info['rate'], end=False)
     return info, tp.i2s_words(head, info['bits'], info['channels'])
 
 

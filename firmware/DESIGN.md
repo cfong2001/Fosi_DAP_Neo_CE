@@ -225,7 +225,7 @@ At boot `overlay::open` reads the directory from the package the image booted fr
 ### What runs as an overlay
 
 - `update`: the whole update path (`device/src/update.rs` and `neo_update`, the DAP Sys walk, the checks, module 8's linking and its imports), 6,905 bytes. It runs once at each boot.
-- `eq`: the EQ design (`neo_playback::dsp::Design::update` and the band design, sine and peak search under it) and, since unit 4g, the EQ screens' own work: the graph (`neo_eq::response::graph`), matching what plays to a preset, a preset's gains, an edit (`device/src/eq.rs`) and the screens' scene code (`neo_ui::screens::eq_screens`), 14,178 bytes. The thread runs it when the EQ or the stream's rate changes, and on every frame of the EQ screens. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat, and its screens show only their header.
+- `eq`: the EQ design (`neo_playback::dsp::Design::update` and the band design, sine and peak search under it) and, since unit 4g, the EQ screens' own work: the graph (`neo_eq::response::graph`), matching what plays to a preset, a preset's gains, an edit (`device/src/eq.rs`) and the screens' scene code (`neo_ui::screens::eq_screens`), 14,178 bytes. Since unit 4m it also draws the other lists Settings opens, DAC filter, Power Profile and Balance (`Ui::overlaid`), 16,160 bytes in all. The thread runs it when the EQ or the stream's rate changes, and on every frame of the EQ screens. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat, and its screens show only their header.
   The screens' scene holds strings from the window, so `View::frame` builds the scene, paints it and clears it inside one `Overlay::call`: no node outlives the call. Nothing else of the frame needs another overlay meanwhile.
 
 - `lyrics` (unit 4d): finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`), 3,930 bytes. The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
@@ -515,6 +515,17 @@ Stock's executed init writes 0xAC and 0x1F (`tests/stock/dac_power_up.txt`). Onl
 0xAC adds PCM_AMUTEBEQA: the DAC's auto-mute acts only when both channels are silent, so one silent channel does not mute the other.
 0x1F adds EXT_VCPFILT: VCP_FILT comes from the external supply that the amplifier enable brings up. The datasheet wants 8 ms after setting the bit; stock waits 80 ms.
 
+### Gain and balance
+
+Unit 4m's settings: `dac-gain low|high` and `balance N` in `/NEOCE.CFG`, Output gain and Balance at the end of Settings. A file without them plays at low gain, centred, as before.
+
+- Output gain is stock's two values of analog output control 1 (0x080000): high is 0x31, OUT_FS 1.73 V with +1dB_EN, 2 Vrms with HV_EN set in 0x0B0000; low is 0x10, OUT_FS 01, which the CS43198 datasheet marks reserved (DS1156F2 7.5.1). Stock writes 0x10, so low stays 0x10; the CS43131's datasheet, for the same register, makes it 1 V.
+- The datasheet allows OUT_FS and +1dB_EN to change only with PDN_HP set. `dac::GAIN_CHANGE` sets PDN_HP and waits 8 ms (the external VCP_FILT power-down, 4.3), writes the gain, and powers the outputs up as `POWER_UP` ends (the pop-free power-up, 5.6.1: 0x010010 = 0x99 and 0x080032 = 0x20, PDN_HP cleared, 12 ms for the turn-on, both back to 0).
+- `Output::set_gain` holds the ring as a pause does, waits 8 ms for it to play silence, mutes, runs the change, unmutes and lets the ring ramp back. The 28 ms run on the thread; the staged PCM waits meanwhile, so nothing runs dry. The power-up writes the low gain and a high one follows before any start.
+- Balance is stock's: -12 to 12, each step trimming the two volume registers half a dB the opposite ways (`Balance::trim`), so the rows read the difference between the channels in dB. Channel A (0x090002) is taken as the left one; no hardware check confirms it. Near full volume the louder channel cannot rise, as with stock. Volume changes are allowed with the outputs on, and soft ramp stays on, so a step needs no mute.
+
+`tests/test_quality.py` checks both on the emulated player: the registers after boot from the file, the change from the interface while a tone plays (silent from 2 ms before the mute to the unmute, PDN_HP 8 ms before the gain and 12 ms before the unmute), the file as written and a second boot. The emulation cannot hear the analog output, so whether the change pops is not measured.
+
 ## Equalizer
 
 Unit 4g's EQ: a list of presets under a graph, and an editor. The screens are in `crates/ui` (`screens.rs` `eq_screens`, `ui.rs` `eq_input`), the device's side in `device/src/eq.rs`, the primitives in `crates/eq`.
@@ -540,6 +551,21 @@ The list plays the row under the cursor once the wheel has rested 100 ms (`AUDIT
 
 Every frame of the EQ screens runs the "eq" overlay, which stays in the window while they show (nothing else loads one then but a new track's lyrics). `Screens::prepare`, before the app state, computes the graph for the row under the cursor or for what plays, only when its gains or the rate changed; the frame's scene code runs inside the same overlay ("Overlays"). An edit runs in the overlay too, then `design_eq` redesigns the one band in the overlay from the last design, kept in a static (`DESIGNED`), outside the engine lock.
 What plays is matched to a preset only when a screen names it (Settings or the EQ screens), so a boot loads no overlay for it.
+
+### Limiter and dither
+
+Unit 4m. After the EQ and ReplayGain, core 1 runs a look-ahead peak limiter, then rounds to the stream's depth with TPDF dither (`core1/runtime/limit.c`, ABI.md "Limiter"; the model is `neo_playback::dsp::Limiter`). Before, the cascade saturated at full scale, a hard clip.
+
+- The line is 2 ms (`rate / 500` frames), capped at 256 frames (1.33 ms at 192 kHz) since a flush must fit one EQ block and the PCM ring's least room; the mp4 program, short of RAM, holds 128 (1.33 ms at 96 kHz), and wma 96 (2 ms at 48 kHz).
+- The gain falls in a straight line, reaching the ceiling's ratio before the peak leaves the line, so the output never passes the ceiling and never clips. It holds for the line's length, then rises with a time constant of about 43 ms at every rate; at 48 kHz it is within 0.1 dB 178 ms after a +12 dB burst and back at unity after 576 ms (`crates/playback/tests/limiter.rs`).
+- The ceiling is one LSB of the output depth under full scale, which leaves the dither its LSB: no sample reaches full scale.
+- The dither is the sum of two uniform values of one LSB from xorshift32, a draw per sample, so the error's mean is zero and its variance a quarter of an LSB squared at every fraction, and left and right do not correlate.
+- A stream that never reaches the ceiling keeps unity gain and passes the line as it came, dithered. With the EQ, ReplayGain and the preamp all off nothing runs, neither the limiter nor the dither, and the PCM passes as given; a limiter still recovering runs on until its gain is back at unity, then flushes its line.
+- The line delays the output by its length, and core 1 flushes it at each stream's end, so every frame comes out and a stream's length is unchanged.
+
+The dither is at the stream's depth: core 1's PCM ring carries the stream's own 16 or 24 bits, and core 0 widens to 24-bit I2S words. A 16-bit stream with processing is dithered at the 16-bit LSB, not the 24-bit one; widening its output to 24 bits would change the ABI and the link's format, and the screen's depth.
+
+On the emulated device (`tests/test_quality.py`), +12 dB on a full-scale 192 kHz 24-bit sine plays every word equal to the model, peak 8,388,604 of 8,388,607 and no sample at full scale, and the limiter costs 43.6 instructions a sample over the whole stream, counted from boot: 3.49 % of core 1 at 480 MHz (target 5 %). Its loop is built at O3, which gives GCC a loop for each depth and channel count. On a bench of `limit.c` under Unicorn at 192 kHz stereo 24-bit, the worst block of 1,024 frames, where every frame is a new peak, takes 55 instructions a sample (4.4 %) at O3 and 66 (5.3 %) at -Os. O3 costs each program 1,236 bytes of code; the mp4 program keeps -Os (`limit-small.o`, `SMALL_LIM_PROGRAMS` in `core1/Makefile`), since it would have 352 bytes of its 128 KiB code window left, and AAC plays at most 96 kHz, where the -Os worst case is about 2.7 %.
 
 ### Storage
 

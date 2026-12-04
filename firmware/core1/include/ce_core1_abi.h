@@ -127,8 +127,21 @@
 #define CE_EQ_COEF_SHIFT 30
 #define CE_EQ_GAIN_SHIFT 28
 #define CE_EQ_LIMIT 0x20000000
-#define CE_EQ_STATE 0x01021C00        /* in the core-1 page: x1 x2, then y1 y2 e1 e2 per band, per channel; then the bands it ran with */
+#define CE_EQ_STATE 0x01021C00        /* in the core-1 page: x1 x2, then y1 y2 e1 e2 per band, per channel; then the bands it ran with, the limiter's gain and the dither's generator */
 #define CE_EQ_STATE_BYTES 0x00000400
+
+/* After the EQ, a filtered stream passes a look-ahead peak limiter, then
+ * TPDF dither and rounding to its depth (ABI.md "Limiter"). The limiter
+ * holds rate / CE_LIM_RATE_DIV frames (2 ms), at most CE_LIM_FRAMES_MAX
+ * and at most what the program's line holds; the frames it holds come out
+ * at the stream's end or before a bypass, so a stream gives as many frames
+ * as it took. A segment with CE_EQ_RESET starts at unity gain with the
+ * generator at CE_LIM_SEED. */
+#define CE_LIM_FRAMES_MAX 256         /* one EQ block: a flush fits the PCM ring's least room */
+#define CE_LIM_RATE_DIV 500
+#define CE_LIM_SEED 0x2545F491        /* xorshift32 state at a reset */
+#define CE_LIM_CEILING_24 0x007FFFFE  /* peak at 24-bit scale for 24-bit output: one LSB below full scale, for the dither */
+#define CE_LIM_CEILING_16 0x007FFE00  /* for 16-bit output: 32766 */
 
 /* Field offsets. The structs below are checked against these. */
 #define CE_HOST_OFS_CMD_SEQ 0x00
@@ -332,6 +345,7 @@ _Static_assert(CE_HOST_BYTES <= CE_BLOCK_SIZE && CE_DSP_BYTES <= CE_BLOCK_SIZE, 
 _Static_assert(CE_CODEC_COUNT <= 32, "codec_mask has 32 bits");
 _Static_assert(CE_EQ_STATE >= CE_DSP_BLOCK + CE_DSP_BYTES && CE_EQ_STATE + CE_EQ_STATE_BYTES <= CE_DSP_BLOCK + CE_BLOCK_SIZE,
 	       "the EQ state sits in the core-1 page, after the core-1 block");
-_Static_assert(CE_EQ_STATE_BYTES >= 2 * 4 * (2 + 4 * CE_EQ_BANDS_MAX), "the EQ state holds two channels");
+_Static_assert(CE_EQ_STATE_BYTES >= 2 * 4 * (2 + 4 * CE_EQ_BANDS_MAX) + 3 * 4,
+	       "the EQ state holds two channels, the bands, the limiter's gain and the dither's generator");
 #endif /* __ASSEMBLER__ */
 #endif /* CE_CORE1_ABI_H */

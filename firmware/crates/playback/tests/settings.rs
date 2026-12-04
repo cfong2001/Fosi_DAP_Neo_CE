@@ -31,6 +31,8 @@ fn every_setting_reads_back_and_the_file_keeps_its_length() {
     s.order_first = Path::new("/Music/First.flac");
     s.look.lyrics = true;
     s.look.focus = false;
+    s.look.dac_gain_high = true;
+    s.look.balance = -7;
     let mut file = [b'#'; 1024];
     let len = s.write(&mut file).unwrap();
     assert!(file[len..].iter().all(|&b| b == b'\n'));
@@ -155,4 +157,20 @@ fn bad_custom_lines_are_ignored() {
     let s = Settings::parse(line.as_bytes());
     assert_eq!(s.eq_bank.slots[7].unwrap().gains, [120; 31], "gains clamp");
     assert_eq!(s.eq_bank.slots[7].unwrap().name.as_str(), "Loud");
+}
+
+#[test]
+fn the_dac_gain_and_balance_read_back_and_an_older_file_keeps_low_and_centre() {
+    let old = Settings::parse(b"neo-settings 1\nvolume 40\ndac-filter 2\n");
+    assert!(!old.look.dac_gain_high, "an older file keeps stock's low gain");
+    assert_eq!(old.look.balance, 0, "and the channels centred");
+    let s = Settings::parse(b"neo-settings 1\ndac-gain high\nbalance 12\n");
+    assert!(s.look.dac_gain_high);
+    assert_eq!(s.look.balance, 12);
+    let bad = Settings::parse(b"neo-settings 1\ndac-gain loud\nbalance -13\nbalance x\n");
+    assert_eq!(bad.look, Settings::default().look);
+    let mut file = [0u8; MAX_BYTES];
+    let len = s.write(&mut file).unwrap();
+    let text = core::str::from_utf8(&file[..len]).unwrap();
+    assert!(text.contains("\ndac-gain high\nbalance 12\n"), "{text}");
 }

@@ -320,6 +320,15 @@ fn on_off(v: bool) -> Label<'static> {
     Label::Str(if v { "On" } else { "Off" })
 }
 
+/// "Centre", or the louder side and by how much.
+fn balance_name(b: i8) -> Label<'static> {
+    if b == 0 {
+        return Label::Str("Centre");
+    }
+    let side = if b < 0 { "Left" } else { "Right" };
+    Label::Buf(Buf::format(format_args!("{side} {} dB", b.unsigned_abs())))
+}
+
 fn mode_name(m: PlayMode) -> &'static str {
     match m {
         PlayMode::Once => "Play once",
@@ -362,6 +371,7 @@ fn title_of(screen: Screen) -> &'static str {
         Screen::EqEdit => "Edit EQ",
         Screen::DacFilter => "DAC filter",
         Screen::Power => "Power Profile",
+        Screen::Balance => "Balance",
         Screen::NowPlaying => "Now Playing",
         Screen::TrackInfo => "Track info",
         Screen::Queue => "Queue",
@@ -373,7 +383,7 @@ pub fn build<'a>(ui: &Ui, state: &AppState<'a>, now: u32, fonts: &Fonts, scene: 
     build_with(ui, state, now, fonts, scene, eq_screens);
 }
 
-/// What draws the EQ screens under their header, [`eq_screens`] or the
+/// What draws the screens [`Ui::overlaid`] names, [`eq_screens`] or the
 /// device's way to it.
 pub type EqPart = for<'a> fn(&mut Scene<'a>, &Ui, &AppState<'a>, u32, &Fonts);
 
@@ -399,7 +409,7 @@ pub fn build_with<'a>(
                 None => empty(scene, state, p, "Nothing playing"),
             },
             Screen::TrackInfo => track_info(scene, state, p),
-            Screen::Eq | Screen::EqEdit => eq(scene, ui, state, now, fonts),
+            _ if ui.overlaid() => eq(scene, ui, state, now, fonts),
             screen => lists(scene, ui, state, screen, now, p, fonts),
         }
     }
@@ -535,52 +545,36 @@ fn lists<'a>(
                     }),
                 ),
                 SettingsItem::PlayMode => ("Play mode", Label::Str(mode_name(s.play_mode))),
+                SettingsItem::Gain => (
+                    "Output gain",
+                    Label::Str(if s.gain_high { "High" } else { "Low" }),
+                ),
+                SettingsItem::Balance => ("Balance", balance_name(s.balance)),
             };
             let mut r = Row::new(Label::Str(label));
             r.value = Some(value);
             r.chevron = matches!(
                 item,
-                SettingsItem::Eq | SettingsItem::DacFilter | SettingsItem::Power
+                SettingsItem::Eq
+                    | SettingsItem::DacFilter
+                    | SettingsItem::Power
+                    | SettingsItem::Balance
             );
             r
         }),
-        Screen::DacFilter => list(scene, &ctx, p, |i| {
-            let f = DacFilter::ALL[i];
-            let mut r = Row::new(Label::Str(f.name()));
-            r.sub = Some(Label::Str(f.note()));
-            r.radio = Some(f == s.dac_filter);
-            r
-        }),
-        Screen::Power => {
-            list(scene, &ctx, p, |i| {
-                let prof = PowerProfile::ALL[i];
-                let mut r = Row::new(Label::Str(prof.name()));
-                r.sub = Some(Label::Buf(power_note(prof)));
-                r.radio = Some(PowerProfile::matching(s.power) == Some(prof));
-                r
-            });
-            if PowerProfile::matching(s.power).is_none() {
-                let v = s.power;
-                let note = Buf::format(format_args!(
-                    "Custom: {}%, screen off after {} s",
-                    v.brightness_percent, v.screen_off_s
-                ));
-                text(
-                    scene,
-                    Rect::new(PAD, HEADER + 3 * ROW + 12, WIDTH - 2 * PAD, 15),
-                    Label::Buf(note),
-                    Face::Small,
-                    p.dim,
-                    Align::Left,
-                    Overflow::Ellipsis,
-                );
-            }
-        }
-        Screen::NowPlaying | Screen::TrackInfo | Screen::Eq | Screen::EqEdit => {}
+        Screen::NowPlaying
+        | Screen::TrackInfo
+        | Screen::Eq
+        | Screen::EqEdit
+        | Screen::DacFilter
+        | Screen::Power
+        | Screen::Balance => {}
     }
 }
 
-/// The EQ screens: the preset list under its graph, or the editor.
+/// The EQ screens: the preset list under its graph, or the editor. And
+/// the lists Settings opens but the equalizer's, which the device keeps in
+/// the same overlay to spare module 0.
 pub fn eq_screens<'a>(
     scene: &mut Scene<'a>,
     ui: &Ui,
@@ -590,6 +584,10 @@ pub fn eq_screens<'a>(
 ) {
     let p = palette(state.theme);
     let screen = ui.screen();
+    if !matches!(screen, Screen::Eq | Screen::EqEdit) {
+        settings_lists(scene, ui, state, screen, now, p, fonts);
+        return;
+    }
     let e = &state.eq;
     let title = match screen {
         Screen::EqEdit => e.name,
@@ -627,6 +625,70 @@ pub fn eq_screens<'a>(
         }
         r
     });
+}
+
+/// The DAC filters, the power profiles or Balance's steps.
+fn settings_lists<'a>(
+    scene: &mut Scene<'a>,
+    ui: &Ui,
+    state: &AppState<'a>,
+    screen: Screen,
+    now: u32,
+    p: &Palette,
+    fonts: &Fonts,
+) {
+    header(scene, state, title_of(screen), p);
+    let level = ui.level();
+    let ctx = ListCtx {
+        top_y: HEADER,
+        rows: visible_rows(screen),
+        len: list_len(screen, state),
+        first: level.top,
+        cursor: level.cursor,
+        scroll_ms: ui.scroll_elapsed(now),
+        fonts,
+    };
+    let s = state.settings;
+    match screen {
+        Screen::DacFilter => list(scene, &ctx, p, |i| {
+            let f = DacFilter::ALL[i];
+            let mut r = Row::new(Label::Str(f.name()));
+            r.sub = Some(Label::Str(f.note()));
+            r.radio = Some(f == s.dac_filter);
+            r
+        }),
+        Screen::Power => {
+            list(scene, &ctx, p, |i| {
+                let prof = PowerProfile::ALL[i];
+                let mut r = Row::new(Label::Str(prof.name()));
+                r.sub = Some(Label::Buf(power_note(prof)));
+                r.radio = Some(PowerProfile::matching(s.power) == Some(prof));
+                r
+            });
+            if PowerProfile::matching(s.power).is_none() {
+                let v = s.power;
+                let note = Buf::format(format_args!(
+                    "Custom: {}%, screen off after {} s",
+                    v.brightness_percent, v.screen_off_s
+                ));
+                text(
+                    scene,
+                    Rect::new(PAD, HEADER + 3 * ROW + 12, WIDTH - 2 * PAD, 15),
+                    Label::Buf(note),
+                    Face::Small,
+                    p.dim,
+                    Align::Left,
+                    Overflow::Ellipsis,
+                );
+            }
+        }
+        _ => list(scene, &ctx, p, |i| {
+            let b = i as i8 - 12;
+            let mut r = Row::new(balance_name(b));
+            r.radio = Some(b == s.balance);
+            r
+        }),
+    }
 }
 
 /// The EQ graph's height under the header.

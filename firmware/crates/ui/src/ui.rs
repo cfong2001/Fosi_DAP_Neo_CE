@@ -63,6 +63,8 @@ pub enum Screen {
     Eq,
     DacFilter,
     Power,
+    /// Balance's 25 steps, from Settings.
+    Balance,
     /// The equalizer editor, from the preset list's last row.
     EqEdit,
     NowPlaying,
@@ -97,9 +99,11 @@ pub enum SettingsItem {
     Focus,
     Theme,
     PlayMode,
+    Gain,
+    Balance,
 }
 
-pub const SETTINGS: [SettingsItem; 9] = [
+pub const SETTINGS: [SettingsItem; 11] = [
     SettingsItem::Eq,
     SettingsItem::DacFilter,
     SettingsItem::Power,
@@ -109,7 +113,12 @@ pub const SETTINGS: [SettingsItem; 9] = [
     SettingsItem::Focus,
     SettingsItem::Theme,
     SettingsItem::PlayMode,
+    SettingsItem::Gain,
+    SettingsItem::Balance,
 ];
+
+/// Balance's steps, left louder first.
+pub const BALANCE_STEPS: usize = 25;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EqRow {
@@ -300,6 +309,15 @@ impl Ui {
             Screen::EqEdit => Some(EqShown::Current),
             _ => None,
         }
+    }
+
+    /// The screen's code is in the device's "eq" overlay: the EQ screens'
+    /// and the other lists Settings opens.
+    pub fn overlaid(&self) -> bool {
+        matches!(
+            self.screen(),
+            Screen::Eq | Screen::EqEdit | Screen::DacFilter | Screen::Power | Screen::Balance
+        )
     }
 
     /// The editor's rows: Delete only for the listener's own presets.
@@ -740,6 +758,12 @@ impl Ui {
                     Theme::Light => Theme::Dark,
                 })),
                 SettingsItem::PlayMode => Some(Command::SetPlayMode(next_mode(s.play_mode))),
+                SettingsItem::Gain => Some(Command::SetGain(!s.gain_high)),
+                SettingsItem::Balance => {
+                    self.push(Screen::Balance, now);
+                    self.set_cursor((s.balance + 12) as u16, BALANCE_STEPS, now);
+                    None
+                }
             },
             Screen::Eq if cursor == state.eq.edit_row() => {
                 self.push(Screen::EqEdit, now);
@@ -782,6 +806,7 @@ impl Ui {
             },
             Screen::DacFilter => Some(Command::SetDacFilter(DacFilter::ALL[cursor])),
             Screen::Power => Some(Command::SetPower(PowerProfile::ALL[cursor])),
+            Screen::Balance => Some(Command::SetBalance(cursor as i8 - 12)),
             Screen::Queue => {
                 let len = state.queue.len;
                 if cursor >= len {
@@ -905,6 +930,7 @@ pub fn list_len(screen: Screen, state: &AppState) -> usize {
         Screen::EqEdit => Ui::eq_rows(state),
         Screen::DacFilter => DacFilter::ALL.len(),
         Screen::Power => PowerProfile::ALL.len(),
+        Screen::Balance => BALANCE_STEPS,
         Screen::Queue => state.queue.len,
         Screen::NowPlaying | Screen::TrackInfo => 0,
     }

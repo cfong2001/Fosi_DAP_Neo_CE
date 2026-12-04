@@ -622,6 +622,43 @@ own image (0e74adc) resets at 11,289 ms the same way, so the test needs
 core 1 or the guard needs to allow for it (unit 4n's). Not yet run on
 hardware: PendSV and the priorities on the silicon, the card's real
 multiple-block timing.
+Unit 4m status (2026-12-04): done in emulation. Core 1 limits the output
+after the EQ and ReplayGain (`core1/runtime/limit.c`, DESIGN.md "Limiter
+and dither"): a look-ahead of 2 ms, at most 256 frames (1.33 ms at
+192 kHz), a gain that falls in a line to the peak, holds and releases
+smoothly, and TPDF dither from xorshift32 at the stream's depth. With
+the EQ, ReplayGain and preamp off, nothing runs and the output stays
+bit-exact (test_output plays every rate word for word). `tests/
+test_quality.py` plays a sine boosted 12 dB at 192 kHz 24-bit: every
+word equals the Rust model (`crates/playback/src/dsp.rs`), the peak is
+8,388,604 and no sample reaches full scale; the limiter takes 43.6
+instructions a sample over the stream, 3.49% of core 1 at 480 MHz. On
+a bench of limit.c under Unicorn, a new peak every frame takes 55 a
+sample in the worst block, 4.4% at 192 kHz stereo; the loop is built at
+O3 for that (66, 5.3%, at -Os), 1,236 bytes more in each program but
+mp4, which keeps -Os. The host tests (`crates/playback/tests/
+limiter.rs`) hold a +12 dB sine under the ceiling at -12.00 dB of gain,
+recover within 0.1 dB after 178 ms and reach unity after 576 ms at
+48 kHz; the 16-bit dither has a variance of 0.250 LSB squared at every
+fraction, the 24-bit dither moves 0.126 and 0.124 of samples by one
+LSB each way. Output gain (High) and Balance are Settings rows stored
+in /NEOCE.CFG as "dac-gain high|low" and "balance N" (-12 to 12 dB
+between the channels, half on each); files without them keep low gain
+and the centre. A gain change sets PDN_HP, waits 8 ms, writes OUT_FS
+and +1dB_EN, powers the outputs up pop-free and unmutes 12 ms later,
+with the ring held to silence 2 ms before the mute (30 ms muted under
+test_quality). Balance trims VOLUME_A and VOLUME_B in opposite
+directions; test_quality reads both registers and the gain register
+after a reboot. Module 0 holds 154,940 of its 159,744 bytes (668 fewer
+than dev, 4,804 left), since the DAC filter, Power Profile and Balance
+lists now draw from the "eq" overlay (16,160 of 17,724 bytes); free RAM
+29,480 bytes, as dev. test_eq's clicks are -83.9 to -87.1 dBFS (dev
+-86.5 to -92.9): the dither's noise, far under the -50 target. test_boot,
+test_ui (27 screens equal), test_play, test_update, test_settings_write,
+test_short, test_watchdog and test_quality pass; test_output, test_eq,
+test_frame and test_latency fail as on dev, with the same messages.
+Not yet run on hardware: the analog pop of a gain change, which register
+drives which channel, and the limiter's sound are not measured.
 
 ## Features this firmware makes possible
 
@@ -629,7 +666,7 @@ Stock's code space, overlays and fixed buffers ruled these out. Each is a
 candidate for wave 4 or later, in rough order of value for effort.
 
 - Sample-exact gapless for every format (done) and optional crossfade, since core 0 now mixes PCM.
-- ReplayGain (done) and a true-peak limiter instead of clipping.
+- ReplayGain (done) and a limiter instead of clipping (done, unit 4m; sample peaks, not true peaks).
 - Instant resume: last track, position and queue restored at power-on (done, unit 4a).
 - Queue editing: add next, add to end (done, unit 4b), reorder, save as M3U.
 - Search, and fast-scroll by letter over the library index (done, unit 4b).
@@ -747,3 +784,8 @@ before reset is done, unit 4n). Check: battery current measured against patched 
 | 2026-12-03 | The library's slices stage all of STAGED while it comes up (`Player::stage_deep`) | the index commit holds the engine lock 25 ms on a timed card, past the 20 ms the output usually stages |
 | 2026-12-03 | Track data through a 4 KiB read-ahead, the FAT through a 2 KiB read-ahead, covers 4 KiB at a time | a CMD17 costs about 0.3 ms of core 0 on the timed card, a CMD18 257 us plus 51 us a block; sharing the directory cache with the FAT made the build evict its own directory runs and come up late |
 | 2026-12-03 | The link serves input once every 4 ms while core 1 holds 100 ms of PCM | core 1 may decode its whole ring ahead at once, and a read a millisecond then took half of core 0; below 100 ms the pace does not apply, so starts are not slowed |
+| 2026-12-03 | A look-ahead limiter and TPDF dither on core 1, after the EQ and ReplayGain, at the stream's depth | a boosted EQ clipped at full scale; core 1's ring carries 16 or 24 bits, and dithering a 16-bit stream at the 24-bit LSB would need a wider ring, a new link format and a new depth on screen |
+| 2026-12-03 | The limiter's line is 2 ms, at most 256 frames (128 in mp4, 96 in wma), flushed at each stream's end | a flush must fit one EQ block and the PCM ring's least room; mp4 had 264 bytes of RAM left after taking 1 KiB from the AAC pool |
+| 2026-12-03 | A gain change runs `dac::GAIN_CHANGE` on the thread, 28 ms with the ring held to silence and the DAC muted | the datasheet allows OUT_FS and +1dB_EN to change only with PDN_HP set; a step-by-step change in the engine cost 220 bytes more of module 0 and the staged PCM covers the wait |
+| 2026-12-03 | The DAC filter, Power Profile and Balance lists draw from the "eq" overlay | Output gain and Balance cost module 0 1,234 bytes, past the 900 allowed; with the lists moved it is 660 bytes smaller than before, and the overlay holds 16,160 of 17,724 bytes |
+| 2026-12-04 | The limiter's loop is built at O3, but in mp4 | at -Os a new peak every frame took 5.3 % of core 1 at 192 kHz stereo, at O3 4.4 %; mp4 would have kept 352 bytes of its code window, and AAC stops at 96 kHz |

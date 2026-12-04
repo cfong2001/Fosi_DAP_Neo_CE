@@ -26,18 +26,27 @@ void ce_eq_init(const volatile ce_host_block *host, volatile ce_dsp_block *page)
  * CE_EQ_RESET. */
 int ce_eq_take(uint32_t seg);
 
-/* 1 when the parameters in use change nothing: no bands, unity gain and no
- * crossfade. */
+/* 1 when the parameters in use change nothing: no bands, unity gain, no
+ * crossfade and the limiter at unity gain. Frames the limiter still holds
+ * (ce_eq_held) go out with ce_eq_flush before the bypass passes more. */
 int ce_eq_bypass(void);
+
+/* Frames the limiter holds. */
+uint32_t ce_eq_held(void);
+
+/* The limiter's frames out to the ring at `at`, as ce_eq_block writes
+ * them. Returns the bytes written, ce_eq_held() frames. */
+uint32_t ce_eq_flush(uint32_t bytes, uint32_t channels, uint8_t *ring, uint32_t ring_mask, uint32_t at);
 
 /* The bypass passed `frames` frames of `src`: the first band's input history
  * follows them, so bands that start later start from the signal. */
 void ce_eq_follow(const uint8_t *src, uint32_t frames, uint32_t bytes, uint32_t channels);
 
 /* Filters `frames` (1 to CE_EQ_BLOCK) frames of `src`, `bytes` (2 or 3) a
- * sample and `channels` (1 or 2) a frame, into the ring of `ring_mask + 1`
- * bytes at offset `at`. */
-void ce_eq_block(const uint8_t *src, uint32_t frames, uint32_t bytes, uint32_t channels, uint8_t *ring,
+ * sample and `channels` (1 or 2) a frame, through the limiter into the ring
+ * of `ring_mask + 1` bytes at offset `at`. Returns the bytes written: fewer
+ * than the frames given while the limiter's line fills. */
+uint32_t ce_eq_block(const uint8_t *src, uint32_t frames, uint32_t bytes, uint32_t channels, uint8_t *ring,
 		 uint32_t ring_mask, uint32_t at);
 
 /* One band over the `n` samples before `end`, in place, n a multiple of 4

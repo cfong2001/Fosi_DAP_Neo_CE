@@ -266,8 +266,9 @@ gain is Q4.28, the bands are Direct Form I in Q2.30 with `b0 b1 b2 a1 a2`
 (feedback added), each band's input history is the previous band's output
 history, the remainders of each band's last two shifts are fed back with
 weights 2 and -1, every stage saturates at `CE_EQ_LIMIT` (2^29), and the
-output rounds to the stream's depth. No bands and a unity gain pass the
-PCM as given and leave the state alone.
+limiter takes the output to the stream's depth ("Limiter"). No bands, a
+unity gain and the limiter at rest pass the PCM as given and leave the
+state alone.
 
 Every segment of such a stream waits for its parameters: core 1 writes no
 frame of it until the core-0 block's EQ fields name it.
@@ -301,6 +302,40 @@ program would; core 0 sets `CE_EQ_RESET` for a start, a seek and a change
 of format. The rest of the core-1 page after the block is core 1's own
 (`runtime/eq.h`). Hosts that never set `CE_OPEN_EQ`, such as the harnesses,
 see no change.
+
+## Limiter
+
+After the EQ, on every stream opened with `CE_OPEN_EQ` that is not passed
+as given, core 1 runs a look-ahead peak limiter and TPDF dither
+(`runtime/limit.c`; the model it must equal bit for bit is
+`neo_playback::dsp::Limiter`).
+
+- Each frame enters a line `rate / CE_LIM_RATE_DIV` frames long (2 ms),
+  at most the program's `CE_LIM_FRAMES` (`CE_LIM_FRAMES_MAX`, 256, unless
+  its linker script says less: 128 in mp4, 96 in wma), and the frame from
+  that many before leaves it, times the gain.
+- The ceiling is `CE_LIM_CEILING_24` (one 24-bit LSB under full scale)
+  or `CE_LIM_CEILING_16` (one 16-bit LSB under). A frame whose larger
+  channel is over it sets the gain's floor to ceiling / peak (Q30, within
+  2^-16, never above), and the gain falls to the floor in a straight
+  line within the line's length, so it is there when the frame leaves.
+  It holds for the line's length and one frame after the last frame over
+  the ceiling, then rises by 1/2^11 of its distance from unity a frame
+  (2^12 above 48 kHz, 2^13 above 96 kHz: about 43 ms at every rate), to
+  exactly unity once that step is under one.
+- Each sample leaving is rounded to the stream's depth with TPDF dither
+  of one LSB of that depth: two uniform values from a xorshift32
+  generator, one draw a sample, seeded `CE_LIM_SEED`. A signal under the
+  ceiling leaves the line as it came, dithered.
+
+The line delays the output by its length. Core 1 flushes it, zeros in,
+when a stream ends (`CE_END`) and before the EQ passes PCM as given
+again, so a stream's frames all come out and none of the next stream's
+mix with them. The gain and the generator live in the three words after
+the EQ's state at `CE_EQ_STATE` (gain, generator, reserved) and run on
+across a program reload, as the EQ's state does; `CE_EQ_RESET` resets
+them to unity and the seed. The line holds nothing at a reload: a stream
+ends with its flush, and a start or a seek resets it.
 
 ## Raising
 

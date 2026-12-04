@@ -36,8 +36,10 @@ chain (tests below, `dsp`), run on emu.py's PCM with the bands and gain
 that neo-playback's host build designs for the same settings
 (examples/dsp_ref.rs): bit for bit, with the filter state running on
 across the gapless join and the ReplayGain gain, clip protected, changing
-at its first sample. Core 1 runs the chain (core1/runtime/eq.c), and the
-instructions it spends there are counted per sample and band. A third boot of that card plays its M3U,
+at its first sample, then the limiter's look-ahead and TPDF dither
+(`Limiter`, core1/runtime/limit.c), flushed at each stream's end. Core 1
+runs the chain (core1/runtime/eq.c), and the instructions it spends there
+are counted per sample and band, and the limiter's per sample. A third boot of that card plays its M3U,
 pulls the headphones out (playback pauses) and resumes with OK, with every
 word equal to emu.py.
 
@@ -576,16 +578,104 @@ def dsp_params(cfg, rate, gain=None):
     return params['gain'], params['bands']
 
 
-def dsp(pcm, bits, channels, bands, gain, state):
+LIM_ONE, LIM_SEED, M32 = 1 << 30, 0x2545F491, 0xFFFFFFFF
+# The ceilings at each depth (ce_core1_abi.h): a dither LSB under full scale.
+LIM_CEILING = {2: 0x007FFE00, 3: 0x007FFFFE}
+
+
+class Limiter:
+    """neo_playback::dsp::Limiter and core1/runtime/limit.c, restated: a
+    line of rate / 500 frames (at most `line`, the program's), a gain in
+    Q30 that falls in a straight line to the ceiling over the line's
+    length, holds a line and a frame after the last peak, and rises by
+    1/2^11 (to 48 kHz) of its distance from unity a frame; then TPDF
+    dither of one LSB of the stream's depth from a xorshift32 generator,
+    and rounding."""
+
+    def __init__(self):
+        self.g, self.seed, self.floor, self.step, self.hold = LIM_ONE, LIM_SEED, LIM_ONE, 0, 0
+        self.fill, self.at, self.look, self.line = 0, 0, None, []
+
+    def open(self, rate, line):
+        look = max(1, min(rate // 500, line))
+        if look != self.look:
+            self.fill, self.at = 0, 0
+            self.line = [[0, 0] for _ in range(look)]
+        self.look = look
+        self.release = 11 if rate <= 48000 else 12 if rate <= 96000 else 13
+
+    def idle(self):
+        return self.g == LIM_ONE
+
+    def out(self, x, width):
+        v = (x * self.g) >> 22
+        r = self.seed
+        r ^= (r << 13) & M32
+        r ^= r >> 17
+        r ^= (r << 5) & M32
+        self.seed = r
+        if width == 2:
+            return max(-32768, min(32767, (v + (r >> 16) + (r & 0xFFFF) - 0xFFFF + 0x8000) >> 16))
+        return max(-(1 << 23), min((1 << 23) - 1, (v + (r >> 24) + (r >> 16 & 0xFF) - 0xFF + 0x80) >> 8))
+
+    def frames(self, xs, skip, width, channels):
+        c, look, out = LIM_CEILING[width], self.look, []
+        for i, (a, b) in enumerate(xs):
+            p = max(abs(a), abs(b))
+            if p > c:
+                if p * self.floor > c << 30:
+                    n, d = c << 8, (p >> 6) + 1
+                    q1 = n // d
+                    r = (q1 << 16) + ((((n - q1 * d) << 8) // d) << 8)
+                    self.step = max(self.step, (self.g - r + look - 1) // look)
+                    self.floor = r
+                self.hold = look + 1
+            if self.g > self.floor:
+                self.g -= self.step
+                if self.g <= self.floor:
+                    self.g, self.step = self.floor, 0
+            elif self.hold > 0:
+                self.hold -= 1
+            elif self.g < LIM_ONE:
+                up = (LIM_ONE - self.g) >> self.release
+                self.g = self.g + up if up > 0 else LIM_ONE
+                self.floor = self.g
+            slot = self.line[self.at]
+            y = slot[:]
+            slot[0], slot[1] = a, b
+            self.at = (self.at + 1) % look
+            if i >= skip:
+                out += [self.out(v, width) for v in y[:channels]]
+        return out
+
+    def run(self, xs, width, channels):
+        skip = min(self.look - self.fill, len(xs))
+        self.fill += skip
+        return self.frames(xs, skip, width, channels)
+
+    def flush(self, width, channels):
+        held = self.fill
+        if held == 0:
+            return []
+        out = self.frames([(0, 0)] * self.look, self.look - held, width, channels)
+        self.fill, self.at, self.floor, self.step, self.hold = 0, 0, self.g, 0, 0
+        return out
+
+
+def dsp(pcm, bits, channels, bands, gain, state, rate, line=256, end=True):
     """neo_playback::dsp::Dsp::process, restated: the gain stage in Q4.28,
     then Direct Form I biquads in Q2.30 sharing histories, second-order
-    error feedback, saturation at 2^29, rounding to the stream's depth."""
+    error feedback, saturation at 2^29; then the `Limiter`, on through
+    `state` and flushed when the stream `end`s."""
     unity, limit, mask = 1 << 28, 1 << 29, (1 << 30) - 1
-    if not bands and gain == unity:
+    lim = state.setdefault('lim', Limiter())
+    if not bands and gain == unity and lim.idle():
         return pcm
+    lim.open(rate, line)
     width = bits // 8
-    out = bytearray()
+    xs = []
     for at in range(0, len(pcm) - width * channels + 1, width * channels):
+        frame = [0, 0]
         for ch in range(channels):
             s = int.from_bytes(pcm[at + ch * width:at + (ch + 1) * width], 'little', signed=True)
             x = s << 8 if width == 2 else s
@@ -601,11 +691,10 @@ def dsp(pcm, bits, channels, bands, gain, state):
                 e[k] = [acc & mask, e[k][0]]
                 h[2 + 2 * k], h[3 + 2 * k] = y, y1
                 x, x1, x2 = y, y1, y2
-            if width == 2:
-                out += max(-32768, min(32767, (x + 128) >> 8)).to_bytes(2, 'little', signed=True)
-            else:
-                out += max(-(1 << 23), min((1 << 23) - 1, x)).to_bytes(3, 'little', signed=True)
-    return bytes(out)
+            frame[ch] = x
+        xs.append(frame)
+    samples = lim.run(xs, width, channels) + (lim.flush(width, channels) if end else [])
+    return b''.join(v.to_bytes(width, 'little', signed=True) for v in samples)
 
 
 def play_card(raw, card, what, watch=(0, 0)):
@@ -657,18 +746,20 @@ def check_library(raw, refs):
             state, last = {}, fmt
         tags = ['4000', '800000'] if vector.startswith('flac') else None
         gain, bands = dsp_params(cfg, info['rate'], tags)
-        out = dsp(pcm, info['bits'], info['channels'], bands, gain, state)
+        line = 128 if vector.startswith('aac') else 256
+        out = dsp(pcm, info['bits'], info['channels'], bands, gain, state, info['rate'], line)
         assert out != pcm
         expected.append((vector, i2s_words(out, info['bits'], info['channels']), info['rate']))
         samples += len(pcm) // (info['bits'] // 8)
     assert active == len(bands), f'{active} EQ bands in use, the host designs {len(bands)}'
     check_words(board, expected, 'nested card')
     per = board.core1.eq / (samples * len(bands))
+    lim_per = board.core1.lim / samples
     print(f'nested card: {queued} tracks in library order {[v.split("_")[0] for v in NESTED_ORDER]} '
           f'(directory order differs); {len(bands)} EQ bands and ReplayGain (FLAC +4 dB, clipped to '
           f'its 0.8 peak) equal the model bit for bit; headphones out kept playing (jack-pause off); '
-          f'core 1 ran the EQ in {board.core1.eq} instructions, {per:.1f} per sample and band, and '
-          f'was busy {100 * core1_busy:.0f}% of its {board.core1_hz // 1_000_000} MHz decoding and '
+          f'core 1 ran the EQ in {board.core1.eq} instructions, {per:.1f} per sample and band, the '
+          f'limiter and dither in {lim_per:.1f} per sample, and was busy {100 * core1_busy:.0f}% of its {board.core1_hz // 1_000_000} MHz decoding and '
           f'filtering them; '
           f'longest core-0 pass {clock.busy} instructions (the walk, the EQ design)')
 

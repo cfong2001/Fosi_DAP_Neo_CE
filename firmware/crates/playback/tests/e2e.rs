@@ -8,7 +8,7 @@ use neo_core1_emu::scenarios::File;
 use neo_core1_emu::{Build, Emu, build_dir};
 use neo_link::probe::probe;
 use neo_link::{Codec, Format, Link, Micros};
-use neo_playback::dsp::{Design, Dsp, EqSettings, Preamp, UNITY, to_q28};
+use neo_playback::dsp::{Design, Dsp, EqSettings, LIM_ONE, Limiter, Preamp, UNITY, to_q28};
 use neo_playback::{Clock, Engine, Error, Images, Notice, Player, Queue, Sink, Transport};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -368,11 +368,14 @@ fn seek_pause_and_next_on_the_real_link() {
     assert_eq!(notices.last(), Some(&Notice::QueueEnded));
 }
 
-/// Core 1 runs the EQ (core1/runtime/eq.c and eq_band.S): what reaches the
-/// sink must equal the Rust model, `Dsp`, on emu.py's PCM, word for word.
-/// Every band at +12 or -12 dB and a +6 dB preamp drive the cascade into
-/// its saturation; the state runs on across a program reload of one format
-/// (WAV to FLAC) and starts afresh at a change of format.
+/// Core 1 runs the EQ (core1/runtime/eq.c and eq_band.S) and the limiter
+/// (limit.c): what reaches the sink must equal the Rust model, `Dsp` then
+/// `Limiter`, on emu.py's PCM, word for word. Every band at +12 or -12 dB
+/// and a +6 dB preamp drive the cascade into its saturation and the
+/// limiter far past its ceiling, and no sample reaches full scale; the
+/// state runs on across a program reload of one format (WAV to FLAC) and
+/// starts afresh at a change of format; each stream ends with the frames
+/// the limiter held.
 #[test]
 #[ignore = "needs firmware/core1/build from `make check`"]
 fn core_1_filters_as_the_model_does() {
@@ -385,7 +388,8 @@ fn core_1_filters_as_the_model_does() {
         ("noise_96k_s24_2ch", f(96000, 2, 24)),
         ("sine_44k1_s16_2ch", f(44100, 2, 16)),
         ("flac_44k1_s16_2ch", f(44100, 2, 16)),
-        ("aac_mono_22k05_1ch", f(22050, 1, 16)),
+        // Raised to 44.1 kHz on core 1, before the EQ: emu.py's raised PCM.
+        ("aac_mono_22k05_1ch", f(44100, 1, 16)),
     ];
     let mut gains = [0i16; 31];
     for (i, g) in gains.iter_mut().enumerate() {
@@ -406,22 +410,33 @@ fn core_1_filters_as_the_model_does() {
 
     let mut want = Vec::new();
     let mut dsp = Dsp::new();
+    let mut lim = Limiter::new();
     let mut last = None;
     let mut full_scale = 0;
     for &(name, format) in &queue {
         if last != Some(format) {
             dsp.reset();
+            lim.reset();
             last = Some(format);
         }
         let design = Design::new(&eq, format.rate);
         dsp.set_bands(&design);
         dsp.set_gain(to_q28(design.preamp));
-        let mut pcm = emu_pcm(name);
-        dsp.process(&mut pcm, format);
+        // The mp4 program's line holds 128 frames.
+        lim.open(format.rate, if name.starts_with("aac") { 128 } else { 256 });
+        let mut pcm = Vec::new();
+        let source = if name.starts_with("aac") {
+            emu_pcm(&format!("raise_{name}"))
+        } else {
+            emu_pcm(name)
+        };
+        lim.run(&mut dsp, &source, format, true, &mut |b| {
+            pcm.extend_from_slice(b)
+        });
         let bytes = usize::from(format.bits / 8);
         full_scale += pcm
             .chunks_exact(bytes)
-            .filter(|s| s[bytes - 1] == 0x7F && s[0] == 0xFF || s[bytes - 1] == 0x80 && s[0] == 0)
+            .filter(|s| s[bytes - 1] == 0x80 && s[..bytes - 1].iter().all(|&b| b == 0))
             .count();
         want.extend(pcm);
     }
@@ -432,12 +447,14 @@ fn core_1_filters_as_the_model_does() {
         "PCM differs from the model at byte {:?}",
         got.iter().zip(&want).position(|(a, b)| a != b)
     );
-    assert!(
-        full_scale > 0,
-        "the settings never drove the chain to full scale"
-    );
+    // -1 - max is full scale; the dither may reach max itself.
+    assert_eq!(full_scale, 0, "samples at full scale");
+    assert_eq!(lim.clamped, 0, "the final saturation acted");
+    assert!(lim.lowest < LIM_ONE / 2, "the limiter never worked hard");
     eprintln!(
-        "{} bytes through the EQ on core 1 equal the model; {full_scale} samples at full scale",
-        got.len()
+        "{} bytes through the EQ and the limiter on core 1 equal the model; none at full \
+         scale, the gain down to {:.1} dB",
+        got.len(),
+        20.0 * (f64::from(lim.lowest) / f64::from(LIM_ONE)).log10()
     );
 }
