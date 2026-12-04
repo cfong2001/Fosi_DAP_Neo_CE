@@ -134,8 +134,17 @@ static int32_t lim_out(int32_t x, int32_t g, uint32_t *seed, uint32_t bytes)
 
 /* `n` frames through the line. With `in`, frame i comes from x[i] and the
  * frame leaving goes back to x[i]; without, silence goes in (a flush) and
- * the frame leaving goes to x[i - skip]. The first `skip` leave nothing. */
-__attribute__((noinline)) static void lim_frames(int32_t *x0, int32_t *x1, uint32_t n, uint32_t skip,
+ * the frame leaving goes to x[i - skip]. The first `skip` leave nothing.
+ * At O3, GCC makes a loop for each depth and channel count: at -Os the
+ * worst block took 66 instructions a sample, 5.3 % of core 1 at 192 kHz
+ * stereo; at O3 55, 4.4 %, for 1,236 bytes more code. CE_LIM_SMALL (the
+ * mp4 program, short of code room and at most 96 kHz) keeps -Os. */
+#if defined(CE_LIM_SMALL)
+__attribute__((noinline))
+#else
+__attribute__((noinline, optimize("O3")))
+#endif
+static void lim_frames(int32_t *x0, int32_t *x1, uint32_t n, uint32_t skip,
 						 uint32_t bytes, uint32_t channels, int in)
 {
 	const uint32_t c = bytes == 2 ? CE_LIM_CEILING_16 : CE_LIM_CEILING_24;

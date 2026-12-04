@@ -94,10 +94,10 @@ def limiter(raw):
                    'last /Loud.wav')
     dev = Device(raw, [('NEOCE.CFG', settings), ('Loud.wav', wav(pcm, LOUD_RATE, 24, 2))])
     board = dev.board
-    dev.until(lambda: any(w for w, _ in board.played), 4000, 'the first word')
-    lim_from = board.core1.lim
+    # Core 1 limits the stream ahead of what plays, into its ring, so the
+    # count runs from boot: nothing else on this card reaches the limiter.
     dev.until(lambda: tp.report(board)[4], 4000, 'the end of the stream')
-    lim = board.core1.lim - lim_from
+    lim = board.core1.lim
     gain, bands = tp.dsp_params(settings, LOUD_RATE)
     state = {}
     out = tp.dsp(pcm, 24, 2, bands, gain, state, LOUD_RATE)

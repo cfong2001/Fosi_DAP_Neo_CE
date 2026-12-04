@@ -93,6 +93,15 @@ $(BUILD)/host/obj/%.o: %.c
 	@mkdir -p $(@D)
 	$(HOSTCC) $(HOST_CFLAGS) $(SRC_CFLAGS.$<) $(DEPFLAGS) -c $< -o $@
 
+# limit.c's loop is built at O3 (runtime/limit.c), 1,236 bytes more; these
+# programs keep it at -Os: mp4 would have 352 bytes of its code window left,
+# and AAC plays at most 96 kHz, where the -Os loop takes at most 2.7 % of
+# core 1.
+SMALL_LIM_PROGRAMS := mp4
+$(BUILD)/target/runtime/limit-small.o: runtime/limit.c
+	@mkdir -p $(@D)
+	$(CC) $(TARGET_CFLAGS) -DCE_LIM_SMALL $(DEPFLAGS) -c $< -o $@
+
 # $(1) is the program name.
 define program
 $(BUILD)/$(1).ld: programs/$(1)/$(1).ld.S ld/core1.ld.S include/ce_core1_abi.h
@@ -101,6 +110,9 @@ $(BUILD)/$(1).ld: programs/$(1)/$(1).ld.S ld/core1.ld.S include/ce_core1_abi.h
 
 PROGRAM_OBJ_$(1) := $(patsubst %.c,$(BUILD)/target/%.o,$(TARGET_SRC) $(call program_codec_src,$(1)) programs/$(1)/program.c) \
 	$(patsubst %.S,$(BUILD)/target/%.o,$(TARGET_ASM))
+ifneq ($(filter $(1),$(SMALL_LIM_PROGRAMS)),)
+PROGRAM_OBJ_$(1) := $$(patsubst %/runtime/limit.o,%/runtime/limit-small.o,$$(PROGRAM_OBJ_$(1)))
+endif
 $(BUILD)/$(1).elf: $(BUILD)/$(1).ld $$(PROGRAM_OBJ_$(1))
 	$(CC) $(TARGET_LDFLAGS) -T$(BUILD)/$(1).ld -Wl,-Map=$(BUILD)/$(1).map -o $$@ $$(filter %.o,$$^) -lgcc
 	$(SIZE) $$@
