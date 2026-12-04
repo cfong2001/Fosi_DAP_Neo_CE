@@ -432,8 +432,9 @@ same. Core 1 crossfades every change. Measured (`tests/test_eq.py`, a
 sets): the frame after each of 22 detents redraws the graph and ends
 13.1 to 24.4 ms after the detent, and no frame on the EQ screens takes
 longer than 12.67 ms (target 15.3); Off to Bass boost starts 262 ms after
-the detent (target 300); a 0.5 dB edit starts 44 to 48 ms after it
-(target 50); the worst distance from an ideal crossfade is -86.6 dBFS for
+the detent (target 300); a 0.5 dB edit starts 47 to 53 ms after it
+(target 55: 44 to 48 before unit 4m's limiter, whose 2 ms look-ahead
+delays every sample; a shorter edit warm-up clicks, -48.7 dBFS at 10 ms); the worst distance from an ideal crossfade is -86.6 dBFS for
 the audition and -92.7 dBFS for the edits (target -50; the host model's
 worst over 18 preset pairs is -88.6 and over 27 edits -51.2); no
 underrun. `tests/test_latency.py`: keys within 8 ms, 31 bands at 96 kHz

@@ -10,7 +10,7 @@ a 1 kHz sine at -6 dBFS playing (44.1 kHz, 16-bit stereo WAV, repeated):
 - the row under the cursor plays within 300 ms of the wheel coming to
   rest (Off to "Bass boost", whose automatic preamp takes 1 kHz down
   about 6 dB);
-- an edit is heard within 50 ms: a grabbed 1 kHz band raised 0.5 dB, five
+- an edit is heard within 55 ms: a grabbed 1 kHz band raised 0.5 dB, five
   times;
 - a change crossfades without a click: the output around it against the
   ideal crossfade, over 1,024 frames, between sines fitted to the output
@@ -55,7 +55,7 @@ AMPLITUDE = round(32767 * 10 ** (-6 / 20))
 WINDOW = RATE // 100            # ten periods of 1 kHz
 FRAME_MS = 15.3
 AUDITION_MS = 300
-EDIT_MS = 50
+EDIT_MS = 55                    # 50, plus the limiter's 2 ms look-ahead and its block
 GRAPH = (0, 40, 240, 116)       # crates/ui screens.rs: under the header, GRAPH_H high
 CFG = b'neo-settings 1\nfocus off\nrepeat one\nlast /Tone.wav\n'.ljust(1024, b'\n')
 
