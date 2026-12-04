@@ -155,7 +155,11 @@ const NO_COMPONENT: Component = Component {
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 enum Stage {
+    /// Idle: none started, or the last one ended. First, so that a
+    /// decoder of zero bytes is idle.
+    Done = 0,
     Start,
     /// Header segments, and between a progressive file's scans.
     Markers,
@@ -163,10 +167,10 @@ enum Stage {
     Scan,
     /// A kept progressive file's last pass, a row of blocks at a time.
     Finish,
-    Done,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 enum Mode {
     /// Not decided until the first scan.
     Open,
@@ -474,7 +478,8 @@ const NO_SCAN: Scan = Scan {
 };
 
 /// A decode in progress: everything but the work words and the output.
-/// Keep it in a static.
+/// Keep it in a static: all its bytes zero are a valid idle decoder, so
+/// one in `.bss` needs no initialiser.
 pub struct Decoder {
     bits: Bits,
     huffman: [Huffman; 4],
@@ -564,8 +569,24 @@ impl Decoder {
     }
 
     /// Starts a decode at most `max` (up to [`MAX_SIDE`]) on a side.
+    /// Field by field, so no second decoder passes through the stack; the
+    /// tables stay, as every file defines its own.
     pub fn start(&mut self, max: u16) {
-        *self = Self::new();
+        self.bits = Bits {
+            at: 0,
+            len: 0,
+            bits: 0,
+            count: 0,
+            marker: None,
+            fill: 0,
+        };
+        self.comps = [NO_COMPONENT; 3];
+        (self.ncomp, self.width, self.height, self.restart) = (0, 0, 0, 0);
+        (self.progressive, self.mode, self.scan) = (false, Mode::Open, NO_SCAN);
+        (self.hmax, self.vmax, self.mcus_x, self.mcus_y, self.k) = (1, 1, 0, 0, 8);
+        (self.sw, self.sh, self.dw, self.dh) = (0, 0, 0, 0);
+        (self.planes, self.store, self.row_store) = (0, 0, 0);
+        (self.row, self.y, self.first, self.next_row) = (0, 0, 0, 0);
         self.max = max.clamp(1, MAX_SIDE as u16);
         self.stage = Stage::Start;
     }

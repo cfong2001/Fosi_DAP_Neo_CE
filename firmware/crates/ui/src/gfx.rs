@@ -446,6 +446,18 @@ fn footprint(pixels: &[u16], sw: u16, sh: u16, dw: u16, dh: u16, dx: u16, dy: u1
 /// each pixel's footprint lies at or after its own index in the source, so
 /// no pixel is overwritten before the last pixel that reads it.
 pub fn fit_cover(pixels: &mut [u16], width: u16, height: u16, rect: Rect) -> Option<(u16, u16)> {
+    fit_cover_rows(pixels, width, height, rect, 0..u16::MAX)
+}
+
+/// [`fit_cover`]'s output rows `rows` only, so the pass can be split:
+/// called for consecutive ranges from row 0, it gives the same pixels.
+pub fn fit_cover_rows(
+    pixels: &mut [u16],
+    width: u16,
+    height: u16,
+    rect: Rect,
+    rows: core::ops::Range<u16>,
+) -> Option<(u16, u16)> {
     if width == 0 || height == 0 || pixels.len() < usize::from(width) * usize::from(height) {
         return None;
     }
@@ -454,7 +466,7 @@ pub fn fit_cover(pixels: &mut [u16], width: u16, height: u16, rect: Rect) -> Opt
     if dw > width || dh > height {
         return None;
     }
-    for dy in 0..dh {
+    for dy in rows.start..rows.end.min(dh) {
         for dx in 0..dw {
             let p = footprint(pixels, width, height, dw, dh, dx, dy);
             pixels[usize::from(dy) * usize::from(dw) + usize::from(dx)] = p;

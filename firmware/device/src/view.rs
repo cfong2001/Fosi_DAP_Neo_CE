@@ -25,6 +25,7 @@
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use neo_hal::backlight;
 use neo_hal::dac::Filter;
@@ -66,20 +67,71 @@ struct HighRam<T>(UnsafeCell<MaybeUninit<T>>);
 // borrows it, for one call.
 unsafe impl<T> Sync for HighRam<T> {}
 
-/// The cover decoder's memory, which is also the two strips the frames
-/// render into: a cover is decoded between frames, never during one.
+/// Words of WORK: 19,424 bytes, two strips of 20 rows when no cover
+/// decodes.
+const WORK_WORDS: usize = 4856;
+const _: () = assert!(WORK_WORDS >= neo_cover::WORK && (WORK_WORDS - neo_cover::WORK) >= 2 * 240);
+
+/// The cover decoder's work words (`neo_cover::Decoder::work_used` of
+/// them while a cover decodes, kept between slices) and the two strips
+/// the frames render into from the rest (`flush`).
 #[unsafe(link_section = ".high_ram")]
-static WORK: HighRam<neo_cover::Scratch> = HighRam(UnsafeCell::new(MaybeUninit::uninit()));
+static WORK: HighRam<[u32; WORK_WORDS]> = HighRam(UnsafeCell::new(MaybeUninit::uninit()));
 
-/// Pixels in each of WORK's two strips, an even number.
-const STRIP: usize = (core::mem::size_of::<neo_cover::Scratch>() / 4) & !1;
-const _: () = assert!(STRIP >= 240 * 8 && core::mem::align_of::<neo_cover::Scratch>() >= 4);
+/// The cover decode in progress, in `.bss`: zero bytes are an idle
+/// decoder. Thread only.
+static DECODER: HighRam<neo_cover::Decoder> = HighRam(UnsafeCell::new(MaybeUninit::zeroed()));
 
-/// The playing track's cover, decoded to focus mode's art box.
+/// The playing track's cover, decoded to focus mode's art box. A
+/// progressive file keeps its coefficients here while it decodes.
 const COVER_SIDE: u16 = 190;
 #[unsafe(link_section = ".high_ram")]
 static COVER: HighRam<[u16; COVER_SIDE as usize * COVER_SIDE as usize]> =
     HighRam(UnsafeCell::new(MaybeUninit::uninit()));
+
+/// Covers whose decode started, and whose decode finished, since boot
+/// (for the tests).
+pub static COVERS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+/// The longest a cover's slices may make a pass of the main loop, from
+/// its start.
+const PASS_MS: u32 = 6;
+/// While the library comes up its slices may take the pass: the cover
+/// gets this much of each anyway.
+const SHARE_MS: u32 = 3;
+/// Rows of the normal box fitted between checks of the clock.
+const FIT_ROWS: u16 = 8;
+
+type Step = fn(
+    &mut neo_cover::Decoder,
+    &mut Picture,
+    &mut [u32],
+    &mut [u16],
+) -> Result<Option<(u16, u16)>, neo_cover::Error>;
+
+struct CoverTable {
+    step: Step,
+}
+
+crate::overlay! {
+    /// The cover decoder, a slice at a time: about 6 KB that runs only
+    /// after a track change.
+    static DECODE: CoverTable = "cover", CoverTable {
+        step: neo_cover::Decoder::step::<Picture>,
+    };
+}
+
+/// A cover on its way to the screen, which shows the no-art tile meanwhile.
+enum Job {
+    Decoding(Picture),
+    /// Decoded, `row` rows of it fitted to the normal box.
+    Fitting {
+        width: u16,
+        height: u16,
+        top: Option<[u8; 3]>,
+        row: u16,
+    },
+}
 
 /// The frame's nodes: 5.8 KB, too much for the stack beside the player's
 /// deepest paths. Filled and emptied within one `View::frame`.
@@ -473,6 +525,8 @@ pub struct View {
     last_frame: u32,
     /// Something happened that the next frame must show.
     pub urgent: bool,
+    /// A cover's slice ran in this pass: the frame waits for the next.
+    sliced: bool,
     seed: u32,
 }
 
@@ -490,6 +544,8 @@ struct Model {
     bluetooth: bool,
     /// The cover of `now`, its theater average taken once.
     cover: Option<Cover<'static>>,
+    /// The cover of `now` while it decodes and fits, a slice a pass.
+    job: Option<Job>,
     serial: u32,
     /// What the screens show from the card, and the count of commands
     /// that may have changed it.
@@ -515,6 +571,7 @@ impl View {
                 eq: eq::Screens::new(),
                 bluetooth: false,
                 cover: None,
+                job: None,
                 serial: 0,
                 // SAFETY: made once, with the view; this is its only reference.
                 window: unsafe { &mut *WINDOW_RAM.0.get() },
@@ -523,6 +580,7 @@ impl View {
             },
             last_frame: 0,
             urgent: true,
+            sliced: false,
             seed: 0x9E37_79B9,
         }
     }
@@ -798,7 +856,8 @@ impl View {
         if self.ui.screen() == neo_ui::Screen::Playlists && !self.m.counted {
             self.count_playlists();
         }
-        if self.urgent || now.wrapping_sub(self.last_frame) >= FRAME_MS {
+        let due = self.urgent || now.wrapping_sub(self.last_frame) >= FRAME_MS;
+        if due && !self.sliced {
             self.urgent = false;
             self.last_frame = now;
             self.frame(now, headphones, bus, panel);
@@ -866,8 +925,9 @@ impl View {
     }
 
     /// Follows the track the player stands at: its cover, and its lyrics
-    /// when they show.
-    pub fn follow(&mut self) {
+    /// when they show; then decodes the cover for the rest of the pass
+    /// that started at `pass` (`slice`).
+    pub fn follow(&mut self, pass: u32) {
         let snap = Snap::take();
         let library = library::get();
         let position = library.position_at(snap.place);
@@ -878,11 +938,143 @@ impl View {
         if self.m.lyrics.follow(position, on, times(&snap)) {
             self.urgent = true;
         }
+        self.sliced = self.slice(pass);
     }
 
-    /// Notes the track at `position`, once per track, and decodes its
-    /// cover. The decode runs with the engine on: only its reads of the
-    /// card take the engine lock, one at a time.
+    /// Decodes, then fits, the cover on its way for the rest of the pass
+    /// that started at `pass`: until [`PASS_MS`] after it (at least
+    /// [`SHARE_MS`] while the library comes up), and a millisecond before
+    /// the next frame is due, so the frames keep their pace and a pass
+    /// stays short. Not while a frame must be drawn at once, nor on the
+    /// EQ screens, whose frames need their own overlay. Whether it ran.
+    #[inline(never)]
+    fn slice(&mut self, pass: u32) -> bool {
+        if self.m.job.is_none() || self.urgent || self.ui.eq_shown().is_some() {
+            return false;
+        }
+        let now = crate::board::now_ms();
+        let before = |a: u32, b: u32| (a.wrapping_sub(b) as i32) < 0;
+        let mut until = pass.wrapping_add(PASS_MS);
+        if library::get().coming_up() && before(until, now.wrapping_add(SHARE_MS)) {
+            until = now.wrapping_add(SHARE_MS);
+        }
+        let frame = self.last_frame.wrapping_add(FRAME_MS - 1);
+        if before(frame, until) {
+            until = frame;
+        }
+        if !before(now, until) {
+            return false;
+        }
+        let focus = library::get().settings.look.focus;
+        match &mut self.m.job {
+            Some(Job::Decoding(host)) => {
+                host.until = until;
+                // SAFETY: the only borrows of DECODER, WORK and COVER
+                // while a cover decodes: no frame is being drawn, and the
+                // last cover's slice went with `self.m.cover`.
+                let (decoder, work, pixels) = unsafe {
+                    (
+                        &mut *(*DECODER.0.get()).as_mut_ptr(),
+                        &mut *(*WORK.0.get()).as_mut_ptr(),
+                        &mut *(*COVER.0.get()).as_mut_ptr(),
+                    )
+                };
+                match DECODE.call(|t| (t.step)(decoder, host, work, pixels)) {
+                    Some(Ok(None)) => {}
+                    Some(Ok(Some((w, h)))) => {
+                        COVERS[1].fetch_add(1, Ordering::Relaxed);
+                        self.decoded(w, h, focus);
+                    }
+                    // The no-art tile stays.
+                    _ => self.m.job = None,
+                }
+            }
+            Some(Job::Fitting {
+                width,
+                height,
+                top,
+                row,
+            }) => {
+                let (width, height, top) = (*width, *height, *top);
+                if focus {
+                    // Focus mode's box needs the decoded pixels again.
+                    self.m.job = None;
+                    self.m.now = None;
+                    return true;
+                }
+                // SAFETY: COVER's only borrow: no frame is being drawn and
+                // no cover shows from it while it fits.
+                let pixels = unsafe { &mut *(*COVER.0.get()).as_mut_ptr() };
+                let art = neo_ui::screens::ART;
+                loop {
+                    let rows = *row..row.saturating_add(FIT_ROWS);
+                    *row = rows.end;
+                    let fitted =
+                        neo_ui::gfx::fit_cover_rows(pixels, width, height, art, rows.clone());
+                    match fitted {
+                        Some((w, h)) if rows.end >= h => {
+                            self.show(w, h, top, Some(art));
+                            break;
+                        }
+                        Some(_) => {}
+                        None => {
+                            self.show(width, height, top, None);
+                            break;
+                        }
+                    }
+                    if !before(crate::board::now_ms(), until) {
+                        break;
+                    }
+                }
+            }
+            None => {}
+        }
+        true
+    }
+
+    /// A cover decoded to `w` x `h` in COVER: shown as it is in focus
+    /// mode, or when smaller than the normal box; fitted to that box
+    /// first otherwise (`slice`).
+    fn decoded(&mut self, w: u16, h: u16, focus: bool) {
+        let n = usize::from(w) * usize::from(h);
+        // SAFETY: written by the decode; read here only.
+        let pixels: &[u16] = unsafe { &(&*(*COVER.0.get()).as_ptr())[..n] };
+        let top = Cover::new(w, h, pixels, 0).top;
+        let image = neo_ui::gfx::fit(neo_ui::screens::ART, w, h);
+        if focus || image.w as u16 > w || image.h as u16 > h {
+            self.show(w, h, top, None);
+        } else {
+            self.m.job = Some(Job::Fitting {
+                width: w,
+                height: h,
+                top,
+                row: 0,
+            });
+        }
+    }
+
+    /// Shows the `w` x `h` cover in COVER, in one frame.
+    fn show(&mut self, w: u16, h: u16, top: Option<[u8; 3]>, fitted: Option<Rect>) {
+        self.m.job = None;
+        self.m.serial = self.m.serial.wrapping_add(1);
+        let n = usize::from(w) * usize::from(h);
+        // SAFETY: written above; shared from here until the next cover.
+        let pixels: &'static [u16] = unsafe { &(&*(*COVER.0.get()).as_ptr())[..n] };
+        self.m.cover = Some(Cover {
+            width: w,
+            height: h,
+            pixels,
+            top,
+            serial: self.m.serial,
+            fitted,
+        });
+        self.urgent = true;
+    }
+
+    /// Notes the track at `position`, once per track, and starts its
+    /// cover's decode, which `slice` runs a slice a pass. The decode runs
+    /// with the engine on: only its reads of the card take the engine
+    /// lock, one at a time.
     #[inline(never)]
     fn follow_cover(&mut self, position: Option<usize>) {
         let library = library::get();
@@ -894,6 +1086,7 @@ impl View {
         }
         let Some(position) = position else {
             self.m.now = None;
+            self.m.job = None;
             return;
         };
         if self.m.now.is_some_and(|n| n.position == position) {
@@ -908,6 +1101,7 @@ impl View {
         });
         self.urgent = true;
         self.m.cover = None;
+        self.m.job = None;
         let Some(media) = neo_rt::engine(|| library::get_mut().media_of(position)) else {
             return;
         };
@@ -922,31 +1116,18 @@ impl View {
             // Base64 pictures (Vorbis comments) are not streamed yet.
             _ => return,
         };
-        let mut host = Picture {
+        let host = Picture {
             file,
             at: offset,
             end: offset + len,
             unsync,
             ff: false,
+            until: 0,
         };
-        // SAFETY: the only borrows of WORK and COVER: no frame is being
-        // drawn, and the last cover's slice went with `self.m.cover`.
-        let (work, pixels) = unsafe {
-            (
-                &mut *(*WORK.0.get()).as_mut_ptr(),
-                &mut *(*COVER.0.get()).as_mut_ptr(),
-            )
-        };
-        if let Ok((w, h)) = neo_cover::decode(&mut host, work, pixels, COVER_SIDE) {
-            self.m.serial = self.m.serial.wrapping_add(1);
-            let n = usize::from(w) * usize::from(h);
-            // SAFETY: written above; shared from here until the next cover.
-            let shown: &'static [u16] = unsafe { &(&*(*COVER.0.get()).as_ptr())[..n] };
-            self.m.cover = Some(Cover::new(w, h, shown, self.m.serial));
-            if !focus {
-                self.fit_cover();
-            }
-        }
+        // SAFETY: DECODER's only borrow; zero bytes are an idle decoder.
+        unsafe { &mut *(*DECODER.0.get()).as_mut_ptr() }.start(COVER_SIDE);
+        self.m.job = Some(Job::Decoding(host));
+        COVERS[0].fetch_add(1, Ordering::Relaxed);
     }
 
     /// With focus mode off the cover only ever shows in the normal box:
@@ -1170,7 +1351,7 @@ impl View {
 }
 
 /// A cover picture's bytes in the track's file, as the decoder reads
-/// them, each read inside the engine lock.
+/// them, each read inside the engine lock, and when its slice ends.
 struct Picture {
     file: neo_fs::File,
     at: u64,
@@ -1178,6 +1359,8 @@ struct Picture {
     /// ID3v2 unsynchronisation: drop a 0x00 after each 0xFF.
     unsync: bool,
     ff: bool,
+    /// The millisecond the slice ends.
+    until: u32,
 }
 
 impl neo_cover::Host for Picture {
@@ -1214,6 +1397,29 @@ impl neo_cover::Host for Picture {
             self.ff = b == 0xFF;
         }
         kept
+    }
+
+    /// A seek, unless unsynchronisation makes the bytes differ from the
+    /// file's: then a read.
+    fn skip(&mut self, mut n: u32) -> bool {
+        if !self.unsync {
+            let to = self.at + u64::from(n);
+            self.at = to.min(self.end);
+            return to <= self.end;
+        }
+        let mut buf = [0u8; 64];
+        while n > 0 {
+            let got = self.read(&mut buf[..(n as usize).min(64)]);
+            if got == 0 {
+                return false;
+            }
+            n -= got as u32;
+        }
+        true
+    }
+
+    fn more(&mut self) -> bool {
+        (crate::board::now_ms().wrapping_sub(self.until) as i32) < 0
     }
 }
 
@@ -1283,18 +1489,25 @@ impl Framebuffer for Strip<'_> {
 fn no_eq(_: &mut Scene<'_>, _: &Ui, _: &AppState<'_>, _: u32, _: &Fonts) {}
 
 fn flush(scene: &Scene, damage: &Damage, fonts: &Fonts, bus: &mut Board, panel: &Panel) {
-    // SAFETY: the only borrow of WORK, for this call (no cover decodes
-    // during a frame), which waits for the last transfer before it ends;
-    // WORK is word-aligned and holds two strips, and every pixel sent is
-    // written by `fill` first.
-    let work = unsafe { &mut *(*WORK.0.get()).as_mut_ptr().cast::<[u16; 2 * STRIP]>() };
-    let mut strips = work.split_at_mut(STRIP);
+    // SAFETY: the only borrows of DECODER and of WORK past the words a
+    // cover's decode keeps, for this call (no cover decodes during a
+    // frame), which waits for the last transfer before it ends; WORK is
+    // word-aligned, and every pixel sent is written by `fill` first.
+    let free = unsafe {
+        let used = (*(*DECODER.0.get()).as_ptr()).work_used();
+        let work = &mut *(*WORK.0.get()).as_mut_ptr();
+        let free = &mut work[used..];
+        core::slice::from_raw_parts_mut(free.as_mut_ptr().cast::<u16>(), free.len() * 2)
+    };
+    // Two strips of an even number of pixels, each a row at least.
+    let strip = free.len() / 2 & !1;
+    let mut strips = free.split_at_mut(strip);
     for &r in damage.rects() {
         // Even columns and widths: two pixels a DMA word, word-aligned.
         let x = r.x & !1;
         let width = ((r.right() + 1) & !1).min(240) - x;
         let (x, width) = (x as usize, width as usize);
-        let most = ((STRIP - 240) / width + 1) as i16;
+        let most = ((strip - 240) / width + 1) as i16;
         let mut top = r.y;
         while top < r.bottom() {
             let rows = (r.bottom() - top).min(most);

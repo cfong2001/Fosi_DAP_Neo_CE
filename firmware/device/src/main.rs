@@ -498,7 +498,7 @@ fn run(mut bus: Board) -> ! {
             view.urgent = true;
         }
         design_eq();
-        view.follow();
+        view.follow(ms);
         let snap = Snap::take();
         let transport = match snap.transport {
             Transport::Stopped => 0,
