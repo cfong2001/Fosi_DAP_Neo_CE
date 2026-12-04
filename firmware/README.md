@@ -10,14 +10,20 @@ The design and the milestone plan are in [DESIGN.md](DESIGN.md).
 This image has not run on a player yet.
 Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release.
 
+Current image: `out/neo.img`, SHA-256 `928e60aca30d00905c8d6e760186b479c82c09e4dabc401342bf72956542eb4f` (PINS.txt).
+A clean build gives the same bytes.
+Every test under `tests/` passes on it in emulation, and the flash gate accepts it.
+Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM, not to any firmware module.
+
 What it should do:
 
 - Hold the power rail on GPIO2.6, so the player stays on when you let go of the power key.
 - Set both cores' clocks before anything else starts, to the ones stock plays a lossless file at: the system core at 205.7 MHz, core 1 at 480 MHz, with stock's own register sequence (DESIGN.md, "Clocks"). Every format and every screen runs at these for now.
 - Bring up the panel and the backlight, at the brightness of the Power Profile (Balanced, 60 %, by default).
 - Read the internal eMMC (read only) and find its ten decoders, the interface's fonts and icons (a blob in stock module 61, `tools/ui_assets.py`) and stock's Font B in the firmware slot it booted from.
-- Show the interface of `crates/ui` (Home, Music, Playlists, Settings with the EQ, DAC filter and Power Profile, Now Playing with the theater ground and the cover, track info, the lock screen): the screens of `crates/ui-sim`'s goldens, drawn into a 16-row band in HIGH_RAM and sent to the panel as the rectangles that changed.
-  Text other than Latin comes from stock's Font B, read from the package. A track's cover is read from its tags and decoded once per track (baseline JPEG, `crates/cover`); progressive JPEG, PNG and Ogg covers show the no-art tile.
+- Show the interface of `crates/ui` (Home, Music, Playlists, Settings with the EQ, DAC filter and Power Profile, Now Playing with the theater ground and the cover, track info, the lock screen): the screens of `crates/ui-sim`'s goldens, drawn in strips and sent to the panel as the rectangles that changed.
+  The look is Soft focus: large titles, rows on rounded cards, Home's coloured tiles, letter badges, a drop shadow under the cover, a wave line for the played part of the progress line and a pill behind pause. Its title face, icons, wave and shadow are masks pre-rendered with antialiasing into the asset blob.
+  Text other than Latin comes from stock's Font B, read from the package. A track's cover is read from its tags and decoded once per track, in slices from the `cover` overlay while the frames go on (baseline and progressive JPEG, `crates/cover`); PNG and Ogg covers show the no-art tile.
 - Show a track's lyrics on Now Playing in place of its cover, when lyrics are on and the track has them: the line playing lit in the middle, the lines either side dimmer with their distance, and each new line scrolling into place in 300 ms; a line too wide for the screen scrolls across.
   They come from a file beside the track with the same name and `.lrc` in place of its extension, else from its tags: ID3v2 `USLT` or `SYLT`, a FLAC Vorbis comment `LYRICS` or `UNSYNCEDLYRICS`, MP4 `©lyr` (not from Ogg files, nor from ID3v2 tags written with unsynchronisation).
   LRC time tags `[mm:ss]`, `[mm:ss.xx]` and `[mm:ss.xxx]`, several on one line, and `[offset:]` are read; enhanced LRC's word tags are left out of the text. Text without time tags scrolls through the track in proportion to its length. Text is UTF-8, UTF-16 with a byte order mark, or Latin-1.
@@ -37,10 +43,13 @@ What it should do:
 - Offer the EQ under Settings, Equalizer: a list of presets under a graph of the realised curve of the row under the cursor (the 0 dB line, a grid at 6 and 12 dB, the preamp). The rows are Off, 16 built-in curves (Bass boost, Bass cut, Treble boost, Treble cut, Vocal, Spoken word, Acoustic, Classical, Electronic, Hip-hop, Jazz, Rock, Pop, Late night, Small speakers, Loudness), the listener's own presets, "Card EQ" when the card's curve matches none of them, and "Edit current". The graph follows the wheel at once; the row plays once the wheel has rested 100 ms, crossfaded in; OK keeps it, holding OK goes back to what played.
   The editor edits what plays: Tone (Bass 60 Hz, Low mid 250 Hz, Mid 1 kHz, Presence 4 kHz, Air 12 kHz) or the 31 Bands; OK takes a value, the wheel moves it 0.5 dB a detent (1 dB turned fast), OK lets go. It also sets the preamp (Auto or fixed), resets to flat and deletes the listener's own preset (OK twice). OK held with Power turns the EQ off to compare. The first edit of a built-in or the card's curve saves a new preset, named after it ("Vocal edit"), in `/NEOCE.CFG`.
 - Apply the EQ and ReplayGain in fixed point, the EQ's filtering on core 1 (31 bands fit at 96 kHz), with 36 dB of headroom inside and the automatic preamp; a flat EQ with no gain is bit for bit the decoded PCM.
+- Limit the output after the EQ and ReplayGain on core 1, with a 2 ms look-ahead, and dither it at the stream's depth. With the EQ, ReplayGain and preamp off, nothing runs and the output is the decoded PCM bit for bit.
+- Play every rate the decoders give. The DAC runs at 32, 44.1, 48, 88.2, 96, 176.4 and 192 kHz, and core 1 raises 8 to 24, 64 and 128 kHz to one of them.
+- Reset itself when it hangs. The watchdog runs at stock's 10.44 s and the main loop feeds it only while the engine runs and core 1 answers. A hang, fault or panic puts the panel to sleep, writes a note to RAM and resets; the next boot shows the note once.
 - Pause when the headphones come out (the jack detect of unit 2a, 150 ms filter), unless `jack-pause off`.
 - Join files of one format with no gap, even when the next one needs another decoder.
   A change of rate or depth drains the output first, so there is a short silence.
-- Skip a file at a rate the DAC link cannot clock (anything but 44.1, 48, 88.2, 96, 176.4 and 192 kHz) without sound.
+- Stay silent on a file at a rate it cannot play, such as 37.8 kHz, and show its rate.
 - Keys, the Neo has OK, Power, Vol+, Vol- and the wheel (`crates/ui/src/input.rs`): the wheel moves through lists and sets the volume on Now Playing, by one of stock's 120 steps per detent; OK opens, and on Now Playing pauses and resumes (after the last file, it starts again from the first); holding OK goes back (and on Home's Now Playing row opens the track info); a tap of Vol+ or Vol- steps the volume and holding one for 0.7 s skips to the next or previous file; a tap of Power locks and unlocks, holding it 0.7 s switches the Bluetooth indicator.
   OK held down is a shift until its 0.7 s long press: with the wheel it jumps a list to the first row of the next or previous initial, letter or number, and shows the initial large (on Now Playing it opens the queue); with Vol+ it plays the track under the cursor, or the one playing, next, and with Vol- it adds it to the end of the queue; with Power, on Now Playing, it switches between the track's lyrics and its cover (a toast says "Lyrics on" or "Lyrics off"; a track without lyrics keeps its cover; on other screens the chord does nothing). Power alone still locks.
   The wheel must turn within 0.7 s of OK going down, else OK's hold goes back as before; OK let go after a shift does nothing else.
@@ -74,17 +83,25 @@ What is proven, and how:
 
 Deliberate differences from stock, each explained in its module:
 
-- Stock drives the panel through the SoC's display controller. This image drives the same pins as GPIO, as NeoPod does on the Neo (`crates/hal/src/panel.rs`).
 - Stock sets up I2C0 again before every DAC transfer and moves the bytes from an interrupt. This image sets the bus up once and polls, as NeoPod does (`crates/hal/src/i2c.rs`).
 - Stock's DMA moves one block per interrupt and reprograms the next. Here the channel loops over a closed chain of two descriptors, the two halves of a small ring, with each block's interrupt on (stock's line, IRQ 6, at stock's priority 0x00): the handler refills the half that just played (`crates/hal/src/dma_irq.rs`, `device/src/output.rs`).
 - Stock runs its player from a scheduler. This image runs it in four contexts (`crates/rt`): the DMAC's interrupt, the engine on the core-1 mailbox's line, SysTick for the keys, and the thread for the interface; a key's audible part (volume, pause, skip) is applied from SysTick, before the interface has drawn anything (`device/src/input.rs`).
 - Stock's playback overlay powers the DAC up when a track starts. This image powers it up at boot, muted, so no start waits for its 80 ms.
-- Stock kicks the watchdog before DAC start and while it waits for core 1. This image never starts the watchdog, so it does not kick it (`crates/hal/src/dac.rs`, `tests/stock_core1.py`).
+- Stock kicks the watchdog before DAC start and while it waits for core 1. This image feeds it from the main loop, and only while the engine runs and core 1 answers (DESIGN.md, "The guard").
 - Stock's decoders take a parameter page and a ready word; CE's take the ABI v2 control blocks (`crates/hal/src/core1.rs`, `core1/ABI.md`).
 - Stock learns its firmware slot from module 1, which this image does not run, so it finds the slot that holds its own module 0 (`crates/hal/src/package.rs`).
 - Stock reads its SARADC in an interrupt; this image polls it once per millisecond (`crates/hal/src/adc.rs`).
 
-Known limits of this candidate: a card that changed builds its index again, about 18 s for 20,000 tracks with core 0 at the 205.7 MHz the image sets (the screen, the keys and the resumed track go on meanwhile, but the lists stay empty until it ends; tests/test_library.py); a cover is decoded in one go when its track starts, so a large one holds the screen (3.1 s for a 1200 x 1200 JPEG at 205.7 MHz; the sound, the keys and core 1 go on meanwhile); there is no battery reading or clock yet, so neither shows; Bluetooth is only an indicator; at most 8 presets of the listener's own (an edit with all 8 taken changes the card's curve instead); 31 active EQ bands need about 88 million core-0 instructions a second at 44.1 kHz stereo (32 per sample and band, measured in emulation) and 190 million at 96 kHz, which core 0 does not have at 200 MHz (`tests/test_latency.py`: the output goes silent for 11% of the time and the interface stops): listen for dropouts with the EQ on at 88.2 kHz and above; and a skip to a track that needs another decoder takes about 90 ms (the program loads from the eMMC), one at another rate about 240 ms (the DAC's 80 ms settle and, with the EQ on, the new rate's design).
+Known limits of this candidate:
+
+- A card that changed builds its index again, about 18 s for 20,000 tracks. The screen, the keys and the resumed track go on, but the lists stay empty until it ends (`tests/test_library.py`).
+- A 1200 x 1200 JPEG cover takes about 2.5 s to reach the screen. The sound and the keys go on meanwhile.
+- PNG and Ogg covers show the no-art tile.
+- 352.8 and 384 kHz files do not play, and odd rates such as 37.8 kHz stay silent while the screen shows their rate.
+- Bluetooth is only an indicator, and there is no clock.
+- At most 8 presets of the listener's own. An edit with all 8 taken changes the card's curve instead.
+- Both cores always run at stock's lossless clocks (205.7 and 480 MHz). Clock profiles and idle power saving are not done yet, so battery life will be shorter than stock's.
+- A skip to a track at another rate drains the output first, so there is a short silence.
 
 Latency (`tests/test_latency.py`, both cores emulated at the clocks the image sets at boot, core 0 at 205.7 MHz and core 1 at 480 MHz, one instruction per cycle (assumed), 31 EQ bands at 44.1 kHz, a 977 KiB cover decoding and full redraws): a volume step reaches the DAC within 1 ms of the key; a pause is silent 6 to 8 ms after OK comes up (the 2 ms fade-out starts before) and a resume sounds within 6 ms; a skip to the next file of the same decoder plays its first sample 11 ms after the hold counts as long; no underrun. The highlighted track now runs ahead of what you hear by the staged 20 ms and the 6 ms ring, not 0.37 s.
 
@@ -106,6 +123,12 @@ Latency (`tests/test_latency.py`, both cores emulated at the clocks the image se
    - Which way of turning raises the volume on Now Playing? Does OK pause and resume there, and holding OK go back? Does holding Vol+ skip forward and Vol- back?
    - Do turning the wheel, opening screens or a new cover ever cause a click or dropout?
    - Does a 2-second hold of the power key stop the sound, darken the screen, and turn the player off on release?
+   - Does the screen match the simulator's goldens in `crates/ui-sim/goldens/`: the rounded cards, Home's tiles, the cover shadow, the wave line? Are the edges smooth, with no stray pixels or tearing?
+   - Under Settings, Equalizer: does the graph follow the wheel, and does each preset sound as its name says? With the EQ on, at 96 kHz, is there any dropout?
+   - Do a `.lrc` file's lyrics scroll in time on Now Playing (OK held with Power)? Does the queue (OK held with the wheel on Now Playing) add, play and remove tracks?
+   - Switch off and on: does it resume the same track at the same place, with the same volume, EQ and queue? Is `/NEOCE.CFG` on the card readable afterwards, and does a PC's disk check find no errors?
+   - Does a progressive JPEG cover show?
+   - Does the battery figure look right, and does it show charging on USB?
 7. Restore a release with the same Rockusb procedure and check that it boots.
 
 If the screen stays dark or the player turns off as soon as you let go of the power key, go straight to step 7.
