@@ -6,7 +6,7 @@ use neo_ui::scene::{Paint, Retained, Scene, render};
 use neo_ui::screens::{self, ART, HEADER, ROW, palette};
 use neo_ui::state::{
     AppState, Battery, BtAutoOff, Command, Cover, DacFilter, Entry, EntryKind, EqEdit, EqView,
-    Folder, NowPlaying, PlayMode, PowerProfile, Settings, Theme, sort_entries,
+    Folder, NowPlaying, PlayMode, PowerProfile, Settings, Style, Theme, sort_entries,
 };
 use neo_ui::text::{Bitmap, Face, Fonts, GlyphImage, GlyphSource};
 use neo_ui::ui::{DWELL_MS, FOCUS_HIDE_MS, SCROLL_PX_PER_S, Screen, audible, scroll_offset};
@@ -49,6 +49,7 @@ const EQ: EqView<'static> = EqView {
 
 fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> AppState<'a> {
     AppState {
+        style: Style::Studio,
         theme: Theme::Dark,
         clock: Some((9, 41)),
         battery: Some(Battery {
@@ -435,7 +436,10 @@ fn theater_ground_comes_from_the_cover_and_the_bar_inverts_it() {
     assert_eq!(at(bar.rect.right() as usize - 10, row), cols.unplayed[2]);
     // Theater off, or the light theme with no cover: the theme's ground.
     s.settings.theater = false;
-    assert_eq!(screens::player_ground(&s), palette(Theme::Dark).ground);
+    assert_eq!(
+        screens::player_ground(&s),
+        palette(Style::Studio, Theme::Dark).ground
+    );
     s.settings.theater = true;
     s.theme = Theme::Light;
     assert_eq!(
@@ -443,7 +447,10 @@ fn theater_ground_comes_from_the_cover_and_the_bar_inverts_it() {
         neo_theater::ground([255, 0, 0], Theme::Light)
     );
     s.playing.as_mut().unwrap().cover = None;
-    assert_eq!(screens::player_ground(&s), palette(Theme::Light).ground);
+    assert_eq!(
+        screens::player_ground(&s),
+        palette(Style::Studio, Theme::Light).ground
+    );
 }
 
 #[test]
@@ -618,7 +625,15 @@ fn a_fitted_cover_draws_as_the_cover_it_came_from() {
         Canvas::new(&mut band, clip).cover(ART, cover, 10, 0x0841);
         px
     };
-    for (w, h) in [(190, 190), (190, 120), (150, 190), (144, 144), (100, 100), (62, 62), (125, 90)] {
+    for (w, h) in [
+        (190, 190),
+        (190, 120),
+        (150, 190),
+        (144, 144),
+        (100, 100),
+        (62, 62),
+        (125, 90),
+    ] {
         let mut raw: Vec<u16> = (0..w * h).map(|_| noise()).collect();
         // Room to grow in, as COVER has.
         raw.resize(190 * 190, 0);
@@ -807,4 +822,47 @@ fn delete_asks_twice_and_only_for_the_listeners_presets() {
         Some(Command::EditEq(EqEdit::Delete))
     );
     assert_eq!((ui.screen(), ui.level().cursor), (Screen::Eq, 0));
+}
+
+/// WCAG contrast ratio of two RGB565 colours.
+fn contrast(a: u16, b: u16) -> f64 {
+    let lum = |c: u16| {
+        let ch = |v: u16, max: u16| {
+            let s = f64::from(v) / f64::from(max);
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(c >> 11, 31) + 0.7152 * ch((c >> 5) & 63, 63) + 0.0722 * ch(c & 31, 31)
+    };
+    let (x, y) = (lum(a) + 0.05, lum(b) + 0.05);
+    x.max(y) / x.min(y)
+}
+
+/// Every style, light and dark, keeps text, lists and the EQ bands
+/// readable: the same parts that the old two palettes drew.
+#[test]
+fn every_palette_keeps_every_part_readable() {
+    for style in Style::ALL {
+        for theme in [Theme::Dark, Theme::Light] {
+            let p = palette(style, theme);
+            let name = format!("{} {theme:?}", style.name());
+            let check = |what: &str, a: u16, b: u16, min: f64| {
+                let c = contrast(a, b);
+                assert!(c >= min, "{name}: {what} contrast {c:.2} < {min}");
+            };
+            check("text", p.fg, p.bg, 12.0);
+            check("muted text", p.dim, p.bg, 3.0);
+            check("selected row text", p.on_accent, p.accent, 3.0);
+            check("EQ band tile", p.panel, p.bg, 1.25);
+            check("EQ band text", p.fg, p.panel, 9.0);
+            check("grabbed EQ band", p.accent, p.panel, 2.0);
+            check("selected row on ground", p.accent, p.bg, 2.5);
+            check("EQ curve", p.accent, p.bg, 2.5);
+            check("EQ axis", p.line, p.bg, 1.15);
+            check("EQ bars", neo_ui::scene::dim(p.bg, p.fg, 120), p.bg, 2.0);
+        }
+    }
 }

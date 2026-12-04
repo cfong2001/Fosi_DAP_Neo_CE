@@ -30,6 +30,7 @@ fn every_setting_reads_back_and_the_file_keeps_its_length() {
     s.order_seed = 0xDEAD_BEEF;
     s.order_first = Path::new("/Music/First.flac");
     s.look.lyrics = true;
+    s.look.style = 3;
     s.look.focus = false;
     s.look.dac_gain_high = true;
     s.look.balance = -7;
@@ -74,6 +75,16 @@ fn unknown_or_bad_lines_keep_defaults() {
     assert_eq!(s.last_frame, 0);
     assert!(!s.look.lyrics, "lyrics are off by default");
     assert!(Settings::parse(b"neo-settings 1\nlyrics on\n").look.lyrics);
+    assert_eq!(s.look.style, 0, "Studio by default");
+    assert_eq!(
+        Settings::parse(b"neo-settings 1\nstyle index\n").look.style,
+        4
+    );
+    assert_eq!(
+        Settings::parse(b"neo-settings 1\nstyle plaid\n").look.style,
+        0,
+        "an unknown style keeps the default"
+    );
     assert!(
         !Settings::parse(b"neo-settings 1\nlyrics maybe\n")
             .look
@@ -162,7 +173,10 @@ fn bad_custom_lines_are_ignored() {
 #[test]
 fn the_dac_gain_and_balance_read_back_and_an_older_file_keeps_low_and_centre() {
     let old = Settings::parse(b"neo-settings 1\nvolume 40\ndac-filter 2\n");
-    assert!(!old.look.dac_gain_high, "an older file keeps stock's low gain");
+    assert!(
+        !old.look.dac_gain_high,
+        "an older file keeps stock's low gain"
+    );
     assert_eq!(old.look.balance, 0, "and the channels centred");
     let s = Settings::parse(b"neo-settings 1\ndac-gain high\nbalance 12\n");
     assert!(s.look.dac_gain_high);

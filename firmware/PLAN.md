@@ -706,6 +706,7 @@ candidate for wave 4 or later, in rough order of value for effort.
 - Battery time estimate from measured discharge curves.
 - Per-headphone EQ profiles switched by jack or Bluetooth device.
 - A spectrum or level meter from the PCM already on core 0.
+- Colour themes chosen at run time (done): Settings, Theme picks Studio, Ulm, Zurich, Soft focus or Index, and Appearance picks light or dark. Only colours change; every screen keeps one layout.
 - Higher USB DAC rates, if the USB FIFOs allow (measured).
 
 ## Wave 4: the rest of stock
@@ -832,3 +833,16 @@ test_ui's queue screens to hit this. Now, while paused with edits waiting,
 stream that ends while paused waits in `Stage::Following` (which is
 settled) instead of opening the next one; it opens on resume. test_ui: 27
 screens equal.
+
+Themes (2026-12-04): five styles, each with a light and a dark palette
+(`screens::PALETTES`), saved as `style` in /NEOCE.CFG and switched from
+Settings. A test holds every palette to contrast floors for text, muted
+text, text on the accent, and the EQ band tiles, axis, bars and curve.
+The weakest is Ulm light's orange row, 2.78 against its ground; the old
+light theme's orange on white was about 2.8. Colours other than black
+showed that the EQ screens left their bottom 4 px row unpainted
+(40 + 116 + 4 × 40 = 316), so stale pixels from the screen before stayed
+there. Those screens now fill the strip, and ui-sim starts its banded
+render from magenta, so any pixel that no item paints fails its check.
+Fonts and layouts per theme, and theater grounds on the menus, are not
+done.

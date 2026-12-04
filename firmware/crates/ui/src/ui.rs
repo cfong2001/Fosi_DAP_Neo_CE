@@ -97,13 +97,14 @@ pub enum SettingsItem {
     BtAutoOff,
     Theater,
     Focus,
+    Style,
     Theme,
     PlayMode,
     Gain,
     Balance,
 }
 
-pub const SETTINGS: [SettingsItem; 11] = [
+pub const SETTINGS: [SettingsItem; 12] = [
     SettingsItem::Eq,
     SettingsItem::DacFilter,
     SettingsItem::Power,
@@ -111,6 +112,7 @@ pub const SETTINGS: [SettingsItem; 11] = [
     SettingsItem::BtAutoOff,
     SettingsItem::Theater,
     SettingsItem::Focus,
+    SettingsItem::Style,
     SettingsItem::Theme,
     SettingsItem::PlayMode,
     SettingsItem::Gain,
@@ -753,6 +755,7 @@ impl Ui {
                 }
                 SettingsItem::Theater => Some(Command::SetTheater(!s.theater)),
                 SettingsItem::Focus => Some(Command::SetFocus(!s.focus)),
+                SettingsItem::Style => Some(Command::SetStyle(state.style.next())),
                 SettingsItem::Theme => Some(Command::SetTheme(match state.theme {
                     Theme::Dark => Theme::Light,
                     Theme::Light => Theme::Dark,

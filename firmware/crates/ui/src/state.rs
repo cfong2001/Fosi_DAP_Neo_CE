@@ -8,11 +8,54 @@ pub use neo_core::sort::Initial;
 pub use neo_playlist::Stats as PlaylistStats;
 pub use neo_theater::Theme;
 
+/// The colour themes. Each has a light and a dark palette
+/// (`screens::PALETTES`); all share one layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Style {
+    Studio,
+    Ulm,
+    Zurich,
+    SoftFocus,
+    Index,
+}
+
+impl Style {
+    /// In `neo_playback::settings::STYLES` order.
+    pub const ALL: [Style; 5] = [
+        Style::Studio,
+        Style::Ulm,
+        Style::Zurich,
+        Style::SoftFocus,
+        Style::Index,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Style::Studio => "Studio",
+            Style::Ulm => "Ulm",
+            Style::Zurich => "Zurich",
+            Style::SoftFocus => "Soft focus",
+            Style::Index => "Index",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+
+    /// `ALL[i]`, or Studio past the end.
+    pub fn from_index(i: u8) -> Self {
+        *Self::ALL.get(usize::from(i)).unwrap_or(&Style::Studio)
+    }
+}
+
 /// Tracks the queue holds at most (`neo_playback::settings::QUEUE`).
 pub const QUEUE: usize = 32;
 
 #[derive(Clone, Copy, Debug)]
 pub struct AppState<'a> {
+    pub style: Style,
+    /// Light or dark: which of the style's two palettes.
     pub theme: Theme,
     /// Wall clock, when it is set.
     pub clock: Option<(u8, u8)>,
@@ -517,6 +560,7 @@ pub enum Command {
     SetGain(bool),
     SetBalance(i8),
     SetPower(PowerProfile),
+    SetStyle(Style),
     SetTheme(Theme),
     SetTheater(bool),
     SetFocus(bool),

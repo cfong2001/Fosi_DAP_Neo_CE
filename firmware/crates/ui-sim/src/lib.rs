@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 use neo_ui::gfx::Damage;
 use neo_ui::input::{Button, Raw};
 use neo_ui::scene::{Retained, Scene, render};
-use neo_ui::state::{Battery, BtAutoOff, DacFilter, PlayMode, PowerValues, Theme};
+use neo_ui::state::{Battery, BtAutoOff, DacFilter, PlayMode, PowerValues, Style, Theme};
 use neo_ui::text::{Fonts, StockFont};
 use neo_ui::{Band, Ui};
 
@@ -181,7 +181,10 @@ impl<'f> Run<'f> {
         if full != self.frame {
             return Err("repainting the damage differs from a full render".into());
         }
-        let mut banded = vec![0u16; PIXELS];
+        // A pixel no item paints keeps what the panel showed before: start
+        // the bands from magenta, so such a pixel differs from the full
+        // render's black.
+        let mut banded = vec![0xF81Fu16; PIXELS];
         for (i, band) in banded.chunks_mut(240 * 40).enumerate() {
             render(
                 &scene,
@@ -194,7 +197,11 @@ impl<'f> Run<'f> {
             );
         }
         if full != banded {
-            return Err("rendering in bands differs from a full render".into());
+            let gap = (0..PIXELS).find(|&i| banded[i] == 0xF81F && full[i] == 0);
+            return Err(match gap {
+                Some(i) => format!("no item paints ({}, {})", i % 240, i / 240),
+                None => "rendering in bands differs from a full render".into(),
+            });
         }
         Ok(full)
     }
@@ -321,6 +328,13 @@ impl<'f> Run<'f> {
                     Theme::Dark
                 }
             }
+            "style" => {
+                let want = arg.unwrap_or("").replace('-', " ");
+                s.style = *Style::ALL
+                    .iter()
+                    .find(|st| st.name().eq_ignore_ascii_case(&want))
+                    .ok_or("style: studio, ulm, zurich, soft-focus or index")?
+            }
             "theater" => s.settings.theater = on(arg.unwrap_or(""))?,
             "focus" => s.settings.focus = on(arg.unwrap_or(""))?,
             "bluetooth" => s.bluetooth = on(arg.unwrap_or(""))?,
@@ -422,7 +436,11 @@ impl<'f> Run<'f> {
             }
             "down" | "up" => {
                 let b = button(arg.unwrap_or(""))?;
-                self.feed(if cmd == "down" { Raw::Down(b) } else { Raw::Up(b) });
+                self.feed(if cmd == "down" {
+                    Raw::Down(b)
+                } else {
+                    Raw::Up(b)
+                });
                 self.advance(self.now + KEY_REST_MS);
             }
             "wheel" => {

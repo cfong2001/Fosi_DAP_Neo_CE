@@ -7,7 +7,7 @@ use neo_eq::response;
 use neo_ui::state::{
     AppState, Battery, BtAutoOff, Command, Cover, DacFilter, Entry, EntryKind, EqEdit, EqView,
     Folder, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying, PlayMode, Playlist, PlaylistStats,
-    PowerProfile, QUEUE, Settings, Theme, sort_entries,
+    PowerProfile, QUEUE, Settings, Style, Theme, sort_entries,
 };
 use neo_ui::ui::EqShown;
 
@@ -226,6 +226,7 @@ pub struct FolderData {
 }
 
 pub struct Sim {
+    pub style: Style,
     pub theme: Theme,
     pub clock: Option<(u8, u8)>,
     pub battery: Option<Battery>,
@@ -472,6 +473,7 @@ impl Sim {
             },
         ];
         let mut sim = Sim {
+            style: Style::Studio,
             theme: Theme::Dark,
             clock: Some((9, 41)),
             battery: Some(Battery {
@@ -565,6 +567,7 @@ impl Sim {
             }
         });
         AppState {
+            style: self.style,
             theme: self.theme,
             clock: self.clock,
             battery: self.battery,
@@ -662,6 +665,7 @@ impl Sim {
             Command::AuditionEq(_) | Command::RestoreEq | Command::CompareEq(_) => {}
             Command::SetDacFilter(f) => s.dac_filter = f,
             Command::SetPower(p) => s.power = p.values(),
+            Command::SetStyle(st) => self.style = st,
             Command::SetTheme(t) => self.theme = t,
             Command::SetTheater(on) => s.theater = on,
             Command::SetFocus(on) => s.focus = on,

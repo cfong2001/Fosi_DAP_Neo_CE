@@ -168,11 +168,17 @@ impl Queued {
     }
 }
 
+/// The colour themes' names in the file, in `neo_ui::state::Style::ALL`
+/// order.
+pub const STYLES: [&str; 5] = ["studio", "ulm", "zurich", "soft-focus", "index"];
+
 /// What the interface keeps: theme, theater and focus mode, lyrics or
 /// the cover on Now Playing, the DAC filter, gain and balance, the power
 /// values and the Bluetooth auto-off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
+    /// `style NAME`: an index into `STYLES`; 0, Studio, by default.
+    pub style: u8,
     /// `theme light`; dark by default.
     pub light: bool,
     pub theater: bool,
@@ -200,6 +206,7 @@ impl Default for Look {
     /// The interface's Balanced profile, theater and focus on.
     fn default() -> Self {
         Look {
+            style: 0,
             light: false,
             theater: true,
             focus: true,
@@ -329,6 +336,11 @@ impl Settings {
                 "last-frame" => s.last_frame = value.parse().unwrap_or(0),
                 "order-seed" => s.order_seed = value.parse::<u64>().unwrap_or(0) as u32,
                 "order-first" => s.order_first = Path::new(value),
+                "style" => {
+                    if let Some(i) = STYLES.iter().position(|&n| n == value) {
+                        s.look.style = i as u8;
+                    }
+                }
                 "theme" => s.look.light = value == "light",
                 "theater" => s.look.theater = on_off(value).unwrap_or(s.look.theater),
                 "focus" => s.look.focus = on_off(value).unwrap_or(s.look.focus),
@@ -452,6 +464,10 @@ impl Settings {
             ("last-frame", Value::Number(self.last_frame as i64)),
             ("order-seed", Value::Number(self.order_seed.into())),
             ("order-first", Value::Text(self.order_first.as_str())),
+            (
+                "style",
+                Value::Text(STYLES[usize::from(l.style).min(STYLES.len() - 1)]),
+            ),
             ("theme", Value::Text(if l.light { "light" } else { "dark" })),
             ("theater", Value::Text(on(l.theater))),
             ("focus", Value::Text(on(l.focus))),

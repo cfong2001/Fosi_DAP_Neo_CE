@@ -41,7 +41,7 @@ use neo_ui::screens::EqPart;
 use neo_ui::state::Cover;
 use neo_ui::state::{
     AppState, BtAutoOff, Command, DacFilter, Entry, EntryKind, Folder, Initial, Initials,
-    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Rows, Settings, Theme,
+    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Rows, Settings, Style, Theme,
 };
 use neo_ui::text::{Fonts, GlyphSource};
 use neo_ui::{Assets, Ui};
@@ -678,6 +678,7 @@ impl Model {
             (false, Repeat::One) => PlayMode::One,
         };
         AppState {
+            style: Style::from_index(look.style),
             theme: if look.light {
                 Theme::Light
             } else {
@@ -1285,6 +1286,9 @@ impl View {
                 look.screen_off_s = v.screen_off_s;
                 look.power_off_min = v.power_off_min;
                 self.urgent = true;
+            }
+            Command::SetStyle(st) => {
+                library::get_mut().settings.look.style = st as u8;
             }
             Command::SetTheme(t) => {
                 library::get_mut().settings.look.light = t == Theme::Light;

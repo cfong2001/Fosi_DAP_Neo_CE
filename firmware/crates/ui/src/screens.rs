@@ -5,11 +5,11 @@
 
 use neo_ui_assets as icons;
 
-use crate::gfx::{Rect, WIDTH};
+use crate::gfx::{HEIGHT, Rect, WIDTH};
 use crate::scene::{Align, Buf, Label, Overflow, Paint, Scene, dim};
 use crate::state::{
     AppState, BtAutoOff, DacFilter, EntryKind, Folder, Initial, Lyrics, NowPlaying, PlayMode,
-    PowerProfile, Theme,
+    PowerProfile, Style, Theme,
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
@@ -23,6 +23,8 @@ pub struct Palette {
     pub fg: u16,
     pub dim: u16,
     pub accent: u16,
+    /// Text on an accent fill: a selected row, a grabbed control.
+    pub on_accent: u16,
     pub line: u16,
     /// The player's ground with theater off or no cover.
     pub ground: u16,
@@ -31,39 +33,79 @@ pub struct Palette {
     pub panel: u16,
 }
 
-pub const DARK: Palette = Palette {
-    bg: 0x0000,
-    fg: 0xFFFF,
-    dim: 0x9CF3,
-    accent: 0xF220,
-    line: 0x2104,
-    ground: 0x10A2,
-    contrast: 0xFFFF,
-    panel: 0x2945,
-};
+/// `0xRRGGBB` to RGB565, truncating.
+const fn rgb(c: u32) -> u16 {
+    (((c >> 19) & 31) << 11 | ((c >> 10) & 63) << 5 | ((c >> 3) & 31)) as u16
+}
 
-pub const LIGHT: Palette = Palette {
-    bg: 0xFFFF,
-    fg: 0x0000,
-    dim: 0x6B4D,
-    accent: 0xFB20,
-    line: 0xE71C,
-    ground: 0xFFFF,
-    contrast: 0x0000,
-    panel: 0xE71C,
-};
-
-pub fn palette(theme: Theme) -> &'static Palette {
-    match theme {
-        Theme::Dark => &DARK,
-        Theme::Light => &LIGHT,
+/// `a` moved `n`/256 of the way to `b`, per 8-bit channel.
+const fn mix(a: u32, b: u32, n: u32) -> u32 {
+    let mut out = 0;
+    let mut shift = 0;
+    while shift < 24 {
+        let x = (a >> shift) & 255;
+        let y = (b >> shift) & 255;
+        out |= ((x * (256 - n) + y * n) / 256) << shift;
+        shift += 8;
     }
+    out
+}
+
+/// A theme's palette from its mockup colours (ground, ink, muted ink,
+/// rule, accent, text on the accent). The player's ground is the screen's ground. Panels,
+/// such as the EQ bands' tiles, are the ground with 16% of the ink, so
+/// they read against the ground in light and dark alike.
+const fn theme(bg: u32, ink: u32, mute: u32, rule: u32, accent: u32, on: u32) -> Palette {
+    Palette {
+        bg: rgb(bg),
+        fg: rgb(ink),
+        dim: rgb(mute),
+        accent: rgb(accent),
+        on_accent: rgb(on),
+        line: rgb(rule),
+        ground: rgb(bg),
+        contrast: rgb(ink),
+        panel: rgb(mix(bg, ink, 41)),
+    }
+}
+
+/// Each style's dark palette, then its light one, in `Style::ALL` order.
+pub const PALETTES: [[Palette; 2]; 5] = [
+    // Studio: Ulm's warm greys and orange with Zurich's plain type.
+    [
+        theme(0x161615, 0xedece8, 0x9b9a95, 0x3a3a37, 0xff7a33, 0x1b1b1a),
+        theme(0xeeede9, 0x1b1b1a, 0x6b6a66, 0xd3d1cb, 0xee5a12, 0xffffff),
+    ],
+    // Ulm: Braun's warm greys, one orange control.
+    [
+        theme(0x1a1a19, 0xebeae6, 0x9b9a95, 0x3b3b38, 0xff7a33, 0x1b1b1a),
+        theme(0xe6e5e1, 0x1d1d1b, 0x6b6a66, 0xc8c6c0, 0xee5a12, 0xffffff),
+    ],
+    // Zurich: black, white and one red.
+    [
+        theme(0x000000, 0xffffff, 0x9a9a9a, 0x3a3a3a, 0xff2d2d, 0xffffff),
+        theme(0xffffff, 0x000000, 0x666666, 0xcfcfcf, 0xe30613, 0xffffff),
+    ],
+    // Soft focus: blue-grey grounds, a soft blue accent.
+    [
+        theme(0x0e1015, 0xe6e7ee, 0x9ca1b0, 0x2c303b, 0xb1c5ff, 0x002c71),
+        theme(0xf4f5fa, 0x16181d, 0x5d6170, 0xdfe1e8, 0x3a5ba9, 0xffffff),
+    ],
+    // Index: transit signage, yellow on black and blue on white.
+    [
+        theme(0x000000, 0xffffff, 0x8d8d93, 0x2c2c2e, 0xfccc0a, 0x000000),
+        theme(0xffffff, 0x000000, 0x5c5c62, 0xd6d6da, 0x0039a6, 0xffffff),
+    ],
+];
+
+pub fn palette(style: Style, theme: Theme) -> &'static Palette {
+    &PALETTES[style as usize][(theme == Theme::Light) as usize]
 }
 
 /// The player's ground: the cover's theater colour (`neo_theater`), or the
 /// theme default with theater mode off or no cover.
 pub fn player_ground(state: &AppState) -> u16 {
-    let p = palette(state.theme);
+    let p = palette(state.style, state.theme);
     match state.playing.and_then(|n| n.cover) {
         Some(cover) if state.settings.theater => cover
             .top
@@ -221,6 +263,7 @@ fn list<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, row: impl Fn(usiz
         let y = ctx.top_y + ROW * slot as i16;
         let selected = i == usize::from(ctx.cursor);
         let ground = if selected { p.accent } else { p.bg };
+        let ink = if selected { p.on_accent } else { p.fg };
         if selected {
             scene.push(
                 Rect::new(4, y + 3, WIDTH - 8, ROW - 6),
@@ -238,7 +281,7 @@ fn list<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, row: impl Fn(usiz
                 Rect::new(right, y + 12, 17, 17),
                 Paint::Radio {
                     on,
-                    color: p.fg,
+                    color: ink,
                     ground,
                 },
             );
@@ -249,7 +292,7 @@ fn list<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, row: impl Fn(usiz
                 Rect::new(right, y + 14, 6, 12),
                 Paint::Icon {
                     icon: icons::CHEVRON,
-                    color: dim(ground, p.fg, 160),
+                    color: dim(ground, ink, 160),
                 },
             );
         }
@@ -261,7 +304,7 @@ fn list<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, row: impl Fn(usiz
                 Rect::new(right, y + 13, w, 15),
                 value,
                 Face::Small,
-                dim(ground, p.fg, 190),
+                dim(ground, ink, 190),
                 Align::Right,
                 Overflow::Ellipsis,
             );
@@ -279,13 +322,13 @@ fn list<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, row: impl Fn(usiz
             Rect::new(PAD, label_y, width, 20),
             r.label,
             Face::Body,
-            p.fg,
+            ink,
             Align::Left,
             overflow,
         );
         if let Some(sub) = r.sub {
             let color = if selected {
-                dim(ground, p.fg, 220)
+                dim(ground, ink, 220)
             } else {
                 p.dim
             };
@@ -399,7 +442,7 @@ pub fn build_with<'a>(
     eq: EqPart,
 ) {
     scene.clear();
-    let p = palette(state.theme);
+    let p = palette(state.style, state.theme);
     if ui.locked() {
         lock(scene, state, p);
     } else {
@@ -536,8 +579,9 @@ fn lists<'a>(
                 ),
                 SettingsItem::Theater => ("Theater mode", on_off(s.theater)),
                 SettingsItem::Focus => ("Focus mode", on_off(s.focus)),
+                SettingsItem::Style => ("Theme", Label::Str(state.style.name())),
                 SettingsItem::Theme => (
-                    "Theme",
+                    "Appearance",
                     Label::Str(if state.theme == Theme::Dark {
                         "Dark"
                     } else {
@@ -582,7 +626,7 @@ pub fn eq_screens<'a>(
     now: u32,
     fonts: &Fonts,
 ) {
-    let p = palette(state.theme);
+    let p = palette(state.style, state.theme);
     let screen = ui.screen();
     if !matches!(screen, Screen::Eq | Screen::EqEdit) {
         settings_lists(scene, ui, state, screen, now, p, fonts);
@@ -604,6 +648,9 @@ pub fn eq_screens<'a>(
         scroll_ms: ui.scroll_elapsed(now),
         fonts,
     };
+    // The header, graph and four rows end 4 px short of the panel.
+    let end = HEADER + GRAPH_H + ROW * ctx.rows as i16;
+    scene.push(Rect::new(0, end, WIDTH, HEIGHT - end), Paint::Fill(p.bg));
     if screen == Screen::EqEdit {
         eq_edit(scene, ui, state, &mut ctx, p);
         return;
@@ -874,6 +921,11 @@ fn eq_edit<'a>(
                 } else {
                     p.bg
                 };
+                let ink = if ground == p.accent {
+                    p.on_accent
+                } else {
+                    p.fg
+                };
                 if selected {
                     let pill = Rect::new(4, y, WIDTH - 8, 26);
                     scene.push(
@@ -900,13 +952,13 @@ fn eq_edit<'a>(
                     row,
                     Label::Str(name),
                     Face::Body,
-                    p.fg,
+                    ink,
                     Align::Left,
                     Overflow::Clip,
                 );
                 let centre = neo_eq::presets::TONE_CENTRES[s] * 10;
                 let label = Rect::new(96, y + 6, 70, 15);
-                let sub = dim(ground, p.fg, 160);
+                let sub = dim(ground, ink, 160);
                 text(
                     scene,
                     label,
@@ -922,7 +974,7 @@ fn eq_edit<'a>(
                     row,
                     Label::Buf(db(value)),
                     Face::Body,
-                    p.fg,
+                    ink,
                     Align::Right,
                     Overflow::Clip,
                 );
@@ -933,6 +985,7 @@ fn eq_edit<'a>(
             scene.push(area, Paint::Fill(p.bg));
             let pill = Rect::new(40, top + 4, WIDTH - 80, 28);
             let ground = if u.grabbed { p.accent } else { p.panel };
+            let ink = if u.grabbed { p.on_accent } else { p.fg };
             scene.push(
                 pill,
                 Paint::RoundRect {
@@ -950,7 +1003,7 @@ fn eq_edit<'a>(
                 Rect::new(pill.x, pill.y + 4, pill.w, 20),
                 Label::Buf(readout),
                 Face::Body,
-                p.fg,
+                ink,
                 Align::Center,
                 Overflow::Clip,
             );
