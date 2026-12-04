@@ -181,7 +181,15 @@ fn isqrt(n: u32) -> u32 {
 fn disc_alpha(x: i16, y: i16, cx: i32, cy: i32, r: i32) -> u8 {
     let dx = i32::from(x) * 16 + 8 - cx;
     let dy = i32::from(y) * 16 + 8 - cy;
-    let d = isqrt((dx * dx + dy * dy) as u32) as i32;
+    let d2 = dx * dx + dy * dy;
+    // Off the ramp, no square root: isqrt(d2) <= r - 8 is d2 < (r - 7)^2.
+    if r > 7 && d2 < (r - 7) * (r - 7) {
+        return 255;
+    }
+    if d2 >= (r + 8) * (r + 8) {
+        return 0;
+    }
+    let d = isqrt(d2 as u32) as i32;
     ((r - d + 8).clamp(0, 16) * 255 / 16) as u8
 }
 
@@ -256,15 +264,11 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
                 self.fill(Rect::new(r.x, y, r.w, 1), color);
                 continue;
             };
-            for x in r.x..r.right() {
-                let cx = if x < rect.x + radius {
-                    rect.x + radius
-                } else if x >= rect.right() - radius {
-                    rect.right() - radius
-                } else {
-                    self.put(x, y, color);
-                    continue;
-                };
+            // The corners pixel by pixel, the straight run between as a span.
+            let (left, right) = (rect.x + radius, rect.right() - radius);
+            self.fill(Rect::new(left, y, right - left, 1), color);
+            for x in (r.x..left.min(r.right())).chain(right.max(r.x)..r.right()) {
+                let cx = if x < left { left } else { right };
                 let a = disc_alpha(x, y, i32::from(cx) * 16, i32::from(cy) * 16, rr);
                 self.blend_pixel(x, y, color, a);
             }
@@ -350,20 +354,43 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
         }
     }
 
-    /// The soft shadow under a cover drawn at `image`: the box dropped
-    /// `SHADOW_DROP` px and blurred `SHADOW` px past its edges, from the
-    /// baked `corner` mask (mirrored to all four corners) and `edge`
-    /// profile (`neo_ui_assets::SHADOW_CORNER`, `SHADOW_EDGE`), in `color`
-    /// at `strength` (255 full). The cover drawn over it hides the inside.
-    pub fn shadow(&mut self, image: Rect, corner: &[u8], edge: &[u8], color: u16, strength: u8) {
+    /// The soft shadow under a cover drawn at `image`, over `ground`, and
+    /// `ground` across the rest of `bounds`: the box dropped `SHADOW_DROP`
+    /// px and blurred `SHADOW` px past its edges, from the baked `corner`
+    /// mask (mirrored to all four corners) and `edge` profile
+    /// (`neo_ui_assets::SHADOW_CORNER`, `SHADOW_EDGE`), in `color` at
+    /// `strength` (255 full). The cover drawn over it hides the inside,
+    /// which is left as it is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shadow(
+        &mut self,
+        bounds: Rect,
+        image: Rect,
+        corner: &[u8],
+        edge: &[u8],
+        color: u16,
+        strength: u8,
+        ground: u16,
+    ) {
         use neo_ui_assets::{SHADOW, SHADOW_DROP, SHADOW_RADIUS};
         let (s, r) = (i16::from(SHADOW), i16::from(SHADOW_RADIUS));
-        let n = s + r;
-        let stride = (n as usize).div_ceil(2);
+        let stride = ((s + r) as usize).div_ceil(2);
         let level = |data: &[u8], stride: usize, x: i16, y: i16| {
             let byte = data[y as usize * stride + x as usize / 2];
-            u32::from(if x % 2 == 0 { byte >> 4 } else { byte & 15 })
+            usize::from(if x % 2 == 0 { byte >> 4 } else { byte & 15 })
         };
+        let edge_level = |d: i16| {
+            if d < s {
+                level(edge, (s as usize).div_ceil(2), d, 0)
+            } else {
+                15
+            }
+        };
+        // Every pixel lands on `ground`: 16 colours, one per coverage.
+        let mut lut = [ground; 16];
+        for (cov, c) in lut.iter_mut().enumerate().skip(1) {
+            *c = blend(ground, color, (cov as u32 * u32::from(strength) / 15) as u8);
+        }
         let b = Rect::new(image.x, image.y + i16::from(SHADOW_DROP), image.w, image.h);
         // Distance into the shadow from its outer edge, in a corner or edge
         // zone; `None` in the middle, where the shadow is full.
@@ -377,25 +404,44 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
             }
         };
         let inside = image.inset(r, r);
-        let area = Rect::new(b.x - s, b.y - s, b.w + 2 * s, b.h + 2 * s).intersect(&self.clip);
+        let full = Rect::new(b.x - s, b.y - s, b.w + 2 * s, b.h + 2 * s);
+        // `bounds` outside the shadow: ground.
+        let clip = bounds.intersect(&self.clip);
+        for y in clip.y..clip.bottom() {
+            if y < full.y || y >= full.bottom() {
+                self.fill(Rect::new(clip.x, y, clip.w, 1), ground);
+            } else {
+                self.fill(Rect::new(clip.x, y, (full.x - clip.x).max(0), 1), ground);
+                let right = full.right().max(clip.x);
+                self.fill(Rect::new(right, y, (clip.right() - right).max(0), 1), ground);
+            }
+        }
+        let area = full.intersect(&self.clip);
+        let (l, rt) = (b.x + r, b.right() - r);
         for y in area.y..area.bottom() {
             let zy = zone(y, b.y, b.bottom());
+            let mid = lut[zy.map_or(15, edge_level)];
             // The cover hides the shadow's middle: only the spans beside it.
             let (gap0, gap1) = if y >= inside.y && y < inside.bottom() {
-                (inside.x.max(area.x), inside.right().min(area.right()))
+                (inside.x.max(area.x), inside.right().min(area.right()).max(inside.x.max(area.x)))
             } else {
                 (area.right(), area.right())
             };
             let row = self.fb.row_mut(y);
-            for x in (area.x..gap0).chain(gap1.max(gap0)..area.right()) {
-                let cov = match (zone(x, b.x, b.right()), zy) {
-                    (Some(zx), Some(zy)) => level(corner, stride, zx, zy),
-                    (Some(d), None) | (None, Some(d)) if d < s => level(edge, (s as usize).div_ceil(2), d, 0),
-                    _ => 15,
-                };
-                if cov != 0 {
-                    let p = &mut row[x as usize];
-                    *p = blend(*p, color, (cov * u32::from(strength) / 15) as u8);
+            let cov = |zx: i16| match zy {
+                Some(zy) => level(corner, stride, zx, zy),
+                None => edge_level(zx),
+            };
+            for (x0, x1) in [(area.x, gap0), (gap1, area.right())] {
+                for x in x0..x1.min(l) {
+                    row[x as usize] = lut[cov(x - (b.x - s))];
+                }
+                let (m0, m1) = (x0.max(l), x1.min(rt));
+                if m0 < m1 {
+                    row[m0 as usize..m1 as usize].fill(mid);
+                }
+                for x in x0.max(rt)..x1 {
+                    row[x as usize] = lut[cov(b.right() + s - 1 - x)];
                 }
             }
         }

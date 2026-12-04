@@ -487,13 +487,14 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
             shadow,
         } => {
             let art = art_of_shadow_box(r);
-            c.fill(r, ground);
             if let (Some(corner), Some(edge)) = (
                 fonts.icon(neo_ui_assets::SHADOW_CORNER),
                 fonts.icon(neo_ui_assets::SHADOW_EDGE),
             ) {
                 let image = crate::gfx::cover_image(art, &cover);
-                c.shadow(image, corner, edge, 0x0000, shadow);
+                c.shadow(r, image, corner, edge, 0x0000, shadow, ground);
+            } else {
+                c.fill(r, ground);
             }
             c.cover(art, &cover, i16::from(radius), ground, true);
         }
