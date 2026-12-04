@@ -262,7 +262,6 @@ def eject(board, before):
         _, _, seen['ready'] = yield from host.command(bytes(6))
         _, _, seen['allow'] = yield from host.command(bytes([0x1E, 0, 0, 0, 0, 0]))
         _, _, seen['eject'] = yield from host.command(bytes([0x1B, 0, 0, 0, 2, 0]))
-        yield ('wait', 200)
         return True
 
     board.usb.plug(script())

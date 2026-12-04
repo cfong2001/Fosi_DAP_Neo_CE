@@ -83,19 +83,32 @@ enum Phase {
 /// Follows VBUS from the main loop.
 pub struct Watch {
     phase: Phase,
+    /// A computer reset the bus: the screen wakes and the clocks go to the
+    /// top profile, and the session starts once they have.
+    reset: bool,
 }
 
 impl Watch {
     pub const fn new() -> Self {
-        Self { phase: Phase::Off }
+        Self {
+            phase: Phase::Off,
+            reset: false,
+        }
     }
 
-    /// Runs at `now`; `Some(true)` after a session took the card: the
-    /// main loop opens it again as a card that went in.
+    /// A computer is waiting for its session (`poll`'s `ready`).
+    pub fn waiting(&self) -> bool {
+        self.reset
+    }
+
+    /// Runs at `now`; `ready`: the screen is lit and the cores run at the
+    /// top profile, as a session needs. `Some(true)` after a session took
+    /// the card: the main loop opens it again as a card that went in.
     pub fn poll(
         &mut self,
         mut bus: Board,
         now: u32,
+        ready: bool,
         panel: &Panel,
         light: &mut Backlight,
         view: &mut View,
@@ -113,12 +126,21 @@ impl Watch {
                 self.phase = Phase::Off;
             }
             Phase::Listening(_) if bus.read(regs::GINTSTS) & BUS_RESET != 0 => {
+                self.reset = true;
+                if !ready {
+                    return None;
+                }
+                self.reset = false;
+                take_card(&mut bus);
                 let ended = OVERLAY.call(|t| (t.session)(bus, panel, light, view));
                 self.phase = match ended {
                     Some(Ended::Unplugged) => Phase::Off,
                     _ => Phase::Charging,
                 };
-                let took = matches!(ended, Some(Ended::CardFailed | Ended::Unplugged | Ended::Ejected));
+                let took = matches!(
+                    ended,
+                    Some(Ended::CardFailed | Ended::Unplugged | Ended::Ejected)
+                );
                 return took.then_some(true);
             }
             Phase::Listening(since) if now.wrapping_sub(since) > LISTEN_MS => {
@@ -130,6 +152,21 @@ impl Watch {
         }
         None
     }
+}
+
+/// Before a session: playback stops, the settings are written as at power
+/// off and the card is closed as if it came out. In module 0, since the
+/// settings writer is in another overlay, which the session's cannot load.
+#[inline(never)]
+fn take_card(bus: &mut Board) {
+    if !card::present(bus) {
+        return;
+    }
+    crate::with_player(|player| {
+        crate::note(player);
+        player.stop();
+    });
+    neo_rt::engine(|| library::get_mut().eject());
 }
 
 /// Powers the controller up and connects it as a high-speed device.
@@ -188,15 +225,7 @@ fn session(mut bus: Board, panel: &Panel, light: &mut Backlight, view: &mut View
         hides_at: None,
         seen: 0,
     });
-    crate::with_player(|player| {
-        crate::note(player);
-        player.stop();
-    });
-    let opened = neo_rt::engine(|| {
-        let library = library::get_mut();
-        library.eject();
-        SdCard::open(&mut bus, library.source())
-    });
+    let opened = neo_rt::engine(|| SdCard::open(&mut bus, library::get_mut().source()));
     view.card_changed();
     let Ok(card) = opened else {
         power::down(&mut bus);
@@ -216,7 +245,8 @@ fn session(mut bus: Board, panel: &Panel, light: &mut Backlight, view: &mut View
         if msc.ejected() && msc.idle() {
             break Ended::Ejected;
         }
-        if input::POWER_OFF.load(Ordering::Acquire) || input::BATTERY_EMPTY.load(Ordering::Acquire) {
+        if input::POWER_OFF.load(Ordering::Acquire) || input::BATTERY_EMPTY.load(Ordering::Acquire)
+        {
             break Ended::PowerOff;
         }
         let now = board::now_ms();

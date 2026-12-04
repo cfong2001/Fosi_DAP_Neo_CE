@@ -429,6 +429,9 @@ fn run(mut bus: Board) -> ! {
     // until it takes over.
     let mut arriving = None;
     let mut usb = usb::Watch::new();
+    // The cores ran at the top profile with the screen lit last pass: a
+    // USB session may start.
+    let mut ready = false;
 
     loop {
         let ms = board::now_ms();
@@ -458,8 +461,11 @@ fn run(mut bus: Board) -> ! {
             view.urgent = true;
         }
         // A card that went in or came out, or a USB session that had it.
+        if usb.waiting() {
+            (dark, input_at) = (false, ms);
+        }
         let changed = neo_rt::engine(|| library::get_mut().card_change(elapsed)).or_else(|| {
-            let took = usb.poll(bus, ms, &panel, &mut light, view);
+            let took = usb.poll(bus, ms, ready && !asleep, &panel, &mut light, view);
             if took.is_some() {
                 (dark, input_at) = (false, board::now_ms());
             }
@@ -552,9 +558,10 @@ fn run(mut bus: Board) -> ! {
         // while the screen is in use, a cover decodes or the library
         // comes up, else the least the stream needs.
         let playing = snap.transport == Transport::Playing;
-        let busy = library::get().coming_up() || view.decoding();
+        let busy = library::get().coming_up() || view.decoding() || usb.waiting();
         let fast = !dark && (playing || idle_ms < power::FAST_MS) || busy;
         let settled = power.step(&mut bus, &panel, &mut light, fast, playing, snap.active);
+        ready = settled && fast && power.0 == clock::PROFILES.len() - 1;
         if !dark {
             view.tick(ms, plugged, &mut bus, &panel);
         }
