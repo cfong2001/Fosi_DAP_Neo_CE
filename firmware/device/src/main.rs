@@ -12,9 +12,10 @@
 //! The reset path honours the boot contract in DESIGN.md; the drivers are
 //! neo-hal, the engine neo-playback.
 //!
-//! Four contexts share core 0 (`neo_rt`): the DMAC's block interrupt
-//! refills the I2S ring (`output`), the engine runs the player on the
-//! core-1 mailbox's line, SysTick reads the keys (`input`), and the thread
+//! Five contexts share core 0 (`neo_rt`): the DMAC's block interrupt
+//! refills the I2S ring (`output`), SysTick counts the milliseconds at
+//! the same level, the engine runs the player on the core-1 mailbox's
+//! line, PendSV reads the keys (`input`), and the thread
 //! draws the interface, decodes covers, brings the library up a slice at a
 //! time and writes the settings and the index file. The thread reaches the player only through [`with_player`],
 //! and the handlers run on their own stack (`HANDLER_STACK`), so the
@@ -129,7 +130,7 @@ static VECTOR_TABLE: VectorTable = VectorTable {
     sv_call: fault,
     debug_monitor: fault,
     reserved_13: 0,
-    pend_sv: fault,
+    pend_sv: keys,
     sys_tick,
     irq: [
         fault, fault, fault, fault, fault, fault, dmac, fault, fault, engine,
@@ -173,7 +174,7 @@ static PLAYER: Slot<Play> = Slot::new();
 static VIEW: Slot<View> = Slot::new();
 static KEYBOARD: Slot<Keyboard> = Slot::new();
 /// The keyboard and the player are built: until then SysTick only counts
-/// the milliseconds boot times the DAC's power-up by.
+/// the milliseconds boot times the DAC's power-up by, and pends no keys.
 static READY: AtomicBool = AtomicBool::new(false);
 /// What the player reported, for the thread.
 static NOTICES: Spsc<Notice, 32> = Spsc::new();
@@ -311,7 +312,8 @@ extern "C" fn start() -> ! {
     nvic::group(&mut bus);
     nvic::set_priority(&mut bus, nvic::DMAC, u32::from(prio::AUDIO));
     nvic::set_priority(&mut bus, nvic::MAILBOX, u32::from(prio::ENGINE));
-    nvic::set_priority(&mut bus, nvic::SYS_TICK, u32::from(prio::INPUT));
+    nvic::set_priority(&mut bus, nvic::SYS_TICK, u32::from(prio::CLOCK));
+    nvic::set_priority(&mut bus, nvic::PEND_SV, u32::from(prio::INPUT));
     for line in [nvic::DMAC, nvic::MAILBOX] {
         nvic::clear_pending(&mut bus, line);
         nvic::enable(&mut bus, line);
@@ -337,15 +339,21 @@ extern "C" fn engine() {
     }
 }
 
-/// Every millisecond: the clock and the keys, then the engine.
+/// Every millisecond: the clock, then the keys below the engine.
 extern "C" fn sys_tick() {
-    let now = board::tick();
-    if !READY.load(Ordering::Acquire) {
-        return;
+    board::tick();
+    if READY.load(Ordering::Acquire) {
+        // SAFETY: READY is set after `Board::take`.
+        nvic::pend_sv(&mut unsafe { Board::shared() });
     }
-    // SAFETY: the keyboard is SysTick's alone.
+}
+
+/// The keys at the millisecond SysTick counted last, then the engine. A
+/// late run, after a lock, reads them once (`Keyboard::poll`).
+extern "C" fn keys() {
+    // SAFETY: the keyboard is PendSV's alone.
     let keyboard = unsafe { KEYBOARD.get() };
-    keyboard.poll(now);
+    keyboard.poll(board::now_ms());
     keyboard.pend_engine();
 }
 
@@ -470,7 +478,14 @@ fn run(mut bus: Board) -> ! {
             arriving = None;
         }
         // The queue follows the player, and takes the changes asked for.
-        with_player(sync_queue);
+        // While the library comes up its slices may hold the engine lock
+        // longer than the output's usual 20 ms (finding a free cluster
+        // for the index file and writing the FAT took 25 ms on a timed
+        // card), so the output stages all it holds meanwhile.
+        with_player(|player| {
+            player.stage_deep(library::get().coming_up());
+            sync_queue(player);
+        });
         while let Some(notice) = NOTICES.pop() {
             match notice {
                 Notice::TrackFailed(..) => failed += 1,

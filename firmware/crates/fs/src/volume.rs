@@ -159,8 +159,9 @@ pub(crate) struct Geometry {
 const FAT_DIR_MAX: u64 = 65536 * 32;
 const EXFAT_DIR_MAX: u64 = 256 << 20;
 
-/// Directory sectors read ahead, in a buffer the owner lends
-/// ([`Volume::lend_dir_cache`]): `count` sectors from `lba`.
+/// Sectors read ahead, in a buffer the owner lends: directory sectors
+/// ([`Volume::lend_dir_cache`]) or FAT sectors ([`Volume::lend_fat_cache`]),
+/// `count` of them from `lba`.
 pub(crate) struct DirCache {
     pub(crate) lba: u64,
     pub(crate) count: u64,
@@ -191,6 +192,9 @@ pub struct Volume<D> {
     pub(crate) fat_write: Cache,
     pub(crate) fat_dirty: bool,
     pub(crate) dir_cache: DirCache,
+    /// FAT sectors read ahead, in a buffer the owner lends
+    /// ([`Volume::lend_fat_cache`]).
+    pub(crate) fat_ahead: DirCache,
 }
 
 impl<D: Clone> Clone for Volume<D> {
@@ -203,6 +207,7 @@ impl<D: Clone> Clone for Volume<D> {
             fat_write: self.fat_write.clone(),
             fat_dirty: self.fat_dirty,
             dir_cache: DirCache::new(),
+            fat_ahead: DirCache::new(),
         }
     }
 }
@@ -229,6 +234,7 @@ impl<D: BlockDevice> Volume<D> {
             fat_write: Cache::new(),
             fat_dirty: false,
             dir_cache: DirCache::new(),
+            fat_ahead: DirCache::new(),
         })
     }
 
@@ -239,6 +245,19 @@ impl<D: BlockDevice> Volume<D> {
     /// one-sector data cache.
     pub fn lend_dir_cache(&mut self, buf: &'static mut [u8]) {
         self.dir_cache = DirCache {
+            lba: 0,
+            count: 0,
+            buf: Some(buf),
+        };
+    }
+
+    /// Lends a buffer of whole sectors for reading the FAT ahead: a FAT
+    /// sector that misses the one-sector FAT cache then comes with the
+    /// FAT's next sectors, up to that many, in one device read. A walk
+    /// along a chain then takes one multiple-block read per few thousand
+    /// clusters, not one read per sector.
+    pub fn lend_fat_cache(&mut self, buf: &'static mut [u8]) {
+        self.fat_ahead = DirCache {
             lba: 0,
             count: 0,
             buf: Some(buf),
@@ -605,14 +624,54 @@ impl<D: BlockDevice> Volume<D> {
         if at >= self.g.fat_len {
             return Err(Error::Corrupt);
         }
+        let end = self.g.fat + self.g.fat_len;
         let at = self.g.fat + at;
         let lba = self.lba(at)?;
+        if self.fat_cache.lba != lba {
+            self.fat_ahead(lba, self.lba(end - 1)? + 1);
+        }
         let block = self.fat_cache.load(&mut self.dev, lba)?;
         let within = (at % BLOCK as u64) as usize;
         let mut out = [0; 4];
         let n = (BLOCK - within).min(4);
         out[..n].copy_from_slice(&block[within..within + n]);
         Ok(out)
+    }
+
+    /// Puts FAT sector `lba` in the FAT cache from the FAT read-ahead,
+    /// when one is lent: a miss there reads the FAT's sectors from `lba`
+    /// up to `end` in one device read, as many as it holds. Leaves the
+    /// FAT cache as it was when there is no read-ahead or the read fails.
+    fn fat_ahead(&mut self, lba: u64, end: u64) {
+        let c = &self.fat_ahead;
+        let room = c.buf.as_ref().map_or(0, |b| (b.len() / BLOCK) as u64);
+        if room < 2 {
+            return;
+        }
+        if !(c.lba <= lba && lba < c.lba + c.count) {
+            let count = room.min(end - lba);
+            self.fat_ahead.count = 0;
+            if let Some(buf) = self.fat_ahead.buf.as_deref_mut()
+                && self
+                    .dev
+                    .read(lba, &mut buf[..count as usize * BLOCK])
+                    .is_ok()
+            {
+                self.fat_ahead.lba = lba;
+                self.fat_ahead.count = count;
+            }
+        }
+        let c = &self.fat_ahead;
+        if let Some(buf) = c.buf.as_deref()
+            && c.lba <= lba
+            && lba < c.lba + c.count
+        {
+            let from = (lba - c.lba) as usize * BLOCK;
+            self.fat_cache
+                .block
+                .copy_from_slice(&buf[from..from + BLOCK]);
+            self.fat_cache.lba = lba;
+        }
     }
 
     pub(crate) fn lba(&self, at: u64) -> Result<u64, Error<D::Error>> {

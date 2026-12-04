@@ -90,6 +90,7 @@ impl<D: BlockWrite> Volume<D> {
             if self.fat_cache.lba == self.fat_write.lba {
                 self.fat_cache.lba = u64::MAX;
             }
+            self.fat_ahead.count = 0;
         }
         Ok(())
     }

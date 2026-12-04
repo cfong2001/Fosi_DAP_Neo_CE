@@ -1,9 +1,17 @@
-//! The keys, the wheel and the headphone jack, read by SysTick's handler
-//! once a millisecond.
+//! The keys, the wheel and the headphone jack, read by PendSV's handler,
+//! which SysTick pends every millisecond.
 //!
 //! OK and power count after 3 equal samples (`keys::KeyFilter`), Vol+
 //! and Vol- after 2 still readings inside their band (`adc::Ladder`), and
 //! the wheel by position, a step every two phases (`keys::Detents`).
+//!
+//! PendSV runs below the engine, so a long engine run or engine lock
+//! makes it late, though the clock goes on (`board::now_ms`). A late run
+//! reads the pins once and counts as one sample: reading them again at
+//! the same instant would tell the debouncers nothing new, and a burst of
+//! equal reads would let a bounce pass as steady. What counts time (the
+//! jack's window, the power key's hold, the gestures' long press) takes
+//! the milliseconds that passed, so a hold is as long as it was.
 //!
 //! Each change goes to the interface as a raw event with its millisecond
 //! ([`RAWS`], read by the thread). Its audible part does not wait for the
@@ -122,6 +130,8 @@ pub struct Keyboard {
     /// input came that the interface may read differently from here.
     pushed: u32,
     unsure: u32,
+    /// The millisecond of the last poll.
+    polled: u32,
 }
 
 impl Keyboard {
@@ -142,16 +152,23 @@ impl Keyboard {
             gestures: Gestures::default(),
             pushed: 0,
             unsure: 0,
+            polled: crate::board::now_ms(),
         }
     }
 
-    /// Runs the engine as soon as SysTick returns.
+    /// Runs the engine as soon as PendSV returns.
     pub fn pend_engine(&mut self) {
         neo_hal::nvic::pend(&mut self.bus, neo_hal::nvic::MAILBOX);
     }
 
-    /// One millisecond: SysTick's handler.
+    /// One sample at `now`, however many milliseconds since the last:
+    /// PendSV's handler. Nothing in the same millisecond again.
     pub fn poll(&mut self, now: u32) {
+        let elapsed = now.wrapping_sub(self.polled);
+        if elapsed == 0 {
+            return;
+        }
+        self.polled = now;
         let bus = &mut self.bus;
         let keys = self.filter.update(keys::scan(bus));
         let mut raws = [None; 4];
@@ -189,14 +206,14 @@ impl Keyboard {
             }
             None => {}
         }
-        if let Some(plugged) = self.jack.update(jack::read(bus), 1) {
+        if let Some(plugged) = self.jack.update(jack::read(bus), elapsed) {
             PLUGGED.store(plugged, Ordering::Relaxed);
             JACK_CHANGED.store(true, Ordering::Release);
             if !plugged && MODE.load(Ordering::Acquire) & JACK_PAUSE != 0 {
                 crate::with_player(Play::pause);
             }
         }
-        if self.power.update(keys.power, 1) {
+        if self.power.update(keys.power, elapsed) {
             POWER_OFF.store(true, Ordering::Release);
         }
         for raw in raws.into_iter().flatten() {

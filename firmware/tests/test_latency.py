@@ -42,7 +42,10 @@ redraws of the cover and the theater ground) and presses keys:
 
 Times are emulated milliseconds, to the millisecond. It also reports the
 longest wait of each interrupt (pending to taken), the thread's longest
-pass, the DSP's share of core 0, and both stacks' peaks.
+pass, the DSP's share of core 0, and both stacks' peaks. On every card
+and through the re-index it checks the image's clock: the SysTick
+entries must count every emulated millisecond (drift 0 ms, so under the
+1 ms the clock may lose), with the card timed and the cover decoding.
 
 Needs: ./build.sh (out/neo.img, target/core1), the core-1 vectors and PIL.
 
@@ -75,7 +78,7 @@ VOL_UP = 20                         # the ladder's reading for Vol+
 # A pass of the thread that decodes a large cover runs long; the handlers
 # run inside it and count too.
 LAP_LIMIT = 2_000_000_000
-DMAC, ENGINE, SYSTICK = 16 + 6, 16 + 9, 15
+DMAC, ENGINE, PENDSV, SYSTICK = 16 + 6, 16 + 9, 14, 15
 
 
 def jpeg(side, seed):
@@ -240,23 +243,22 @@ class Player:
         return up
 
     def ticks(self):
-        """SysTick handler entries: the image's own milliseconds."""
+        """SysTick handler entries: the image's own milliseconds, one each."""
         return self.board.taken.get(SYSTICK, 0)
 
+    def drift(self):
+        """Emulated milliseconds since the first lap that the image's clock
+        (`board::now_ms`, a SysTick entry each) did not count. A lap ends
+        at the thread's wfi, after every tick that came."""
+        return (self.board.ms - self.since[0]) - (self.ticks() - self.since[1])
+
     def hold_vol_up(self):
-        """Holds Vol+ into a long press; returns the millisecond it became
-        long. The image counts the hold in its own milliseconds, SysTick's,
-        which fall behind while the engine (above SysTick) or the thread's
-        engine lock waits on the card for longer than a millisecond: the
-        press ends 20 of them after it counts as long."""
+        """Holds Vol+ into a long press, 20 ms past it; returns the
+        millisecond it became long."""
         b = self.board
         b.ladder = VOL_UP
-        down, long_at, start = self.ticks(), None, b.ms
-        while self.ticks() - down < LONG_PRESS_MS + 20:
-            assert b.ms - start < 2 * LONG_PRESS_MS, f'{self.what}: SysTick fell behind'
-            self.lap()
-            if long_at is None and self.ticks() - down >= LONG_PRESS_MS:
-                long_at = b.ms
+        long_at = b.ms + LONG_PRESS_MS
+        self.run(LONG_PRESS_MS + 20)
         b.ladder = NO_KEY
         self.lap()
         return long_at
@@ -359,9 +361,11 @@ def us(board, instructions):
 
 def summary(p):
     b, w = p.board, p.board.waits
+    assert p.drift() == 0, f'{p.what}: the image\'s clock lost {p.drift()} ms'
     return (f'longest waits: DMAC {us(b, w.get(DMAC, 0))} us, engine {us(b, w.get(ENGINE, 0))} us, '
-            f'SysTick {us(b, w.get(SYSTICK, 0))} us; longest thread pass {p.thread_pass} instructions '
-            f'({p.thread_pass * 1000 // b.core0_hz} ms at {b.core0_hz / 1e6:.1f} MHz); SysTick '
+            f'SysTick {us(b, w.get(SYSTICK, 0))} us, keys (PendSV) {us(b, w.get(PENDSV, 0))} us; '
+            f'longest thread pass {p.thread_pass} instructions '
+            f'({p.thread_pass * 1000 // b.core0_hz} ms at {b.core0_hz / 1e6:.1f} MHz); the clock '
             f'counted {p.ticks() - p.since[1]} of {b.ms - p.since[0]} ms')
 
 
@@ -599,6 +603,11 @@ def reindex(raw, cover):
     assert p.underruns() == under, f'{p.underruns() - under} underruns during the census'
     answered = [ms for ms in checks if ms is not None]
     assert answered, 'no tap was answered during the census'
+    walked = p.board.ms - p.since[0]
+    assert p.drift() == 0, f're-index: the image\'s clock lost {p.drift()} of {walked} ms'
+    print(f're-index and recheck: the image\'s clock counted all {walked} ms (drift 0 ms); longest '
+          f'waits: SysTick {us(p.board, p.board.waits.get(SYSTICK, 0))} us, keys (PendSV) '
+          f'{us(p.board, p.board.waits.get(PENDSV, 0))} us')
     print(f'recheck: the index was usable {up - mounted} ms after the mount and the census agreed '
           f'{ended - mounted} ms after it, with no underrun; {len(answered)} Vol+ taps reached the '
           f'DAC in at most {max(answered)} ms; longest thread pass {p.thread_pass} instructions '

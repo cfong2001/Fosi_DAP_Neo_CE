@@ -2,7 +2,7 @@
 //!
 //! The link owns its port and its input files, and reaches the mailbox,
 //! the SD card and the eMMC from inside `poll`, while the thread drives the
-//! panel between polls and SysTick reads the keys. So instead of one
+//! panel between polls and PendSV reads the keys. So instead of one
 //! `&mut Mmio` passed down, each owner holds a [`Board`], a copyable handle
 //! on the single `Mmio`. Interrupt handlers use it too (`neo_rt` lists
 //! them): each access is one volatile load or store, so accesses from
@@ -30,10 +30,15 @@ static GLOBAL: Global = Global {
     mmio: UnsafeCell::new(None),
 };
 
-/// Milliseconds since boot, counted by SysTick's handler.
+/// Milliseconds since boot, counted by SysTick's handler. It runs at the
+/// top preemption level (`neo_rt::prio::CLOCK`), which only the DMAC's
+/// short refill shares and nothing masks for more than a few
+/// instructions, so it never waits a whole millisecond and no tick is
+/// lost.
 static MS: AtomicU32 = AtomicU32::new(0);
 
-/// One more millisecond: SysTick's handler only.
+/// One more millisecond: SysTick's handler, or the power-off wait with
+/// interrupts masked.
 pub fn tick() -> u32 {
     MS.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
 }
@@ -53,6 +58,15 @@ impl Board {
         // SAFETY: nothing else holds a reference into GLOBAL yet.
         unsafe { *GLOBAL.mmio.get() = Some(mmio) };
         Some(Self(()))
+    }
+
+    /// Another handle, for a handler that holds none.
+    ///
+    /// # Safety
+    ///
+    /// Only after [`Board::take`] succeeded.
+    pub unsafe fn shared() -> Self {
+        Self(())
     }
 
     fn mmio(&mut self) -> &mut Mmio {

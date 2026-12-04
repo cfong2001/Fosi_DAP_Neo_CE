@@ -1,16 +1,19 @@
 //! Module 0's interrupt plumbing.
 //!
-//! Four contexts run on core 0, most urgent first ([`prio`]):
+//! Five contexts run on core 0, most urgent first ([`prio`]):
 //!
 //! 1. The DMAC's block interrupt refills the half of the I2S ring that just
 //!    played from the staged PCM, applying the output's gain ramps. It
 //!    owns the ring and reads the staging queue; nothing waits on it.
-//! 2. The engine, on the core-1 mailbox's line (pended by software every
+//! 2. SysTick, every millisecond, at the DMAC's level: counts the
+//!    millisecond and pends the keys. Neither the engine lock nor a long
+//!    run of a handler below can hold it off, so the clock loses no tick.
+//! 3. The engine, on the core-1 mailbox's line (pended by software every
 //!    millisecond): core 1's events and commands, its input file, and PCM
 //!    through the EQ into the staging queue. It owns the player.
-//! 3. SysTick, every millisecond: keys, wheel and headphone jack, and the
+//! 4. PendSV, pended by SysTick: keys, wheel and headphone jack, and the
 //!    audible part of a key (volume, pause, skip) through the engine lock.
-//! 4. The thread: the interface (frames, covers), the card walk, settings
+//! 5. The thread: the interface (frames, covers), the card walk, settings
 //!    writes. It touches the player only inside [`engine`], so whatever it
 //!    does at length, it never holds the engine or the keys off for long.
 //!
@@ -25,19 +28,23 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// Priorities, in stock's grouping (AIRCR PRIGROUP 5): bits 7:6 decide
-/// preemption, so these are four distinct levels.
+/// preemption: AUDIO and CLOCK share the top level, the others have one
+/// each.
 pub mod prio {
     /// The DMAC's block interrupt (stock gives its line 0x00 too).
     pub const AUDIO: u8 = 0x00;
+    /// SysTick: the clock. AUDIO's preemption level, below it only when
+    /// both are pending (bits 5:0).
+    pub const CLOCK: u8 = 0x10;
     /// The engine, on the core-1 mailbox's line.
     pub const ENGINE: u8 = 0x40;
-    /// SysTick: the keys.
+    /// PendSV: the keys.
     pub const INPUT: u8 = 0x80;
 }
 
 /// Runs `f` with the engine and the keys held off (BASEPRI at
-/// [`prio::ENGINE`]); the DMAC's interrupt still runs. Nests: an inner
-/// call never lowers the mask.
+/// [`prio::ENGINE`]); the DMAC's interrupt and the clock still run.
+/// Nests: an inner call never lowers the mask.
 #[inline(always)]
 pub fn engine<R>(f: impl FnOnce() -> R) -> R {
     let old = mask::raise(prio::ENGINE);

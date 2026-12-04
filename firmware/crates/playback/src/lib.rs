@@ -339,6 +339,8 @@ pub struct Player<C: Core1, S, Q, K> {
     warm_ms: u32,
     /// Core 1's lead over the output, 0 for its whole ring.
     lead_ms: u32,
+    /// Stage all the sink holds ([`Player::stage_deep`]).
+    deep: bool,
     notices: Fifo<Notice, 32>,
     /// A stream tag that names another track since [`Player::requeue`].
     alias: Option<(Tag, usize)>,
@@ -389,6 +391,7 @@ where
             bands: 0,
             warm_ms: EDIT_WARM_MS,
             lead_ms: 0,
+            deep: false,
             notices: Fifo::new(),
             alias: None,
             lengths: [(LAP, 0); 2],
@@ -632,6 +635,13 @@ where
         self.apply_lead();
     }
 
+    /// With `on`, the sink stages all it holds ([`Sink::reserve`]) unless
+    /// core 1's lead is held short: the caller is about to hold the
+    /// engine off for longer than the sink's usual depth covers.
+    pub fn stage_deep(&mut self, on: bool) {
+        self.deep = on;
+    }
+
     fn apply_lead(&mut self) {
         let bytes = match self.last_format {
             Some(f) if self.lead_ms > 0 => {
@@ -845,7 +855,8 @@ where
             }
             _ => {}
         }
-        self.sink.reserve(matches!(self.stage, Stage::Reloading(_)));
+        self.sink
+            .reserve(self.deep && self.lead_ms == 0 || matches!(self.stage, Stage::Reloading(_)));
         if self.transport == Transport::Playing {
             self.drain();
         }

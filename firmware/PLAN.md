@@ -576,6 +576,53 @@ a persistent hang at boot restarts every 13 s or so. Not yet run on
 hardware: whether TAIL_RAM survives the chip's watchdog reset and the
 boot ROM, and the reset pulse itself.
 
+Unit 4l status (2026-12-04): done in emulation. Before and after are
+239b73d and this unit's image, both under the timed card, in
+`tests/test_latency.py`'s worst walk unless named. The clock: SysTick
+now only counts, at the DMAC's preemption level, and pends PendSV,
+which reads the keys below the engine (DESIGN.md, "Contexts and the
+clock"); it counted 9,645 of 10,107 ms before and 9,406 of 9,406 after
+(96 kHz: 6,601 of 7,570, now 6,338 of 6,338; the re-index and recheck:
+1,756 of 1,756), and its longest wait is 109 us (2,953 before). A late
+keys run is one sample; the jack, the power key and the gestures take
+the milliseconds that passed. The test's 720-image-ms hold is gone: it
+holds Vol+ for the long press plus 20 emulated ms and asserts drift 0
+on every card. The emulator now looks at what is pending right after an
+exception return, as the core's tail-chaining does; it merged ticks
+after DMAC runs and lost 16 of 1,770 ms. The re-index underrun was not
+the restart: the build's last slice held the engine lock 25 ms
+(flushing the index, finding free clusters, writing the FAT), past the
+20 ms staged, so the output now stages all of STAGED while the library
+comes up; the re-index has no underrun (1 before) and the recheck's
+index is usable 5 ms after the mount. Reads: track data through a 4 KiB
+read-ahead, the FAT through a 2 KiB read-ahead, the cover decoder's
+input 4 KiB at a time, and input paced to once every 4 ms while core 1
+holds 100 ms of PCM. The 977 KiB cover loads in 3,358 ms with 9
+single-block and 332 multiple-block reads (3,880 ms and 2,478
+single-block reads before; the decode itself is most of it). test_eq's
+longest EQ frame is 13.84 ms (56.01 before; bound 15.3), with no
+underrun. test_output plays every rate as given with no underrun; rate
+changes take 19 to 24 ms, the worst click -53.3 dBFS. Targets: keys
+within 10 ms (target 9; OK to silence is 10 idle and 9 during the cover
+decode, 11 and 10 before, most of it the 3-sample debounce and the DMA
+ring's two 2.9 ms halves), Vol+ and wheel 1 to 2 ms; the skip to a
+track that stays on the program 20 ms (target 17; 27 before), 25 ms at
+96 kHz (44); no underrun anywhere. Waiting for the new track's first
+PCM before its cover read made the skip 16 to 17 ms, but after the
+watchdog merge a Vol+ tap during the cover decode then missed the
+DAC, so the view follows at once as before. Module 0 holds 156,400 of
+its 159,744 bytes (792 more than dev, 3,344 left); free RAM is 19,680
+bytes (9,800 less: the two read-aheads and WORK's larger cover input).
+test_latency's longest thread pass is 3,119 ms (a 977 KiB cover), under
+the watchdog's 10.44 s. Every emulator test passes on this image but
+test_library: its rebuild boots without core 1 (`core1=False`), the
+program it loads never answers READY, `Link::silent` stops the
+guard's feeding and the watchdog resets the chip at 11,016 ms; dev's
+own image (0e74adc) resets at 11,289 ms the same way, so the test needs
+core 1 or the guard needs to allow for it (unit 4n's). Not yet run on
+hardware: PendSV and the priorities on the silicon, the card's real
+multiple-block timing.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
@@ -695,3 +742,8 @@ before reset is done, unit 4n). Check: battery current measured against patched 
 | 2026-12-03 | A track that ends while the link's four stream records are taken waits for the oldest to play before its successor opens (`Stage::Following`), instead of a fifth record | the records free only once core 0 reads a stream's last byte; waiting keeps the link's bound and costs no gap, since the ring still holds the earlier tracks' PCM; module 0 got 104 bytes smaller |
 | 2026-12-03 | The watchdog at stock's 10.44 s, fed by the main loop only when the engine ran and core 1 answers; core 1 counts as hung only when it stays silent after a release | a shorter timeout risks a reset in a long cover decode; a hang inside one stream already ends in the link's 1 s stall and a skip, so a bad file cannot loop the player through resume |
 | 2026-12-03 | The reason for a restart is shown on the screen by the update overlay, not written to `/NEOCE.CFG` | the listener sees it at once; it costs module 0 nothing, since the overlay loads at every boot; the settings file is only written after a change and read on a computer |
+| 2026-12-03 | SysTick only counts, at the DMAC's preemption level; the keys run in PendSV below the engine | a tick below the engine was lost whenever the engine or its lock held it past the next one (462 of 10,107 ms in test_latency's worst walk); the keys' fast path takes the engine lock, so they stay below it |
+| 2026-12-03 | A late keys run reads the pins once, as one sample; timed parts take the milliseconds that passed | a second read at the same instant tells a debouncer nothing, and counting it twice would let a bounce pass as steady; a hold still lasts as long as it did |
+| 2026-12-03 | The library's slices stage all of STAGED while it comes up (`Player::stage_deep`) | the index commit holds the engine lock 25 ms on a timed card, past the 20 ms the output usually stages |
+| 2026-12-03 | Track data through a 4 KiB read-ahead, the FAT through a 2 KiB read-ahead, covers 4 KiB at a time | a CMD17 costs about 0.3 ms of core 0 on the timed card, a CMD18 257 us plus 51 us a block; sharing the directory cache with the FAT made the build evict its own directory runs and come up late |
+| 2026-12-03 | The link serves input once every 4 ms while core 1 holds 100 ms of PCM | core 1 may decode its whole ring ahead at once, and a read a millisecond then took half of core 0; below 100 ms the pace does not apply, so starts are not slowed |

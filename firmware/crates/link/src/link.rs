@@ -19,6 +19,12 @@ pub const READY_TIMEOUT: Micros = 200_000;
 pub const STALL_TIMEOUT: Micros = 1_000_000;
 /// The most input bytes one poll copies, so a poll stays short.
 pub const INPUT_PER_POLL: usize = 16 * 1024;
+/// PCM that core 1 holds ahead, in milliseconds, past which input is
+/// served at most once every [`INPUT_PACE`]: core 1 then only decodes
+/// ahead, and a card read a millisecond would take most of core 0.
+pub const PACED_AHEAD_MS: u32 = 100;
+/// The least time between two paced input serves.
+pub const INPUT_PACE: Micros = 4_000;
 /// Streams whose PCM the ring can hold at once: the one being drained and
 /// those opened after it.
 pub const MAX_STREAMS: usize = 4;
@@ -224,6 +230,8 @@ pub struct Link<P, R> {
     waiting: bool,
     /// The most input bytes one poll serves.
     input_per_poll: usize,
+    /// When input was last served.
+    input_at: Micros,
     /// OPEN asks core 1 to filter the stream ([`Link::filter_streams`]).
     filter: bool,
     /// OPEN asks core 1 to raise a rate the DAC lacks ([`Link::raise_rates`]).
@@ -258,6 +266,7 @@ impl<P: Port, R: Reader> Link<P, R> {
             since: 0,
             waiting: false,
             input_per_poll: INPUT_PER_POLL,
+            input_at: 0,
             filter: false,
             raise: false,
             eq_seq: 0,
@@ -586,7 +595,7 @@ impl<P: Port, R: Reader> Link<P, R> {
                 .write32(CE_MB_BASE + CE_MB_B2A_STATUS, CE_MB_CHANNEL0);
         }
         self.poll_command()?;
-        self.serve_input()?;
+        self.serve_input(now)?;
         self.note_played();
         self.watch(now)
     }
@@ -777,7 +786,7 @@ impl<P: Port, R: Reader> Link<P, R> {
     }
 
     /// ABI.md "Input ring": serves a new epoch, then appends file bytes.
-    fn serve_input(&mut self) -> Result<(), LinkError> {
+    fn serve_input(&mut self, now: Micros) -> Result<(), LinkError> {
         let program = self.program.ok_or(LinkError::NotReady)?;
         let p = &mut self.port;
         let want = p.read32(dsp!(in_want_epoch));
@@ -808,6 +817,20 @@ impl<P: Port, R: Reader> Link<P, R> {
         let mut budget = (program.in_ring_bytes - used)
             .min(input.size - input.pos)
             .min(self.input_per_poll as u32) as usize;
+        if let Some(stream) = self.streams.back() {
+            let held = match stream.end {
+                Some(end) => end,
+                None => p.read32(dsp!(out_head)),
+            }
+            .wrapping_sub(self.out_tail);
+            let per_ms = stream.format.rate / 1000 * stream.format.frame_bytes();
+            if held >= PACED_AHEAD_MS * per_ms && now.wrapping_sub(self.input_at) < INPUT_PACE {
+                return Ok(());
+            }
+        }
+        if budget > 0 {
+            self.input_at = now;
+        }
         let mut buf = [0u8; 512];
         while budget > 0 {
             let at = self.in_head & (program.in_ring_bytes - 1);

@@ -31,9 +31,10 @@ The board is modelled only as far as the image needs:
   poll that finds no wrap since the last read waits for the next one, so
   a 1 ms delay costs one poll when the tick is 1 ms.
 - Interrupts: SysTick (with TICKINT) pends its exception every
-  millisecond, the DMAC's line (IRQ 6) rises when channel 5 completes a
-  block whose control word has its interrupt enable and whose block
-  interrupt is unmasked, and NVIC.ISPR pends a line from software. The
+  millisecond, ICSR.PENDSVSET pends PendSV, the DMAC's line (IRQ 6)
+  rises when channel 5 completes a block whose control word has its
+  interrupt enable and whose block interrupt is unmasked, and NVIC.ISPR
+  pends a line from software. The
   NVIC model honours ISER/ICER, IPR and SHPR priorities, AIRCR's grouping,
   PRIMASK and BASEPRI. An exception is taken at the start of a block, as
   hardware would at an instruction boundary: the frame is pushed on the
@@ -188,8 +189,8 @@ DMAC_IRQ = 6
 NVIC_ISER, NVIC_ICER, NVIC_ISPR, NVIC_ICPR = 0xE000E100, 0xE000E180, 0xE000E200, 0xE000E280
 NVIC_IPR = 0xE000E400
 SCB_ICSR, SCB_AIRCR, SCB_SHPR3 = 0xE000ED04, 0xE000ED0C, 0xE000ED20
-PENDSTSET, PENDSTCLR = 1 << 26, 1 << 25
-SYSTICK = 15
+PENDSTSET, PENDSTCLR, PENDSVSET = 1 << 26, 1 << 25, 1 << 28
+PENDSV, SYSTICK = 14, 15
 EXCEPTION_EXIT = 8          # Unicorn's interrupt number for a branch to EXC_RETURN
 HARD_FAULT = 3
 WDT_CR, WDT_TORR, WDT_CRR = 0x40120000, 0x40120004, 0x4012000C
@@ -520,6 +521,7 @@ class Board:
         self.enabled = 0            # NVIC lines enabled, bit n for IRQ n
         self.pending = 0            # NVIC lines pending
         self.systick_pending = False
+        self.pendsv_pending = False
         self.prigroup = 0
         self.active = []            # (vector, EXC_RETURN, CONTROL) per exception being handled
         self.irq_due = None
@@ -577,7 +579,7 @@ class Board:
             self.out_of_budget = True
             uc.emu_stop()
             return
-        if self.pending or self.systick_pending:
+        if self.pending or self.systick_pending or self.pendsv_pending:
             if self.check_after > 0:
                 self.check_after -= 1
             else:
@@ -646,6 +648,8 @@ class Board:
             return -1
         if vector == SYSTICK:
             return self.word(SCB_SHPR3) >> 24
+        if vector == PENDSV:
+            return self.word(SCB_SHPR3) >> 16 & 0xFF
         irq = vector - 16
         return self.word(NVIC_IPR + irq // 4 * 4) >> (irq % 4 * 8) & 0xFF
 
@@ -664,6 +668,7 @@ class Board:
         if basepri:
             running = min(running, self._group(basepri))
         candidates = [SYSTICK] if self.systick_pending else []
+        candidates += [PENDSV] if self.pendsv_pending else []
         ready = self.pending & self.enabled
         candidates += [16 + irq for irq in range(32) if ready >> irq & 1]
         best = min(candidates, key=lambda v: (self.priority(v), v), default=None)
@@ -700,6 +705,8 @@ class Board:
         self.waits[vector] = max(self.waits.get(vector, 0), waited)
         if vector == SYSTICK:
             self.systick_pending = False
+        elif vector == PENDSV:
+            self.pendsv_pending = False
         elif vector >= 16:
             self.pending &= ~(1 << (vector - 16))
         self.taken[vector] = self.taken.get(vector, 0) + 1
@@ -724,6 +731,9 @@ class Board:
         uc.reg_write(UC_ARM_REG_XPSR, xpsr & ~(1 << 9) & ~0x1FF)
         if vector == 16 + DMAC_IRQ and self.status_block & self.mask_block:
             self.pending |= 1 << DMAC_IRQ   # the line is a level: still raised
+        # What the handler held off may run now, before the next instruction
+        # (tail-chaining), not a few blocks on.
+        self.check_after = 0
         return words[6]
 
     def _on_forbidden(self, uc, access, address, size, value, _):
@@ -908,7 +918,8 @@ class Board:
         elif address in (NVIC_ISPR, NVIC_ICPR):
             return self.pending
         elif address == SCB_ICSR:
-            return self.word(SCB_ICSR) | (PENDSTSET if self.systick_pending else 0)
+            return (self.word(SCB_ICSR) | (PENDSTSET if self.systick_pending else 0)
+                    | (PENDSVSET if self.pendsv_pending else 0))
         elif address == STATUS_BLOCK:
             return self.status_block & self.mask_block
         elif address == VOP_STATUS:
@@ -983,6 +994,11 @@ class Board:
         elif address == SCB_ICSR:
             if value & PENDSTCLR:
                 self.systick_pending = False
+            if value & PENDSVSET:
+                if not self.pendsv_pending:
+                    self.raised[PENDSV] = self.total
+                self.pendsv_pending = True
+                self.check_after = 0
             return
         elif address == SCB_AIRCR and value >> 16 == 0x05FA:
             self.prigroup = value >> 8 & 7

@@ -40,7 +40,9 @@ pub enum Error {
 pub const PLANES: usize = 9 * 1024;
 /// The largest output side.
 pub const MAX_SIDE: usize = 256;
-const INPUT: usize = 512;
+/// Bytes the host is asked for at a time: eight card sectors, so a host
+/// that reads a card can send one multiple-block read for each.
+const INPUT: usize = 4096;
 
 #[derive(Clone, Copy)]
 struct Huffman {
