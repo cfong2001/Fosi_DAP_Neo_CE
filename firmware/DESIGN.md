@@ -119,12 +119,85 @@ The eMMC keeps the CSD's legacy rate until high-speed timing is on, as before.
 `apply` leaves out what stock's apply does around the switch, because at boot nothing runs yet: it holds core 1 and the DMA, retimes the VOP, restarts SysTick and marks the card clocks for setting again (0x03067ba4).
 There is no voltage scaling, as stock has none, and the SDK's core voltage switch on GPIO2A3 must never be added: on the Neo that pin is the charge input.
 
-Every format runs at this one profile.
-The power unit (wave 5) should choose a profile per format and per state, as stock's solver does, through the same `Profile` and `apply`.
-A change while running must then do what stock does around the switch: hold core 1 and the DMA, retime the panel with `Timing`, restart the tick from the new `system_hz`, and set the card, I2C and PWM dividers again.
+Boot starts at this profile; since unit 4p the thread then moves between it and stock's four lower ones ("Power").
 
 The emulator (`tests/machine.py`) runs each core at one instruction per cycle of the clock the CRU words describe at that moment, so the timing tests measure the clocks this image sets, not an assumed 200 MHz.
 One instruction per cycle is still an assumption: SRAM response cycles, bus contention and multi-cycle instructions are not modelled.
+
+## Power
+
+Unit 4p runs each core only as fast as the work needs (`device/src/power.rs`).
+`clock::PROFILES` holds five of the profiles stock's solver gives, each recorded from stock's solver and replayed access for access by `stock_oracle.rs`:
+
+| Profile | PLL | System core | pclk | Core 1 | Stock runs it for |
+| --- | --- | --- | --- | --- | --- |
+| `FLOOR` | 96 MHz | 96 MHz | 48 MHz | 96 MHz | nothing asked (row 1) |
+| `MP3` | 200 MHz | 100 MHz | 50 MHz | 200 MHz | MP3 above 128 kbit/s |
+| `AAC` | 300 MHz | 150 MHz | 75 MHz | 300 MHz | AAC and WMA |
+| `OGG` | 400 MHz | 100 MHz | 50 MHz | 400 MHz | Ogg |
+| `LOSSLESS` | 1,440 MHz | 205.7 MHz | 51.4 MHz | 480 MHz | lossless, and its cap |
+
+### The choice
+
+Each thread pass, `Power::step` takes the first profile whose core 1 runs at `clock::calc_need_hz` or more: the dearest codec the booted core-1 program carries, times the stream's rate and channels, plus 16 instructions a channel-sample for each EQ band, times 2.5.
+The costs are each codec's hardest test stream in `core1/harness/emu.py`, from 8 instructions a channel-sample for WAV to 920 for AAC; APE and DSD always take the top profile, since one stream can cost ten times another.
+So FLAC and MP3 at 44.1 kHz run at `FLOOR`, FLAC at 192 kHz at `MP3`, AAC at `AAC`.
+Between two streams the profile does not drop, and when nothing plays core 1 needs nothing.
+The thread takes `LOSSLESS` whatever the stream while the screen is in use: lit and playing, or lit with input in the last 2 s, and also while a cover decodes or the library builds, so frames, covers and builds run at the clocks the timing tests measure.
+A lit screen with nothing playing and no input for 2 s drops to the floor; the next input moves back up before the frame it causes is drawn.
+
+### The change
+
+A change first holds core 1 (`Link::hold`, core1/ABI.md "Hold"): core 1 stops at its next wait and sleeps there, so it never runs while its clock moves.
+Until it holds, the thread asks again each pass.
+Then the `power` overlay (1,356 bytes) runs the change inside the engine lock, so no card, I2C or panel transfer is under way:
+
+1. Every divider is set for the faster of the two profiles: the panel's write strobe from the system core, I2C0 from pclk, the card and eMMC clocks from the PLL. Each is then within its limit at both clocks.
+2. It waits for the next DMAC refill (at most 4 ms) and the next tick, so the change starts with a full half of the ring ahead and SysTick loses only the change itself.
+3. With interrupts masked, `clock::apply` runs stock's sequence and SysTick restarts with RVR set for 1 ms at the new system clock.
+4. Every divider is set again for the new clocks, and the backlight's PWM period and duty for the new pclk.
+
+The I2S bit clock comes from the codec PLL, which no profile touches, so the sound goes on through a change; `tests/test_power.py` counts no underrun across them.
+The watchdog runs from pclk, so its 10.44 s guard lasts up to 7 % longer at 48 MHz; the guard's feeds come far more often than that.
+
+### Doze
+
+The tick stays at 1 ms in every state, for three reasons.
+Vol+ and Vol- sit on the SARADC ladder, which has no interrupt, so the keys must be polled to wake the player.
+`Bus::delay_ms` counts SysTick wraps (COUNTFLAG), so a slower tick lengthens every short wait: the 5 ms settle before a core-1 load would become 20 ms with a 4 ms tick, longer than the 9.3 ms of sound staged at 192 kHz.
+And the engine tops up the staged sound from PendSV, which the tick pends.
+
+Instead, once the light is out and the panel asleep, and while nothing is under way (no clock change pending, no cover, no library build, no card write), the thread dozes (`doze` in `device/src/main.rs`): it sleeps in `wfi` and runs a pass only every 16 ms, or sooner on a key, a notice, the jack, the power key or an empty battery.
+While it dozes, SysTick pends the keys and the engine every 4 ms instead of every millisecond.
+OK and the power key then count after 12 ms of steady reads, Vol+ and Vol- after 8, and the engine tops up 20 ms of staged sound every 4 ms, which keeps 192 kHz fed.
+The keys, the engine and the guard run as they do awake, only less often.
+
+### The panel and the output
+
+When the backlight reaches dark, the thread sends the panel sleep in (`Panel::sleep_after`, at least 240 ms after its sleep out), and sleep out and display on before the next lit frame (`Panel::wake`, 10 ms).
+The ST7789V keeps its frame memory through sleep, so the wake draws nothing new.
+A pause holds the DMA on silence so a resume is heard within a half, which costs core 0 about 2.6 M instructions a second in refills (paused with the screen off: 2.95 M before the park, 0.39 M after).
+After 2 s of pause with the screen dark the output parks (`Output::park`): the DAC muted, the bit clock and the DMA stopped, what was staged kept.
+When the screen lights it starts again on silence, so the resume that follows is as quick as from a short pause.
+
+### Measured
+
+`tests/test_power.py` measures each state over 3 emulated seconds once it settles, at one instruction a cycle (unit 4p status in PLAN.md has the numbers before and after).
+Core 0's and core 1's clocks, and the instructions each runs a second; dev ran every state at 205.7 and 480 MHz, with core 1 spinning in its wait:
+
+| State | Core 0 | Core 0 load | Core 0 in `wfi` | Core 1 | Core 1 load | Dev's loads |
+| --- | --- | --- | --- | --- | --- | --- |
+| FLAC 44.1 kHz, screen off | 96 MHz | 5.02 M | 94.5 % | 96 MHz | 5.89 M | 8.58 M, 5.88 M |
+| Paused, screen off | 96 MHz | 0.39 M | 99.6 % | 96 MHz | 0.05 M | 5.07 M, 0.04 M |
+| MP3 320 kbit/s, screen off | 96 MHz | 5.61 M | 93.6 % | 96 MHz | 27.80 M | 9.08 M, 27.81 M |
+| FLAC 192 kHz, screen off | 100 MHz | 34.20 M | 57.1 % | 200 MHz | 33.01 M | 39.73 M, 33.01 M |
+| AAC 44.1 kHz, screen off | 150 MHz | 6.11 M | 94.6 % | 300 MHz | 36.88 M | 9.60 M, 36.88 M |
+| FLAC 96 kHz, 31 bands, screen off | 100 MHz | 14.54 M | 82.9 % | 400 MHz | 99.21 M | 18.74 M, 99.21 M |
+| Paused, screen lit, no input | 96 MHz | 15.28 M | 84.1 % | 96 MHz | 0.05 M | 15.16 M, 0.04 M |
+| Browsing while FLAC plays | 205.7 MHz | 23.90 M | 88.0 % | 480 MHz | 5.90 M | 24.30 M, 5.88 M |
+
+The doze cuts the key reads and engine runs from 1,000 to about 300 a second with the screen off.
+Pulling the headphones out reaches silence in 7 to 10 ms at every profile, OK lights the screen in 22 to 25 ms (the panel's 10 ms wake, then the change to the top profile), and with the screen lit at the floor a Vol+ tap and a wheel detent reach the DAC in 1 ms and OK resumes in 7 ms.
 
 ## Boot order
 
@@ -171,6 +244,7 @@ SysTick shares the DMAC's level, so neither waits for the other more than one ha
 Before unit 4l SysTick also read the keys below the engine, and a pending tick that waited past the next one was lost: `tests/test_latency.py` counted 9,645 of 10,107 ms in its worst walk, so a 720 ms hold counted as 681.
 Now its longest wait is 109 us (a DMAC run) and every walk counts every millisecond.
 The tick takes no lock and touches only the clock and the PendSV bit.
+While the thread dozes with the screen dark ("Power"), the tick still counts every millisecond but pends PendSV only every fourth.
 
 The keys run in PendSV, below the engine, because their audible part takes the engine lock.
 A PendSV run that comes late (up to 5 ms behind a long engine run in the re-index) reads the pins once, as one sample.
@@ -229,7 +303,8 @@ At boot `overlay::open` reads the directory from the package the image booted fr
   The screens' scene holds strings from the window, so `View::frame` builds the scene, paints it and clears it inside one `Overlay::call`: no node outlives the call. Nothing else of the frame needs another overlay meanwhile.
 
 - `lyrics` (unit 4d): finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`), 3,930 bytes. The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
-- `build` (unit 4j): a slice of the library's build (`neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it), 5,208 bytes. The thread runs it for each build slice, only while the library is built: after a card change, or when the census disagrees with the index file. The census, the index loading and the checked open stay in module 0. A track start that loads the EQ design or the lyrics meanwhile displaces it, and the next slice loads it again (about 0.6 ms, from the loading cost below).
+- `build` (unit 4j): a slice of the library's build (`neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it), 5,208 bytes. The thread runs it for each build slice, only while the library is built: after a card change, or when the census disagrees with the index file. Since unit 4p it also holds the settings writer (`Settings::write`), which runs only when the settings change. The census, the index loading and the checked open stay in module 0. A track start that loads the EQ design or the lyrics meanwhile displaces it, and the next slice loads it again (about 0.6 ms, from the loading cost below).
+- `power` (unit 4p): a change of clock profile (`device/src/power.rs` `change`, `clock::apply` and the retiming under it), 1,356 bytes. The thread runs it only when the profile changes, inside the engine lock, as the build overlay runs inside it too.
 - `cover` (unit 4o): the JPEG decoder (`neo_cover::Decoder::step` and all under it: the Huffman and marker reading, the 8, 4, 2 and 1-point IDCTs, the progressive scans, the box filter), 7,996 bytes. The thread runs it a slice a pass while a cover decodes; its state lives in module 0 (`DECODER`, 1,932 bytes of `.bss`), so the window can hold another overlay between slices and the next slice loads it again.
 
 Module 0 went from 165,296 to 147,632 bytes of code, 23,396 left: the overlays took 18,424 bytes out of the graph link's 166,056, and the loader with its two callers costs 760.

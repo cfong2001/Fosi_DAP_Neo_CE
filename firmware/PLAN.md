@@ -691,6 +691,48 @@ went from 156,400 to 153,544 bytes: the decoder moved to the overlay.
 After the merge every emulated test and ui-sim's check pass; nothing
 has run on hardware.
 
+Unit 4p status (2026-12-04): done in emulation; nothing has run on
+hardware. Before is dev at c30e352, after is this unit's image, both
+measured by the new `tests/test_power.py` over 3 emulated seconds a
+state at one instruction a cycle (DESIGN.md, "Power"). Core 0 now picks
+the slowest of five stock profiles whose core 1 meets the stream's
+measured worst case times 2.5, and the top one (205.7 and 480 MHz)
+while the screen is in use, a cover decodes or the library builds. A
+change holds core 1 asleep and runs in a new `power` overlay (1,356
+bytes) with every divider set for the faster clock first. Core 1 sleeps
+in `wfi` at every wait instead of spinning. With the screen off the
+panel sleeps, the thread dozes (a pass every 16 ms, the keys and the
+engine every 4 ms; the tick stays at 1 ms, since Vol+ and Vol- must be
+polled and `delay_ms` counts ticks), and a pause of 2 s parks the
+output. Core 0 instructions a second, dev then this unit, with this
+unit's clocks: FLAC 44.1 kHz screen off 8.58 M then 5.02 M at 96 MHz
+(core 1 96 MHz, 94 % asleep); paused screen off 5.07 M then 0.39 M at
+96 MHz; MP3 320 kbit/s 9.08 M then 5.61 M at 96 MHz (core 1 96 MHz,
+71 % asleep); FLAC 192 kHz 39.73 M then 34.20 M at 100 MHz (core 1
+200 MHz); AAC 9.60 M then 6.11 M at 150 MHz (core 1 300 MHz); FLAC
+96 kHz with 31 bands 18.74 M then 14.54 M at 100 MHz (core 1 400 MHz);
+paused with the screen lit 15.16 M then 15.28 M at 96 MHz (the same
+work at under half the clock); browsing 24.30 M then 23.90 M, both at
+205.7 MHz. No state
+underruns. Keys stay within 10 ms at every profile (test_power's floor
+checks: Vol+ and a wheel detent 1 ms, OK resume 7 ms), headphones out
+reach silence in 7 to 10 ms, and OK lights a dark screen in 22 to 25 ms
+(dev 4 ms; the panel's sleep out takes 10 of them). test_frame's full
+screen is 12.38 ms longest (dev 12.49). Module 0 holds 156,616 of its
+159,744 bytes (dev 158,232): the settings writer moved into the build
+overlay (now 11,624 bytes). Free RAM 14,272 bytes (dev 14,296). Two
+tests changed: test_boot reads the light as a share of the PWM period,
+since a change of profile writes the period and the duty again, and
+test_quality walks to Settings as Home's sixth row (the Soft focus Home
+moved it, so the walk missed Output gain on dev too). test_quality then
+fails on dev and here alike, with 90 words not silent around a gain
+change. Not done: a profile below stock's 96 MHz
+floor, word-wise memcpy and memset for the refill, and the A2B mailbox
+line on core 1 (number 9, from the SDK) is unconfirmed; if it is wrong,
+core 1 wakes on its own SysTick, at most 5 ms late at the floor. Not
+measured: battery current, and whether the chip keeps the panel's
+memory and the DAC quiet through each change.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
@@ -718,8 +760,9 @@ Fosi V162 and patched CE.
 ## Wave 5: hardware and power
 
 Bring-up on the owner's player, recovery tested first. Clock tiers per
-workload, idle with the tick stopped, storage DMA (the watchdog interrupt
-before reset is done, unit 4n). Check: battery current measured against patched CE.
+workload and the idle doze (done in emulation, unit 4p; the tick stays at
+1 ms, see DESIGN.md "Power"), storage DMA (the watchdog interrupt before
+reset is done, unit 4n). Check: battery current measured against patched CE.
 
 ## Limits this firmware removes
 
