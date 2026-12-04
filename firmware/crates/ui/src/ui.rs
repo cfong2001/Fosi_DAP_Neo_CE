@@ -4,8 +4,8 @@
 
 use crate::input::{Button, Gestures, Input, Raw, Speed, list_steps};
 use crate::state::{
-    AppState, BtAutoOff, Command, DacFilter, EntryKind, EqEdit, Initial, PlayMode, PowerProfile,
-    QUEUE,
+    AppState, BtAutoOff, ClockSet, Command, DacFilter, EntryKind, EqEdit, Initial, PlayMode,
+    PowerProfile, QUEUE,
 };
 
 /// Idle time after which focus mode hides the player's controls.
@@ -71,6 +71,12 @@ pub enum Screen {
     TrackInfo,
     /// The tracks queued to play next, from Now Playing.
     Queue,
+    /// Bluetooth's switch, device, pairing and auto-off, from Settings.
+    Bluetooth,
+    /// The devices a scan finds, from Bluetooth.
+    BtScan,
+    /// The date, the time and their format, from Settings.
+    Clock,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -103,7 +109,7 @@ pub enum SettingsItem {
     DacFilter,
     Power,
     Bluetooth,
-    BtAutoOff,
+    Clock,
     Menu,
     Player,
     Focus,
@@ -117,7 +123,7 @@ pub const SETTINGS: [SettingsItem; 11] = [
     SettingsItem::DacFilter,
     SettingsItem::Power,
     SettingsItem::Bluetooth,
-    SettingsItem::BtAutoOff,
+    SettingsItem::Clock,
     SettingsItem::Menu,
     SettingsItem::Player,
     SettingsItem::Focus,
@@ -125,6 +131,78 @@ pub const SETTINGS: [SettingsItem; 11] = [
     SettingsItem::Gain,
     SettingsItem::Balance,
 ];
+
+/// The Bluetooth screen's rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BtRow {
+    Power,
+    /// The saved device and its link; OK connects to it.
+    Device,
+    Pair,
+    Forget,
+    AutoOff,
+}
+
+pub const BT_ROWS: [BtRow; 5] = [
+    BtRow::Power,
+    BtRow::Device,
+    BtRow::Pair,
+    BtRow::Forget,
+    BtRow::AutoOff,
+];
+
+/// The Clock screen's rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ClockRow {
+    Date,
+    Time,
+    Format,
+}
+
+pub const CLOCK_ROWS: [ClockRow; 3] = [ClockRow::Date, ClockRow::Time, ClockRow::Format];
+
+/// The time a clock that was never set shows on the Clock screen: the
+/// clock chip's own default (`neo_hal::rtc::DEFAULT`).
+pub const CLOCK_DEFAULT: ClockSet = ClockSet {
+    year: 2026,
+    month: 6,
+    day: 26,
+    hour: 12,
+    minute: 0,
+};
+
+/// The Clock screen's edit of the date (fields 0 to 2: year, month,
+/// day) or the time (3 and 4: hour, minute): the wheel sets the field,
+/// OK goes to the next and, after the last, sets the clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ClockEdit {
+    pub set: ClockSet,
+    pub field: u8,
+    last: u8,
+}
+
+impl ClockEdit {
+    fn turn(&mut self, steps: i8) {
+        let s = &mut self.set;
+        let d = i32::from(steps);
+        let wrap =
+            |v: u8, lo: i32, hi: i32| ((i32::from(v) + d - lo).rem_euclid(hi - lo + 1) + lo) as u8;
+        match self.field {
+            0 => s.year = (i32::from(s.year) + d).clamp(2000, 2099) as u16,
+            1 => s.month = wrap(s.month, 1, 12),
+            2 => {
+                s.day = wrap(
+                    s.day,
+                    1,
+                    i32::from(neo_core::calendar::month_days(s.year, s.month)),
+                )
+            }
+            3 => s.hour = wrap(s.hour, 0, 23),
+            _ => s.minute = wrap(s.minute, 0, 59),
+        }
+        s.day = s.day.min(neo_core::calendar::month_days(s.year, s.month));
+    }
+}
 
 /// Balance's steps, left louder first.
 pub const BALANCE_STEPS: usize = 25;
@@ -237,6 +315,8 @@ pub struct Ui {
     letter: Option<Initial>,
     lyric: LyricClock,
     eq: EqUi,
+    /// The Clock screen's edit, while one is under way.
+    clock: Option<ClockEdit>,
 }
 
 /// Which lyric line Now Playing shows, and when it took over from the
@@ -303,6 +383,7 @@ impl Ui {
                 band: 17,
                 ..EqUi::default()
             },
+            clock: None,
         }
     }
 
@@ -320,13 +401,29 @@ impl Ui {
         }
     }
 
-    /// The screen's code is in the device's "eq" overlay: the EQ screens'
-    /// and the other lists Settings opens.
+    /// The screen's code is in one of the device's overlays: the EQ
+    /// screens' and the other lists Settings opens in "eq", and the
+    /// [`Ui::setup`] screens in theirs.
     pub fn overlaid(&self) -> bool {
+        self.setup()
+            || matches!(
+                self.screen(),
+                Screen::Eq | Screen::EqEdit | Screen::DacFilter | Screen::Power | Screen::Balance
+            )
+    }
+
+    /// The Bluetooth and Clock screens, whose code is in the device's
+    /// "setup" overlay.
+    pub fn setup(&self) -> bool {
         matches!(
             self.screen(),
-            Screen::Eq | Screen::EqEdit | Screen::DacFilter | Screen::Power | Screen::Balance
+            Screen::Bluetooth | Screen::BtScan | Screen::Clock
         )
+    }
+
+    /// The Clock screen's edit, while one is under way.
+    pub fn clock_edit(&self) -> Option<ClockEdit> {
+        self.clock
     }
 
     /// The editor's rows: Delete only for the listener's own presets.
@@ -564,6 +661,7 @@ impl Ui {
             Screen::EqEdit if self.eq.mode != EqMode::Rows || self.eq.grabbed => {
                 self.eq_input(input, state)
             }
+            Screen::Clock if self.clock.is_some() => self.clock_input(input),
             Screen::TrackInfo => {
                 if matches!(
                     input,
@@ -628,6 +726,24 @@ impl Ui {
         }
     }
 
+    /// The wheel sets the field, OK goes to the next and sets the clock
+    /// after the last, Back leaves the clock as it was.
+    fn clock_input(&mut self, input: Input) -> Option<Command> {
+        let e = self.clock.as_mut()?;
+        match input {
+            Input::Wheel(steps) => e.turn(steps),
+            Input::Press(Button::Ok) if e.field < e.last => e.field += 1,
+            Input::Press(Button::Ok) => {
+                let set = e.set;
+                self.clock = None;
+                return Some(Command::SetClock(set));
+            }
+            Input::Press(Button::Back) | Input::Long(Button::Ok) => self.clock = None,
+            _ => {}
+        }
+        None
+    }
+
     fn list_input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
         let screen = self.screen();
         match input {
@@ -641,6 +757,10 @@ impl Ui {
                 }
                 self.eq.armed = false;
                 None
+            }
+            Input::Press(Button::Back) if screen == Screen::BtScan => {
+                self.pop(now);
+                Some(Command::BtScan(false))
             }
             Input::Press(Button::Back) if screen == Screen::Eq => {
                 self.pop(now);
@@ -767,11 +887,12 @@ impl Ui {
                     None
                 }
                 SettingsItem::Bluetooth => {
-                    self.toast = Some((Toast::Bluetooth(!state.bluetooth), now + TOAST_MS));
-                    Some(Command::ToggleBluetooth)
+                    self.push(Screen::Bluetooth, now);
+                    None
                 }
-                SettingsItem::BtAutoOff => {
-                    Some(Command::SetBtAutoOff(next_auto_off(s.bt_auto_off)))
+                SettingsItem::Clock => {
+                    self.push(Screen::Clock, now);
+                    None
                 }
                 SettingsItem::Menu => Some(Command::SetMenu(s.menu.next())),
                 SettingsItem::Player => Some(Command::SetPlayer(s.player.next())),
@@ -823,6 +944,53 @@ impl Ui {
                     Some(Command::EditEq(EqEdit::Delete))
                 }
             },
+            Screen::Bluetooth => {
+                let on = state.bluetooth;
+                let saved = state.bt.device.is_some();
+                match BT_ROWS[cursor] {
+                    BtRow::Power => {
+                        self.toast = Some((Toast::Bluetooth(!on), now + TOAST_MS));
+                        Some(Command::ToggleBluetooth)
+                    }
+                    BtRow::Device => (on && saved).then_some(Command::BtReconnect),
+                    BtRow::Pair if on => {
+                        self.push(Screen::BtScan, now);
+                        Some(Command::BtScan(true))
+                    }
+                    BtRow::Pair => None,
+                    BtRow::Forget => saved.then_some(Command::BtForget),
+                    BtRow::AutoOff => Some(Command::SetBtAutoOff(next_auto_off(s.bt_auto_off))),
+                }
+            }
+            Screen::BtScan if cursor < state.bt.found.len() => {
+                self.pop(now);
+                Some(Command::BtPair(cursor))
+            }
+            Screen::BtScan => (!state.bt.scanning).then_some(Command::BtScan(true)),
+            Screen::Clock => {
+                let (first, last) = match CLOCK_ROWS[cursor] {
+                    ClockRow::Date => (0, 2),
+                    ClockRow::Time => (3, 4),
+                    ClockRow::Format => return Some(Command::SetClock24(!s.clock_24h)),
+                };
+                let mut set = CLOCK_DEFAULT;
+                if let (Some((year, month, day)), Some((hour, minute))) = (state.date, state.clock)
+                {
+                    set = ClockSet {
+                        year,
+                        month,
+                        day,
+                        hour,
+                        minute,
+                    };
+                }
+                self.clock = Some(ClockEdit {
+                    set,
+                    field: first,
+                    last,
+                });
+                None
+            }
             Screen::DacFilter => Some(Command::SetDacFilter(DacFilter::ALL[cursor])),
             Screen::Power => Some(Command::SetPower(PowerProfile::ALL[cursor])),
             Screen::Balance => Some(Command::SetBalance(cursor as i8 - 12)),
@@ -894,6 +1062,7 @@ impl Ui {
             self.depth += 1;
         }
         self.stack[self.depth - 1] = Level::new(screen);
+        self.clock = None;
         self.scroll_since = now;
         self.last_input = now;
         self.hidden = false;
@@ -903,6 +1072,7 @@ impl Ui {
         if self.depth > 1 {
             self.depth -= 1;
         }
+        self.clock = None;
         self.scroll_since = now;
         self.hidden = false;
     }
@@ -951,6 +1121,9 @@ pub fn list_len(screen: Screen, state: &AppState) -> usize {
         Screen::Power => PowerProfile::ALL.len(),
         Screen::Balance => BALANCE_STEPS,
         Screen::Queue => state.queue.len,
+        Screen::Bluetooth => BT_ROWS.len(),
+        Screen::BtScan => state.bt.found.len(),
+        Screen::Clock => CLOCK_ROWS.len(),
         Screen::NowPlaying | Screen::TrackInfo => 0,
     }
 }

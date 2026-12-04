@@ -95,6 +95,30 @@ pub struct Settings {
     pub look: Look,
     /// The tracks queued to play after the current one.
     pub queue: Queued,
+    /// The Bluetooth device last connected, which the module reconnects
+    /// to: `bt-device 11:22:33:44:55:66 name`.
+    pub bt_device: Option<BtDevice>,
+}
+
+/// A Bluetooth device's address and name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BtDevice {
+    pub address: [u8; 6],
+    pub name: Name,
+}
+
+/// `11:22:33:44:55:66 name`.
+fn bt_device(value: &str) -> Option<BtDevice> {
+    let (hex, name) = value.split_once(' ').unwrap_or((value, ""));
+    let mut address = [0u8; 6];
+    let mut parts = hex.split(':');
+    for b in address.iter_mut() {
+        *b = u8::from_str_radix(parts.next()?, 16).ok()?;
+    }
+    parts.next().is_none().then_some(BtDevice {
+        address,
+        name: Name::new(name),
+    })
 }
 
 /// Tracks the listener queued ("Play next", "Add to queue"), at most this
@@ -201,6 +225,10 @@ pub struct Look {
     pub power_off_min: u16,
     /// Minutes, 0 for never.
     pub bt_auto_off: u8,
+    /// `bluetooth on`: the module is on; off by default.
+    pub bluetooth: bool,
+    /// `clock 12h`: the time with AM and PM; 24-hour by default.
+    pub clock_24h: bool,
 }
 
 impl Default for Look {
@@ -218,6 +246,8 @@ impl Default for Look {
             screen_off_s: 30,
             power_off_min: 10,
             bt_auto_off: 10,
+            bluetooth: false,
+            clock_24h: true,
         }
     }
 }
@@ -241,6 +271,7 @@ impl Default for Settings {
             order_first: Path::EMPTY,
             look: Look::default(),
             queue: Queued::EMPTY,
+            bt_device: None,
         }
     }
 }
@@ -386,6 +417,9 @@ impl Settings {
                         v => v.parse().unwrap_or(s.look.bt_auto_off),
                     }
                 }
+                "bluetooth" => s.look.bluetooth = on_off(value).unwrap_or(s.look.bluetooth),
+                "clock" => s.look.clock_24h = value != "12h",
+                "bt-device" => s.bt_device = bt_device(value),
                 "queue" => {
                     let mut words = value.split_whitespace();
                     let mut q = Queued::EMPTY;
@@ -504,6 +538,23 @@ impl Settings {
         ];
         for (key, value) in lines {
             w.line(key, value);
+        }
+        w.line("bluetooth", Value::Text(on(l.bluetooth)));
+        w.line(
+            "clock",
+            Value::Text(if l.clock_24h { "24h" } else { "12h" }),
+        );
+        if let Some(d) = &self.bt_device {
+            w.put("bt-device ");
+            for (i, b) in d.address.iter().enumerate() {
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                let pair = [HEX[usize::from(b >> 4)], HEX[usize::from(b & 15)], b':'];
+                let n = if i == 5 { 2 } else { 3 };
+                w.put(core::str::from_utf8(&pair[..n]).unwrap_or(""));
+            }
+            w.put(" ");
+            w.put(d.name.as_str());
+            w.put("\n");
         }
         // Last, as many tracks as fit: a long path elsewhere costs the
         // queue its tail, never the settings.

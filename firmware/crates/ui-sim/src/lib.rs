@@ -7,6 +7,9 @@
 //! menu dark|light|theater   player dark|light|theater
 //! clock 9:41 | clock off    battery 72 [charging] | battery off
 //! bluetooth on|off          headphones on|off    mode once|all|one|shuffle
+//! bt off|starting|idle|connecting|connected [device name]   (the link)
+//! btfound <name>, <name>... | btfound off   (what a scan found; off: none)
+//! btscan on|off             date 2026-12-04 | date off      clock24 on|off
 //! play <track> [paused]     stop                 elapsed <seconds>
 //! noart on|off              power <brightness> <screen s> <off min>
 //! eq off|<row>              dac <filter>         gain low|high
@@ -44,7 +47,7 @@ use std::path::{Path, PathBuf};
 use neo_ui::gfx::Damage;
 use neo_ui::input::{Button, Raw};
 use neo_ui::scene::{Retained, Scene, render};
-use neo_ui::state::{Battery, BtAutoOff, DacFilter, Ground, PlayMode, PowerValues};
+use neo_ui::state::{Battery, BtAutoOff, BtLink, DacFilter, Ground, PlayMode, PowerValues};
 use neo_ui::text::{Fonts, StockFont};
 use neo_ui::{Band, Ui};
 
@@ -350,6 +353,38 @@ impl<'f> Run<'f> {
             "focus" => s.settings.focus = on(arg.unwrap_or(""))?,
             "bluetooth" => s.bluetooth = on(arg.unwrap_or(""))?,
             "headphones" => s.headphones = on(arg.unwrap_or(""))?,
+            "bt" => {
+                s.bt_link = match arg {
+                    Some("off") => BtLink::Off,
+                    Some("starting") => BtLink::Starting,
+                    Some("idle") => BtLink::Idle,
+                    Some("connecting") => BtLink::Connecting,
+                    Some("connected") => BtLink::Connected,
+                    _ => return Err("bt off|starting|idle|connecting|connected [name]".into()),
+                };
+                let name = words.collect::<Vec<_>>().join(" ");
+                if !name.is_empty() {
+                    s.bt_device = Some(demo::leak(&name));
+                }
+            }
+            "btfound" => {
+                let rest = line.split_once(' ').map_or("", |(_, r)| r);
+                s.bt_found = match rest {
+                    "off" | "" => Vec::new(),
+                    names => names.split(',').map(|n| demo::leak(n.trim())).collect(),
+                };
+            }
+            "btscan" => s.bt_scanning = on(arg.unwrap_or(""))?,
+            "clock24" => s.settings.clock_24h = on(arg.unwrap_or(""))?,
+            "date" => {
+                s.date = match arg {
+                    Some("off") | None => None,
+                    Some(d) => {
+                        let mut p = d.split('-');
+                        Some((num(p.next())?, num(p.next())?, num(p.next())?))
+                    }
+                }
+            }
             "noart" => s.no_art = on(arg.unwrap_or(""))?,
             "lyrics" => s.settings.lyrics = on(arg.unwrap_or(""))?,
             "lrc" => {

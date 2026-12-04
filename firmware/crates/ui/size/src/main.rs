@@ -8,8 +8,8 @@ use core::hint::black_box;
 
 use neo_ui::scene::{Retained, Scene, render};
 use neo_ui::state::{
-    AppState, Battery, BtAutoOff, DacFilter, Entry, EntryKind, EqView, Folder, NowPlaying, PlayMode,
-    PowerProfile, Settings, Ground,
+    AppState, Battery, BtAutoOff, BtView, DacFilter, Entry, EntryKind, EqView, Folder, Ground,
+    NowPlaying, PlayMode, PowerProfile, Settings,
 };
 use neo_ui::text::{Fonts, StockFont};
 use neo_ui::{Band, Raw, Ui};
@@ -26,12 +26,14 @@ static mut BAND: [u16; 240 * 40] = [0; 240 * 40];
 pub extern "C" fn _start() -> ! {
     let state = AppState {
         clock: black_box(Some((9, 41))),
+        date: None,
         battery: Some(Battery {
             percent: 50,
             charging: false,
         }),
         headphones: black_box(true),
         bluetooth: black_box(true),
+        bt: BtView::OFF,
         library: Folder::whole("Music", 0, black_box(&ENTRIES)),
         queue: Folder::whole("Queue", 0, black_box(&ENTRIES)),
         playing: black_box(Some(NowPlaying {
@@ -62,6 +64,7 @@ pub extern "C" fn _start() -> ! {
             lyrics: false,
             gain_high: false,
             balance: 0,
+            clock_24h: true,
         },
         eq: black_box(EqView::EMPTY),
         playlists: black_box(&[]),

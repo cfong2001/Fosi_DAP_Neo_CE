@@ -8,13 +8,14 @@ use neo_ui_assets as icons;
 use crate::gfx::{HEIGHT, Rect, WIDTH};
 use crate::scene::{Align, Buf, Label, Overflow, Paint, Scene, dim};
 use crate::state::{
-    AppState, BtAutoOff, DacFilter, EntryKind, Folder, Ground, Initial, Lyrics, NowPlaying,
+    AppState, BtAutoOff, BtLink, DacFilter, EntryKind, Folder, Ground, Initial, Lyrics, NowPlaying,
     PlayMode, PowerProfile,
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
-    EQ_ROWS, EqMode, EqRow, HOME, HOME_SOUND, HomeItem, LYRIC_PITCH, Queued, SETTINGS, Screen, SettingsItem,
-    Toast, Ui, list_len, scroll_offset, visible_rows,
+    BT_ROWS, BtRow, CLOCK_ROWS, ClockRow, EQ_ROWS, EqMode, EqRow, HOME, HOME_SOUND, HomeItem,
+    LYRIC_PITCH, Queued, SETTINGS, Screen, SettingsItem, Toast, Ui, list_len, scroll_offset,
+    visible_rows,
 };
 
 /// Soft focus's colours for one background.
@@ -219,10 +220,15 @@ fn time(ms: u32) -> Buf {
     }
 }
 
+/// The time, in 24-hour time or with AM and PM as the settings ask.
 fn clock(state: &AppState) -> Option<Buf> {
-    state
-        .clock
-        .map(|(h, m)| Buf::format(format_args!("{h}:{m:02}")))
+    let (h, m) = state.clock?;
+    Some(if state.settings.clock_24h {
+        Buf::format(format_args!("{h}:{m:02}"))
+    } else {
+        let half = if h < 12 { "AM" } else { "PM" };
+        Buf::format(format_args!("{}:{m:02} {half}", (h + 11) % 12 + 1))
+    })
 }
 
 /// Battery, Bluetooth and headphones from the right edge; returns the
@@ -242,12 +248,18 @@ fn status_icons(scene: &mut Scene, state: &AppState, y: i16, ink: u16, ground: u
         );
     }
     if state.bluetooth {
+        // Full ink with a link, faint while the module looks for one.
+        let color = if state.bt.link == BtLink::Connected {
+            ink
+        } else {
+            dim(ground, ink, 110)
+        };
         x -= 18;
         scene.push(
             Rect::new(x, y, 12, 20),
             Paint::Icon {
                 icon: icons::BLUETOOTH,
-                color: ink,
+                color,
             },
         );
     }
@@ -295,7 +307,7 @@ fn big_header<'a>(
     if let Some(c) = clock(state) {
         text(
             scene,
-            Rect::new(PAD, 6, 60, 15),
+            Rect::new(PAD, 6, 72, 15),
             Label::Buf(c),
             Face::Small,
             p.fg,
@@ -400,8 +412,15 @@ fn list<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, row: impl Fn(usiz
     let h = ctx.row;
     let area = Rect::new(0, ctx.top_y, WIDTH, h * ctx.rows as i16);
     scene.push(area, Paint::Fill(p.bg));
-    let shown = ctx.len.saturating_sub(usize::from(ctx.first)).min(usize::from(ctx.rows)) as i16;
-    let (inset, base) = if ctx.card { (CARD_X, p.surf) } else { (0, p.bg) };
+    let shown = ctx
+        .len
+        .saturating_sub(usize::from(ctx.first))
+        .min(usize::from(ctx.rows)) as i16;
+    let (inset, base) = if ctx.card {
+        (CARD_X, p.surf)
+    } else {
+        (0, p.bg)
+    };
     if ctx.card && shown > 0 {
         scene.push(
             Rect::new(CARD_X, ctx.top_y, WIDTH - 2 * CARD_X, h * shown),
@@ -448,7 +467,13 @@ fn list<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, row: impl Fn(usiz
                 } else {
                     (p.panel, p.fg)
                 };
-                scene.push(disc, Paint::RoundRect { color: fill, radius: 12 });
+                scene.push(
+                    disc,
+                    Paint::RoundRect {
+                        color: fill,
+                        radius: 12,
+                    },
+                );
                 text(
                     scene,
                     Rect::new(disc.x, disc.y + 5, disc.w, 15),
@@ -497,7 +522,11 @@ fn list<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, row: impl Fn(usiz
         if let Some(value) = r.value {
             // The value gives way to the label, down to 40 px.
             let room = right - left - ctx.fonts.measure(Face::Body, r.label.as_str()) - 12;
-            let w = ctx.fonts.measure(Face::Small, value.as_str()).min(96).min(room.max(40));
+            let w = ctx
+                .fonts
+                .measure(Face::Small, value.as_str())
+                .min(96)
+                .min(room.max(40));
             right -= w + 6;
             text(
                 scene,
@@ -587,9 +616,10 @@ fn home<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, ctx: &ListCtx, p: &Pale
                 "{}",
                 state.playlists.len()
             )))),
-            HomeItem::Queue if state.queue.len > 0 => Some(Label::Buf(Buf::format(
-                format_args!("{} next", state.queue.len),
-            ))),
+            HomeItem::Queue if state.queue.len > 0 => Some(Label::Buf(Buf::format(format_args!(
+                "{} next",
+                state.queue.len
+            )))),
             HomeItem::Equalizer => Some(Label::Str(state.eq.row_name(state.eq.committed))),
             _ => None,
         };
@@ -624,7 +654,9 @@ fn home<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, ctx: &ListCtx, p: &Pale
     );
     let sound = HOME.len() - HOME_SOUND;
     let top = label_y + LABEL_H;
-    list(scene, &part(top, sound, HOME_SOUND), p, |i| row(i + HOME_SOUND));
+    list(scene, &part(top, sound, HOME_SOUND), p, |i| {
+        row(i + HOME_SOUND)
+    });
     let end = top + ROW * sound as i16;
     scene.push(Rect::new(0, end, WIDTH, HEIGHT - end), Paint::Fill(p.bg));
 }
@@ -688,12 +720,31 @@ fn title_of(screen: Screen) -> &'static str {
         Screen::NowPlaying => "Now playing",
         Screen::TrackInfo => "Track info",
         Screen::Queue => "Queue",
+        Screen::Bluetooth => "Bluetooth",
+        Screen::BtScan => "Pair new device",
+        Screen::Clock => "Clock",
     }
 }
 
 /// Describes the frame for `now` into `scene`.
 pub fn build<'a>(ui: &Ui, state: &AppState<'a>, now: u32, fonts: &Fonts, scene: &mut Scene<'a>) {
-    build_with(ui, state, now, fonts, scene, eq_screens);
+    build_with(ui, state, now, fonts, scene, overlaid_screens);
+}
+
+/// What the device's overlays draw: the Bluetooth and Clock screens'
+/// ("setup"), else the EQ's and Settings' other lists ("eq").
+fn overlaid_screens<'a>(
+    scene: &mut Scene<'a>,
+    ui: &Ui,
+    state: &AppState<'a>,
+    now: u32,
+    fonts: &Fonts,
+) {
+    if ui.setup() {
+        setup_screens(scene, ui, state, now, fonts);
+    } else {
+        eq_screens(scene, ui, state, now, fonts);
+    }
 }
 
 /// What draws the screens [`Ui::overlaid`] names, [`eq_screens`] or the
@@ -835,14 +886,10 @@ fn lists<'a>(
                     "Power Profile",
                     Label::Str(PowerProfile::matching(s.power).map_or("Custom", |p| p.name())),
                 ),
-                SettingsItem::Bluetooth => ("Bluetooth", on_off(state.bluetooth)),
-                SettingsItem::BtAutoOff => (
-                    "Bluetooth auto-off",
-                    Label::Str(match s.bt_auto_off {
-                        BtAutoOff::Min5 => "5 min",
-                        BtAutoOff::Min10 => "10 min",
-                        BtAutoOff::Never => "Never",
-                    }),
+                SettingsItem::Bluetooth => ("Bluetooth", bt_summary(state)),
+                SettingsItem::Clock => (
+                    "Clock",
+                    clock(state).map_or(Label::Str("Not set"), Label::Buf),
                 ),
                 SettingsItem::Menu => ("Menu background", Label::Str(s.menu.name())),
                 SettingsItem::Player => ("Player background", Label::Str(s.player.name())),
@@ -861,6 +908,8 @@ fn lists<'a>(
                 SettingsItem::Eq
                     | SettingsItem::DacFilter
                     | SettingsItem::Power
+                    | SettingsItem::Bluetooth
+                    | SettingsItem::Clock
                     | SettingsItem::Balance
             );
             r
@@ -871,7 +920,179 @@ fn lists<'a>(
         | Screen::EqEdit
         | Screen::DacFilter
         | Screen::Power
-        | Screen::Balance => {}
+        | Screen::Balance
+        | Screen::Bluetooth
+        | Screen::BtScan
+        | Screen::Clock => {}
+    }
+}
+
+/// Bluetooth on Settings' row: off, on, or the device it is connected to.
+fn bt_summary<'a>(state: &AppState<'a>) -> Label<'a> {
+    match (state.bluetooth, state.bt.link, state.bt.device) {
+        (false, ..) => Label::Str("Off"),
+        (true, BtLink::Connected, Some(name)) => Label::Str(name),
+        _ => Label::Str("On"),
+    }
+}
+
+fn link_name(link: BtLink) -> &'static str {
+    match link {
+        BtLink::Off => "Bluetooth is off",
+        BtLink::Starting => "Starting…",
+        BtLink::Idle => "Not connected",
+        BtLink::Connecting => "Connecting…",
+        BtLink::Connected => "Connected",
+    }
+}
+
+/// Numbers joined by `sep`, the one at `edit` in brackets: what the wheel
+/// sets.
+fn fields(parts: &[(u16, usize)], sep: char, edit: Option<usize>) -> Buf {
+    use core::fmt::Write;
+    let mut b = Buf::default();
+    for (i, &(v, width)) in parts.iter().enumerate() {
+        if i > 0 {
+            let _ = b.write_char(sep);
+        }
+        let _ = if edit == Some(i) {
+            write!(b, "[{v:0width$}]")
+        } else {
+            write!(b, "{v:0width$}")
+        };
+    }
+    b
+}
+
+/// The Bluetooth screen, the devices a scan found and the Clock screen,
+/// which the device keeps in its "setup" overlay.
+pub fn setup_screens<'a>(
+    scene: &mut Scene<'a>,
+    ui: &Ui,
+    state: &AppState<'a>,
+    now: u32,
+    fonts: &Fonts,
+) {
+    let p = &menu_palette(state);
+    let screen = ui.screen();
+    header(scene, state, title_of(screen), p);
+    let level = ui.level();
+    let ctx = ListCtx {
+        top_y: BAR,
+        rows: visible_rows(screen),
+        len: list_len(screen, state),
+        first: level.top,
+        cursor: level.cursor,
+        scroll_ms: ui.scroll_elapsed(now),
+        fonts,
+        row: BAR_ROW,
+        card: false,
+    };
+    let s = state.settings;
+    let bt = state.bt;
+    let note = |scene: &mut Scene<'a>, rows: i16, msg: &'a str| {
+        text(
+            scene,
+            Rect::new(PAD, BAR + rows * BAR_ROW + 12, WIDTH - 2 * PAD, 15),
+            Label::Str(msg),
+            Face::Small,
+            p.dim,
+            Align::Left,
+            Overflow::Ellipsis,
+        );
+    };
+    match screen {
+        Screen::Bluetooth => list(scene, &ctx, p, |i| match BT_ROWS[i] {
+            BtRow::Power => {
+                let mut r = Row::new(Label::Str("Bluetooth"));
+                r.value = Some(on_off(state.bluetooth));
+                r
+            }
+            BtRow::Device => {
+                let mut r = Row::new(Label::Str(bt.device.unwrap_or("No device")));
+                r.sub = Some(Label::Str(match bt.device {
+                    Some(_) => link_name(bt.link),
+                    None => "Pair one to connect",
+                }));
+                r
+            }
+            BtRow::Pair => {
+                let mut r = Row::new(Label::Str("Pair new device"));
+                if !state.bluetooth {
+                    r.sub = Some(Label::Str("Turn Bluetooth on first"));
+                }
+                r.chevron = true;
+                r
+            }
+            BtRow::Forget => Row::new(Label::Str("Forget device")),
+            BtRow::AutoOff => {
+                let mut r = Row::new(Label::Str("Auto-off"));
+                r.sub = Some(Label::Str("Off when nothing connects"));
+                r.value = Some(Label::Str(match s.bt_auto_off {
+                    BtAutoOff::Min5 => "5 min",
+                    BtAutoOff::Min10 => "10 min",
+                    BtAutoOff::Never => "Never",
+                }));
+                r
+            }
+        }),
+        Screen::BtScan if bt.found.is_empty() => {
+            list(scene, &ctx, p, |_| Row::new(Label::Str("")));
+            let (msg, more) = if bt.scanning {
+                ("Searching…", "Put the headphones in pairing mode")
+            } else {
+                ("No devices found", "Press OK to search again")
+            };
+            hint(scene, p, msg, Some(more));
+        }
+        Screen::BtScan => {
+            list(scene, &ctx, p, |i| Row::new(Label::Str(bt.found[i])));
+            if bt.scanning && ctx.len < usize::from(ctx.rows) {
+                note(scene, ctx.len as i16, "Searching…");
+            }
+        }
+        _ => {
+            let edit = ui.clock_edit();
+            let shown = edit.map(|e| e.set);
+            let date = shown.map(|c| (c.year, c.month, c.day)).or(state.date);
+            let time = shown.map(|c| (c.hour, c.minute)).or(state.clock);
+            let field = edit.map(|e| usize::from(e.field));
+            list(scene, &ctx, p, |i| {
+                let (label, value) = match CLOCK_ROWS[i] {
+                    ClockRow::Date => (
+                        "Date",
+                        date.map(|(y, m, d)| {
+                            let parts = [(y, 4), (u16::from(m), 2), (u16::from(d), 2)];
+                            Label::Buf(fields(&parts, '-', field.filter(|&f| f < 3)))
+                        }),
+                    ),
+                    ClockRow::Time => (
+                        "Time",
+                        match (edit, time) {
+                            (Some(_), Some((h, m))) => {
+                                let parts = [(u16::from(h), 2), (u16::from(m), 2)];
+                                Some(Label::Buf(fields(
+                                    &parts,
+                                    ':',
+                                    field.and_then(|f| f.checked_sub(3)),
+                                )))
+                            }
+                            _ => clock(state).map(Label::Buf),
+                        },
+                    ),
+                    ClockRow::Format => (
+                        "Format",
+                        Some(Label::Str(if s.clock_24h { "24-hour" } else { "12-hour" })),
+                    ),
+                };
+                let mut r = Row::new(Label::Str(label));
+                r.value = Some(value.unwrap_or(Label::Str("Not set")));
+                r
+            });
+            if edit.is_some() {
+                note(scene, 3, "Turn to set, OK for the next");
+            }
+        }
     }
 }
 
@@ -1314,7 +1535,10 @@ fn rows<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, folder: &Folder<'
 
 /// An empty list's message, and a smaller line under it.
 fn hint<'a>(scene: &mut Scene<'a>, p: &Palette, msg: &'a str, more: Option<&'a str>) {
-    scene.push(Rect::new(0, HEADER, WIDTH, HEIGHT - HEADER), Paint::Fill(p.bg));
+    scene.push(
+        Rect::new(0, HEADER, WIDTH, HEIGHT - HEADER),
+        Paint::Fill(p.bg),
+    );
     text(
         scene,
         Rect::new(0, 150, WIDTH, 20),
