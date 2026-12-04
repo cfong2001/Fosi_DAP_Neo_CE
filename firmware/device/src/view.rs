@@ -95,7 +95,7 @@ pub static COVERS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
 /// The longest a cover's slices may make a pass of the main loop, from
 /// its start.
-const PASS_MS: u32 = 6;
+const PASS_MS: u32 = 5;
 /// While the library comes up its slices may take the pass: the cover
 /// gets this much of each anyway.
 const SHARE_MS: u32 = 3;
@@ -909,10 +909,19 @@ impl View {
         let scene = unsafe { &mut *(*SCENE.0.get()).as_mut_ptr().cast::<Scene<'_>>() };
         let retained = &mut self.retained;
         let ui = &self.ui;
+        // The words a cover's decode keeps between slices; none once it
+        // ended, was dropped, or before its first slice.
+        let used = match &self.m.job {
+            // SAFETY: no slice runs during a frame.
+            Some(Job::Decoding(host)) if host.until != 0 => unsafe {
+                (*(*DECODER.0.get()).as_ptr()).work_used()
+            },
+            _ => 0,
+        };
         let mut paint = |eq: EqPart| {
             neo_ui::screens::build_with(ui, &state, now, &fonts, scene, eq);
             let damage = retained.update(scene);
-            flush(scene, &damage, &fonts, bus, panel);
+            flush(scene, &damage, &fonts, bus, panel, used);
             scene.clear();
         };
         // The EQ screens' code is in the "eq" overlay: they are built and
@@ -968,7 +977,11 @@ impl View {
         let focus = library::get().settings.look.focus;
         match &mut self.m.job {
             Some(Job::Decoding(host)) => {
-                host.until = until;
+                if host.until == 0 {
+                    // SAFETY: DECODER's only borrow; zero bytes are idle.
+                    unsafe { &mut *(*DECODER.0.get()).as_mut_ptr() }.start(COVER_SIDE);
+                }
+                host.until = until.max(1);
                 // SAFETY: the only borrows of DECODER, WORK and COVER
                 // while a cover decodes: no frame is being drawn, and the
                 // last cover's slice went with `self.m.cover`.
@@ -1124,8 +1137,8 @@ impl View {
             ff: false,
             until: 0,
         };
-        // SAFETY: DECODER's only borrow; zero bytes are an idle decoder.
-        unsafe { &mut *(*DECODER.0.get()).as_mut_ptr() }.start(COVER_SIDE);
+        // The first slice starts DECODER: until then the frames have all
+        // of WORK.
         self.m.job = Some(Job::Decoding(host));
         COVERS[0].fetch_add(1, Ordering::Relaxed);
     }
@@ -1488,13 +1501,19 @@ impl Framebuffer for Strip<'_> {
 /// The EQ screens with their overlay missing: nothing under the header.
 fn no_eq(_: &mut Scene<'_>, _: &Ui, _: &AppState<'_>, _: u32, _: &Fonts) {}
 
-fn flush(scene: &Scene, damage: &Damage, fonts: &Fonts, bus: &mut Board, panel: &Panel) {
-    // SAFETY: the only borrows of DECODER and of WORK past the words a
-    // cover's decode keeps, for this call (no cover decodes during a
+fn flush(
+    scene: &Scene,
+    damage: &Damage,
+    fonts: &Fonts,
+    bus: &mut Board,
+    panel: &Panel,
+    used: usize,
+) {
+    // SAFETY: the only borrow of WORK past the `used` words a cover's
+    // decode keeps, for this call (no cover decodes during a
     // frame), which waits for the last transfer before it ends; WORK is
     // word-aligned, and every pixel sent is written by `fill` first.
     let free = unsafe {
-        let used = (*(*DECODER.0.get()).as_ptr()).work_used();
         let work = &mut *(*WORK.0.get()).as_mut_ptr();
         let free = &mut work[used..];
         core::slice::from_raw_parts_mut(free.as_mut_ptr().cast::<u16>(), free.len() * 2)

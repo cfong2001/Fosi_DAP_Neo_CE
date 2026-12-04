@@ -175,6 +175,8 @@ fn slices_give_the_same_pixels() {
             };
             let mut out = vec![0u16; 190 * 190];
             decoder.start(190);
+            // The caller may use every work word until the first step.
+            work.fill(0xDEAD_BEEF);
             let (mut steps, mut used) = (0u32, 0);
             let got = loop {
                 let free = decoder.work_used();

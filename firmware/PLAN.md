@@ -623,6 +623,44 @@ core 1 or the guard needs to allow for it (unit 4n's). Not yet run on
 hardware: PendSV and the priorities on the silicon, the card's real
 multiple-block timing.
 
+Unit 4o status (2026-12-04): partly done in emulation; test_ui fails.
+Before is fab72d8, after is this unit's image, both in
+`tests/test_cover.py` (new), which plays tracks with covers on the
+timed card and skips to each. A cover now decodes in slices from a new
+`cover` overlay (7,996 bytes) while the frames go on. Thread time of a
+decode, before and after (the before figure is one main-loop pass):
+baseline 500 px 632 and 438 ms, 1200 px (977 KiB) 3,088 and 1,762 ms,
+1400 px 4,216 and 2,393 ms; the 1200 px cover reaches the screen in
+2,493 ms. The scaled IDCTs give the gain: 1200 px decodes at 1/2 scale
+and 3000 px at 1/8. During the 1200 px decode a Vol+ tap and a wheel
+detent reach the DAC in 1 ms and nothing underruns. Progressive files
+showed no cover before; now every size tried shows: 100, 300, 500,
+1000, 1600 and 3000 px and an 800 px greyscale, in 32 to 940 ms of the
+thread (DESIGN.md, "Covers", lists the sizes that fit). The cover
+already stayed cached for the playing track (COVER); test_cover checks
+that leaving and returning to Now Playing starts no decode. Longest
+pass without a frame: 4.9 to 7.9 ms for the baseline files and the
+large progressive ones, but 9.0 ms (100 px) and 10.3 ms (500 px) for
+small progressive files, where a skipped AC refinement scan or an MCU
+row's reduction runs past the deadline. Frames entered at most 18.2 ms
+apart while the baseline files decode; the one frame that shows a
+cover under 144 px (the 100, 500, 1000 and 800 px progressive files,
+which decode to 62 to 125 px) takes 28.7 ms, the cost of drawing a
+cover scaled up, which baseline covers that small already paid. Open:
+test_ui's queue screens fail (dev_queue, dev_queue_removed,
+dev_queue_plays, dev_queue_after, dev_lock, and dev_queue_after on the
+second boot): the three adds to the queue wait in `Library::sync_queue`
+because `Player::settled` stays false while paused, and apply only
+when playback resumes; no decode runs then (view.rs COVERS shows 1
+started, 1 finished) and holding slices until the library is up did
+not change it, so the cause is a timing change in how the player and
+the library meet at boot, not found yet. RAM: 2,032 bytes less free
+(17,648), for the decoder's state (1,932 of `.bss`). Module 0's code
+went from 156,400 to 153,544 bytes: the decoder moved to the overlay.
+Not run in this unit: test_boot, test_play, test_frame, test_latency,
+test_eq, test_output, test_update, test_settings_write, test_short,
+test_watchdog, ui-sim's check; nothing on hardware.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
@@ -747,3 +785,5 @@ before reset is done, unit 4n). Check: battery current measured against patched 
 | 2026-12-03 | The library's slices stage all of STAGED while it comes up (`Player::stage_deep`) | the index commit holds the engine lock 25 ms on a timed card, past the 20 ms the output usually stages |
 | 2026-12-03 | Track data through a 4 KiB read-ahead, the FAT through a 2 KiB read-ahead, covers 4 KiB at a time | a CMD17 costs about 0.3 ms of core 0 on the timed card, a CMD18 257 us plus 51 us a block; sharing the directory cache with the FAT made the build evict its own directory runs and come up late |
 | 2026-12-03 | The link serves input once every 4 ms while core 1 holds 100 ms of PCM | core 1 may decode its whole ring ahead at once, and a read a millisecond then took half of core 0; below 100 ms the pace does not apply, so starts are not slowed |
+| 2026-12-04 | Covers decode in slices from the `cover` overlay, the decoder's state in module 0 | a 977 KiB cover held one pass for 3,088 ms; the window holds one overlay at a time, so the state cannot live in it |
+| 2026-12-04 | The JPEG decoder reduces in the IDCT (1/2, 1/4, 1/8) and keeps progressive coefficients in COVER | free RAM is 17,648 bytes; COVER is idle while its cover decodes |

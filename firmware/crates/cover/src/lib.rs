@@ -652,6 +652,11 @@ impl Decoder {
     ) -> Result<Option<(u16, u16)>, Error> {
         let (sums, rest) = work.split_at_mut(SUMS);
         let (input, planes) = rest.split_at_mut(INPUT / 4);
+        // The sums start at zero; emit clears them after each row. The
+        // caller may use the work words until the first slice.
+        if self.mode == Mode::Open {
+            sums.fill(0);
+        }
         let mut io = Io {
             host,
             buf: bytes(input),
