@@ -187,6 +187,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "neo-usb"
+version = "0.0.0"
+dependencies = [
+ "neo-hal",
+ "neo-hal-regs",
+]
+
+[[package]]
 name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
