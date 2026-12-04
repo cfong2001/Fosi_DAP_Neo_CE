@@ -10,7 +10,7 @@ The design and the milestone plan are in [DESIGN.md](DESIGN.md).
 This image has not run on a player yet.
 Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release.
 
-Current image: `out/neo.img`, SHA-256 `1da402ca683d2f799a24b0c3269db03cc62353af2385c4578d2a3d89da44ec73` (PINS.txt).
+Current image: `out/neo.img`, SHA-256 `fe0e162bf3cf8e3874e388b47abce984a32be41ce894828d8f2c4e45fd1303cf` (PINS.txt).
 A clean build gives the same bytes.
 Every test under `tests/` passes on it in emulation, and the flash gate accepts it.
 Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM, not to any firmware module.
@@ -100,7 +100,7 @@ Known limits of this candidate:
 - 352.8 and 384 kHz files do not play, and odd rates such as 37.8 kHz stay silent while the screen shows their rate.
 - Bluetooth is only an indicator, and there is no clock.
 - At most 8 presets of the listener's own. An edit with all 8 taken changes the card's curve instead.
-- Both cores always run at stock's lossless clocks (205.7 and 480 MHz). Clock profiles and idle power saving are not done yet, so battery life will be shorter than stock's.
+- Clock profiles stop at stock's 96 MHz floor. Battery current has not been measured on a player.
 - A skip to a track at another rate drains the output first, so there is a short silence.
 
 Latency (`tests/test_latency.py`, both cores emulated at the clocks the image sets at boot, core 0 at 205.7 MHz and core 1 at 480 MHz, one instruction per cycle (assumed), 31 EQ bands at 44.1 kHz, a 977 KiB cover decoding and full redraws): a volume step reaches the DAC within 1 ms of the key; a pause is silent 6 to 8 ms after OK comes up (the 2 ms fade-out starts before) and a resume sounds within 6 ms; a skip to the next file of the same decoder plays its first sample 11 ms after the hold counts as long; no underrun. The highlighted track now runs ahead of what you hear by the staged 20 ms and the 6 ms ring, not 0.37 s.
