@@ -419,6 +419,7 @@ impl Reader for SdFile {
 struct Build {
     step: fn(&mut Builder, &mut Index<'static>, &mut Sd, &mut Tags, &mut Staged) -> Step,
     settings: fn(&mut Settings, &[u8]),
+    write: fn(&Settings, &mut [u8]) -> Option<usize>,
 }
 
 fn build_step(
@@ -433,12 +434,14 @@ fn build_step(
 
 crate::overlay! {
     /// A slice of the index's build: about 4.5 KB of code that runs only
-    /// while a card is indexed, and the settings parser, which runs once a
-    /// mount. A build whose overlay does not load fails, and the library
-    /// comes up empty.
+    /// while a card is indexed, the settings parser, which runs once a
+    /// mount, and the settings writer, which runs once a save. A build
+    /// whose overlay does not load fails, and the library comes up empty;
+    /// a save fails as a card write would.
     static BUILD: Build = "build", Build {
         step: build_step,
         settings: Settings::read,
+        write: Settings::write,
     };
 }
 
@@ -1454,7 +1457,7 @@ impl Library {
     #[cfg_attr(feature = "read-only", allow(dead_code))]
     fn settings_text(&self) -> Option<(&'static mut [u8; MAX_BYTES], usize)> {
         let text = cfg_text();
-        let len = self.settings.write(text)?;
+        let len = BUILD.call(|t| (t.write)(&self.settings, text))??;
         Some((text, len))
     }
 

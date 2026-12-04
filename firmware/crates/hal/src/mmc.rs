@@ -14,6 +14,8 @@
 //! registration and no NVIC line is enabled. It keeps stock's interrupt
 //! mask and enable bit, which only route the controller's request line.
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use neo_hal_regs::{Bus, Reg, cru, grf, masked_write, sdmmc};
 
 use crate::clock::{self, Clocks, Line, MicroDelay};
@@ -327,6 +329,11 @@ fn update_clock(bus: &mut impl Bus, slot: Slot) -> Result<(), Error> {
 /// Stops the card clock and starts it again at most `khz`; returns the
 /// rate it runs at (stock 0x0305e21c).
 pub fn set_clock(bus: &mut impl Bus, slot: Slot, source: Source, khz: u32) -> Result<u32, Error> {
+    TARGET_KHZ[slot as usize].store(khz, Ordering::Relaxed);
+    let source = match PLL_KHZ.load(Ordering::Relaxed) {
+        0 => source,
+        pll_khz => Source::Pll(pll_khz * 1000),
+    };
     let source_khz = source.khz();
     let (cru_div, clkdiv) = dividers(source_khz, khz);
     slot.write(bus, sdmmc::CLKENA, 0);
@@ -344,9 +351,31 @@ pub fn set_clock(bus: &mut impl Bus, slot: Slot, source: Source, khz: u32) -> Re
     Ok(card_khz(source_khz, (cru_div, clkdiv)))
 }
 
+/// Each slot's card clock as last asked of [`set_clock`], in kHz; 0 for a
+/// slot parked or never clocked.
+static TARGET_KHZ: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+/// The PLL's rate since the last [`retime`], in kHz, which [`set_clock`]
+/// then uses whatever source it is given; 0 before any.
+static PLL_KHZ: AtomicU32 = AtomicU32::new(0);
+
+/// Clocks every slot that has a card clock again from the PLL at
+/// `pll_hz`, at the rate last asked for it, and every [`set_clock`] after
+/// that from there too: around a change of the PLL (unit 4p). The cards
+/// must be idle.
+pub fn retime(bus: &mut impl Bus, pll_hz: u32) {
+    PLL_KHZ.store(pll_hz / 1000, Ordering::Relaxed);
+    for slot in [Slot::Card, Slot::Internal] {
+        let khz = TARGET_KHZ[slot as usize].load(Ordering::Relaxed);
+        if khz != 0 {
+            let _ = set_clock(bus, slot, Source::Pll(pll_hz), khz);
+        }
+    }
+}
+
 /// Stops the card clock and the controller's bus clock, as stock leaves
 /// an empty slot (0x0305f9e4).
 pub fn park(bus: &mut impl Bus, slot: Slot) -> Result<(), Error> {
+    TARGET_KHZ[slot as usize].store(0, Ordering::Relaxed);
     slot.write(bus, sdmmc::CLKENA, 0);
     let stopped = update_clock(bus, slot);
     clock::gate(bus, slot.bus_gate(), false);

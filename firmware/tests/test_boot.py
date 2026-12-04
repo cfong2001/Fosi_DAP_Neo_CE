@@ -62,7 +62,6 @@ UP_LIMIT_MS = 20_000
 UP_SETTLE_MS = 150
 SCREEN_OFF_MS = 30_000      # the settings' default (neo_playback::settings)
 FADE_MS = 150               # neo_hal::backlight::FADE_MS
-PWM0_PERIOD = 0x400F0004
 # A pass while the library comes up may hold the EQ design of the first
 # track (test_play's 31 bands take tens of millions of instructions in one
 # pass), which the card's timing can move out of the boot's budget.
@@ -367,9 +366,16 @@ def boot_times(board):
     return frame_ms, fade[0][0], lit
 
 
-def lit(board, duty):
-    """The share of the PWM period the backlight is lit at a duty (its low time)."""
-    return 1 - duty / board.word(PWM0_PERIOD)
+def changes(lit):
+    """The (ms, share lit) of the writes that change the light: a change of
+    clock profile writes the duty again for the new PWM period (unit 4p),
+    and those writes are left out."""
+    out, period = [], None
+    for ms, share, now in lit:
+        if not (out and now != period and abs(share - out[-1][1]) < 1e-3):
+            out.append((ms, share))
+        period = now
+    return out
 
 
 def check_screen_off(raw):
@@ -381,32 +387,31 @@ def check_screen_off(raw):
     board.pins[POWER_KEY] = 0
     for _ in range(300):
         board.lap(REDRAW_LIMIT)
-    ctrl, writes = len(board.pwm_ctrl), len(board.pwm_duty)
-    level = board.pwm_duty[-1][1]
+    ctrl, writes = len(board.pwm_ctrl), len(board.pwm_lit)
+    level = board.pwm_lit[-1][1]
     start = board.ms
     while board.ms - start < SCREEN_OFF_MS + 1000:
         board.lap(REDRAW_LIMIT)
-    idle = board.pwm_duty[writes:]
-    dark = board.word(PWM0_PERIOD)
-    assert idle and idle[-1][1] == dark, f'the screen did not go dark: {idle[-3:]}'
+    idle = changes(board.pwm_lit[writes - 1:])[1:]
+    assert idle and idle[-1][1] == 0, f'the screen did not go dark: {idle[-3:]}'
     dim_from = idle[0][0]
-    dim = next(duty for ms, duty in idle if ms >= dim_from + FADE_MS)
-    dark_from = next(ms for ms, duty in idle if lit(board, duty) < lit(board, dim) - 0.001)
-    dark_at = next(ms for ms, duty in idle if duty == dark)
-    share = lit(board, dim) / lit(board, level)
+    dim = [share for ms, share in idle if ms <= dim_from + FADE_MS + 5][-1]
+    dark_from = next(ms for ms, share in idle if share < dim - 0.001)
+    dark_at = next(ms for ms, share in idle if share == 0)
+    share = dim / level
     assert abs(share - 0.30) < 0.01, f'the dim stage is {share:.3f} of the level'
     assert 4990 <= dark_from - dim_from <= 5010, f'dimmed {dark_from - dim_from} ms before dark'
     assert FADE_MS - 5 <= dark_at - dark_from <= FADE_MS + 5, f'faded out in {dark_at - dark_from} ms'
-    writes = len(board.pwm_duty)
+    writes = len(board.pwm_lit)
     board.pins[OK_KEY] = 0
     for _ in range(20):
         board.lap(REDRAW_LIMIT)
     board.pins[OK_KEY] = 1
     for _ in range(300):
         board.lap(REDRAW_LIMIT)
-    wake = board.pwm_duty[writes:]
-    assert wake and wake[-1][1] == level, f'OK did not bring the level back: {wake[-3:]}'
-    back = next(ms for ms, duty in wake if duty == level) - wake[0][0]
+    wake = changes(board.pwm_lit[writes - 1:])[1:]
+    assert wake and abs(wake[-1][1] - level) < 0.002, f'OK did not bring the level back: {wake[-3:]}'
+    back = next(ms for ms, share in wake if abs(share - level) < 0.002) - wake[0][0]
     assert len(board.pwm_ctrl) == ctrl, 'the PWM was restarted, not only its duty written'
     return share, dark_from - dim_from, dark_at - dark_from, back
 

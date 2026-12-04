@@ -21,6 +21,13 @@ clock switch and boot has nothing for them to act on:
 
 The fixture ends with `record` and the clock record the solver leaves at
 0x030064e0, which stock_oracle.py seeds into every other recording.
+
+clock_<profile> runs the same solver from the lossless clocks, with the
+cores on the PLL and the lossless record in place, as stock changes
+clocks while it plays, for the rows whose clocks this image's lower
+profiles take (crates/hal/src/clock.rs, PROFILES): none (the solver's
+floor, row 1), row 6 (MP3 above 128 kbit/s), row 10 (AAC) and row 14
+(Ogg). analysis/clock_table.md section 5 decodes the rows.
 """
 
 CRU = 0x40180000
@@ -66,6 +73,13 @@ class Cru:
             self.regs[offset] = self.regs.get(offset, 0) & ~mask | value & mask
 
 
+# The rows each lower profile is stock's solver output for.
+PROFILE_ROWS = {'floor': 0, 'mp3': 1 << 6, 'aac': 1 << 10, 'ogg': 1 << 14}
+# The lossless clock words, as the switch to them leaves the CRU.
+LOSSLESS = {0x00: 0x1168, PLL_CON1: 0x1046, PLL_CON2: 0x08000000, MODE: 1, CLKSEL0: 0x2006,
+            CLKSEL1: 0x200}
+
+
 def seed(stock):
     """Puts the lossless clock record in place, as stock holds it while it
     plays a lossless file."""
@@ -86,5 +100,24 @@ def clock_apply(stock_class, image):
     return lines + ['record ' + ' '.join(str(hz) for hz in record)]
 
 
+def clock_change(stock_class, image, rows):
+    """The solver for `rows` from the lossless clocks."""
+    events = []
+    cru = Cru(events)
+    cru.regs.update(LOSSLESS)
+    stock = stock_class(image, modules=(0,), devices={CRU: cru}, clocks=True)
+    stock.events = events
+    stock.stubs.update({address: None for address in STUBS})
+    stock.take()
+    stock.call(SOLVER, rows & 0xFFFFFFFF, rows >> 32)
+    lines = [f'set {CRU + offset:#010x} {value:#010x}' for offset, value in sorted(LOSSLESS.items())]
+    lines += stock.take()
+    record = tuple(stock.word(CLOCKS + 4 * index) for index in range(len(RECORD)))
+    return lines + ['record ' + ' '.join(str(hz) for hz in record)]
+
+
 def record(stock_class, image):
-    return {'clock_apply': clock_apply(stock_class, image)}
+    fixtures = {'clock_apply': clock_apply(stock_class, image)}
+    for name, rows in PROFILE_ROWS.items():
+        fixtures[f'clock_{name}'] = clock_change(stock_class, image, rows)
+    return fixtures

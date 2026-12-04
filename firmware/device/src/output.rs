@@ -15,7 +15,9 @@
 //! documented, and DESIGN.md, "Audio output", gives the bound used here.
 //! Stop mutes first, then is the overlay's close (0x0308a926).
 //!
-//! Only a change of rate stops the clocks. A stream in another width or
+//! Only a change of rate and a pause of [`PARK_MS`] with the screen dark
+//! stop the clocks; the pause keeps what is staged, and the output starts
+//! again on silence when the screen lights. A stream in another width or
 //! channel count at the same rate joins the one before it in the ring
 //! ([`Sink::change`]); before a change of rate the last 2 ms queued fade
 //! out (`Staging::end_here`), so the stop starts from silence.
@@ -150,7 +152,11 @@ static SHORT: AtomicBool = AtomicBool::new(false);
 /// settles after a start.
 static GATE: AtomicBool = AtomicBool::new(false);
 /// The channel runs and the ring is the interrupt's.
-static LIVE: AtomicBool = AtomicBool::new(false);
+pub static LIVE: AtomicBool = AtomicBool::new(false);
+/// Refills since boot: a clock change waits for the next (`power`).
+pub static REFILLS: AtomicU32 = AtomicU32::new(0);
+/// The screen is off: a long pause parks the output (the thread's).
+pub static DARK: AtomicBool = AtomicBool::new(false);
 
 /// The ring and the refill's state: the engine's while the channel is
 /// stopped, the interrupt's while it runs.
@@ -194,6 +200,7 @@ pub fn refill() {
     if !LIVE.load(Ordering::Acquire) {
         return;
     }
+    REFILLS.store(REFILLS.load(Ordering::Relaxed).wrapping_add(1), Ordering::Release);
     let half = ring.half;
     let Some(feed) = ring.feed.as_mut() else {
         return;
@@ -223,9 +230,14 @@ enum Run {
     Running,
 }
 
-/// From a hold to silence in the ring: the half queued (2.9 ms at most),
-/// then the next one's 2 ms ramp, with margin.
-const HOLD_MS: u32 = 8;
+/// From a hold to silence in the ring: the rest of the half playing and
+/// the half already queued (2.9 ms each at most), then the next one's 2 ms
+/// ramp, 7.8 ms in all; 2 ms of silence before the DAC mutes.
+const HOLD_MS: u32 = 10;
+/// A pause this long with the screen dark parks the output: the DAC
+/// muted, the bit clock and the DMA stopped, the staged sound kept for the
+/// resume (unit 4p).
+const PARK_MS: u32 = 2000;
 
 /// I2S words per frame: two 24-bit words, whatever the stream.
 const WPF: usize = Width::Word24.words_per_frame();
@@ -255,6 +267,8 @@ pub struct Output {
     rising: Option<Rising>,
     run: Run,
     paused: bool,
+    /// When the pause began.
+    paused_at: u32,
     /// A refill ran short and no flush or format change came since: the
     /// next write is an underrun.
     dry: bool,
@@ -294,6 +308,7 @@ impl Output {
             rising: Some(rising),
             run: Run::Stopped,
             paused: false,
+            paused_at: 0,
             dry: false,
             waited_ms: 0,
             target_words: 0,
@@ -413,6 +428,12 @@ impl Output {
                 if SHORT.swap(false, Ordering::AcqRel) {
                     self.dry = true;
                 }
+                if self.paused
+                    && DARK.load(Ordering::Relaxed)
+                    && board::now_ms().wrapping_sub(self.paused_at) >= PARK_MS
+                {
+                    self.park();
+                }
             }
             Run::Settling(at) => {
                 if board::now_ms().wrapping_sub(at) as i32 >= 0 {
@@ -423,7 +444,10 @@ impl Output {
             }
             Run::Stopped => {
                 let held = STAGED.len();
-                if !self.dac_up || self.paused || held == 0 || self.mode.is_none() {
+                // Parked and lit again: on silence, so a resume is heard
+                // within a half.
+                let parked = self.paused && DARK.load(Ordering::Relaxed);
+                if !self.dac_up || parked || held == 0 || self.mode.is_none() {
                     return;
                 }
                 self.waited_ms += 1;
@@ -471,9 +495,10 @@ impl Output {
         self.run = Run::Settling(board::now_ms().wrapping_add(SETTLE_MS));
     }
 
-    /// Mutes the DAC, stops the bit clock and the DMA and drops what was
-    /// staged.
-    fn halt(&mut self) {
+    /// Mutes the DAC and stops the bit clock and the DMA. What is staged
+    /// stays: after a long pause the next start plays it, the ring's
+    /// halves holding only the pause's silence.
+    fn park(&mut self) {
         if self.run != Run::Stopped {
             let _ = dac::mute(&mut self.bus, true);
             // A refill that comes now leaves the ring alone.
@@ -483,6 +508,11 @@ impl Output {
             nvic::clear_pending(&mut self.bus, nvic::DMAC);
             self.run = Run::Stopped;
         }
+    }
+
+    /// [`Output::park`], and drops what was staged.
+    fn halt(&mut self) {
+        self.park();
         STAGED.reset();
         IN_RING.store(0, Ordering::Release);
         (self.dry, self.waited_ms) = (false, 0);
@@ -556,11 +586,13 @@ impl Sink for Output {
         }
         let bytes = format.frame_bytes() as usize;
         let frames = pcm.len() / bytes;
-        let stereo = format.channels == 2;
+        // Word `i` is sample `i` of a stereo frame run, and of a mono one
+        // sample `i / 2`, on both channels.
+        let mono = usize::from(format.channels != 2);
         // Bytes per sample, 2 or 3; a 16-bit sample is the top of a word.
         let size = usize::from(format.bits / 8);
         STAGED.push(WPF * frames, |i| {
-            let at = i / 2 * bytes + if stereo { i % 2 * size } else { 0 };
+            let at = (i >> mono) * size;
             let s = &pcm[at..at + size];
             let low = if size == 3 { u32::from(s[0]) << 8 } else { 0 };
             low | u32::from(s[size - 2]) << 16 | u32::from(s[size - 1]) << 24
@@ -577,8 +609,13 @@ impl Sink for Output {
     }
 
     /// A pause ramps down and holds, with the DMA running on silence, so
-    /// a resume is heard within a half too.
+    /// a resume is heard within a half too; after [`PARK_MS`] with the
+    /// screen dark the output parks, and starts on silence again when the
+    /// screen lights.
     fn pause(&mut self, paused: bool) {
+        if paused && !self.paused {
+            self.paused_at = board::now_ms();
+        }
         self.paused = paused;
         HOLD.store(paused, Ordering::Release);
     }

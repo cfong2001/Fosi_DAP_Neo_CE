@@ -10,7 +10,7 @@ The design and the milestone plan are in [DESIGN.md](DESIGN.md).
 This image has not run on a player yet.
 Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release.
 
-Current image: `out/neo.img`, SHA-256 `928e60aca30d00905c8d6e760186b479c82c09e4dabc401342bf72956542eb4f` (PINS.txt).
+Current image: `out/neo.img`, SHA-256 `1da402ca683d2f799a24b0c3269db03cc62353af2385c4578d2a3d89da44ec73` (PINS.txt).
 A clean build gives the same bytes.
 Every test under `tests/` passes on it in emulation, and the flash gate accepts it.
 Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM, not to any firmware module.

@@ -589,6 +589,11 @@ impl View {
         self.m.assets.is_some()
     }
 
+    /// A cover is being decoded or fitted: the clocks stay at the top.
+    pub fn decoding(&self) -> bool {
+        self.m.job.is_some()
+    }
+
     /// A card went in or out: browse its root, forget what was counted.
     pub fn card_changed(&mut self) {
         let library = library::get();
