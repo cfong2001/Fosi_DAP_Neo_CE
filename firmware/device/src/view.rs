@@ -1048,15 +1048,14 @@ impl View {
     }
 
     /// A cover decoded to `w` x `h` in COVER: shown as it is in focus
-    /// mode, or when smaller than the normal box; fitted to that box
-    /// first otherwise (`slice`).
+    /// mode; fitted to the normal box first otherwise (`slice`), larger or
+    /// smaller, so no frame scales it.
     fn decoded(&mut self, w: u16, h: u16, focus: bool) {
         let n = usize::from(w) * usize::from(h);
         // SAFETY: written by the decode; read here only.
         let pixels: &[u16] = unsafe { &(&*(*COVER.0.get()).as_ptr())[..n] };
         let top = Cover::new(w, h, pixels, 0).top;
-        let image = neo_ui::gfx::fit(neo_ui::screens::ART, w, h);
-        if focus || image.w as u16 > w || image.h as u16 > h {
+        if focus {
             self.show(w, h, top, None);
         } else {
             self.m.job = Some(Job::Fitting {

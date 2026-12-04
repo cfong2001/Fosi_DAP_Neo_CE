@@ -618,8 +618,10 @@ fn a_fitted_cover_draws_as_the_cover_it_came_from() {
         Canvas::new(&mut band, clip).cover(ART, cover, 10, 0x0841);
         px
     };
-    for (w, h) in [(190, 190), (190, 120), (150, 190), (144, 144)] {
-        let raw: Vec<u16> = (0..w * h).map(|_| noise()).collect();
+    for (w, h) in [(190, 190), (190, 120), (150, 190), (144, 144), (100, 100), (62, 62), (125, 90)] {
+        let mut raw: Vec<u16> = (0..w * h).map(|_| noise()).collect();
+        // Room to grow in, as COVER has.
+        raw.resize(190 * 190, 0);
         let mut kept = raw.clone();
         let (fw, fh) = fit_cover(&mut kept, w as u16, h as u16, ART).unwrap();
         // In slices of rows, as the device fits a cover between frames.
@@ -630,7 +632,7 @@ fn a_fitted_cover_draws_as_the_cover_it_came_from() {
         }
         let n = usize::from(fw) * usize::from(fh);
         assert!(sliced[..n] == kept[..n], "{w} x {h} cover fitted in slices");
-        let decoded = Cover::new(w as u16, h as u16, &raw, 0);
+        let decoded = Cover::new(w as u16, h as u16, &raw[..w * h], 0);
         let fitted = Cover {
             width: fw,
             height: fh,
@@ -649,7 +651,7 @@ fn a_fitted_cover_draws_as_the_cover_it_came_from() {
             );
         }
     }
-    // Smaller than its box: left as decoded.
+    // Smaller than its box, with no room to grow: left as decoded.
     let mut small = vec![0u16; 100 * 100];
     assert_eq!(fit_cover(&mut small, 100, 100, ART), None);
 }

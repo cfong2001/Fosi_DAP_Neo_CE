@@ -236,10 +236,22 @@ impl Bits {
 
     /// The next marker's code, skipping fill bytes and entropy data.
     fn marker<H: Host>(&mut self, io: &mut Io<'_, H>) -> Result<u8, Error> {
+        self.marker_or_pause(io, false)
+    }
+
+    /// As [`Bits::marker`], but with `pause` it asks [`Host::more`] every
+    /// 512 bytes and returns 0 when the slice is over: a skipped scan's
+    /// entropy data can run to many slices. Called again, it goes on.
+    fn marker_or_pause<H: Host>(&mut self, io: &mut Io<'_, H>, pause: bool) -> Result<u8, Error> {
         if let Some(m) = self.marker.take() {
             return Ok(m);
         }
+        let mut n = 0u32;
         loop {
+            n = n.wrapping_add(1);
+            if pause && n % 512 == 0 && !io.host.more() {
+                return Ok(0);
+            }
             if self.byte(io)? != 0xFF {
                 continue;
             }
@@ -711,8 +723,10 @@ impl Decoder {
     /// One marker segment, or a scan's header.
     fn segment<H: Host>(&mut self, io: &mut Io<'_, H>, out_len: usize) -> Result<(), Error> {
         let r = &mut self.bits;
-        let m = r.marker(io)?;
+        let m = r.marker_or_pause(io, true)?;
         match m {
+            // The slice ended inside entropy data: go on next time.
+            0 => {}
             0xC0..=0xC2 => {
                 if self.ncomp != 0 {
                     return Err(Error::Corrupt);

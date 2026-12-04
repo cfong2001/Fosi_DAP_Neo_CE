@@ -441,16 +441,18 @@ fn footprint(pixels: &[u16], sw: u16, sh: u16, dw: u16, dh: u16, dx: u16, dy: u1
 /// Scales a `width` x `height` cover in `pixels` to fit `rect`, with CE's
 /// contrast, in place, row-major from the start: the pixels
 /// [`Canvas::cover`] draws for `rect`, made once instead of every frame.
-/// Returns the new size, or `None` (the pixels left alone) when the cover
-/// is smaller than its fit, which an in-place pass cannot grow. Shrinking,
-/// each pixel's footprint lies at or after its own index in the source, so
-/// no pixel is overwritten before the last pixel that reads it.
+/// Returns the new size, or `None` (the pixels left alone) when `pixels`
+/// cannot hold the fit, or the fit grows one side and shrinks the other.
+/// Shrinking, each pixel's footprint lies at or after its own index in
+/// the source, so no pixel is overwritten before the last pixel that
+/// reads it. Growing, the pass runs backwards for the same reason.
 pub fn fit_cover(pixels: &mut [u16], width: u16, height: u16, rect: Rect) -> Option<(u16, u16)> {
     fit_cover_rows(pixels, width, height, rect, 0..u16::MAX)
 }
 
 /// [`fit_cover`]'s output rows `rows` only, so the pass can be split:
 /// called for consecutive ranges from row 0, it gives the same pixels.
+/// A growing fit counts its rows from the bottom.
 pub fn fit_cover_rows(
     pixels: &mut [u16],
     width: u16,
@@ -463,11 +465,20 @@ pub fn fit_cover_rows(
     }
     let image = fit(rect, width, height);
     let (dw, dh) = (image.w as u16, image.h as u16);
-    if dw > width || dh > height {
+    let grows = dw >= width && dh >= height && (dw, dh) != (width, height);
+    if !grows && (dw > width || dh > height) {
         return None;
     }
-    for dy in rows.start..rows.end.min(dh) {
-        for dx in 0..dw {
+    if grows && pixels.len() < usize::from(dw) * usize::from(dh) {
+        return None;
+    }
+    for r in rows.start..rows.end.min(dh) {
+        // Growing, rows run from the bottom and pixels from the right:
+        // each output pixel reads one source pixel at or before its own
+        // index, and every pixel written already lies after it.
+        let dy = if grows { dh - 1 - r } else { r };
+        for i in 0..dw {
+            let dx = if grows { dw - 1 - i } else { i };
             let p = footprint(pixels, width, height, dw, dh, dx, dy);
             pixels[usize::from(dy) * usize::from(dw) + usize::from(dx)] = p;
         }
