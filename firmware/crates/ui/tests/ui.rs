@@ -601,7 +601,7 @@ fn audible_inputs_agree_with_the_interface() {
 /// draws the same pixels as the cover resampled at every frame.
 #[test]
 fn a_fitted_cover_draws_as_the_cover_it_came_from() {
-    use neo_ui::gfx::{Canvas, Rect, fit_cover};
+    use neo_ui::gfx::{Canvas, Rect, fit_cover, fit_cover_rows};
     let mut seed = 0x1234_5678u32;
     let mut noise = move || {
         seed ^= seed << 13;
@@ -622,6 +622,14 @@ fn a_fitted_cover_draws_as_the_cover_it_came_from() {
         let raw: Vec<u16> = (0..w * h).map(|_| noise()).collect();
         let mut kept = raw.clone();
         let (fw, fh) = fit_cover(&mut kept, w as u16, h as u16, ART).unwrap();
+        // In slices of rows, as the device fits a cover between frames.
+        let mut sliced = raw.clone();
+        for from in (0..fh).step_by(7) {
+            let got = fit_cover_rows(&mut sliced, w as u16, h as u16, ART, from..from + 7);
+            assert_eq!(got, Some((fw, fh)));
+        }
+        let n = usize::from(fw) * usize::from(fh);
+        assert!(sliced[..n] == kept[..n], "{w} x {h} cover fitted in slices");
         let decoded = Cover::new(w as u16, h as u16, &raw, 0);
         let fitted = Cover {
             width: fw,

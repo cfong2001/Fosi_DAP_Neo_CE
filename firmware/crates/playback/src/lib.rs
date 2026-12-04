@@ -523,6 +523,8 @@ where
         if current.is_some() {
             self.stage = Stage::Decoding(place);
             self.prepared = self.prepare_after(place);
+        } else if self.stage == Stage::Following(old) {
+            self.stage = Stage::Following(place);
         }
         true
     }
@@ -543,6 +545,8 @@ where
             Stage::Decoding(_) => self
                 .current()
                 .is_some_and(|tag| self.audible.is_none_or(|a| a.tag == tag)),
+            // The cursor's stream ended and nothing after it is open yet.
+            Stage::Following(t) => t == self.cursor,
             _ => false,
         };
         settled && self.restart.is_none()
@@ -575,6 +579,27 @@ where
             self.jump(self.cursor.saturating_sub(1));
         } else {
             self.jump(self.cursor);
+        }
+    }
+
+    /// While paused with core 1 already on the next track, the queue after
+    /// the cursor cannot change ([`Player::settled`]) until the next track
+    /// is heard. Reopens the cursor's track at the frame heard instead;
+    /// its stream then waits at its end until play resumes, so a queue
+    /// edit made while paused applies at once. Nothing is heard while
+    /// paused. Whether it reopened.
+    pub fn settle_paused(&mut self) -> bool {
+        let ahead = matches!(self.stage, Stage::Decoding(t) if t != self.cursor);
+        match self.audible {
+            Some(a) if self.transport == Transport::Paused
+                && self.restart.is_none()
+                && ahead
+                && a.track == self.cursor =>
+            {
+                self.seek(u32::try_from(a.frame).unwrap_or(u32::MAX));
+                true
+            }
+            _ => false,
         }
     }
 
@@ -846,7 +871,11 @@ where
             self.start(track, frame);
         }
         match self.stage {
-            Stage::Following(track) if self.core1.can_follow() => self.hand_off(track, false),
+            Stage::Following(track)
+                if self.core1.can_follow() && self.transport != Transport::Paused =>
+            {
+                self.hand_off(track, false);
+            }
             Stage::Reloading(track) if self.core1.pcm_held() == 0 => self.boot(track),
             Stage::Closing
                 if !self.core1.busy() && self.core1.pcm_held() == 0 && self.sink.pending() == 0 =>
@@ -1055,11 +1084,13 @@ where
                     self.notices
                         .push(Notice::TrackFailed(track, Error::Decode(status)));
                 }
-                if self.core1.can_follow() {
+                if self.core1.can_follow() && self.transport != Transport::Paused {
                     self.hand_off(track, false);
                 } else {
-                    // Every stream record is taken by PCM still to play:
-                    // what follows opens once the oldest has played.
+                    // Every stream record is taken by PCM still to play,
+                    // or playback is paused: what follows opens once the
+                    // oldest has played, or on resume. Until then the
+                    // queue after the track may change (`settled`).
                     self.stage = Stage::Following(track);
                 }
             }

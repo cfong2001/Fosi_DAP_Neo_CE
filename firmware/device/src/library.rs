@@ -715,6 +715,11 @@ impl Library {
     }
 
     /// The library is coming up: [`Library::step`] has work.
+    /// Queue edits wait for the player to settle ([`Library::sync_queue`]).
+    pub fn edits_waiting(&self) -> bool {
+        self.edits.iter().any(Option::is_some)
+    }
+
     pub fn coming_up(&self) -> bool {
         !matches!(self.job, Job::Idle)
     }

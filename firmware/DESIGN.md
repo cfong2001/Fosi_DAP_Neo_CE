@@ -230,6 +230,7 @@ At boot `overlay::open` reads the directory from the package the image booted fr
 
 - `lyrics` (unit 4d): finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`), 3,930 bytes. The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
 - `build` (unit 4j): a slice of the library's build (`neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it), 5,208 bytes. The thread runs it for each build slice, only while the library is built: after a card change, or when the census disagrees with the index file. The census, the index loading and the checked open stay in module 0. A track start that loads the EQ design or the lyrics meanwhile displaces it, and the next slice loads it again (about 0.6 ms, from the loading cost below).
+- `cover` (unit 4o): the JPEG decoder (`neo_cover::Decoder::step` and all under it: the Huffman and marker reading, the 8, 4, 2 and 1-point IDCTs, the progressive scans, the box filter), 7,996 bytes. The thread runs it a slice a pass while a cover decodes; its state lives in module 0 (`DECODER`, 1,932 bytes of `.bss`), so the window can hold another overlay between slices and the next slice loads it again.
 
 Module 0 went from 165,296 to 147,632 bytes of code, 23,396 left: the overlays took 18,424 bytes out of the graph link's 166,056, and the loader with its two callers costs 760.
 The directory takes 416 bytes of `.bss`; HIGH_RAM is unchanged.
@@ -238,12 +239,29 @@ Loading costs about 22.7 core-0 instructions a byte from the eMMC, CRC included 
 With lyrics on, the EQ design and the lyrics share the window, so a track start that also needs a design (another rate, not designed ahead) loads both in turn. `tests/test_latency.py` records every load from power-on: the lyrics overlay takes 102,283 thread instructions (0.51 ms), the EQ design's 278,354 (1.39 ms), so the pair costs 1.9 ms of the thread at such a track start, beside a cover decode of milliseconds to seconds; in that walk the boot's design displaces the lyrics overlay once, the next track loads it again, and the two tracks after find it in place. Keeping the lyrics' parse in module 0 instead would cost about 3.9 KB of its 18.7 KB left.
 The loader reads the eMMC a sector per engine lock (Font B's glyph reads take the lock too), since the engine reads core-1 programs from the same eMMC in its own context: the two never share the host, and the engine waits one sector's read at most. Before unit 4d the thread read it unlocked, which emulation cannot show going wrong, as its eMMC model answers each command at once.
 
+## Covers
+
+The thread decodes the playing track's cover in slices (`View::slice`, unit 4o). `follow_cover` only notes the picture's place in the file; each pass then runs the decoder from the `cover` overlay until 5 ms after the pass started (at least 3 ms while the library comes up) and a millisecond before the next frame is due, then the frame, if one is due, draws with what WORK has left. A pass that ran a slice draws no frame, and no slice runs while a frame must be drawn at once (`urgent`) or on the EQ screens, whose frames need the window. The decoder checks the time through `Host::more` after each MCU, each marker segment and each MCU row it restores; a segment it skips whole (an AC refinement scan of a kept file) and the reduction of an MCU row run on past the deadline, which is where the longest passes come from.
+
+Until the cover is ready Now Playing shows the track's text and the no-art tile; the cover then replaces the tile in one frame. Covers that fit Now Playing's 144 px box are reduced to it in place, 8 rows a slice (`gfx::fit_cover_rows`), before they show, so the box never shows a half-reduced cover.
+
+The JPEG decoder (`crates/cover`, T.81) reduces in the IDCT: an image at least 2, 4 or 8 times the 190 px target side decodes at 1/2, 1/4 or 1/8 scale (4-point, 2-point or DC-only IDCTs), so no cover runs a full 8-point IDCT unless it is under 380 px. A box filter then takes it to at most 190 px.
+
+Progressive files decode within COVER's 72,200 bytes, with no other RAM:
+
+- An image at least 8 times the target (1,520 px and up) whose first scan holds the DC of every component, as libjpeg and Pillow write it, decodes from that scan's DC alone at 1/8 scale, streaming like a baseline file; the later scans are skipped.
+- Smaller images keep their coefficients in COVER at the coarsest scale that fits, 64, 16, 4 or 1 of each block's 64 (k of 8, 4, 2 or 1 a side), as 16-bit values; the AC refinement scans are skipped, the first AC pass of each coefficient counted at the middle of its range. At 4:2:0 that is up to about 155 px at k 8, about 310 px at k 4, about 620 px at k 2 and about 1,240 px at k 1. An image too large for k 1 shows when its first scan is an interleaved DC scan, and the no-art tile otherwise.
+
+So every progressive cover from Pillow or libjpeg's defaults shows; one written with a component-by-component DC scan above about 1,240 px (4:2:0) shows the tile. There is no PNG decoder: a PNG cover shows the tile, as before.
+
+The decoded cover stays in COVER for the playing track: leaving and coming back to Now Playing draws it again without a decode. A new track, a card change or focus mode's larger box decodes again.
+
 ## The guard
 
 A hang in any context, a fault or a panic restarts the player (`device/src/guard.rs`, unit 4n).
 
 The watchdog runs as stock runs it (0x030612a4): interrupt first, reset on the second timeout, and stock's timeout of 2^29 pclk cycles, 10.44 s at 51.4 MHz.
-That is long enough for the longest single pass of the main loop (a large cover's decode); 2.6 s would have been enough for every test here but not for an unknown cover.
+Since unit 4o a cover decodes in slices of at most 5 ms of a pass, so no pass of the main loop comes near it; before, a 977 KiB cover held one pass for 3,088 ms and a 1,334 KiB one for 4,216 ms.
 `guard::start` starts it after the update overlay returns, so it never cuts an install short; `power_off` gates its clock off first, as the SDK's close does, since the enable bit cannot be cleared.
 The main loop feeds it at the end of each pass (`guard::feed`), and only when two things hold:
 
@@ -314,7 +332,7 @@ Hardware has not run this layout.
 - **STAGED**, 64 KiB. Its 20 ms target needs at most 30 KiB (192 kHz, 24 bits), but before a program reload the player moves core 1's PCM out into the whole queue so the output plays through the reload. `tests/test_latency.py` joins FLAC to ALAC at 192 kHz and 24 bits with no gap: the ALAC's first word comes 38 ms after the FLAC's last was staged, with 9.3 ms still staged of the 42.7 ms the queue holds at that rate. At 96 kHz the same join took 33 ms with 52 ms left (unit 4e's probe). A smaller queue would run the output dry at 176.4 and 192 kHz.
 - **ARENA**, 160 KiB. It sets the library's capacity. 20,000 tracks in 212 folders take 42,672 bytes before the play order and 82,672 with it (`tests/test_library.py`); 36,000 tracks take 144,000 bytes for the tracks and their places, and the claim of about 36,000 leaves the rest for about 1,600 folders. A build uses the free top as scratch (the album table and one folder's sort keys).
 - **COVER**, 72,200: the 190 px cover, kept while Now Playing can show it. **BLOB**, 37,888: the fonts and icons every frame draws from. **RING**, 8,280: two halves of 512 frames at 176.4 and 192 kHz.
-- **WORK**, 19,424 since unit 4l (15,840 before), is already lent twice: the JPEG decoder's scratch while a cover decodes, the drawing strips otherwise. The cover decode cannot share with the library's build scratch: at power-on the resumed track's cover decodes while the library comes up. The EQ design has no buffer of its own: its 31 bands go back by value on the thread's stack.
+- **WORK**, 19,424 since unit 4l (15,840 before), is already lent twice: the JPEG decoder's scratch while a cover decodes, the drawing strips otherwise. Since unit 4o the two share it during a decode: the decoder keeps at most 15,616 bytes between slices (`Decoder::work_used`: 2,304 of output sums, the 4 KiB input, 9,216 of planes) and the frames draw from the rest, in strips of 3 rows at least. The cover decode cannot share with the library's build scratch: at power-on the resumed track's cover decodes while the library comes up. The EQ design has no buffer of its own: its 31 bands go back by value on the thread's stack.
 
 ### The reserve
 

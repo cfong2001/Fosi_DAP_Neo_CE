@@ -498,7 +498,7 @@ fn run(mut bus: Board) -> ! {
             view.urgent = true;
         }
         design_eq();
-        view.follow();
+        view.follow(ms);
         let snap = Snap::take();
         let transport = match snap.transport {
             Transport::Stopped => 0,
@@ -698,6 +698,8 @@ pub fn sync_queue(player: &mut Play) {
     let cursor = player.position().0;
     if library::get_mut().sync_queue(player.settled(), cursor) {
         player.requeue(cursor);
+    } else if library::get().edits_waiting() {
+        player.settle_paused();
     }
 }
 

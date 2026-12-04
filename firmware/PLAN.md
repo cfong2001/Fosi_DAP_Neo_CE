@@ -661,6 +661,44 @@ test_frame and test_latency fail as on dev, with the same messages.
 Not yet run on hardware: the analog pop of a gain change, which register
 drives which channel, and the limiter's sound are not measured.
 
+Unit 4o status (2026-12-04): partly done in emulation; test_ui fails.
+Before is fab72d8, after is this unit's image, both in
+`tests/test_cover.py` (new), which plays tracks with covers on the
+timed card and skips to each. A cover now decodes in slices from a new
+`cover` overlay (7,996 bytes) while the frames go on. Thread time of a
+decode, before and after (the before figure is one main-loop pass):
+baseline 500 px 632 and 438 ms, 1200 px (977 KiB) 3,088 and 1,762 ms,
+1400 px 4,216 and 2,393 ms; the 1200 px cover reaches the screen in
+2,493 ms. The scaled IDCTs give the gain: 1200 px decodes at 1/2 scale
+and 3000 px at 1/8. During the 1200 px decode a Vol+ tap and a wheel
+detent reach the DAC in 1 ms and nothing underruns. Progressive files
+showed no cover before; now every size tried shows: 100, 300, 500,
+1000, 1600 and 3000 px and an 800 px greyscale, in 32 to 940 ms of the
+thread (DESIGN.md, "Covers", lists the sizes that fit). The cover
+already stayed cached for the playing track (COVER); test_cover checks
+that leaving and returning to Now Playing starts no decode. Longest
+pass without a frame: 4.9 to 7.9 ms for the baseline files and the
+large progressive ones, but 9.0 ms (100 px) and 10.3 ms (500 px) for
+small progressive files, where a skipped AC refinement scan or an MCU
+row's reduction runs past the deadline. Frames entered at most 18.2 ms
+apart while the baseline files decode; the one frame that shows a
+cover under 144 px (the 100, 500, 1000 and 800 px progressive files,
+which decode to 62 to 125 px) takes 28.7 ms, the cost of drawing a
+cover scaled up, which baseline covers that small already paid. Open:
+test_ui's queue screens fail (dev_queue, dev_queue_removed,
+dev_queue_plays, dev_queue_after, dev_lock, and dev_queue_after on the
+second boot): the three adds to the queue wait in `Library::sync_queue`
+because `Player::settled` stays false while paused, and apply only
+when playback resumes; no decode runs then (view.rs COVERS shows 1
+started, 1 finished) and holding slices until the library is up did
+not change it, so the cause is a timing change in how the player and
+the library meet at boot, not found yet. RAM: 2,032 bytes less free
+(17,648), for the decoder's state (1,932 of `.bss`). Module 0's code
+went from 156,400 to 153,544 bytes: the decoder moved to the overlay.
+Not run in this unit: test_boot, test_play, test_frame, test_latency,
+test_eq, test_output, test_update, test_settings_write, test_short,
+test_watchdog, ui-sim's check; nothing on hardware.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
@@ -790,3 +828,15 @@ before reset is done, unit 4n). Check: battery current measured against patched 
 | 2026-12-03 | A gain change runs `dac::GAIN_CHANGE` on the thread, 28 ms with the ring held to silence and the DAC muted | the datasheet allows OUT_FS and +1dB_EN to change only with PDN_HP set; a step-by-step change in the engine cost 220 bytes more of module 0 and the staged PCM covers the wait |
 | 2026-12-03 | The DAC filter, Power Profile and Balance lists draw from the "eq" overlay | Output gain and Balance cost module 0 1,234 bytes, past the 900 allowed; with the lists moved it is 660 bytes smaller than before, and the overlay holds 16,160 of 17,724 bytes |
 | 2026-12-04 | The limiter's loop is built at O3, but in mp4 | at -Os a new peak every frame took 5.3 % of core 1 at 192 kHz stereo, at O3 4.4 %; mp4 would have kept 352 bytes of its code window, and AAC stops at 96 kHz |
+| 2026-12-04 | Covers decode in slices from the `cover` overlay, the decoder's state in module 0 | a 977 KiB cover held one pass for 3,088 ms; the window holds one overlay at a time, so the state cannot live in it |
+| 2026-12-04 | The JPEG decoder reduces in the IDCT (1/2, 1/4, 1/8) and keeps progressive coefficients in COVER | free RAM is 17,648 bytes; COVER is idle while its cover decodes |
+
+Queue edits while paused (2026-12-04): the player could open the next
+track's stream gaplessly before a pause, and then `Player::settled` stayed
+false until that track was heard, so queue edits waited for play to resume.
+Unit 4o's sliced covers changed the main loop's timing enough for
+test_ui's queue screens to hit this. Now, while paused with edits waiting,
+`Player::settle_paused` reopens the heard track at the frame heard, and a
+stream that ends while paused waits in `Stage::Following` (which is
+settled) instead of opening the next one; it opens on resume. test_ui: 27
+screens equal.
