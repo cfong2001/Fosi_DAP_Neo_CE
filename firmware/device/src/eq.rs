@@ -20,7 +20,7 @@ use crate::{Play, library};
 
 /// Core 1's lead over the output while the EQ screens show, so a change
 /// is heard within tens of milliseconds instead of a PCM ring's worth.
-pub const LEAD_MS: u32 = 4;
+pub const LEAD_MS: u32 = 2;
 
 /// The preset list's rows after Off: the built-ins, the listener's own
 /// and the card's curve.
