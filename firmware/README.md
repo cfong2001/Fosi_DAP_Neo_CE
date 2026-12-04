@@ -10,7 +10,7 @@ The design and the milestone plan are in [DESIGN.md](DESIGN.md).
 This image has not run on a player yet.
 Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release.
 
-Current image: `out/neo.img`, SHA-256 `fe0e162bf3cf8e3874e388b47abce984a32be41ce894828d8f2c4e45fd1303cf` (PINS.txt).
+Current image: `out/neo.img`, SHA-256 `5260928856b4dac64cefea4ec858237da4dab5693b6635499b8cf294c991a959` (PINS.txt).
 A clean build gives the same bytes.
 Every test under `tests/` passes on it in emulation, and the flash gate accepts it.
 Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM, not to any firmware module.
@@ -60,6 +60,7 @@ What it should do:
 - Darken the screen after the Power Profile's idle time (the next key only wakes it), and switch off after its idle minutes while not playing.
 - Switch off after the power key is held for 2 seconds: playback stops (muted, DAC powered down, core 1 held in reset), the screen goes dark and the player turns off when you release the key.
 - Index a card put in later and play it as its settings say; stop and clear the list when it comes out.
+- Show the card to a computer as a USB disk while the cable is in, and go back to playing when the cable comes out, the computer ejects the card or the power key is held. A charger only charges.
 
 The power-on press does not count: power-off is armed only after the key has been up once.
 On USB power the player cannot cut its own rail, so after a long press it stays dark until you unplug it.
@@ -129,6 +130,7 @@ Latency (`tests/test_latency.py`, both cores emulated at the clocks the image se
    - Switch off and on: does it resume the same track at the same place, with the same volume, EQ and queue? Is `/NEOCE.CFG` on the card readable afterwards, and does a PC's disk check find no errors?
    - Does a progressive JPEG cover show?
    - Does the battery figure look right, and does it show charging on USB?
+   - On a computer, does the card appear as a disk, copy files both ways, and pass a disk check after an eject? Does a charger leave the player playing?
 7. Restore a release with the same Rockusb procedure and check that it boots.
 
 If the screen stays dark or the player turns off as soon as you let go of the power key, go straight to step 7.
