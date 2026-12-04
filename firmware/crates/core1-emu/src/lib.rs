@@ -2,8 +2,10 @@
 //! host tests only. It models what `core1/harness/emu.py` models: the
 //! program's memory map with core 1's access rights (the core-0 block and
 //! the input ring read-only, the code read and execute, nothing else
-//! mapped), the B2A mailbox, VTOR, and a core 1 that runs in slices that
-//! end at `ce_port_wait` or after [`SLICE_BLOCKS`] blocks. Core 0 is the
+//! mapped), the B2A mailbox, the A2B wake line and SysTick core 1 sets up,
+//! and a core 1 that runs in slices that end where it sleeps
+//! (`ce_port_sleep`, or `ce_port_wait` in older builds) or after
+//! [`SLICE_BLOCKS`] blocks. Core 0 is the
 //! real Rust link, run between slices.
 //!
 //! Build the programs and emu.py's outputs first, in `firmware/core1`:
@@ -25,9 +27,10 @@
 
 use neo_link::abi::{
     CE_BLOCK_SIZE, CE_CODE_EXEC, CE_CODE_LOAD, CE_CODE_SIZE, CE_DSP_BLOCK, CE_HOST_BLOCK,
-    CE_IMAGE_HEADER_OFFSET, CE_IMG_OFS_IMAGE_BYTES, CE_MB_A2B_CMD0, CE_MB_A2B_DAT0, CE_MB_B2A_CMD0,
-    CE_MB_B2A_DAT0, CE_MB_B2A_STATUS, CE_MB_BASE, CE_MB_CHANNEL0, CE_PROGRAM_RAM, CE_RAM_BASE,
-    CE_RAM_SIZE,
+    CE_IMAGE_HEADER_OFFSET, CE_IMG_OFS_IMAGE_BYTES, CE_MB_A2B_CMD0, CE_MB_A2B_DAT0,
+    CE_MB_A2B_INTEN, CE_MB_A2B_IRQ, CE_MB_A2B_STATUS, CE_MB_B2A_CMD0, CE_MB_B2A_DAT0,
+    CE_MB_B2A_STATUS, CE_MB_BASE, CE_MB_CHANNEL0, CE_PROGRAM_RAM, CE_RAM_BASE, CE_RAM_SIZE,
+    CE_WAKE_CLOCKS,
 };
 use neo_link::image::HEADER_END;
 use neo_link::{Codec, Micros, Port, Program};
@@ -145,8 +148,9 @@ fn read_symbols(elf: &Path) -> Symbols {
             .unwrap_or_else(|| panic!("{}: no symbol {name}", elf.display()))
     };
     let code = |name: &str| u64::from(sym(name) & !1);
+    let sleep = table.get("ce_port_sleep").map(|&at| u64::from(at & !1));
     Symbols {
-        wait: code("ce_port_wait"),
+        wait: sleep.unwrap_or_else(|| code("ce_port_wait")),
         faults: [code("ce_fault_entry"), code("ce_fault")],
         bss_end: sym("__ce_bss_end"),
         arena: (sym("__ce_arena_start"), sym("__ce_arena_end")),
@@ -349,6 +353,7 @@ impl Emu {
                             mb.status |= CE_MB_CHANNEL0;
                             mb.doorbells += 1;
                         }
+                        CE_MB_A2B_INTEN | CE_MB_A2B_STATUS if value as u32 == CE_MB_CHANNEL0 => {}
                         _ => fail(uc, format!("mailbox write {value:#x} at +{offset:#x}")),
                     }
                 },
@@ -364,8 +369,18 @@ impl Emu {
             }),
             Some(
                 |uc: &mut Unicorn<State>, offset: u64, _size: usize, value: u64| {
-                    if offset != SCB_VTOR & u64::from(PAGE - 1) || value != u64::from(CE_CODE_EXEC)
-                    {
+                    let line = 1u32 << CE_MB_A2B_IRQ;
+                    let allowed: &[(u64, u32)] = &[
+                        (SCB_VTOR & u64::from(PAGE - 1), CE_CODE_EXEC),
+                        (0x010, 0),
+                        (0x010, 7),
+                        (0x014, CE_WAKE_CLOCKS - 1),
+                        (0x018, 0),
+                        (0x100, line),
+                        (0x280, line),
+                        (0xD04, 1 << 25),
+                    ];
+                    if !allowed.contains(&(offset, value as u32)) {
                         fail(
                             uc,
                             format!("system control write {value:#x} at +{offset:#x}"),

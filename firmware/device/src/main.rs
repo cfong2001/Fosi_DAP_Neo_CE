@@ -33,6 +33,7 @@ mod library;
 mod lyrics;
 mod output;
 mod overlay;
+mod power;
 mod programs;
 mod update;
 mod view;
@@ -414,6 +415,7 @@ fn run(mut bus: Board) -> ! {
     let mut failed = 0;
     let mut ended = 0;
     let mut dark = false;
+    let mut power = power::Power(clock::PROFILES.len() - 1);
     let mut seen: u32 = 0;
     let mut last = board::now_ms();
     let mut input_at = last;
@@ -540,6 +542,9 @@ fn run(mut bus: Board) -> ! {
         };
         light.aim(target, ms);
         light.tick(&mut bus, ms);
+        let playing = snap.transport == Transport::Playing;
+        let fast = !dark && (playing || idle_ms < power::FAST_MS) || library::get().coming_up();
+        power.step(&mut bus, &panel, &mut light, fast, playing, snap.active);
         tick_settings(ms);
         let power_off_ms = View::power_off_ms();
         let idle_off =

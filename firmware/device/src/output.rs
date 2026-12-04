@@ -150,7 +150,9 @@ static SHORT: AtomicBool = AtomicBool::new(false);
 /// settles after a start.
 static GATE: AtomicBool = AtomicBool::new(false);
 /// The channel runs and the ring is the interrupt's.
-static LIVE: AtomicBool = AtomicBool::new(false);
+pub static LIVE: AtomicBool = AtomicBool::new(false);
+/// Refills since boot: a clock change waits for the next (`power`).
+pub static REFILLS: AtomicU32 = AtomicU32::new(0);
 
 /// The ring and the refill's state: the engine's while the channel is
 /// stopped, the interrupt's while it runs.
@@ -194,6 +196,7 @@ pub fn refill() {
     if !LIVE.load(Ordering::Acquire) {
         return;
     }
+    REFILLS.store(REFILLS.load(Ordering::Relaxed).wrapping_add(1), Ordering::Release);
     let half = ring.half;
     let Some(feed) = ring.feed.as_mut() else {
         return;

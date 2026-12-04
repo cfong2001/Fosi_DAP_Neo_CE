@@ -332,6 +332,47 @@ impl<P: Port, R: Reader> Link<P, R> {
         self.port.write32(host!(out_lead), bytes);
     }
 
+    /// Rings A2B channel 0, which wakes core 1 from its sleep (ABI.md
+    /// "Sleep"): after a command, input, a hold and its release. PCM taken
+    /// and the EQ wait for its own wake, which comes within
+    /// `CE_WAKE_CLOCKS` of its clock.
+    fn kick(&mut self) {
+        self.port.write32(CE_MB_BASE + CE_MB_A2B_CMD0, CE_MB_KICK);
+        self.port.write32(CE_MB_BASE + CE_MB_A2B_DAT0, self.cmd_seq);
+    }
+
+    /// Asks core 1 to stop at its next wait and stay asleep there (ABI.md
+    /// "Hold"), so core 0 can change the clocks. True once it is there, or
+    /// when no program runs (not while one boots); call it again until
+    /// then. A held core 1 decodes nothing, so the caller releases it
+    /// soon.
+    pub fn hold(&mut self) -> bool {
+        match self.boot {
+            Boot::Ready => {}
+            Boot::Booting { .. } => return false,
+            _ => return true,
+        }
+        let p = &mut self.port;
+        let posted = p.read32(host!(hold));
+        let held = p.read32(dsp!(held));
+        if posted == 0 {
+            // A number `held` does not hold, which may still be the last
+            // hold's: core 1 writes it back only once at its wait.
+            p.write32(host!(hold), held.wrapping_add(1).max(1));
+            self.kick();
+            return false;
+        }
+        held == posted
+    }
+
+    /// Ends a [`Link::hold`].
+    pub fn release(&mut self) {
+        if self.boot == Boot::Ready && self.port.read32(host!(hold)) != 0 {
+            self.port.write32(host!(hold), 0);
+            self.kick();
+        }
+    }
+
     /// Serves at most `bytes` of input per [`Link::poll`] (by default
     /// [`INPUT_PER_POLL`]), so a poll's storage reads stay short.
     pub fn set_input_per_poll(&mut self, bytes: usize) {
@@ -349,6 +390,12 @@ impl<P: Port, R: Reader> Link<P, R> {
     /// The program loaded last, booted or booting.
     pub fn program(&self) -> Option<&Program> {
         self.program.as_ref()
+    }
+
+    /// The codecs the booted program carries ([`Codec::bit`]) and the
+    /// format of the stream it has open, if any.
+    pub fn decoding(&self) -> Option<(u32, Format)> {
+        Some((self.program?.codec_mask, self.open?.1))
     }
 
     pub fn is_ready(&self) -> bool {
@@ -561,8 +608,7 @@ impl<P: Port, R: Reader> Link<P, R> {
         self.port.barrier();
         self.cmd_seq = self.cmd_seq.wrapping_add(1);
         self.port.write32(host!(cmd_seq), self.cmd_seq);
-        self.port.write32(CE_MB_BASE + CE_MB_A2B_CMD0, CE_MB_KICK);
-        self.port.write32(CE_MB_BASE + CE_MB_A2B_DAT0, self.cmd_seq);
+        self.kick();
         self.pending = Some(command);
         self.live = None;
     }
@@ -595,7 +641,11 @@ impl<P: Port, R: Reader> Link<P, R> {
                 .write32(CE_MB_BASE + CE_MB_B2A_STATUS, CE_MB_CHANNEL0);
         }
         self.poll_command()?;
+        let served = (self.in_head, self.in_epoch);
         self.serve_input(now)?;
+        if served != (self.in_head, self.in_epoch) {
+            self.kick();
+        }
         self.note_played();
         self.watch(now)
     }
