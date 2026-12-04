@@ -848,6 +848,20 @@ row, grabbed controls and the EQ parts. Theater text is at least 4.45:1,
 the crossover where white and black contrast alike. The EQ screens left
 their bottom 4 px row unpainted (40 + 116 + 4 x 40 = 316); they now fill
 it, and ui-sim starts its banded render from magenta, so any pixel that
-no item paints fails its check. Still to come: the large titles, grouped
-cards, home tiles, letter badges, wave progress and cover shadow, as
-pre-rendered antialiased masks in the asset blob.
+no item paints fails its check.
+
+Soft focus layouts (2026-12-04): the lists have a 64 px header with a 22 px
+title face, a back caption and the status icons, and 36 px rows on a
+rounded card with a selected pill. Home is Library: Now playing, Music,
+Playlists and Queue on one card, Equalizer and Settings under "Sound",
+each with a coloured tile icon and its value (the track, the playlist
+count, the queue length, the preset). Lists off a card carry letter
+badges. The EQ screens, the settings lists, track info and the empty
+screen keep the 40 px header. The player puts a drop shadow under the
+cover, a wave for the played part of the progress line and a pill behind
+pause. The title face, the tile icons, the back chevron, the wave and the
+shadow's corner and edge are antialiased masks in the asset blob, drawn
+at 8 x 8 supersampling (blob version 2, 40,896 bytes). Module 0 overflowed
+by 1,620 bytes: the old progress bar's paint went (408 bytes), and the
+settings parser moved to the `build` overlay, which loads once a mount
+anyway (now 9,044 bytes). Module 0 holds 157,072 of its 159,744 bytes.

@@ -62,6 +62,10 @@ impl Rect {
         )
     }
 
+    pub fn contains(&self, x: i16, y: i16) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+
     pub fn inset(&self, dx: i16, dy: i16) -> Rect {
         Rect::new(self.x + dx, self.y + dy, self.w - 2 * dx, self.h - 2 * dy)
     }
@@ -346,6 +350,53 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
         }
     }
 
+    /// The soft shadow under a cover drawn at `image`: the box dropped
+    /// `SHADOW_DROP` px and blurred `SHADOW` px past its edges, from the
+    /// baked `corner` mask (mirrored to all four corners) and `edge`
+    /// profile (`neo_ui_assets::SHADOW_CORNER`, `SHADOW_EDGE`), in `color`
+    /// at `strength` (255 full). The cover drawn over it hides the inside.
+    pub fn shadow(&mut self, image: Rect, corner: &[u8], edge: &[u8], color: u16, strength: u8) {
+        use neo_ui_assets::{SHADOW, SHADOW_DROP, SHADOW_RADIUS};
+        let (s, r) = (i16::from(SHADOW), i16::from(SHADOW_RADIUS));
+        let n = s + r;
+        let stride = (n as usize).div_ceil(2);
+        let level = |data: &[u8], stride: usize, x: i16, y: i16| {
+            let byte = data[y as usize * stride + x as usize / 2];
+            u32::from(if x % 2 == 0 { byte >> 4 } else { byte & 15 })
+        };
+        let b = Rect::new(image.x, image.y + i16::from(SHADOW_DROP), image.w, image.h);
+        // Distance into the shadow from its outer edge, in a corner or edge
+        // zone; `None` in the middle, where the shadow is full.
+        let zone = |v: i16, lo: i16, hi: i16| {
+            if v < lo + r {
+                Some(v - (lo - s))
+            } else if v >= hi - r {
+                Some(hi + s - 1 - v)
+            } else {
+                None
+            }
+        };
+        let inside = image.inset(r, r);
+        let area = Rect::new(b.x - s, b.y - s, b.w + 2 * s, b.h + 2 * s).intersect(&self.clip);
+        for y in area.y..area.bottom() {
+            let zy = zone(y, b.y, b.bottom());
+            let row = &mut self.fb.row_mut(y)[area.x as usize..area.right() as usize];
+            for (x, p) in (area.x..area.right()).zip(row) {
+                if inside.contains(x, y) {
+                    continue;
+                }
+                let cov = match (zone(x, b.x, b.right()), zy) {
+                    (Some(zx), Some(zy)) => level(corner, stride, zx, zy),
+                    (Some(d), None) | (None, Some(d)) if d < s => level(edge, (s as usize).div_ceil(2), d, 0),
+                    _ => 15,
+                };
+                if cov != 0 {
+                    *p = blend(*p, color, (cov * u32::from(strength) / 15) as u8);
+                }
+            }
+        }
+    }
+
     /// One 16 x 16 cell of 1-bit rows, bit 15 the leftmost pixel.
     pub fn mono16(&mut self, x: i16, y: i16, rows: &[u16; 16], color: u16) {
         for (r, bits) in rows.iter().enumerate() {
@@ -358,22 +409,22 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
     }
 
     /// A cover scaled to fit `rect` (aspect kept, centred), with CE's 20%
-    /// contrast and antialiased corners of `radius` px. Padding is `ground`.
+    /// contrast and antialiased corners of `radius` px. Padding is `ground`;
+    /// with `over`, the cover's corners blend into what is already drawn
+    /// (a shadow) and the padding is left as it is.
     /// Downscaling averages each output pixel's source footprint. A cover
     /// [`fit_cover`] made for `rect` already is that, and is copied.
-    pub fn cover(&mut self, rect: Rect, cover: &Cover, radius: i16, ground: u16) {
+    pub fn cover(&mut self, rect: Rect, cover: &Cover, radius: i16, ground: u16, over: bool) {
         let (w, h) = (cover.width, cover.height);
         if w == 0 || h == 0 || cover.pixels.len() < usize::from(w) * usize::from(h) {
             self.fill(rect, ground);
             return;
         }
         let fitted = cover.fitted == Some(rect);
-        let image = if fitted {
-            centred(rect, w, h)
-        } else {
-            fit(rect, w, h)
-        };
-        self.fill(rect, ground);
+        let image = cover_image(rect, cover);
+        if !over {
+            self.fill(rect, ground);
+        }
         let radius = radius.min(image.w / 2).min(image.h / 2);
         let rr = i32::from(radius) * 16;
         let corner = |v: i16, lo: i16, hi: i16| {
@@ -409,6 +460,15 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
                 }
             }
         }
+    }
+}
+
+/// Where [`Canvas::cover`] puts `cover` in `rect`.
+pub fn cover_image(rect: Rect, cover: &Cover) -> Rect {
+    if cover.fitted == Some(rect) {
+        centred(rect, cover.width, cover.height)
+    } else {
+        fit(rect, cover.width, cover.height)
     }
 }
 

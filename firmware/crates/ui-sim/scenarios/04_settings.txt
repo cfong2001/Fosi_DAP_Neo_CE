@@ -1,6 +1,6 @@
 # Settings, the EQ's preset list, DAC filter, Power Profile, Bluetooth hold.
 play 0
-wheel 3
+wheel 5
 press ok
 shot settings
 press ok                    # Equalizer

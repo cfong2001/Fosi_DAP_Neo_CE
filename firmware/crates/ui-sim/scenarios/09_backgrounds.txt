@@ -3,7 +3,7 @@
 # with one grabbed, the settings list and Now Playing on each.
 focus off
 play 0
-wheel 3
+wheel 5
 press ok                    # Settings
 shot bg_settings_dark
 menu light
@@ -27,7 +27,7 @@ press back                  # the editor's rows
 press back                  # the preset list
 press back                  # Settings
 press back                  # Home, on Settings
-wheel -3
+wheel -5
 press ok                    # Now Playing
 player dark
 shot bg_np_dark

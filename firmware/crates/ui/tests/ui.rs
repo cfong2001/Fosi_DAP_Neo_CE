@@ -185,13 +185,13 @@ fn focus_layout_enlarges_the_cover_and_drops_the_controls() {
             .rect;
         let bars = scene
             .nodes()
-            .filter(|n| matches!(n.paint, Paint::Progress { .. }))
+            .filter(|n| matches!(n.paint, Paint::Wave { .. }))
             .count();
         (cover, bars)
     };
-    assert_eq!(count(&ui), (ART, 1));
+    assert_eq!(count(&ui), (neo_ui::scene::shadow_box(ART), 1));
     ui.tick(FOCUS_HIDE_MS, &s);
-    assert_eq!(count(&ui), (screens::ART_FOCUS, 0));
+    assert_eq!(count(&ui), (neo_ui::scene::shadow_box(screens::ART_FOCUS), 0));
 }
 
 #[test]
@@ -252,7 +252,7 @@ fn long_back_returns_home_from_any_depth() {
     let e = entries();
     let s = state(&e, 0, None);
     let mut ui = Ui::new(0);
-    ui.raw(Raw::Wheel(3), 0, &s);
+    ui.raw(Raw::Wheel(5), 0, &s);
     press(&mut ui, Button::Ok, 0, &s);
     press(&mut ui, Button::Ok, 0, &s);
     assert_eq!(ui.screen(), Screen::Eq);
@@ -268,7 +268,7 @@ fn settings_screens_open_on_the_current_choice_and_set_it() {
     let e = entries();
     let s = state(&e, 0, None);
     let mut ui = Ui::new(0);
-    ui.raw(Raw::Wheel(3), 0, &s);
+    ui.raw(Raw::Wheel(5), 0, &s);
     press(&mut ui, Button::Ok, 0, &s);
     assert_eq!(ui.screen(), Screen::Settings);
     press(&mut ui, Button::Ok, 0, &s);
@@ -402,29 +402,26 @@ fn theater_ground_comes_from_the_cover_and_the_bar_inverts_it() {
     assert_eq!(p, screens::theater([255, 0, 0]));
     let ground = p.bg;
     assert_eq!((ground, p.fg), (0xF800, 0x0000));
-    let cols = neo_theater::progress_columns(ground);
     let mut ui = Ui::new(0);
     open_player(&mut ui, 0, &s);
     let mut scene = Scene::default();
     screens::build(&ui, &s, 0, &Fonts::NONE, &mut scene);
     let bar = scene
         .nodes()
-        .find(|n| matches!(n.paint, Paint::Progress { .. }))
+        .find(|n| matches!(n.paint, Paint::Wave { .. }))
         .unwrap();
-    let Paint::Progress {
+    let Paint::Wave {
         played,
         unplayed,
         fraction,
-        ..
     } = bar.paint
     else {
         unreachable!()
     };
-    assert_eq!(
-        (played, unplayed, fraction),
-        (cols.played, cols.unplayed, 500)
-    );
-    // And on screen: the ground behind, the played and unplayed rows.
+    // The played wave in the ink, the rest a line between ink and ground.
+    assert_eq!((played, fraction), (p.fg, 500));
+    assert!(unplayed != ground && unplayed != p.fg);
+    // And on screen: the ground behind, the unplayed line after the split.
     let mut px = vec![0u16; 240 * 320];
     let mut retained = Retained::default();
     let damage = retained.update(&scene);
@@ -439,9 +436,8 @@ fn theater_ground_comes_from_the_cover_and_the_bar_inverts_it() {
     );
     let at = |x: usize, y: usize| px[y * 240 + x];
     assert_eq!(at(5, 200), ground);
-    let row = bar.rect.y as usize + (bar.rect.h as usize - 6) / 2 + 2;
-    assert_eq!(at(bar.rect.x as usize + 10, row), cols.played[2]);
-    assert_eq!(at(bar.rect.right() as usize - 10, row), cols.unplayed[2]);
+    let row = bar.rect.y as usize + (bar.rect.h as usize - 2) / 2;
+    assert_eq!(at(bar.rect.right() as usize - 10, row), unplayed);
     // A dark or light player, or theater with no cover: Soft focus's own.
     s.settings.player = Ground::Light;
     assert_eq!(screens::player_palette(&s), screens::LIGHT);
@@ -561,7 +557,7 @@ fn the_neo_keys_alone_reach_every_screen() {
     assert_eq!(hold(&mut ui, 1_300), None);
     assert_eq!(ui.screen(), Screen::Home);
     // In a list, holding OK goes back too.
-    ui.raw(Raw::Wheel(3), 3_000, &s);
+    ui.raw(Raw::Wheel(5), 3_000, &s);
     press(&mut ui, Button::Ok, 3_100, &s);
     assert_eq!(ui.screen(), Screen::Settings);
     hold(&mut ui, 3_200);
@@ -638,7 +634,7 @@ fn a_fitted_cover_draws_as_the_cover_it_came_from() {
             top: 0,
             pixels: &mut px,
         };
-        Canvas::new(&mut band, clip).cover(ART, cover, 10, 0x0841);
+        Canvas::new(&mut band, clip).cover(ART, cover, 10, 0x0841, false);
         px
     };
     for (w, h) in [
@@ -689,7 +685,7 @@ fn a_fitted_cover_draws_as_the_cover_it_came_from() {
 
 /// Settings, then Equalizer: the preset list on the row that plays.
 fn open_eq(ui: &mut Ui, s: &AppState) {
-    ui.raw(Raw::Wheel(3), 0, s);
+    ui.raw(Raw::Wheel(5), 0, s);
     press(ui, Button::Ok, 0, s);
     press(ui, Button::Ok, 0, s);
     assert_eq!((ui.screen(), ui.level().cursor), (Screen::Eq, 1));
@@ -824,7 +820,7 @@ fn delete_asks_twice_and_only_for_the_listeners_presets() {
     s.eq.custom = true;
     s.eq.committed = 3;
     let mut ui = Ui::new(0);
-    ui.raw(Raw::Wheel(3), 0, &s);
+    ui.raw(Raw::Wheel(5), 0, &s);
     press(&mut ui, Button::Ok, 0, &s);
     press(&mut ui, Button::Ok, 0, &s);
     ui.raw(Raw::Wheel(10), 0, &s);

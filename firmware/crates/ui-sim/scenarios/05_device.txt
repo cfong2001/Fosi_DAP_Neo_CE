@@ -66,7 +66,7 @@ wheel 1
 press ok
 shot dev_playlists
 hold ok 800
-wheel 1
+wheel 3
 press ok
 shot dev_settings
 press ok
@@ -141,7 +141,7 @@ wait 2000
 shot dev_queue_after
 hold ok 800
 hold ok 800
-wheel 3
+wheel 5
 press ok
 press ok
 shot dev_eq_saved

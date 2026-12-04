@@ -116,19 +116,21 @@ pub enum Paint<'a> {
         icon: Icon,
         color: u16,
     },
+    /// The cover in the rectangle; with a `shadow` strength (0 none) the
+    /// rectangle also holds the shadow's reach ([`shadow_box`]).
     Cover {
         cover: Cover<'a>,
         ground: u16,
         radius: u8,
+        shadow: u8,
     },
-    /// The progress bar: 6-row columns across the rectangle's middle, the
-    /// knob at the played fraction (0..=1000).
-    Progress {
+    /// The progress line: the baked wave (`neo_ui_assets::WAVE`) up to the
+    /// played fraction (0..=1000) in `played`, a 2 px line after it in
+    /// `unplayed`. The rectangle is the wave's height.
+    Wave {
         fraction: u16,
-        played: [u16; 6],
-        unplayed: [u16; 6],
-        knob: u16,
-        stroke: u16,
+        played: u16,
+        unplayed: u16,
     },
     Battery {
         percent: u8,
@@ -218,7 +220,9 @@ impl Hash for Paint<'_> {
                 cover,
                 ground,
                 radius,
+                shadow,
             } => {
+                shadow.hash(h);
                 (
                     cover.pixels.as_ptr() as usize,
                     cover.pixels.len(),
@@ -230,13 +234,11 @@ impl Hash for Paint<'_> {
                     .hash(h);
                 (ground, radius).hash(h);
             }
-            Paint::Progress {
+            Paint::Wave {
                 fraction,
                 played,
                 unplayed,
-                knob,
-                stroke,
-            } => (fraction, played, unplayed, knob, stroke).hash(h),
+            } => (fraction, played, unplayed).hash(h),
             Paint::Battery {
                 percent,
                 charging,
@@ -476,29 +478,44 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
             cover,
             ground,
             radius,
-        } => c.cover(r, &cover, i16::from(radius), ground),
-        Paint::Progress {
+            shadow: 0,
+        } => c.cover(r, &cover, i16::from(radius), ground, false),
+        Paint::Cover {
+            cover,
+            ground,
+            radius,
+            shadow,
+        } => {
+            let art = art_of_shadow_box(r);
+            c.fill(r, ground);
+            if let (Some(corner), Some(edge)) = (
+                fonts.icon(neo_ui_assets::SHADOW_CORNER),
+                fonts.icon(neo_ui_assets::SHADOW_EDGE),
+            ) {
+                let image = crate::gfx::cover_image(art, &cover);
+                c.shadow(image, corner, edge, 0x0000, shadow);
+            }
+            c.cover(art, &cover, i16::from(radius), ground, true);
+        }
+        Paint::Wave {
             fraction,
             played,
             unplayed,
-            knob,
-            stroke,
         } => {
-            let top = r.y + (r.h - 6) / 2;
-            let span = r.w - 14;
-            let filled = (i32::from(span) * i32::from(fraction.min(1000)) / 1000) as i16;
-            let x0 = r.x + 7;
-            for (row, (&p, &u)) in played.iter().zip(&unplayed).enumerate() {
-                c.fill(Rect::new(x0, top + row as i16, filled, 1), p);
-                c.fill(
-                    Rect::new(x0 + filled, top + row as i16, span - filled, 1),
-                    u,
-                );
+            let split = r.x + (i32::from(r.w) * i32::from(fraction.min(1000)) / 1000) as i16;
+            let mid = r.y + (r.h - 2) / 2;
+            c.fill(Rect::new(split, mid, r.right() - split, 2), unplayed);
+            if let Some(wave) = fonts.icon(neo_ui_assets::WAVE) {
+                let period = i16::from(neo_ui_assets::WAVE_PERIOD);
+                let w = neo_ui_assets::WAVE;
+                c.clipped(Rect::new(r.x, r.y, split - r.x, r.h), |c| {
+                    let mut x = r.x;
+                    while x < split {
+                        c.mask(x, r.y, w.width, w.height, wave, played);
+                        x += period;
+                    }
+                });
             }
-            let cx = i32::from(x0 + filled) * 16;
-            let cy = i32::from(top) * 16 + 48;
-            c.disc(cx, cy, 7 * 16 + 8, stroke);
-            c.disc(cx, cy, 5 * 16 + 8, knob);
         }
         Paint::Battery {
             percent,
@@ -678,4 +695,18 @@ fn text_line<F: Framebuffer + ?Sized>(
 /// `fg` dimmed toward `bg` (alpha 0..=255 of `fg`).
 pub fn dim(bg: u16, fg: u16, alpha: u8) -> u16 {
     blend(bg, fg, alpha)
+}
+
+/// The rectangle a cover with a shadow takes: `art` and the shadow's reach
+/// past it, the drop added below and taken off above.
+pub fn shadow_box(art: Rect) -> Rect {
+    let s = i16::from(neo_ui_assets::SHADOW);
+    let d = i16::from(neo_ui_assets::SHADOW_DROP);
+    Rect::new(art.x - s, art.y - s + d, art.w + 2 * s, art.h + 2 * s)
+}
+
+fn art_of_shadow_box(r: Rect) -> Rect {
+    let s = i16::from(neo_ui_assets::SHADOW);
+    let d = i16::from(neo_ui_assets::SHADOW_DROP);
+    Rect::new(r.x + s, r.y + s - d, r.w - 2 * s, r.h - 2 * s)
 }

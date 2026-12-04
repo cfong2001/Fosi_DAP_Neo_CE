@@ -103,7 +103,7 @@ wheel 1
 press ok
 shot dev_playlists
 hold ok 800
-wheel 1
+wheel 3
 press ok
 shot dev_settings
 press ok
@@ -185,7 +185,7 @@ shot dev_lock
 # first boot made, read back from /NEOCE.CFG on the second.
 EQ_AGAIN = '''hold ok 800
 hold ok 800
-wheel 3
+wheel 5
 press ok
 press ok
 shot dev_eq_saved

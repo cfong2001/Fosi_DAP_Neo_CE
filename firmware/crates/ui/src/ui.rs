@@ -78,15 +78,24 @@ pub enum HomeItem {
     NowPlaying,
     Music,
     Playlists,
+    Queue,
+    Equalizer,
     Settings,
 }
 
-pub const HOME: [HomeItem; 4] = [
+/// Home's rows: the library's four, then, under Sound, the equalizer and
+/// Settings ([`HOME_SOUND`]).
+pub const HOME: [HomeItem; 6] = [
     HomeItem::NowPlaying,
     HomeItem::Music,
     HomeItem::Playlists,
+    HomeItem::Queue,
+    HomeItem::Equalizer,
     HomeItem::Settings,
 ];
+
+/// The first of Home's rows in its Sound group.
+pub const HOME_SOUND: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsItem {
@@ -678,6 +687,15 @@ impl Ui {
         }
     }
 
+    /// The EQ's preset list, on the row that plays.
+    fn open_eq(&mut self, state: &AppState, now: u32) {
+        self.push(Screen::Eq, now);
+        let row = state.eq.committed;
+        self.set_cursor(row as u16, list_len(Screen::Eq, state), now);
+        self.eq.heard = row as u16;
+        self.eq.rest = None;
+    }
+
     fn activate(&mut self, state: &AppState, now: u32) -> Option<Command> {
         let cursor = usize::from(self.level().cursor);
         let s = &state.settings;
@@ -695,6 +713,14 @@ impl Ui {
                 }
                 HomeItem::Playlists => {
                     self.push(Screen::Playlists, now);
+                    None
+                }
+                HomeItem::Queue => {
+                    self.push(Screen::Queue, now);
+                    None
+                }
+                HomeItem::Equalizer => {
+                    self.open_eq(state, now);
                     None
                 }
                 HomeItem::Settings => {
@@ -720,11 +746,7 @@ impl Ui {
             }
             Screen::Settings => match SETTINGS[cursor] {
                 SettingsItem::Eq => {
-                    self.push(Screen::Eq, now);
-                    let row = state.eq.committed;
-                    self.set_cursor(row as u16, list_len(Screen::Eq, state), now);
-                    self.eq.heard = row as u16;
-                    self.eq.rest = None;
+                    self.open_eq(state, now);
                     None
                 }
                 SettingsItem::DacFilter => {

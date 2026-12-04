@@ -418,6 +418,7 @@ impl Reader for SdFile {
 /// The build's entry point.
 struct Build {
     step: fn(&mut Builder, &mut Index<'static>, &mut Sd, &mut Tags, &mut Staged) -> Step,
+    settings: fn(&mut Settings, &[u8]),
 }
 
 fn build_step(
@@ -432,9 +433,13 @@ fn build_step(
 
 crate::overlay! {
     /// A slice of the index's build: about 4.5 KB of code that runs only
-    /// while a card is indexed. A build whose overlay does not load fails,
-    /// and the library comes up empty.
-    static BUILD: Build = "build", Build { step: build_step };
+    /// while a card is indexed, and the settings parser, which runs once a
+    /// mount. A build whose overlay does not load fails, and the library
+    /// comes up empty.
+    static BUILD: Build = "build", Build {
+        step: build_step,
+        settings: Settings::read,
+    };
 }
 
 static LIBRARY: Slot<Library> = Slot::new();
@@ -821,7 +826,7 @@ impl Library {
         // size twice over.
         self.on_card = [0; CFG_BLOCKS];
         if !read_settings(&mut self.settings, &mut self.on_card) {
-            self.settings.read(b"");
+            parse_settings(&mut self.settings, b"");
         }
         let census = Census::new(vol);
         // An index file whose header is sound is used at once, before the
@@ -1495,8 +1500,14 @@ fn read_settings(into: &mut Settings, on_card: &mut [u32; CFG_BLOCKS]) -> bool {
     for (i, hash) in on_card.iter_mut().enumerate().take(n / 512) {
         *hash = block_hash(text, i);
     }
-    into.read(&text[..n]);
+    parse_settings(into, &text[..n]);
     true
+}
+
+/// [`Settings::read`] from the "build" overlay: 2 KB that runs once a
+/// mount. Without the overlay the settings stay as they were.
+fn parse_settings(into: &mut Settings, text: &[u8]) {
+    BUILD.call(|t| (t.settings)(into, text));
 }
 
 fn error_code(error: neo_hal::mmc::Error) -> u32 {

@@ -202,7 +202,7 @@ def main():
     started = time.monotonic()
     t = Eq(path.read_bytes(), elf)
     dev = t.dev
-    for line in ('wheel 3', 'press ok', 'press ok'):    # Settings, then Equalizer on Off
+    for line in ('wheel 5', 'press ok', 'press ok'):    # Settings, then Equalizer on Off
         dev.step(line)
     t.ms(300)
     eq_frames = len(dev.frames)

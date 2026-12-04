@@ -3,7 +3,7 @@
 # grabbed band and the preamp; a preset of one's own made by the first
 # edit, compared against flat, and deleted.
 play 0
-wheel 3
+wheel 5
 press ok                    # Settings
 press ok                    # Equalizer, on Off
 shot eq_list_off
