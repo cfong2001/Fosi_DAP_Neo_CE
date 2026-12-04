@@ -60,6 +60,7 @@
 0x40180080   CRU.CLKGATE[10]           -            31:0   1 = clock off, write-enable in the high half; stock 0x030525ac
 0x40180030   CRU.CLKSEL7               -            31:0   SD and eMMC card clock: divider - 1 in bits 4:0 (SD) or 12:8 (eMMC), source bit 7 or 15 (1 = 24 MHz crystal); stock 0x0305e922
 0x401800C0   CRU.SOFTRST[4]            -            31:0   1 = held in reset, write-enable in the high half; stock 0x0305261c
+0x40180038   CRU.CLKSEL9               -            31:0   UART clocks, write-enable in the high half; stock's UART1 open writes 0x00C00040 then 0x003F0000 (0x03053242)
 
 0x40030000   I2S1.TXCR                 -            31:0   transmit format: 0x000F 16-bit packed pairs, 0x401F 32-bit words; stock 0x03050aa4
 0x40030004   I2S1.RXCR                 -            31:0
@@ -85,6 +86,20 @@
 0x4004001C   I2C0.IPD                  -            31:0   pending events, write 1 to clear
 0x40040100   I2C0.TXDATA[8]            -            31:0   bytes little-endian, the first is the address byte
 0x40040200   I2C0.RXDATA[8]            -            31:0
+
+0x400B0000   UART1.RBR                 -            31:0   the Bluetooth module's UART (analysis/bluetooth.md): receive buffer, transmit holding register on write, divisor latch low while LCR bit 7 is set; stock 0x0305134c
+0x400B0004   UART1.IER                 -            31:0   interrupt enable, divisor latch high while LCR bit 7 is set
+0x400B0008   UART1.IIR                 -            31:0   interrupt identity on read (4 = received data), FIFO control on write
+0x400B000C   UART1.LCR                 -            31:0   3 = 8 data bits, no parity, 1 stop bit; bit 7 opens the divisor latch
+0x400B0010   UART1.MCR                 -            31:0
+0x400B0014   UART1.LSR                 -            31:0   bit 0 data ready, bit 1 overrun, bit 5 THR empty
+0x400B007C   UART1.USR                 -            31:0   bit 1 transmit FIFO not full, bit 3 receive FIFO not empty; stock 0x03056418, 0x030563b0
+0x400B0084   UART1.RFL                 -            31:0   bytes in the receive FIFO
+0x400B0088   UART1.SRR                 -            31:0   7 resets the UART and both FIFOs, 6 the FIFOs
+0x400B0098   UART1.SFE                 -            31:0   1 = FIFOs on
+0x400B009C   UART1.SRT                 -            31:0   receive trigger level
+0x400B00A0   UART1.STET                -            31:0   transmit empty trigger level
+0x400B00A8   UART1.DMASA               -            31:0
 
 0x40090200   ACODEC.PLLCFG[6]          -            31:0   the audio PLL that makes MCLK; stock 0x03050aa4, SDK rockcodec.h names
 

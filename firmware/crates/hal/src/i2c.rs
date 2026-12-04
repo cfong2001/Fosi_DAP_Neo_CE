@@ -5,7 +5,10 @@
 //! before every transfer and then moves the bytes from the I2C interrupt.
 //! This driver sets the bus up once and polls the pending-event register
 //! instead, as NeoPod does on the same board (`board/dac.c`), so it needs
-//! no interrupt handler. The DAC is the only device on the bus.
+//! no interrupt handler. The bus also carries the real-time clock
+//! (`crate::rtc`), which stock runs at 200 kHz: [`set_speed`] changes the
+//! divider around its transfers, and [`read_into`] reads its registers in
+//! one transfer.
 
 use neo_hal_regs::{Bus, grf, i2c0, masked_write};
 
@@ -75,6 +78,28 @@ pub fn write(bus: &mut impl Bus, address: u8, bytes: &[u8]) -> Result<(), Error>
 
 /// Sends `bytes` (a register address), then reads one byte back.
 pub fn read(bus: &mut impl Bus, address: u8, bytes: &[u8]) -> Result<u8, Error> {
+    let mut value = [0];
+    read_into(bus, address, bytes, &mut value)?;
+    Ok(value[0])
+}
+
+/// The bus at `khz`: the divider only, as the bus is already set up.
+pub fn set_speed(bus: &mut impl Bus, pclk_hz: u32, khz: u32) {
+    bus.write(i2c0::CLKDIV, divider(pclk_hz, khz));
+}
+
+/// Sends `bytes` (a register address), then reads `out.len()` bytes back
+/// in one transfer, at most 32.
+pub fn read_into(
+    bus: &mut impl Bus,
+    address: u8,
+    bytes: &[u8],
+    out: &mut [u8],
+) -> Result<(), Error> {
+    assert!(
+        out.len() <= 4 * i2c0::RXDATA.len(),
+        "an I2C read holds at most 32 bytes"
+    );
     write(bus, address, bytes)?;
     bus.write(i2c0::IPD, ALL_PENDING);
     bus.write(i2c0::IEN, 0);
@@ -83,12 +108,16 @@ pub fn read(bus: &mut impl Bus, address: u8, bytes: &[u8]) -> Result<u8, Error> 
     let received = start(bus, RECEIVE).and_then(|()| {
         bus.write(i2c0::IPD, ALL_PENDING);
         bus.write(i2c0::CON, ENABLE | RECEIVE | NAK_LAST);
-        bus.write(i2c0::MRXCNT, 1);
+        bus.write(i2c0::MRXCNT, out.len() as u32);
         wait(bus, RX_DONE)?;
-        Ok(bus.read(i2c0::RXDATA[0]) as u8)
+        for (i, chunk) in out.chunks_mut(4).enumerate() {
+            let word = bus.read(i2c0::RXDATA[i]).to_le_bytes();
+            chunk.copy_from_slice(&word[..chunk.len()]);
+        }
+        Ok(())
     });
     let stopped = stop(bus);
-    received.and_then(|value| stopped.map(|()| value))
+    received.and(stopped)
 }
 
 fn start(bus: &mut impl Bus, mode: u32) -> Result<(), Error> {
