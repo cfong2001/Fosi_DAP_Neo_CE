@@ -77,6 +77,10 @@ The board is modelled only as far as the image needs:
   change or the next millisecond, whichever comes first, as its loop
   would spin, so the tick and interrupts still come. The eMMC answers at
   once.
+- The USB controller is tests/usb_model.py's DesignWare OTG core as a
+  device, with a host behind it once a test plugs one in (`usb.plug`).
+  GRF.STATUS bit 1 reads `usb_power`; the host's packets take their bus
+  time in core-0 cycles.
 - HIGHRAM is one buffer that core 0 and core 1 both map, and the mailbox
   one register file both cores reach. CRU reset line 0x32 holds core 1;
   releasing it restarts core 1 at the reset vector of the image core 0
@@ -124,6 +128,7 @@ sys.path.insert(0, str(FIRMWARE / 'core1' / 'harness'))
 from rknano_image import Image  # noqa: E402
 from stock_oracle import register_names  # noqa: E402
 import mmc_model  # noqa: E402
+import usb_model  # noqa: E402
 
 STACK = (0x03000000, 0x03004000)
 RAM = (0x03004000, 0x03050000)
@@ -532,6 +537,9 @@ class Board:
         self.ladder = NO_KEY        # the SARADC channel 1 reading
         self.battery = 0            # the SARADC channel 0 reading
         self.usb_power = False      # GRF.STATUS bit 1
+        # The USB controller, with a host behind it once a test plugs one in
+        # (usb_model.py); its bus time is in core-0 cycles.
+        self.usb = usb_model.Core(self.now, lambda: self.core0_hz)
         self.panel = []             # ('c' | 'd', byte) per byte the VOP puts on the bus
         self.regs.update(CLOCK_RESET)
         self._clock()
@@ -950,6 +958,8 @@ class Board:
             return self.emmc.read(offset)
         if page == MBOX:
             return self.mailbox.read(offset)
+        if usb_model.USB <= address < usb_model.END:
+            return self.usb.read(address - usb_model.USB)
         if address == SYST_CSR:
             if not self.countflag:
                 # A delay poll: core 0 waits in it for SysTick to wrap.
@@ -998,6 +1008,9 @@ class Board:
             return
         if page == MBOX:
             self.mailbox.write(offset, value)
+            return
+        if usb_model.USB <= address < usb_model.END:
+            self.usb.write(address - usb_model.USB, value)
             return
         self._on_register_write(address, value)
         if address == I2S_XFER and (value ^ self.word(I2S_XFER)) & 1:

@@ -1477,6 +1477,27 @@ impl Library {
         self.abandon();
         self.save();
     }
+
+    /// Before a computer takes the card over USB: as at power off, then
+    /// the card is closed and forgotten as if it came out. Card detect
+    /// keeps its state; [`Library::follow_card`] opens the card again.
+    /// Call inside the engine lock with the player stopped.
+    pub fn eject(&mut self) {
+        self.power_off();
+        self.remove();
+    }
+
+    pub fn source(&self) -> Source {
+        self.source
+    }
+
+    /// The index's RAM as bytes, for a USB session's transfers, which
+    /// run with the card ejected and no index.
+    pub fn lend_arena(&mut self) -> &mut [u8] {
+        let words = self.index.lend();
+        // SAFETY: u8 has no alignment, and the bytes are the words'.
+        unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast(), words.len() * 2) }
+    }
 }
 
 /// One of the image's files in the card's root, open.

@@ -936,6 +936,39 @@ impl View {
         }
     }
 
+    /// A frame built by `build` instead of the interface's screens, on
+    /// the same app state, painted where it differs from the last: the
+    /// USB screen. Generic, so its code goes with its caller's overlay.
+    pub fn paint_with(
+        &mut self,
+        headphones: bool,
+        bus: &mut Board,
+        panel: &Panel,
+        build: impl for<'a> FnOnce(&mut Scene<'a>, &AppState<'a>, &Fonts),
+    ) {
+        // Not `prepare`: the EQ's state, which can load its overlay.
+        let snap = Snap::take();
+        self.refresh(&snap);
+        let mut scratch = Scratch::new();
+        let state = self.m.state(&snap, headphones, self.list(), &mut scratch);
+        let fonts = self.m.fonts();
+        // SAFETY: as in `frame`: the only borrow, cleared before it ends.
+        let scene = unsafe { &mut *(*SCENE.0.get()).as_mut_ptr().cast::<Scene<'_>>() };
+        // The words a cover's decode keeps, as in `frame`.
+        let used = match &self.m.job {
+            // SAFETY: no slice runs during a frame.
+            Some(Job::Decoding(host)) if host.until != 0 => unsafe {
+                (*(*DECODER.0.get()).as_ptr()).work_used()
+            },
+            _ => 0,
+        };
+        build(scene, &state, &fonts);
+        let damage = self.retained.update(scene);
+        flush(scene, &damage, &fonts, bus, panel, used);
+        scene.clear();
+        self.urgent = true;
+    }
+
     /// Follows the track the player stands at: its cover, and its lyrics
     /// when they show; then decodes the cover for the rest of the pass
     /// that started at `pass` (`slice`).

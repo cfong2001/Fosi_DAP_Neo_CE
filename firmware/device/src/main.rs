@@ -36,6 +36,7 @@ mod overlay;
 mod power;
 mod programs;
 mod update;
+mod usb;
 mod view;
 
 use core::arch::naked_asm;
@@ -427,6 +428,10 @@ fn run(mut bus: Board) -> ! {
     // The library came up: the place and frame the play order starts at,
     // until it takes over.
     let mut arriving = None;
+    let mut usb = usb::Watch::new();
+    // The cores ran at the top profile with the screen lit last pass: a
+    // USB session may start.
+    let mut ready = false;
 
     loop {
         let ms = board::now_ms();
@@ -455,7 +460,17 @@ fn run(mut bus: Board) -> ! {
         if input::JACK_CHANGED.swap(false, Ordering::AcqRel) {
             view.urgent = true;
         }
-        let changed = neo_rt::engine(|| library::get_mut().card_change(elapsed));
+        // A card that went in or came out, or a USB session that had it.
+        if usb.waiting() {
+            (dark, input_at) = (false, ms);
+        }
+        let changed = neo_rt::engine(|| library::get_mut().card_change(elapsed)).or_else(|| {
+            let took = usb.poll(bus, ms, ready && !asleep, &panel, &mut light, view);
+            if took.is_some() {
+                (dark, input_at) = (false, board::now_ms());
+            }
+            took
+        });
         if let Some(inserted) = changed {
             (failed, ended, arriving) = (0, 0, None);
             with_player(Play::stop);
@@ -543,9 +558,10 @@ fn run(mut bus: Board) -> ! {
         // while the screen is in use, a cover decodes or the library
         // comes up, else the least the stream needs.
         let playing = snap.transport == Transport::Playing;
-        let busy = library::get().coming_up() || view.decoding();
+        let busy = library::get().coming_up() || view.decoding() || usb.waiting();
         let fast = !dark && (playing || idle_ms < power::FAST_MS) || busy;
         let settled = power.step(&mut bus, &panel, &mut light, fast, playing, snap.active);
+        ready = settled && fast && power.0 == clock::PROFILES.len() - 1;
         if !dark {
             view.tick(ms, plugged, &mut bus, &panel);
         }
@@ -753,7 +769,7 @@ pub fn sync_queue(player: &mut Play) {
 
 /// Records where playback stands, at the frame last heard, and the
 /// volume.
-fn note(player: &mut Play) {
+pub(crate) fn note(player: &mut Play) {
     let (place, frame) = player.position();
     let heard = frame.saturating_sub(player.sink().pending_frames());
     let volume = player.sink().volume().level();
