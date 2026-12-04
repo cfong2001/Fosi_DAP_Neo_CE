@@ -28,6 +28,7 @@ pub struct HostBlock {
     pub eq_coef: [i32; (CE_EQ_BANDS_MAX * CE_EQ_COEFS) as usize],
     pub out_lead: u32,
     pub eq_warm: u32,
+    pub hold: u32,
 }
 
 /// Written only by core 1.
@@ -52,6 +53,7 @@ pub struct DspBlock {
     pub seg_frame: u32,
     pub seg_status: u32,
     pub fault_pc: u32,
+    pub held: u32,
 }
 
 /// At `CE_IMAGE_HEADER_OFFSET` in every program image.

@@ -48,6 +48,7 @@
  * Only channel 0 is used in each direction. Write the command register first,
  * then the data register. A status bit is cleared by writing 1 to it. */
 #define CE_MB_BASE 0x40110000
+#define CE_MB_A2B_INTEN 0x00
 #define CE_MB_A2B_STATUS 0x04
 #define CE_MB_A2B_CMD0 0x08
 #define CE_MB_A2B_DAT0 0x0C
@@ -56,12 +57,19 @@
 #define CE_MB_B2A_CMD0 0x30
 #define CE_MB_B2A_DAT0 0x34
 #define CE_MB_CHANNEL0 0x1
+/* Core 1's NVIC line for A2B channel 0: the RKNanoD SDK's INT_ID_MAILBOX0,
+ * vector 25, on the calculation core. Core 1 sleeps in wfi with it enabled
+ * and interrupts masked, so a kick wakes it without a handler. */
+#define CE_MB_A2B_IRQ 9
 
 /* Mailbox command words. A doorbell carries no data that is not also in a
  * control block; the blocks are the truth and either side may poll them. */
 #define CE_MB_READY 1 /* B2A: program booted, data = CE_DSP_BLOCK */
 #define CE_MB_EVENT 2 /* B2A: the core-1 block changed, data = cmd_ack */
 #define CE_MB_KICK 1  /* A2B: the core-0 block changed, data = cmd_seq */
+/* Core 1 sleeps in wfi between its waits and wakes on a kick or on its own
+ * SysTick after this many of its clocks: 1 ms at 480 MHz, 5 ms at 96. */
+#define CE_WAKE_CLOCKS 480000
 
 /* Commands (ce_host_block.cmd). */
 #define CE_CMD_NONE 0
@@ -163,7 +171,8 @@
 #define CE_HOST_OFS_EQ_COEF 0x40
 #define CE_HOST_OFS_OUT_LEAD 0x2AC
 #define CE_HOST_OFS_EQ_WARM 0x2B0
-#define CE_HOST_BYTES 0x2B4
+#define CE_HOST_OFS_HOLD 0x2B4
+#define CE_HOST_BYTES 0x2B8
 
 #define CE_DSP_OFS_MAGIC 0x00
 #define CE_DSP_OFS_ABI_VERSION 0x04
@@ -184,7 +193,8 @@
 #define CE_DSP_OFS_SEG_FRAME 0x40
 #define CE_DSP_OFS_SEG_STATUS 0x44
 #define CE_DSP_OFS_FAULT_PC 0x48
-#define CE_DSP_BYTES 0x4C
+#define CE_DSP_OFS_HELD 0x4C
+#define CE_DSP_BYTES 0x50
 
 #define CE_IMG_OFS_MAGIC 0x00
 #define CE_IMG_OFS_ABI_VERSION 0x04
@@ -236,6 +246,7 @@ typedef struct ce_host_block {
 	int32_t eq_coef[CE_EQ_BANDS_MAX * CE_EQ_COEFS]; /* b0 b1 b2 a1 a2 per band, Q2.30 */
 	uint32_t out_lead;     /* most PCM bytes core 1 keeps ahead of out_tail, 0 for the whole ring */
 	uint32_t eq_warm;      /* frames a change within a segment runs unheard first, 0 for CE_EQ_FADE_WARM */
+	uint32_t hold;         /* nonzero: core 1 sleeps at its next wait until it is 0 again (a clock change) */
 } ce_host_block;
 
 /* Written only by core 1, except that core 0 zeroes it while core 1 is in reset. */
@@ -259,6 +270,7 @@ typedef struct ce_dsp_block {
 	uint32_t seg_frame;      /* stream frame number of that first frame */
 	uint32_t seg_status;     /* CE_OK while decoding, then CE_END or CE_ERR_* */
 	uint32_t fault_pc;       /* stacked PC when state is CE_STATE_FAULT */
+	uint32_t held;           /* the hold core 1 sleeps for, 0 once it runs again */
 } ce_dsp_block;
 
 /* At CE_IMAGE_HEADER_OFFSET in every image. Core 0 checks it before loading. */
@@ -294,6 +306,7 @@ CE_CHECK_OFS(ce_host_block, eq_bands, CE_HOST_OFS_EQ_BANDS);
 CE_CHECK_OFS(ce_host_block, eq_coef, CE_HOST_OFS_EQ_COEF);
 CE_CHECK_OFS(ce_host_block, out_lead, CE_HOST_OFS_OUT_LEAD);
 CE_CHECK_OFS(ce_host_block, eq_warm, CE_HOST_OFS_EQ_WARM);
+CE_CHECK_OFS(ce_host_block, hold, CE_HOST_OFS_HOLD);
 _Static_assert(sizeof(ce_host_block) == CE_HOST_BYTES, "ce_host_block size");
 
 CE_CHECK_OFS(ce_dsp_block, magic, CE_DSP_OFS_MAGIC);
@@ -315,6 +328,7 @@ CE_CHECK_OFS(ce_dsp_block, seg_start, CE_DSP_OFS_SEG_START);
 CE_CHECK_OFS(ce_dsp_block, seg_frame, CE_DSP_OFS_SEG_FRAME);
 CE_CHECK_OFS(ce_dsp_block, seg_status, CE_DSP_OFS_SEG_STATUS);
 CE_CHECK_OFS(ce_dsp_block, fault_pc, CE_DSP_OFS_FAULT_PC);
+CE_CHECK_OFS(ce_dsp_block, held, CE_DSP_OFS_HELD);
 _Static_assert(sizeof(ce_dsp_block) == CE_DSP_BYTES, "ce_dsp_block size");
 
 CE_CHECK_OFS(ce_image_header, magic, CE_IMG_OFS_MAGIC);

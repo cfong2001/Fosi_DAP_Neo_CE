@@ -81,7 +81,7 @@ The board is modelled only as far as the image needs:
   one register file both cores reach. CRU reset line 0x32 holds core 1;
   releasing it restarts core 1 at the reset vector of the image core 0
   copied in. Core 1 is the program's own code under Unicorn, given
-  core1_hz / 1000 instructions per emulated millisecond; it stops early when it reaches ce_port_wait, and
+  core1_hz / 1000 instructions per emulated millisecond; it stops early when it sleeps (ce_port_sleep; before unit 4p it spun in ce_port_wait), and
   only ever at the start of a block, as core1/harness/emu.py does. The
   instructions it spends in the EQ (core1/runtime/eq.c and eq_band.S, the
   functions named ce_eq_* and eq_*) are counted apart, in `eq`, and those
@@ -176,7 +176,7 @@ SDMMC, EMMC = 0x60020000, 0x60030000
 CARD_DETECT = 11
 JACK_SENSE = 13
 GPIO2_DR, GPIO2_EXT_PORT = 0x50030000, 0x50030050
-PWM0_DUTY, PWM0_CTRL = 0x400F0008, 0x400F000C
+PWM0_PERIOD, PWM0_DUTY, PWM0_CTRL = 0x400F0004, 0x400F0008, 0x400F000C
 I2C0 = 0x40040000
 I2C_CON, I2C_MRXADDR, I2C_MTXCNT, I2C_MRXCNT, I2C_IPD = (I2C0 + o for o in (0, 8, 0x10, 0x14, 0x1C))
 I2C_TXDATA, I2C_RXDATA = I2C0 + 0x100, I2C0 + 0x200
@@ -204,7 +204,9 @@ GRF_STATUS = 0x500100E8
 ADC_START, ADC_DONE = 1 << 4, 1 << 6
 NO_KEY = 1023
 MBOX = 0x40110000
-A2B_STATUS, A2B_CMD0, A2B_DAT0 = 0x04, 0x08, 0x0C
+A2B_INTEN, A2B_STATUS, A2B_CMD0, A2B_DAT0 = 0x00, 0x04, 0x08, 0x0C
+# Core 1's NVIC line for A2B channel 0 (core1/include/ce_core1_abi.h).
+CORE1_A2B_IRQ = 9
 B2A_STATUS, B2A_CMD0, B2A_DAT0 = 0x2C, 0x30, 0x34
 SOFTRST3, CORE1_HOLD, CORE1_RELEASE = 0x401800CC, 0x00040004, 0x00040000
 POWER_HOLD, POWER_KEY, OK_KEY, WHEEL_A, WHEEL_B = 6, 5, 14, 12, 13
@@ -351,12 +353,25 @@ class Core1:
         return self.mailbox.read(offset)
 
     def _mb_write(self, uc, offset, size, value, _):
+        if offset == A2B_INTEN and value == 1:
+            self.wake_enabled = True
+            return
+        if offset == A2B_STATUS and value == 1:
+            self.mailbox.write(offset, value)
+            return
         if offset not in (B2A_CMD0, B2A_DAT0):
             self._fail(f'core 1 wrote the mailbox at +{offset:#x}')
         self.mailbox.write(offset, value)
 
     def _scb_write(self, uc, offset, size, value, _):
-        if offset != VTOR & 0xFFF or value != 0:
+        # Its reset handler's VTOR, then what its sleep needs: SysTick,
+        # the A2B line's enable and clear, and the clear of a pending tick.
+        allowed = {VTOR & 0xFFF: (0,), SYST_CSR & 0xFFF: (0, 7), SYST_CVR & 0xFFF: (0,),
+                   NVIC_ISER & 0xFFF: (1 << CORE1_A2B_IRQ,), NVIC_ICPR & 0xFFF: (1 << CORE1_A2B_IRQ,),
+                   SCB_ICSR & 0xFFF: (PENDSTCLR,)}
+        if offset == SYST_RVR & 0xFFF:
+            self.wake_clocks = value + 1
+        elif value not in allowed.get(offset, ()):
             self._fail(f'core 1 system control write {value:#x} at +{offset:#x}')
 
     def _block(self, uc, address, size, _):
@@ -383,7 +398,11 @@ class Core1:
         name = self.highram.read(HIGHRAM[0] + 0x60, 12).rstrip(b'\0').decode(errors='replace')
         elf = self.build / f'{name}.elf'
         self.program = name
-        self.wait = symbols(elf).get('ce_port_wait') if elf.exists() else None
+        table = symbols(elf) if elf.exists() else {}
+        # Where core 1 sleeps (ce_port_sleep), or before unit 4p, where it
+        # spun (ce_port_wait).
+        self.wait = table.get('ce_port_sleep', table.get('ce_port_wait'))
+        self.wake_enabled, self.wake_clocks = False, None
         self.eq_code = tuple((a & ~1, (a & ~1) + n) for a, n, f in eq_functions(elf)) if elf.exists() else ()
         self.lim_code = tuple((a & ~1, (a & ~1) + n) for a, n, f in eq_functions(elf, LIM)) if elf.exists() else ()
         self.block_sizes = {}
@@ -401,13 +420,20 @@ class Core1:
         if not self.running:
             return
         self.skip_at, self.used, self.budget = self.pc, 0, budget
-        try:
-            self.u.emu_start(self.pc | 1, 0xFFFFFFFF)
-        except UcError as err:
-            self._fail(f'core 1: {err} at pc {self.u.reg_read(UC_ARM_REG_PC):#x}')
-        if self.failure:
-            raise AssertionError(self.failure)
-        self.pc = self.u.reg_read(UC_ARM_REG_PC)
+        while True:
+            try:
+                self.u.emu_start(self.pc | 1, 0xFFFFFFFF)
+            except UcError as err:
+                self._fail(f'core 1: {err} at pc {self.u.reg_read(UC_ARM_REG_PC):#x}')
+            if self.failure:
+                raise AssertionError(self.failure)
+            self.pc = self.u.reg_read(UC_ARM_REG_PC)
+            # Unicorn ends a run after a wfi. Core 1 slept from the wait it
+            # stopped at to this millisecond, which woke it: run on.
+            if self.pc == self.wait or self.used >= self.budget or \
+                    bytes(self.u.mem_read(self.pc - 2, 2)) != WFI:
+                break
+            self.skip_at = self.pc
         self.instructions += self.used
 
 
@@ -517,6 +543,7 @@ class Board:
         self.panel_at_hold = None   # panel bytes sent when the power hold first went high
         self.pwm_ctrl = []
         self.pwm_duty = []          # (ms, value) per PWM0.DUTY write
+        self.pwm_lit = []           # (ms, share of the period lit, period) per PWM0.DUTY write
         self.vop_run_ms = []        # the millisecond each entry of `vop_runs` started in
         self.ipd = 0                # I2C0 pending events
         self.dac = {}               # CS43198 register file, map bytes -> value
@@ -545,6 +572,8 @@ class Board:
         self.taken = {}             # exceptions taken, by vector
         self.total = 0              # core-0 instructions since power-on
         self.thread_total = 0       # of those, in thread mode
+        self.slept = 0              # core-0 cycles spent asleep in a wfi since power-on
+        self.core1_cycles = 0       # core-1 clock cycles since power-on, while it runs
         self.raised = {}            # vector -> `total` when it became pending
         self.waits = {}             # vector -> most instructions it waited, pending, to be taken
         self.i2c_ms = []            # the millisecond of each line of `i2c`
@@ -822,16 +851,18 @@ class Board:
         """Core 0 waits in wfi, a millisecond at a time, until an interrupt
         is pending that could preempt. PRIMASK does not keep wfi asleep, so
         the tick wakes it with interrupts off too."""
-        self.wait(lambda: self._deliverable(primask=False) is not None, 'wfi')
+        self.wait(lambda: self._deliverable(primask=False) is not None, 'wfi', asleep=True)
 
     def _check_reset(self):
         if self.chip_reset is not None:
             raise ChipReset(f'the watchdog reset the chip at {self.chip_reset} ms')
 
-    def wait(self, woken, what):
+    def wait(self, woken, what, asleep=False):
         for _ in range(SLEEP_LIMIT_MS):
             if woken() or self.chip_reset is not None:
                 return
+            if asleep:
+                self.slept += max(self.per_ms - self.cycles, 0)
             self.tick()
         raise AssertionError(f'{what} with nothing to end it for {SLEEP_LIMIT_MS} ms')
 
@@ -846,6 +877,8 @@ class Board:
         self.ms += 1
         self.elapsed += self.per_ms
         if self.core1:
+            if self.core1.running:
+                self.core1_cycles += self.core1_hz // 1000
             self.core1.run(self.core1_hz // 1000)
         self.advance(1, self.ms)
         self._watchdog()
@@ -1114,6 +1147,8 @@ class Board:
             self.pwm_ctrl.append(value)
         elif address == PWM0_DUTY:
             self.pwm_duty.append((self.ms, value))
+            period = self.word(PWM0_PERIOD)
+            self.pwm_lit.append((self.ms, 1 - value / period if period else 0.0, period))
         elif I2C0 <= address < I2C0 + 0x300:
             self._on_i2c_write(address, value)
         elif address == SOFTRST3 and self.core1:

@@ -8,6 +8,7 @@
 //! record (0x030064e0).
 
 use neo_hal_regs::{Bus, cru, grf, masked_write, scb, syst};
+use neo_link::{Codec, Format};
 
 const CRYSTAL_HZ: u32 = 24_000_000;
 
@@ -107,6 +108,7 @@ impl Pll {
         }
     }
 
+    #[inline(always)]
     pub const fn hz(self) -> u32 {
         CRYSTAL_HZ / self.refdiv * self.fbdiv / self.postdiv1 / self.postdiv2
     }
@@ -176,6 +178,8 @@ impl Profile {
         }
     }
 
+    // Inlined, so a caller with a constant profile folds it (unit 4p).
+    #[inline(always)]
     pub const fn clocks(self) -> Clocks {
         let pll_hz = self.pll.hz();
         let system_hz = pll_hz / self.system;
@@ -192,6 +196,7 @@ impl Profile {
 
     /// PLL_CON0 and CLKSEL0 are written whole, which clears the bypass bit
     /// and selects the PLL for both cores; PLL_CON1 sets integer mode.
+    #[inline(always)]
     pub const fn words(self) -> ClockWords {
         let pll = self.pll;
         let con1 = cru::PLL_CON1_REFDIV.mask()
@@ -232,6 +237,107 @@ impl Profile {
 /// `tests/stock/clock_apply.txt` records it.
 pub const LOSSLESS: Profile = Profile::new(Pll::new(6, 360, 1, 1), 7, 1, 2, 3, 1);
 
+/// Stock's solver floor (clock table row 1, what it runs with no row
+/// asked): the PLL, both cores and the system core's stclk at 96 MHz,
+/// pclk 48 MHz. `tests/stock/clock_floor.txt` records stock's change to it
+/// from [`LOSSLESS`].
+pub const FLOOR: Profile = Profile::new(Pll::new(6, 120, 1, 5), 1, 1, 1, 1, 1);
+/// Stock's MP3 row above 128 kbit/s (row 6): the PLL and core 1 at
+/// 200 MHz, the system core 100 MHz, pclk 50 MHz (`clock_mp3.txt`).
+pub const MP3: Profile = Profile::new(Pll::new(6, 100, 1, 2), 2, 1, 1, 1, 1);
+/// Stock's AAC and WMA rows (rows 7 to 13): the PLL and core 1 at
+/// 300 MHz, the system core 150 MHz, pclk 75 MHz (`clock_aac.txt`).
+pub const AAC: Profile = Profile::new(Pll::new(6, 150, 1, 2), 2, 1, 1, 1, 1);
+/// Stock's Ogg rows (14 to 16): the PLL and core 1 at 400 MHz, the system
+/// core 100 MHz, pclk 50 MHz (`clock_ogg.txt`).
+pub const OGG: Profile = Profile::new(Pll::new(6, 100, 1, 1), 4, 1, 1, 1, 1);
+
+/// Every profile stock's solver gives that this image runs, from the
+/// least clock to the most (the two cores' clocks summed): each takes the
+/// first whose clocks meet what is asked of both cores.
+pub const PROFILES: [Profile; 5] = [FLOOR, MP3, AAC, OGG, LOSSLESS];
+
+/// Core 1's cost per channel-sample of a codec's hardest test stream, in
+/// instructions, as `core1/harness/emu.py` counts them (unit 4p measured
+/// each): `u32::MAX` for the codecs that always get the top profile, since
+/// one stream can cost far more than another (APE's extra high level is
+/// 978 MIPS at 44.1 kHz, DSD256 106 MIPS whatever the rate published).
+pub const fn cost(codec: Codec) -> u32 {
+    match codec {
+        Codec::Wav => 8,
+        Codec::Flac => 140,
+        Codec::Alac => 250,
+        Codec::Wma => 320,
+        Codec::Mp3 => 400,
+        Codec::Vorbis => 470,
+        Codec::Opus => 500,
+        Codec::Aac => 920,
+        Codec::Ape | Codec::Dsd => u32::MAX,
+    }
+}
+
+/// Core 1's cost per channel-sample of one EQ band (emu.py's EQ runs
+/// measure 14 to 16).
+pub const EQ_BAND_COST: u32 = 16;
+/// Core 1's clock over its measured load, in halves: the measured worst
+/// case times 2.5. The emulator counts one instruction a cycle; the chip
+/// waits on its SRAMs, and decoding comes in bursts the PCM ring evens out.
+pub const HEADROOM_HALVES: u32 = 5;
+
+/// The core-1 clock a stream needs: the dearest codec its program
+/// carries (`codecs`, a mask of [`Codec::bit`]), at the stream's rate and
+/// channels, through `bands` EQ bands.
+pub fn calc_need_hz(codecs: u32, format: Format, bands: u32) -> u32 {
+    let mut per = 0;
+    for (bit, &cost) in COSTS.iter().enumerate() {
+        if codecs >> bit & 1 != 0 {
+            per = per.max(cost);
+        }
+    }
+    // Saturating: anything past u32 is past every profile.
+    let per = per.saturating_add(EQ_BAND_COST * bands);
+    let samples = u32::from(format.channels) * format.rate;
+    per.saturating_mul(samples).saturating_mul(HEADROOM_HALVES) / 2
+}
+
+/// [`cost`] by codec number.
+const COSTS: [u32; Codec::ALL.len()] = {
+    let mut costs = [0; Codec::ALL.len()];
+    let mut i = 0;
+    while i < costs.len() {
+        costs[Codec::ALL[i] as usize] = cost(Codec::ALL[i]);
+        i += 1;
+    }
+    costs
+};
+
+/// Each of [`PROFILES`]' core-1 clock.
+const CALC_HZ: [u32; PROFILES.len()] = {
+    let mut hz = [0; PROFILES.len()];
+    let mut i = 0;
+    while i < hz.len() {
+        hz[i] = PROFILES[i].clocks().calc_hz;
+        // Only the last runs the system core at stock's top clock.
+        assert!(
+            (PROFILES[i].clocks().system_hz >= LOSSLESS.clocks().system_hz)
+                == (i == PROFILES.len() - 1)
+        );
+        i += 1;
+    }
+    hz
+};
+
+/// The index in [`PROFILES`] of the first whose core 1 runs at `calc_hz`
+/// or more, and with `fast` whose system core runs as fast as
+/// [`LOSSLESS`]'s; the last when none does.
+pub fn pick(fast: bool, calc_hz: u32) -> usize {
+    let top = PROFILES.len() - 1;
+    if fast {
+        return top;
+    }
+    CALC_HZ.iter().position(|&hz| hz >= calc_hz).unwrap_or(top)
+}
+
 /// PLL_CON2 while the PLL is reprogrammed, as stock writes it: one
 /// output power-down bit, FRAC 0.
 const CON2_PROGRAM: u32 = 1 << 27;
@@ -252,6 +358,7 @@ const LOCK_POLLS: u32 = 240_000;
 /// retimes the VOP in the middle, which here is the panel's
 /// (`panel::Timing::stock`), and holds core 1 and the DMA around it;
 /// at boot neither runs yet.
+#[inline(always)]
 pub fn apply(bus: &mut impl Bus, profile: Profile) -> Clocks {
     let clocks = profile.clocks();
     let words = profile.words();
@@ -411,6 +518,48 @@ mod tests {
                 Event::Write(cru::CLKSEL1, 0x0300_0000),
             ]
         );
+    }
+
+    fn format(rate: u32, channels: u8, bits: u8) -> Format {
+        Format {
+            rate,
+            channels,
+            bits,
+        }
+    }
+
+    #[test]
+    fn profiles_run_from_the_least_clock_to_the_most() {
+        let sums: Vec<u32> = PROFILES
+            .iter()
+            .map(|p| p.clocks().system_hz / 1000 + p.clocks().calc_hz / 1000)
+            .collect();
+        assert!(sums.windows(2).all(|w| w[0] < w[1]), "{sums:?}");
+        assert_eq!(PROFILES.last(), Some(&LOSSLESS));
+    }
+
+    #[test]
+    fn core_1_gets_its_worst_case_with_headroom() {
+        let mp3 = Codec::Mp3.bit();
+        let flac = Codec::Flac.bit();
+        // 400 x 2 x 44,100 x 2.5: 88.2 MHz.
+        assert_eq!(calc_need_hz(mp3, format(44_100, 2, 16), 0), 88_200_000);
+        assert_eq!(PROFILES[pick(false, 88_200_000)], FLOOR);
+        assert_eq!(PROFILES[pick(false, calc_need_hz(flac, format(44_100, 2, 16), 0))], FLOOR);
+        // 192 kHz FLAC: 134 MHz; with 31 bands at 96 kHz, 305 MHz.
+        assert_eq!(PROFILES[pick(false, calc_need_hz(flac, format(192_000, 2, 24), 0))], MP3);
+        assert_eq!(PROFILES[pick(false, calc_need_hz(flac, format(96_000, 2, 24), 31))], OGG);
+        // 192 kHz FLAC with 31 bands: 610 MHz, past every profile.
+        assert_eq!(PROFILES[pick(false, calc_need_hz(flac, format(192_000, 2, 24), 31))], LOSSLESS);
+        // HE-AAC at 48 kHz: 221 MHz, stock's own AAC row.
+        let mp4 = Codec::Aac.bit() | Codec::Alac.bit();
+        assert_eq!(PROFILES[pick(false, calc_need_hz(mp4, format(48_000, 2, 16), 0))], AAC);
+        for top in [Codec::Ape, Codec::Dsd] {
+            let need = calc_need_hz(top.bit(), format(44_100, 2, 16), 0);
+            assert_eq!(PROFILES[pick(false, need)], LOSSLESS);
+        }
+        assert_eq!(PROFILES[pick(false, 0)], FLOOR);
+        assert_eq!(PROFILES[pick(true, 0)], LOSSLESS);
     }
 
     #[test]

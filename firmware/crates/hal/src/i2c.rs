@@ -61,6 +61,13 @@ pub fn init(bus: &mut impl MicroDelay, pclk_hz: u32) {
 
 /// CLKDIV for `khz`: SCL = PCLK / (8 x (low + 1 + high + 1)), rounded to
 /// the next slower setting and split as stock splits it (0x030603a4).
+/// Keeps the bus at most [`BUS_KHZ`] with pclk at `pclk_hz`: around a
+/// clock change, with the bus idle.
+pub fn retime(bus: &mut impl Bus, pclk_hz: u32) {
+    bus.write(i2c0::CLKDIV, divider(pclk_hz, BUS_KHZ));
+}
+
+#[inline(always)]
 pub fn divider(pclk_hz: u32, khz: u32) -> u32 {
     let total = (pclk_hz / 1000).div_ceil(8 * khz).saturating_sub(2);
     (total / 2) | (total.div_ceil(2) << 16)
