@@ -232,6 +232,26 @@ impl Profile {
 /// `tests/stock/clock_apply.txt` records it.
 pub const LOSSLESS: Profile = Profile::new(Pll::new(6, 360, 1, 1), 7, 1, 2, 3, 1);
 
+/// Stock's solver floor (clock table row 1, what it runs with no row
+/// asked): the PLL, both cores and the system core's stclk at 96 MHz,
+/// pclk 48 MHz. `tests/stock/clock_floor.txt` records stock's change to it
+/// from [`LOSSLESS`].
+pub const FLOOR: Profile = Profile::new(Pll::new(6, 120, 1, 5), 1, 1, 1, 1, 1);
+/// Stock's MP3 row above 128 kbit/s (row 6): the PLL and core 1 at
+/// 200 MHz, the system core 100 MHz, pclk 50 MHz (`clock_mp3.txt`).
+pub const MP3: Profile = Profile::new(Pll::new(6, 100, 1, 2), 2, 1, 1, 1, 1);
+/// Stock's AAC and WMA rows (rows 7 to 13): the PLL and core 1 at
+/// 300 MHz, the system core 150 MHz, pclk 75 MHz (`clock_aac.txt`).
+pub const AAC: Profile = Profile::new(Pll::new(6, 150, 1, 2), 2, 1, 1, 1, 1);
+/// Stock's Ogg rows (14 to 16): the PLL and core 1 at 400 MHz, the system
+/// core 100 MHz, pclk 50 MHz (`clock_ogg.txt`).
+pub const OGG: Profile = Profile::new(Pll::new(6, 100, 1, 1), 4, 1, 1, 1, 1);
+
+/// Every profile stock's solver gives that this image runs, from the
+/// least clock to the most (the two cores' clocks summed): each takes the
+/// first whose clocks meet what is asked of both cores.
+pub const PROFILES: [Profile; 5] = [FLOOR, MP3, AAC, OGG, LOSSLESS];
+
 /// PLL_CON2 while the PLL is reprogrammed, as stock writes it: one
 /// output power-down bit, FRAC 0.
 const CON2_PROGRAM: u32 = 1 << 27;

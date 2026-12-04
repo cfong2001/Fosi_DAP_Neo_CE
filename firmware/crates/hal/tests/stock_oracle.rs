@@ -454,6 +454,43 @@ fn boot_clocks_are_stocks_lossless_switch() {
 }
 
 #[test]
+fn lower_profiles_are_stocks_changes_from_lossless() {
+    use neo_hal::clock::{AAC, FLOOR, MP3, OGG};
+    for (name, profile) in [
+        ("clock_floor", FLOOR),
+        ("clock_mp3", MP3),
+        ("clock_aac", AAC),
+        ("clock_ogg", OGG),
+    ] {
+        let f = fixture(name);
+        let (record, stock) = f.lines.split_last().unwrap();
+        let mut bus = Replay {
+            stock,
+            recorder: f.recorder,
+        };
+        let clocks = clock::apply(&mut bus, profile);
+        assert_same(name, stock, &events(&bus.recorder.text()));
+        let hz: Vec<u32> = record
+            .split(' ')
+            .skip(1)
+            .map(|n| n.parse().unwrap())
+            .collect();
+        assert_eq!(
+            [hz[0], hz[5], hz[6], hz[8], hz[9], hz[11]],
+            [
+                clocks.pll_hz,
+                clocks.system_stclk_hz,
+                clocks.system_hz,
+                clocks.calc_stclk_hz,
+                clocks.calc_hz,
+                clocks.pclk_hz
+            ],
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn adc_matches_stock() {
     use neo_hal::adc;
     use neo_hal_regs::saradc;
