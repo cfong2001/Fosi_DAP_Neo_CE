@@ -137,7 +137,7 @@ press ok
 shot dev_power
 hold ok 800
 hold ok 800
-wheel -2
+wheel -4
 press ok
 wheel 1
 press ok
