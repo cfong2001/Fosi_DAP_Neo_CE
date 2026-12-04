@@ -178,8 +178,8 @@ def gain_and_balance(raw):
     b, a = volumes(board)
     assert b - a == 10, f'volumes B {b:#04x}, A {a:#04x}: not 10 steps apart, A louder'
     boot_volumes = (b, a)
-    # Settings: Home's fourth row, then Output gain, its tenth.
-    for line in ('wheel 3', 'press ok', 'wheel 9'):
+    # Settings: Home's sixth row (Soft focus), then Output gain, its tenth.
+    for line in ('wheel 5', 'press ok', 'wheel 9'):
         dev.step(line)
     since, played_from = len(board.i2c), len(board.played)
     dev.step('press ok')

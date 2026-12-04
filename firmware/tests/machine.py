@@ -176,7 +176,7 @@ SDMMC, EMMC = 0x60020000, 0x60030000
 CARD_DETECT = 11
 JACK_SENSE = 13
 GPIO2_DR, GPIO2_EXT_PORT = 0x50030000, 0x50030050
-PWM0_DUTY, PWM0_CTRL = 0x400F0008, 0x400F000C
+PWM0_PERIOD, PWM0_DUTY, PWM0_CTRL = 0x400F0004, 0x400F0008, 0x400F000C
 I2C0 = 0x40040000
 I2C_CON, I2C_MRXADDR, I2C_MTXCNT, I2C_MRXCNT, I2C_IPD = (I2C0 + o for o in (0, 8, 0x10, 0x14, 0x1C))
 I2C_TXDATA, I2C_RXDATA = I2C0 + 0x100, I2C0 + 0x200
@@ -543,6 +543,7 @@ class Board:
         self.panel_at_hold = None   # panel bytes sent when the power hold first went high
         self.pwm_ctrl = []
         self.pwm_duty = []          # (ms, value) per PWM0.DUTY write
+        self.pwm_lit = []           # (ms, share of the period lit, period) per PWM0.DUTY write
         self.vop_run_ms = []        # the millisecond each entry of `vop_runs` started in
         self.ipd = 0                # I2C0 pending events
         self.dac = {}               # CS43198 register file, map bytes -> value
@@ -571,6 +572,8 @@ class Board:
         self.taken = {}             # exceptions taken, by vector
         self.total = 0              # core-0 instructions since power-on
         self.thread_total = 0       # of those, in thread mode
+        self.slept = 0              # core-0 cycles spent asleep in a wfi since power-on
+        self.core1_cycles = 0       # core-1 clock cycles since power-on, while it runs
         self.raised = {}            # vector -> `total` when it became pending
         self.waits = {}             # vector -> most instructions it waited, pending, to be taken
         self.i2c_ms = []            # the millisecond of each line of `i2c`
@@ -848,16 +851,18 @@ class Board:
         """Core 0 waits in wfi, a millisecond at a time, until an interrupt
         is pending that could preempt. PRIMASK does not keep wfi asleep, so
         the tick wakes it with interrupts off too."""
-        self.wait(lambda: self._deliverable(primask=False) is not None, 'wfi')
+        self.wait(lambda: self._deliverable(primask=False) is not None, 'wfi', asleep=True)
 
     def _check_reset(self):
         if self.chip_reset is not None:
             raise ChipReset(f'the watchdog reset the chip at {self.chip_reset} ms')
 
-    def wait(self, woken, what):
+    def wait(self, woken, what, asleep=False):
         for _ in range(SLEEP_LIMIT_MS):
             if woken() or self.chip_reset is not None:
                 return
+            if asleep:
+                self.slept += max(self.per_ms - self.cycles, 0)
             self.tick()
         raise AssertionError(f'{what} with nothing to end it for {SLEEP_LIMIT_MS} ms')
 
@@ -872,6 +877,8 @@ class Board:
         self.ms += 1
         self.elapsed += self.per_ms
         if self.core1:
+            if self.core1.running:
+                self.core1_cycles += self.core1_hz // 1000
             self.core1.run(self.core1_hz // 1000)
         self.advance(1, self.ms)
         self._watchdog()
@@ -1140,6 +1147,8 @@ class Board:
             self.pwm_ctrl.append(value)
         elif address == PWM0_DUTY:
             self.pwm_duty.append((self.ms, value))
+            period = self.word(PWM0_PERIOD)
+            self.pwm_lit.append((self.ms, 1 - value / period if period else 0.0, period))
         elif I2C0 <= address < I2C0 + 0x300:
             self._on_i2c_write(address, value)
         elif address == SOFTRST3 and self.core1:

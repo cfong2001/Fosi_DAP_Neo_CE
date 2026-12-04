@@ -1,17 +1,19 @@
-//! Clock profiles chosen from what the player does (DESIGN.md "Clocks").
+//! Clock profiles chosen from what the player does, and the thread's doze
+//! while the screen is off (DESIGN.md, "Power").
 //!
 //! Each pass the thread picks the slowest of stock's profiles
 //! (`clock::PROFILES`) that gives core 1 its stream's worst case with
-//! headroom (`clock::calc_need_hz`) and, while the screen is in use, the
-//! system core at stock's top clock. A change waits for core 1 to sleep at
-//! a hold (`Link::hold`), then runs in the `power` overlay inside the
-//! engine lock, so no card, I2C or panel transfer is under way: every
-//! divider is first set for the faster of the two profiles, the PLL
-//! changes just after a refill and a tick with interrupts masked, then
-//! every divider is set for the new clocks. The I2S clock comes from the
-//! codec PLL, which no profile touches, so the sound goes on through it.
+//! headroom (`clock::calc_need_hz`) and, while the screen is in use, a
+//! cover decodes or the library comes up, the system core at stock's top
+//! clock. A change waits for core 1 to sleep at a hold (`Link::hold`),
+//! then runs in the `power` overlay inside the engine lock, so no card,
+//! I2C or panel transfer is under way: every divider is first set for the
+//! faster of the two profiles, the PLL changes just after a refill and a
+//! tick with interrupts masked, then every divider is set for the new
+//! clocks. The I2S clock comes from the codec PLL, which no profile
+//! touches, so the sound goes on through it.
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use neo_hal::backlight::Backlight;
 use neo_hal::clock::{self, PROFILES};
@@ -28,6 +30,14 @@ use crate::with_player;
 pub const FAST_MS: u32 = 2000;
 /// The longest wait for a refill: the longest half of the ring is 2.9 ms.
 const REFILL_WAIT_MS: u32 = 4;
+/// While the thread dozes it runs a pass this often, and SysTick pends
+/// the keys and the engine every `DOZE_KEYS_MS` instead of every tick:
+/// OK and power then count after 12 ms, Vol+ and Vol- after 8, and the
+/// engine tops up 20 ms of staged sound every 4.
+pub const DOZE_PASS_MS: u32 = 16;
+pub const DOZE_KEYS_MS: u32 = 4;
+/// Set while the thread dozes (`doze` in main.rs).
+pub static DOZING: AtomicBool = AtomicBool::new(false);
 
 crate::overlay! {
     /// The change itself: run only when the profile changes.
@@ -44,11 +54,20 @@ pub struct Power(pub usize);
 impl Power {
     /// Moves to the profile for now, once core 1 holds for it; until
     /// then it asks again each pass. `fast`: the screen is in use.
-    /// `bands`: the EQ bands core 1 runs.
+    /// `bands`: the EQ bands core 1 runs. True when the cores run at the
+    /// profile wanted.
     #[inline(never)]
-    pub fn step(&mut self, bus: &mut Board, panel: &Panel, light: &mut Backlight, fast: bool, playing: bool, bands: usize) {
+    pub fn step(
+        &mut self,
+        bus: &mut Board,
+        panel: &Panel,
+        light: &mut Backlight,
+        fast: bool,
+        playing: bool,
+        bands: usize,
+    ) -> bool {
         let from = self.0;
-        let want = with_player(|p| {
+        let (want, held) = with_player(|p| {
             let link = &mut p.core1_mut().link;
             let (calc_hz, least) = match link.decoding() {
                 _ if !playing => (0, 0),
@@ -59,16 +78,20 @@ impl Power {
             let want = clock::pick(fast, calc_hz).max(least);
             if want == from {
                 link.release();
-                return None;
+                return (want, false);
             }
-            link.hold().then_some(want)
+            (want, link.hold())
         });
-        if let Some(want) = want {
+        if want == from {
+            return true;
+        }
+        if held {
             if OVERLAY.call(|t| (t.change)(bus, panel, light, from, want)).is_some() {
                 self.0 = want;
             }
             with_player(|p| p.core1_mut().link.release());
         }
+        false
     }
 }
 

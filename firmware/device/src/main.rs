@@ -340,10 +340,13 @@ extern "C" fn engine() {
     }
 }
 
-/// Every millisecond: the clock, then the keys below the engine.
+/// Every millisecond: the clock, then the keys below the engine, every
+/// [`power::DOZE_KEYS_MS`] while the thread dozes.
 extern "C" fn sys_tick() {
-    board::tick();
-    if READY.load(Ordering::Acquire) {
+    let ms = board::tick();
+    if READY.load(Ordering::Acquire)
+        && (ms % power::DOZE_KEYS_MS == 0 || !power::DOZING.load(Ordering::Relaxed))
+    {
         // SAFETY: READY is set after `Board::take`.
         nvic::pend_sv(&mut unsafe { Board::shared() });
     }
@@ -381,7 +384,7 @@ fn run(mut bus: Board) -> ! {
         bus.delay_ms(1);
     }
     let panel = reset.init(&mut bus);
-    let awake_at = board::now_ms();
+    let mut awake_at = board::now_ms();
     dac.poll(&mut bus);
     panel.fill(&mut bus, 0, 0, panel::WIDTH, panel::HEIGHT, 0);
     // Dark until the first frame is drawn, then faded in.
@@ -415,6 +418,8 @@ fn run(mut bus: Board) -> ! {
     let mut failed = 0;
     let mut ended = 0;
     let mut dark = false;
+    // The panel sleeps while the screen is dark (`Panel::sleep`).
+    let mut asleep = false;
     let mut power = power::Power(clock::PROFILES.len() - 1);
     let mut seen: u32 = 0;
     let mut last = board::now_ms();
@@ -442,6 +447,11 @@ fn run(mut bus: Board) -> ! {
             view.input(raw, at, plugged);
         }
         view.publish(dark, seen);
+        if asleep && !dark {
+            // Before the frame and the light: the panel kept its memory.
+            panel.wake(&mut bus);
+            (asleep, awake_at) = (false, board::now_ms());
+        }
         if input::JACK_CHANGED.swap(false, Ordering::AcqRel) {
             view.urgent = true;
         }
@@ -522,14 +532,22 @@ fn run(mut bus: Board) -> ! {
             HANDLER_STACK.0.get() as u32,
             HANDLER_STACK_BYTES as u32,
         ]);
-        if !dark {
-            view.tick(ms, plugged, &mut bus, &panel);
-        }
         // An input can come after `ms` was read: no idle time then.
         let idle_ms = (board::now_ms().wrapping_sub(input_at) as i32).max(0) as u32;
         let off_ms = View::screen_off_ms();
         if !dark && off_ms > 0 && idle_ms >= off_ms {
             dark = true;
+        }
+        output::DARK.store(dark, Ordering::Relaxed);
+        // The clocks for what comes, before the frame: the top profile
+        // while the screen is in use, a cover decodes or the library
+        // comes up, else the least the stream needs.
+        let playing = snap.transport == Transport::Playing;
+        let busy = library::get().coming_up() || view.decoding();
+        let fast = !dark && (playing || idle_ms < power::FAST_MS) || busy;
+        let settled = power.step(&mut bus, &panel, &mut light, fast, playing, snap.active);
+        if !dark {
+            view.tick(ms, plugged, &mut bus, &panel);
         }
         // The light fades to the set level, to a dim stage before the
         // screen goes off, or to dark; only its duty register changes.
@@ -542,9 +560,10 @@ fn run(mut bus: Board) -> ! {
         };
         light.aim(target, ms);
         light.tick(&mut bus, ms);
-        let playing = snap.transport == Transport::Playing;
-        let fast = !dark && (playing || idle_ms < power::FAST_MS) || library::get().coming_up();
-        power.step(&mut bus, &panel, &mut light, fast, playing, snap.active);
+        if dark && !asleep && light.at(ms) == backlight::DARK {
+            panel.sleep_after(&mut bus, board::now_ms().wrapping_sub(awake_at));
+            asleep = true;
+        }
         tick_settings(ms);
         let power_off_ms = View::power_off_ms();
         let idle_off =
@@ -562,7 +581,31 @@ fn run(mut bus: Board) -> ! {
         }
         guard::feed(&mut bus);
         mmio::wait_for_interrupt();
+        // Only once the light is out and the panel asleep, so the fade to
+        // dark runs a step a millisecond.
+        if asleep && settled && !busy && !SAVING.load(Ordering::Relaxed) {
+            doze();
+        }
     }
+}
+
+/// The screen is off and the thread has nothing under way: it sleeps
+/// through the ticks until an input, a notice or a power request comes,
+/// or [`power::DOZE_PASS_MS`] pass, and meanwhile SysTick runs the keys
+/// and the engine every [`power::DOZE_KEYS_MS`] (DESIGN.md, "Power").
+fn doze() {
+    let from = board::now_ms();
+    power::DOZING.store(true, Ordering::Relaxed);
+    while input::RAWS.is_empty()
+        && NOTICES.is_empty()
+        && !input::JACK_CHANGED.load(Ordering::Relaxed)
+        && !input::POWER_OFF.load(Ordering::Relaxed)
+        && !input::BATTERY_EMPTY.load(Ordering::Relaxed)
+        && board::now_ms().wrapping_sub(from) < power::DOZE_PASS_MS
+    {
+        mmio::wait_for_interrupt();
+    }
+    power::DOZING.store(false, Ordering::Relaxed);
 }
 
 /// The last design, which the next one starts from: an edit redesigns

@@ -127,6 +127,8 @@ const ROWS: u8 = 0x2B;
 const MEMORY_WRITE: u8 = 0x2C;
 const DISPLAY_OFF: u8 = 0x28;
 const SLEEP_IN: u8 = 0x10;
+const SLEEP_OUT: u8 = 0x11;
+const DISPLAY_ON: u8 = 0x29;
 
 /// `VOP.CON` for commands: bus writes straight from the registers.
 const BYPASS: u32 = 0x800;
@@ -421,7 +423,18 @@ impl Panel {
         bus.delay_ms(5);
     }
 
-    /// [`Panel::sleep`], `awake_ms` at least after [`Panel::start`]
+    /// Out of [`Panel::sleep`] (unit 4p): sleep out, the datasheet's wait,
+    /// display on. The panel's memory kept its pixels through the sleep.
+    pub fn wake(&self, bus: &mut impl Bus) {
+        self.idle(bus);
+        bus.write(vop::CON, BYPASS);
+        bus.write(vop::CMD, SLEEP_OUT.into());
+        wait_at_least(bus, SLEEP_OUT_MS);
+        bus.write(vop::CMD, DISPLAY_ON.into());
+        split(bus, SPLIT_TWO);
+    }
+
+    /// [`Panel::sleep`], `awake_ms` at least after [`Panel::start`] or [`Panel::wake`]
     /// returned, held back until [`SLEEP_IN_AFTER_MS`] have passed.
     pub fn sleep_after(&self, bus: &mut impl Bus, awake_ms: u32) {
         if awake_ms < SLEEP_IN_AFTER_MS {
