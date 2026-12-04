@@ -1,7 +1,7 @@
 //! Decodes Pillow's JPEGs (tests/gen.py) and compares each with Pillow's
-//! own decode, box-filtered to the same size.
+//! own decode, box-filtered to the same size; and decodes them in slices.
 
-use neo_cover::{Error, Host, Scratch, decode};
+use neo_cover::{Decoder, Error, Host, Scratch, WORK, decode};
 
 struct Bytes<'a>(&'a [u8]);
 
@@ -11,6 +11,24 @@ impl Host for Bytes<'_> {
         buf[..n].copy_from_slice(&self.0[..n]);
         self.0 = &self.0[n..];
         n
+    }
+}
+
+/// A host that ends a slice after every `every` units of work.
+struct Sliced<'a> {
+    bytes: Bytes<'a>,
+    every: u32,
+    n: u32,
+}
+
+impl Host for Sliced<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> usize {
+        self.bytes.read(buf)
+    }
+
+    fn more(&mut self) -> bool {
+        self.n += 1;
+        !self.n.is_multiple_of(self.every)
     }
 }
 
@@ -37,23 +55,10 @@ fn baseline_jpegs_match_pillow() {
     for name in ["q420_restart", "q444_small", "q422_wide", "gray", "large"] {
         let jpeg = data(&format!("{name}.jpg"));
         let reference = data(&format!("{name}.ref"));
-        let (rw, rh) = (
-            u16::from_le_bytes([reference[0], reference[1]]),
-            u16::from_le_bytes([reference[2], reference[3]]),
-        );
         let mut out = vec![0u16; 96 * 96];
-        let (w, h) = decode(&mut Bytes(&jpeg), &mut scratch, &mut out, 96).unwrap();
-        assert_eq!((w, h), (rw, rh), "{name}");
-        let (mut total, mut worst) = (0i64, 0);
-        for (i, p) in out[..usize::from(w) * usize::from(h)].iter().enumerate() {
-            let want = &reference[4 + 3 * i..4 + 3 * i + 3];
-            for (got, want) in rgb(*p).iter().zip(want) {
-                let d = (got - i32::from(*want)).abs();
-                total += i64::from(d);
-                worst = worst.max(d);
-            }
-        }
-        let mean = total as f64 / (f64::from(w) * f64::from(h) * 3.0);
+        let size = decode(&mut Bytes(&jpeg), &mut scratch, &mut out, 96).unwrap();
+        let (mean, worst) = compare(name, &out, size);
+        println!("{name}: {size:?}, mean {mean:.2}, worst {worst}");
         // Decoded whole, within a few levels everywhere. Reduced in the
         // DCT's blocks first, the box falls on block edges rather than
         // Pillow's, and chroma at the synthetic hard edges differs more.
@@ -69,14 +74,140 @@ fn baseline_jpegs_match_pillow() {
     }
 }
 
+/// Mean and worst channel difference from a reference (`.ref`), after
+/// checking the size.
+fn compare(name: &str, out: &[u16], (w, h): (u16, u16)) -> (f64, i32) {
+    let reference = data(&format!("{name}.ref"));
+    let (rw, rh) = (
+        u16::from_le_bytes([reference[0], reference[1]]),
+        u16::from_le_bytes([reference[2], reference[3]]),
+    );
+    assert_eq!((w, h), (rw, rh), "{name}");
+    let (mut total, mut worst) = (0i64, 0);
+    for (i, p) in out[..usize::from(w) * usize::from(h)].iter().enumerate() {
+        let want = &reference[4 + 3 * i..4 + 3 * i + 3];
+        for (got, want) in rgb(*p).iter().zip(want) {
+            let d = (got - i32::from(*want)).abs();
+            total += i64::from(d);
+            worst = worst.max(d);
+        }
+    }
+    (total as f64 / (f64::from(w) * f64::from(h) * 3.0), worst)
+}
+
+/// Pillow's progressive files in focus mode's box, with a cover's buffer:
+/// each at the scale tests/gen.py names, near Pillow's own decode.
 #[test]
-fn progressive_and_damaged_files_are_refused() {
+fn progressive_jpegs_match_pillow() {
+    let mut scratch = Box::new(Scratch::new());
+    for (name, side, streamed) in [
+        ("p420_100", 8, false),
+        ("p420_300", 4, false),
+        ("p444_200", 4, false),
+        ("pgray_120", 8, false),
+        ("p420_1000", 1, true),
+    ] {
+        let jpeg = data(&format!("{name}.jpg"));
+        let mut out = vec![0u16; 190 * 190];
+        let size = decode(&mut Bytes(&jpeg), &mut scratch, &mut out, 190).unwrap();
+        assert_eq!(
+            (scratch.decoder.block_side(), scratch.decoder.streamed()),
+            (side, streamed),
+            "{name}"
+        );
+        let (mean, worst) = compare(name, &out, size);
+        println!("{name}: {size:?}, mean {mean:.2}, worst {worst}");
+        // AC keeps its first scan's precision, Pillow refines it; at an
+        // eighth, 4:2:0 chroma is one sample a 16 x 16 square.
+        assert!(
+            mean < 9.0 && worst <= 128,
+            "{name}: mean {mean:.2}, worst {worst}"
+        );
+    }
+}
+
+/// Each 8 x 8 block goes straight to the smallest side that leaves the
+/// output size: a picture 8 times the box never runs a full IDCT.
+#[test]
+fn blocks_reduce_to_the_output() {
+    let mut scratch = Box::new(Scratch::new());
+    for (name, max, side) in [
+        ("large", 96, 1),
+        ("large", 190, 2),
+        ("q420_restart", 96, 4),
+        ("q420_restart", 190, 8),
+        ("q422_wide", 96, 2),
+    ] {
+        let jpeg = data(&format!("{name}.jpg"));
+        let mut out = vec![0u16; usize::from(max) * usize::from(max)];
+        decode(&mut Bytes(&jpeg), &mut scratch, &mut out, max).unwrap();
+        assert_eq!(scratch.decoder.block_side(), side, "{name} in {max}");
+    }
+}
+
+/// A decode in slices gives the same pixels as one in a single call,
+/// though the words past `work_used` are overwritten between slices.
+#[test]
+fn slices_give_the_same_pixels() {
+    let mut scratch = Box::new(Scratch::new());
+    let mut decoder = Box::new(Decoder::new());
+    let mut work = vec![0u32; WORK];
+    for name in [
+        "q420_restart",
+        "q444_small",
+        "q422_wide",
+        "gray",
+        "large",
+        "p420_100",
+        "p420_300",
+        "p444_200",
+        "pgray_120",
+        "p420_1000",
+    ] {
+        let jpeg = data(&format!("{name}.jpg"));
+        let mut whole = vec![0u16; 190 * 190];
+        let want = decode(&mut Bytes(&jpeg), &mut scratch, &mut whole, 190).unwrap();
+        for every in [1, 3, 7] {
+            let mut host = Sliced {
+                bytes: Bytes(&jpeg),
+                every,
+                n: 0,
+            };
+            let mut out = vec![0u16; 190 * 190];
+            decoder.start(190);
+            let (mut steps, mut used) = (0u32, 0);
+            let got = loop {
+                let free = decoder.work_used();
+                used = used.max(free);
+                work[free..].fill(0xA5A5_5A5A ^ steps);
+                steps += 1;
+                if let Some(size) = decoder.step(&mut host, &mut work, &mut out).unwrap() {
+                    break size;
+                }
+            };
+            assert!(!decoder.busy() && decoder.work_used() == 0);
+            assert_eq!(got, want, "{name} every {every}");
+            let n = usize::from(got.0) * usize::from(got.1);
+            assert!(
+                out[..n] == whole[..n],
+                "{name} every {every}: the pixels differ"
+            );
+            assert!(
+                steps > 2 && used <= WORK,
+                "{name}: {steps} steps, {used} words"
+            );
+        }
+    }
+}
+
+#[test]
+fn progressive_and_damaged_files() {
     let mut scratch = Box::new(Scratch::new());
     let mut out = vec![0u16; 96 * 96];
     let progressive = data("progressive.jpg");
     assert_eq!(
         decode(&mut Bytes(&progressive), &mut scratch, &mut out, 96),
-        Err(Error::Unsupported)
+        Ok((64, 64))
     );
     let jpeg = data("q420_restart.jpg");
     assert!(
