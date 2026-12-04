@@ -435,6 +435,14 @@ impl<'a> Index<'a> {
         self.order = 0;
     }
 
+    /// The arena, emptied, for a caller that needs the RAM while no index
+    /// is wanted (a USB session's transfers). Build or restore an index
+    /// again afterwards.
+    pub fn lend(&mut self) -> &mut [u16] {
+        self.clear();
+        self.a
+    }
+
     /// Where the track table starts in the index file: the header and the
     /// RAM image come before it.
     pub fn file_start(&self) -> u64 {

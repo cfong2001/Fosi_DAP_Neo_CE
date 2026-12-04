@@ -26,6 +26,7 @@ neo-rt = { path = "../crates/rt" }
 neo-tags = { path = "../crates/tags" }
 neo-ui = { path = "../crates/ui" }
 neo-update = { path = "../crates/update" }
+neo-usb = { path = "../crates/usb" }
 
 [features]
 # Compiles every card write out: the settings and the index file are only

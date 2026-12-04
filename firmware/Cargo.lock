@@ -87,6 +87,7 @@ dependencies = [
  "neo-tags",
  "neo-ui",
  "neo-update",
+ "neo-usb",
 ]
 
 [[package]]
