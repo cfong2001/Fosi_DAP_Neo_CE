@@ -40,7 +40,7 @@ use neo_ui::scene::{Retained, Scene, render};
 use neo_ui::screens::EqPart;
 use neo_ui::state::Cover;
 use neo_ui::state::{
-    AppState, BtAutoOff, Command, DacFilter, Entry, EntryKind, Folder, Initial, Initials,
+    AppState, BtAutoOff, BtLink, BtView, Command, DacFilter, Entry, EntryKind, Folder, Initial, Initials,
     NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Ground, Rows, Settings,
 };
 use neo_ui::text::{Fonts, GlyphSource};
@@ -49,7 +49,10 @@ use neo_ui::{Assets, Ui};
 use crate::assets::FontB;
 use crate::board::Board;
 use crate::library::Edit;
-use crate::{Play, Snap, eq, input, library, lyrics};
+use crate::{Play, Snap, bt, eq, input, library, lyrics};
+use neo_bt::{Bt, Link, event};
+use neo_eq::presets::Name;
+use neo_playback::settings::BtDevice;
 
 /// The interface redraws at most this often without an input: 62.5 frames
 /// a second, at or above the panel's own 58 Hz refresh (`panel::INIT`).
@@ -491,6 +494,7 @@ struct Scratch<'a> {
     entries: [Entry<'a>; WINDOW],
     eq_rows: [&'a str; eq::ROWS],
     lists: [Playlist<'a>; PLAYLISTS],
+    found: [&'a str; neo_bt::FOUND],
 }
 
 impl<'a> Scratch<'a> {
@@ -506,6 +510,7 @@ impl<'a> Scratch<'a> {
                 name: "",
                 stats: PlaylistStats::default(),
             }; PLAYLISTS],
+            found: [""; neo_bt::FOUND],
         }
     }
 }
@@ -541,7 +546,16 @@ struct Model {
     counted: bool,
     /// The EQ screens' own state.
     eq: eq::Screens,
-    bluetooth: bool,
+    /// The Bluetooth link; when its step last ran, and whether the player
+    /// played then.
+    bt: Bt,
+    bt_at: u32,
+    bt_playing: bool,
+    /// The clock: seconds since 2000 at a millisecond of `board::now_ms`,
+    /// once the clock chip was read; and the peripheral clock its bus runs
+    /// on.
+    wall: Option<(u32, u32)>,
+    pclk_hz: u32,
     /// The cover of `now`, its frame average taken once.
     cover: Option<Cover<'static>>,
     /// The cover of `now` while it decodes and fits, a slice a pass.
@@ -569,7 +583,11 @@ impl View {
                 stats: [PlaylistStats::default(); PLAYLISTS],
                 counted: false,
                 eq: eq::Screens::new(),
-                bluetooth: false,
+                bt: Bt::OFF,
+                bt_at: 0,
+                bt_playing: false,
+                wall: None,
+                pclk_hz: 0,
                 cover: None,
                 job: None,
                 serial: 0,
@@ -594,6 +612,7 @@ impl View {
         let library = library::get();
         self.m.browser.root(library.index());
         self.m.eq.card_changed();
+        self.follow_settings();
         self.m.now = None;
         self.m.counted = false;
         self.m.window.forget();
@@ -648,6 +667,12 @@ impl Model {
             };
         }
         let eq_rows = self.eq.rows(s, &mut scratch.eq_rows);
+        let bt = &self.bt;
+        let found = bt.found();
+        for (slot, d) in scratch.found.iter_mut().zip(found) {
+            *slot = d.name();
+        }
+
         let lists = w.lists;
         for (k, (slot, name)) in scratch
             .lists
@@ -671,6 +696,11 @@ impl Model {
         } else {
             (rows, &rows[..0])
         };
+        let wall = self.wall(crate::board::now_ms());
+        let date = wall.map(|t| {
+            let d = neo_hal::rtc::DateTime::from_seconds(t);
+            (d.year, d.month, d.day)
+        });
         let play_mode = match (s.shuffle, s.repeat) {
             (true, _) => PlayMode::Shuffle,
             (false, Repeat::Off) => PlayMode::Once,
@@ -678,10 +708,23 @@ impl Model {
             (false, Repeat::One) => PlayMode::One,
         };
         AppState {
-            clock: None,
+            clock: wall.map(|t| ((t / 3600 % 24) as u8, (t / 60 % 60) as u8)),
+            date,
             battery: crate::input::battery(),
             headphones,
-            bluetooth: self.bluetooth,
+            bluetooth: bt.on(),
+            bt: BtView {
+                link: match bt.link {
+                    Link::Off => BtLink::Off,
+                    Link::Starting => BtLink::Starting,
+                    Link::Idle => BtLink::Idle,
+                    Link::Connecting => BtLink::Connecting,
+                    Link::Connected => BtLink::Connected,
+                },
+                device: bt.device.as_ref().map(|d| d.name()),
+                found: &scratch.found[..found.len()],
+                scanning: bt.scanning,
+            },
             library: Folder {
                 title: self.browser.title(self.window),
                 depth: self.browser.depth,
@@ -724,10 +767,17 @@ impl Model {
                     1..=5 => BtAutoOff::Min5,
                     _ => BtAutoOff::Min10,
                 },
+                clock_24h: look.clock_24h,
             },
             eq: self.eq.view(s, &scratch.eq_rows[..eq_rows]),
             playlists: &scratch.lists[..lists],
         }
+    }
+
+    /// Seconds since 2000 at `now`, once the clock was read.
+    fn wall(&self, now: u32) -> Option<u32> {
+        let (seconds, at) = self.wall?;
+        Some(seconds + now.wrapping_sub(at) / 1000)
     }
 
     fn now_playing(&self, snap: &Snap) -> Option<NowPlaying<'_>> {
@@ -819,8 +869,12 @@ impl View {
     }
 
     /// Applies `cmd` inside the engine lock, unless the keys' handler
-    /// already did. The EQ's commands run their overlay first, outside it.
+    /// already did. The EQ's commands run their overlay first, outside
+    /// it; Bluetooth's and the clock's run in theirs.
     fn run(&mut self, cmd: Command, now: u32) {
+        if self.setup(cmd, now) {
+            return;
+        }
         if let Some(change) = self.m.eq.command(cmd) {
             if let Some(change) = change {
                 crate::with_player(|player| change.apply(player));
@@ -830,6 +884,106 @@ impl View {
         }
         if !input::applied(cmd, now) {
             crate::with_player(|player| self.apply(cmd, player));
+        }
+    }
+
+    /// Reads the clock chip, once at boot: before the engine runs, the bus
+    /// at the peripheral clock `pclk_hz`.
+    pub fn start_clock(&mut self, pclk_hz: u32) {
+        self.m.pclk_hz = pclk_hz;
+        if let Some(seconds) = bt::SETUP.call(|t| (t.read_clock)(pclk_hz)).flatten() {
+            self.m.wall = Some((seconds, crate::board::now_ms()));
+        }
+    }
+
+    /// Bluetooth's and the clock's commands, in the "setup" overlay; false
+    /// for another command.
+    fn setup(&mut self, cmd: Command, now: u32) -> bool {
+        let m = &mut self.m;
+        let e = match cmd {
+            Command::ToggleBluetooth
+            | Command::BtScan(_)
+            | Command::BtPair(_)
+            | Command::BtReconnect
+            | Command::BtForget => bt::SETUP.call(|t| (t.command)(&mut m.bt, cmd, now)),
+            Command::SetClock(c) => {
+                let pclk = m.pclk_hz;
+                if let Some(s) = bt::SETUP.call(|t| (t.set_clock)(pclk, c)).flatten() {
+                    m.wall = Some((s, now));
+                }
+                None
+            }
+            _ => return false,
+        };
+        self.follow_link(e.unwrap_or(0));
+        true
+    }
+
+    /// Once a pass: what the module sent, playback's start or stop, and,
+    /// once a second, the link's timers, in the "setup" overlay. Nothing
+    /// while Bluetooth is off.
+    pub fn wireless(&mut self, now: u32) {
+        let mut rx = [0u8; 64];
+        let mut n = 0;
+        while n < rx.len()
+            && let Some(b) = bt::RX.pop()
+        {
+            rx[n] = b;
+            n += 1;
+        }
+        let m = &mut self.m;
+        if !m.bt.on() {
+            return;
+        }
+        let playing = crate::with_player(|p| p.transport() == Transport::Playing);
+        if n == 0 && playing == m.bt_playing && now.wrapping_sub(m.bt_at) < 1000 {
+            return;
+        }
+        (m.bt_at, m.bt_playing) = (now, playing);
+        let auto_off = u32::from(library::get().settings.look.bt_auto_off) * 60_000;
+        let rx = &rx[..n];
+        let e = bt::SETUP.call(|t| (t.step)(&mut m.bt, now, rx, playing, auto_off));
+        self.follow_link(e.unwrap_or(0));
+    }
+
+    /// What a step of the link asks for ([`event`]): the settings saved,
+    /// the stream routed, a headphone key's command; and a new frame.
+    fn follow_link(&mut self, e: u8) {
+        self.urgent = true;
+        let bt = self.m.bt;
+        if e & event::SAVE != 0 {
+            let s = &mut library::get_mut().settings;
+            s.look.bluetooth = bt.on();
+            s.bt_device = bt.device.map(|d| BtDevice {
+                address: d.address,
+                name: Name::new(d.name()),
+            });
+            crate::settings_changed();
+        }
+        if e & event::ROUTE != 0 {
+            let linked = bt.link == Link::Connected;
+            crate::with_player(|p| p.sink_mut().route(linked));
+        }
+        for (bit, cmd) in [
+            (event::NEXT, Command::Next),
+            (event::PREVIOUS, Command::Prev),
+            (event::PLAY_PAUSE, Command::TogglePause),
+        ] {
+            if e & bit != 0 {
+                crate::with_player(|player| self.apply(cmd, player));
+            }
+        }
+    }
+
+    /// A card's settings: the saved device, and the module on or off as
+    /// they say.
+    fn follow_settings(&mut self) {
+        let s = &library::get().settings;
+        self.m.bt.device = s
+            .bt_device
+            .map(|d| neo_bt::Device::new(d.address, d.name.as_str().as_bytes()));
+        if s.look.bluetooth != self.m.bt.on() {
+            self.setup(Command::ToggleBluetooth, crate::board::now_ms());
         }
     }
 
@@ -925,7 +1079,11 @@ impl View {
         // The EQ screens' code is in the "eq" overlay: they are built and
         // painted, and the scene cleared, while it is in the window, so
         // no node outlives it. Without the overlay they show their header.
-        let drawn = ui.overlaid() && crate::eq::EQ.call(|t| paint(t.screens)).is_some();
+        let drawn = if ui.setup() {
+            bt::SETUP.call(|t| paint(t.screens)).is_some()
+        } else {
+            ui.overlaid() && crate::eq::EQ.call(|t| paint(t.screens)).is_some()
+        };
         if !drawn {
             paint(no_eq);
         }
@@ -1301,7 +1459,14 @@ impl View {
                     BtAutoOff::Never => 0,
                 }
             }
-            Command::ToggleBluetooth => self.m.bluetooth = !self.m.bluetooth,
+            Command::SetClock24(on) => library::get_mut().settings.look.clock_24h = on,
+            // `View::setup` applies these.
+            Command::ToggleBluetooth
+            | Command::BtScan(_)
+            | Command::BtPair(_)
+            | Command::BtReconnect
+            | Command::BtForget
+            | Command::SetClock(_) => {}
             Command::Enqueue { entry, next } => {
                 let library = library::get_mut();
                 let position = match entry {

@@ -26,6 +26,7 @@
 
 mod assets;
 mod board;
+mod bt;
 mod eq;
 mod guard;
 mod input;
@@ -354,6 +355,7 @@ extern "C" fn keys() {
     // SAFETY: the keyboard is PendSV's alone.
     let keyboard = unsafe { KEYBOARD.get() };
     keyboard.poll(board::now_ms());
+    bt::drain();
     keyboard.pend_engine();
 }
 
@@ -396,6 +398,7 @@ fn run(mut bus: Board) -> ! {
     guard::start(bus, &panel);
     let decoders = store.status().map_or(0, |n| n as u32);
     let view = make_view(&store);
+    view.start_clock(clocks.pclk_hz);
     make_player(bus, store, source, dac);
     KEYBOARD.put_with(|| Keyboard::new(bus, wheel, jack));
     // SAFETY: the engine has not run yet.
@@ -498,6 +501,7 @@ fn run(mut bus: Board) -> ! {
             view.urgent = true;
         }
         design_eq();
+        view.wireless(ms);
         view.follow(ms);
         let snap = Snap::take();
         let transport = match snap.transport {
@@ -598,6 +602,7 @@ fn tick_settings(now: u32) {
     if since != 0 && now.wrapping_sub(since) > SAVE_AFTER_MS {
         UNSAVED_SINCE.store(0, Ordering::Relaxed);
         with_player(note);
+        library::get_mut().render();
         SAVING.store(true, Ordering::Relaxed);
     }
     if SAVING.load(Ordering::Relaxed) {

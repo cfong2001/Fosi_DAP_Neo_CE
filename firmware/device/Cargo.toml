@@ -13,6 +13,7 @@ test = false
 bench = false
 
 [dependencies]
+neo-bt = { path = "../crates/bt" }
 neo-cover = { path = "../crates/cover" }
 neo-eq = { path = "../crates/eq" }
 neo-fs = { path = "../crates/fs" }
