@@ -153,6 +153,31 @@ Stock restarts the PWM with a 1 ms reset on every change and wake.
 `backlight::level` maps 0 to 100 onto 16 steps of equal perceived light, from 1 % lit to all of it, for the settings slider to take; the slider still maps to stock's five steps.
 The PWM stays at 1 kHz: the LED driver behind GPIO2.4 is not identified, and 1 kHz is the only rate shown on a Neo.
 
+## Contexts and the clock
+
+Five contexts share core 0 (`crates/rt/src/lib.rs`). The NVIC uses PRIGROUP 5, so bits 7 and 6 of a priority choose the preemption level and the engine lock raises BASEPRI to the engine's.
+
+| Context | Priority | Preempts | Work |
+| --- | --- | --- | --- |
+| DMAC block interrupt | 0x00 (`AUDIO`) | engine, keys, thread | refills the I2S ring's half that played |
+| SysTick | 0x10 (`CLOCK`) | engine, keys, thread | counts the millisecond and pends PendSV |
+| Engine (core 1's mailbox line) | 0x40 (`ENGINE`) | keys, thread | the player, the link and the card reads they need |
+| PendSV | 0x80 (`INPUT`) | thread | the keys, the wheel and the jack, then the engine |
+| Thread | | | the interface, covers, the library, card writes |
+
+The watchdog's first timeout (IRQ 24, unit 4n's guard) also runs at `AUDIO`, only on the way to a reset.
+
+SysTick shares the DMAC's level, so neither waits for the other more than one handler, and neither the engine nor its lock holds it off.
+Before unit 4l SysTick also read the keys below the engine, and a pending tick that waited past the next one was lost: `tests/test_latency.py` counted 9,645 of 10,107 ms in its worst walk, so a 720 ms hold counted as 681.
+Now its longest wait is 109 us (a DMAC run) and every walk counts every millisecond.
+The tick takes no lock and touches only the clock and the PendSV bit.
+
+The keys run in PendSV, below the engine, because their audible part takes the engine lock.
+A PendSV run that comes late (up to 5 ms behind a long engine run in the re-index) reads the pins once, as one sample.
+Reading them again at the same instant would tell the debouncers nothing new, and counting one read as several would let a bounce pass as steady.
+What counts time takes the milliseconds that passed (`Keyboard::poll`): the jack's window, the power key's hold and the gestures' long press, so a hold lasts as long as it did.
+A hardware timer for the clock was not used: its registers and interrupt line are known only from the SDK, and the Cortex-M3's own SysTick, raised above the lock, needs no new driver. COUNTFLAG would recover only one lost wrap.
+
 ## Overlays
 
 Module 1 loads at most 171,028 bytes of module 0's code, and module 0 had 5,732 of them left.
@@ -268,6 +293,7 @@ Unit 4e's ELF; used and free in bytes.
 
 Free RAM is 38,700 bytes, where unit 4d left 5,088 (4,040 in `.bss`, 1,048 in HIGH_RAM).
 Unit 4j took 4,208 bytes of `.bss`, 4,096 of them for the library's directory cache (`DIR_CACHE`), and gave module 0's code 1,840 bytes back by moving the build to an overlay: free RAM is now 34,492 bytes (`.bss` 18,264), and the code room keeps 9,548 bytes (150,196 used). The table above stays unit 4e's.
+Unit 4l took 9,800 bytes: a 4 KiB read-ahead for track data and a 2 KiB FAT read-ahead in TAIL_RAM, 3,584 bytes more of WORK for the cover decoder's 4 KiB input, which also widens the drawing strips from 16 to 20 rows, and 72 bytes of `.bss`. Free RAM is 19,680 bytes after it.
 The handlers' stack (MSP) is painted at boot; its peak is 3,868 of 6,144 bytes in `tests/test_latency.py`, which requires 1,024 left.
 
 ### Where the 33,612 bytes came from
@@ -288,7 +314,7 @@ Hardware has not run this layout.
 - **STAGED**, 64 KiB. Its 20 ms target needs at most 30 KiB (192 kHz, 24 bits), but before a program reload the player moves core 1's PCM out into the whole queue so the output plays through the reload. `tests/test_latency.py` joins FLAC to ALAC at 192 kHz and 24 bits with no gap: the ALAC's first word comes 38 ms after the FLAC's last was staged, with 9.3 ms still staged of the 42.7 ms the queue holds at that rate. At 96 kHz the same join took 33 ms with 52 ms left (unit 4e's probe). A smaller queue would run the output dry at 176.4 and 192 kHz.
 - **ARENA**, 160 KiB. It sets the library's capacity. 20,000 tracks in 212 folders take 42,672 bytes before the play order and 82,672 with it (`tests/test_library.py`); 36,000 tracks take 144,000 bytes for the tracks and their places, and the claim of about 36,000 leaves the rest for about 1,600 folders. A build uses the free top as scratch (the album table and one folder's sort keys).
 - **COVER**, 72,200: the 190 px cover, kept while Now Playing can show it. **BLOB**, 37,888: the fonts and icons every frame draws from. **RING**, 8,280: two halves of 512 frames at 176.4 and 192 kHz.
-- **WORK**, 15,840, is already lent twice: the JPEG decoder's scratch while a cover decodes, the drawing strips otherwise. The cover decode cannot share with the library's build scratch: at power-on the resumed track's cover decodes while the library comes up. The EQ design has no buffer of its own: its 31 bands go back by value on the thread's stack.
+- **WORK**, 19,424 since unit 4l (15,840 before), is already lent twice: the JPEG decoder's scratch while a cover decodes, the drawing strips otherwise. The cover decode cannot share with the library's build scratch: at power-on the resumed track's cover decodes while the library comes up. The EQ design has no buffer of its own: its 31 bands go back by value on the thread's stack.
 
 ### The reserve
 
@@ -360,6 +386,16 @@ Until the census agrees, an index is trusted for browsing but not for opening: e
 A screen shows what the loaded index holds, whatever changed on the card, until the census disagrees. Then the library drops the index at the next stream change: the playing track becomes a resumed track again, by its path, at its place, so the sound goes on; the browser goes back to the card's root and forgets the rows it read, as at a card change; and the build runs. When the census agrees, opens go straight to the entry again.
 
 The census and the build read directories through an 8-sector cache (`Volume::lend_dir_cache`, 4 KiB of `.bss`): a record outside it fills it with one multiple-block read (CMD18) of the sectors that follow, to the end of a fixed root or of the clusters that follow each other in the folder's chain. Writes drop it. A file read takes the clusters that follow each other in one read as well.
+
+### Card reads during playback
+
+Unit 4l moved the reads that play and show a track to multiple-block reads too, since a single-block read (CMD17) costs about 0.3 ms of core 0 on the timed card, most of it the card's access time.
+
+- **The FAT.** A FAT sector that misses the one-sector FAT cache comes from a 2 KiB FAT read-ahead (`Volume::lend_fat_cache`, `FAT_CACHE` in TAIL_RAM): the FAT's next four sectors, the links of 512 clusters on FAT32, in one read. The writer drops it when it writes a FAT sector. A seek past a 977 KiB cover on 512-byte clusters walked 16 FAT sectors one read each; it now takes four. Sharing the directory cache instead cost no RAM, but the build's file inspections then evicted the directory runs it was walking, and it came up late enough that test_ui's adds to the queue arrived before the library was up.
+- **Track data.** The engine asks for input in pieces of up to 512 bytes. `SdFile::read_at` (`device/src/library.rs`) serves them from a 4 KiB read-ahead in TAIL_RAM, filled from the sector the piece starts in with one `Volume::read`, which is one CMD18 when the clusters follow each other. A read over 2 KiB goes straight to the volume. Each open file has its own number, so the read-ahead never serves another file's bytes.
+- **Pacing.** While core 1 holds at least 100 ms of PCM ahead of core 0, the link serves input at most once every 4 ms (`PACED_AHEAD_MS`, `INPUT_PACE` in `crates/link`). Leaving the EQ screens lets core 1 decode its whole PCM ring again, about 80 KiB of a 44.1 kHz WAV, and at one 4 KiB read a millisecond (0.75 ms each) that took half of core 0 for 20 ms. Below 100 ms input goes every poll, so a start or a seek is not slowed; 4 KiB every 4 ms is above any stream's rate.
+- **Covers.** The JPEG decoder takes its input 4 KiB at a time (`neo_cover`'s `INPUT`), and `Picture` ends each read on a sector boundary, so a cover is one CMD18 per eight sectors.
+- **Deep staging.** While the library comes up, the player offers the output all of STAGED, not 20 ms (`Player::stage_deep`). The build's last slice, which flushes the index file, finds free clusters and writes the FAT, held the engine lock 25 ms on the timed card, so the output ran dry once at a re-index.
 
 An index of an older version fails the header check and is rebuilt: version 3 added the record words, so a version 2 file is never read with the new layout.
 
