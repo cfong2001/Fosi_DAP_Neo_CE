@@ -82,6 +82,9 @@ pub enum Error {
     TooWide,
 }
 
+/// Pixel rows of an MCU row the last pass turns to RGB between checks.
+const FINISH_ROWS: u32 = 4;
+
 /// The largest output side.
 pub const MAX_SIDE: usize = 192;
 /// Bytes the host is asked for at a time: eight card sectors, so a host
@@ -530,6 +533,9 @@ pub struct Decoder {
     first: u32,
     /// The kept pass's next MCU row.
     next_row: u32,
+    /// In the last pass, the pixel rows of MCU row `next_row` done; 0
+    /// before its blocks are transformed.
+    part: u32,
 }
 
 impl Default for Decoder {
@@ -577,6 +583,7 @@ impl Decoder {
             y: 0,
             first: 0,
             next_row: 0,
+            part: 0,
         }
     }
 
@@ -598,7 +605,7 @@ impl Decoder {
         (self.hmax, self.vmax, self.mcus_x, self.mcus_y, self.k) = (1, 1, 0, 0, 8);
         (self.sw, self.sh, self.dw, self.dh) = (0, 0, 0, 0);
         (self.planes, self.store, self.row_store) = (0, 0, 0);
-        (self.row, self.y, self.first, self.next_row) = (0, 0, 0, 0);
+        (self.row, self.y, self.first, self.next_row, self.part) = (0, 0, 0, 0, 0);
         self.max = max.clamp(1, MAX_SIDE as u16);
         self.stage = Stage::Start;
     }
@@ -687,7 +694,8 @@ impl Decoder {
                     self.unit(&mut io, planes, out)?;
                     if self.scan.x == 0 && self.mode != Mode::Kept {
                         // A row of MCUs is in the planes.
-                        self.rows(planes, sums, out, self.scan.y - 1);
+                        let my = self.scan.y - 1;
+                        self.rows(planes, sums, out, my, 0..u32::MAX);
                     }
                     if self.scan.y == self.scan.down {
                         match self.mode {
@@ -703,10 +711,24 @@ impl Decoder {
                     }
                 }
                 Stage::Finish => {
+                    // An MCU row's transform, then its pixel rows a few
+                    // at a time: each is a unit of work between checks.
                     let my = self.next_row;
-                    self.restore(planes, out, my);
-                    self.rows(planes, sums, out, my);
-                    self.next_row += 1;
+                    let unit = self.vmax * self.k;
+                    let rows = unit.min(self.sh - my * unit);
+                    if self.part == 0 {
+                        self.restore(planes, out, my);
+                        self.part = 1;
+                    } else {
+                        let from = self.part - 1;
+                        let to = (from + FINISH_ROWS).min(rows);
+                        self.rows(planes, sums, out, my, from..to);
+                        self.part = to + 1;
+                    }
+                    if self.part > rows {
+                        self.part = 0;
+                        self.next_row += 1;
+                    }
                     if self.next_row == self.mcus_y {
                         self.emit(sums, out);
                         self.stage = Stage::Done;
@@ -1187,14 +1209,22 @@ impl Decoder {
         }
     }
 
-    /// The planes' MCU row `my` as RGB rows, into the box filter.
-    fn rows(&mut self, planes: &[u8], sums: &mut [u32], out: &mut [u16], my: u32) {
+    /// Pixel rows `part` of the planes' MCU row `my` as RGB rows, into
+    /// the box filter, in order.
+    fn rows(
+        &mut self,
+        planes: &[u8],
+        sums: &mut [u32],
+        out: &mut [u16],
+        my: u32,
+        part: core::ops::Range<u32>,
+    ) {
         let unit = self.vmax * self.k;
-        let rows = unit.min(self.sh - my * unit);
+        let rows = unit.min(self.sh - my * unit).min(part.end);
         let all = self.comps;
         let comps = &all[..usize::from(self.ncomp)];
         let (hmax, vmax) = (self.hmax, self.vmax);
-        for py in 0..rows {
+        for py in part.start..rows {
             let oy = self.y * self.dh / self.sh;
             if oy != self.row {
                 self.emit(sums, out);

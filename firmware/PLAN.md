@@ -677,27 +677,19 @@ showed no cover before; now every size tried shows: 100, 300, 500,
 thread (DESIGN.md, "Covers", lists the sizes that fit). The cover
 already stayed cached for the playing track (COVER); test_cover checks
 that leaving and returning to Now Playing starts no decode. Longest
-pass without a frame: 4.9 to 7.9 ms for the baseline files and the
-large progressive ones, but 9.0 ms (100 px) and 10.3 ms (500 px) for
-small progressive files, where a skipped AC refinement scan or an MCU
-row's reduction runs past the deadline. Frames entered at most 18.2 ms
-apart while the baseline files decode; the one frame that shows a
-cover under 144 px (the 100, 500, 1000 and 800 px progressive files,
-which decode to 62 to 125 px) takes 28.7 ms, the cost of drawing a
-cover scaled up, which baseline covers that small already paid. Open:
-test_ui's queue screens fail (dev_queue, dev_queue_removed,
-dev_queue_plays, dev_queue_after, dev_lock, and dev_queue_after on the
-second boot): the three adds to the queue wait in `Library::sync_queue`
-because `Player::settled` stays false while paused, and apply only
-when playback resumes; no decode runs then (view.rs COVERS shows 1
-started, 1 finished) and holding slices until the library is up did
-not change it, so the cause is a timing change in how the player and
-the library meet at boot, not found yet. RAM: 2,032 bytes less free
+pass without a frame: 5.0 to 7.9 ms for every file, and frames entered
+at most 18.2 ms apart. Fixed after the merge with dev: a cover smaller
+than the 144 px box is now grown in COVER between frames, like a larger
+one is shrunk, so its frame takes 12.9 ms, not 28.7 ms; a skipped AC
+refinement scan's entropy data asks the deadline every 512 bytes; and
+the kept pass transforms an MCU row, then turns it to RGB 4 pixel rows
+at a time, each a unit between checks (the 100 px and 500 px files'
+passes were 9.0 and 10.3 ms). test_cover holds every check. test_ui's queue screens, which failed in the unit, pass after the
+merge with dev. RAM: 2,032 bytes less free
 (17,648), for the decoder's state (1,932 of `.bss`). Module 0's code
 went from 156,400 to 153,544 bytes: the decoder moved to the overlay.
-Not run in this unit: test_boot, test_play, test_frame, test_latency,
-test_eq, test_output, test_update, test_settings_write, test_short,
-test_watchdog, ui-sim's check; nothing on hardware.
+After the merge every emulated test and ui-sim's check pass; nothing
+has run on hardware.
 
 ## Features this firmware makes possible
 
