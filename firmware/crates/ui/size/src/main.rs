@@ -9,7 +9,7 @@ use core::hint::black_box;
 use neo_ui::scene::{Retained, Scene, render};
 use neo_ui::state::{
     AppState, Battery, BtAutoOff, DacFilter, Entry, EntryKind, EqView, Folder, NowPlaying, PlayMode,
-    PowerProfile, Settings, Style, Theme,
+    PowerProfile, Settings, Ground,
 };
 use neo_ui::text::{Fonts, StockFont};
 use neo_ui::{Band, Raw, Ui};
@@ -25,8 +25,6 @@ static mut BAND: [u16; 240 * 40] = [0; 240 * 40];
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
     let state = AppState {
-        style: black_box(Style::Studio),
-        theme: black_box(Theme::Dark),
         clock: black_box(Some((9, 41))),
         battery: Some(Battery {
             percent: 50,
@@ -56,7 +54,8 @@ pub extern "C" fn _start() -> ! {
         settings: Settings {
             dac_filter: DacFilter::FastLowLatency,
             power: PowerProfile::High.values(),
-            theater: true,
+            menu: Ground::Dark,
+            player: Ground::Theater,
             focus: true,
             play_mode: PlayMode::All,
             bt_auto_off: BtAutoOff::Min5,

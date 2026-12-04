@@ -41,7 +41,7 @@ use neo_ui::screens::EqPart;
 use neo_ui::state::Cover;
 use neo_ui::state::{
     AppState, BtAutoOff, Command, DacFilter, Entry, EntryKind, Folder, Initial, Initials,
-    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Rows, Settings, Style, Theme,
+    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Ground, Rows, Settings,
 };
 use neo_ui::text::{Fonts, GlyphSource};
 use neo_ui::{Assets, Ui};
@@ -542,7 +542,7 @@ struct Model {
     /// The EQ screens' own state.
     eq: eq::Screens,
     bluetooth: bool,
-    /// The cover of `now`, its theater average taken once.
+    /// The cover of `now`, its frame average taken once.
     cover: Option<Cover<'static>>,
     /// The cover of `now` while it decodes and fits, a slice a pass.
     job: Option<Job>,
@@ -678,12 +678,6 @@ impl Model {
             (false, Repeat::One) => PlayMode::One,
         };
         AppState {
-            style: Style::from_index(look.style),
-            theme: if look.light {
-                Theme::Light
-            } else {
-                Theme::Dark
-            },
             clock: None,
             battery: crate::input::battery(),
             headphones,
@@ -718,7 +712,8 @@ impl Model {
                     screen_off_s: look.screen_off_s,
                     power_off_min: look.power_off_min,
                 },
-                theater: look.theater,
+                menu: Ground::from_index(look.menu),
+                player: Ground::from_index(look.player),
                 focus: look.focus,
                 lyrics: look.lyrics,
                 gain_high: look.dac_gain_high,
@@ -1055,7 +1050,7 @@ impl View {
         let n = usize::from(w) * usize::from(h);
         // SAFETY: written by the decode; read here only.
         let pixels: &[u16] = unsafe { &(&*(*COVER.0.get()).as_ptr())[..n] };
-        let top = Cover::new(w, h, pixels, 0).top;
+        let top = Cover::new(w, h, pixels, 0).frame;
         if focus {
             self.show(w, h, top, None);
         } else {
@@ -1079,7 +1074,7 @@ impl View {
             width: w,
             height: h,
             pixels,
-            top,
+            frame: top,
             serial: self.m.serial,
             fitted,
         });
@@ -1287,13 +1282,8 @@ impl View {
                 look.power_off_min = v.power_off_min;
                 self.urgent = true;
             }
-            Command::SetStyle(st) => {
-                library::get_mut().settings.look.style = st as u8;
-            }
-            Command::SetTheme(t) => {
-                library::get_mut().settings.look.light = t == Theme::Light;
-            }
-            Command::SetTheater(on) => library::get_mut().settings.look.theater = on,
+            Command::SetMenu(g) => library::get_mut().settings.look.menu = g as u8,
+            Command::SetPlayer(g) => library::get_mut().settings.look.player = g as u8,
             Command::SetFocus(on) => library::get_mut().settings.look.focus = on,
             Command::SetLyrics(on) => library::get_mut().settings.look.lyrics = on,
             Command::SetGain(high) => {

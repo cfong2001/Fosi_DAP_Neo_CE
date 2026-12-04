@@ -6,36 +6,26 @@ use core::cmp::Ordering;
 
 pub use neo_core::sort::Initial;
 pub use neo_playlist::Stats as PlaylistStats;
-pub use neo_theater::Theme;
 
-/// The colour themes. Each has a light and a dark palette
-/// (`screens::PALETTES`); all share one layout.
+/// A background, chosen for the menus and for the player apart. Theater
+/// fills with the playing cover's outer frame colour
+/// ([`Cover::frame`]); with no cover it falls back to dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Style {
-    Studio,
-    Ulm,
-    Zurich,
-    SoftFocus,
-    Index,
+pub enum Ground {
+    Dark,
+    Light,
+    Theater,
 }
 
-impl Style {
-    /// In `neo_playback::settings::STYLES` order.
-    pub const ALL: [Style; 5] = [
-        Style::Studio,
-        Style::Ulm,
-        Style::Zurich,
-        Style::SoftFocus,
-        Style::Index,
-    ];
+impl Ground {
+    /// In `neo_playback::settings::GROUNDS` order.
+    pub const ALL: [Ground; 3] = [Ground::Dark, Ground::Light, Ground::Theater];
 
     pub fn name(self) -> &'static str {
         match self {
-            Style::Studio => "Studio",
-            Style::Ulm => "Ulm",
-            Style::Zurich => "Zurich",
-            Style::SoftFocus => "Soft focus",
-            Style::Index => "Index",
+            Ground::Dark => "Dark",
+            Ground::Light => "Light",
+            Ground::Theater => "Theater",
         }
     }
 
@@ -43,9 +33,9 @@ impl Style {
         Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
 
-    /// `ALL[i]`, or Studio past the end.
+    /// `ALL[i]`, or Dark past the end.
     pub fn from_index(i: u8) -> Self {
-        *Self::ALL.get(usize::from(i)).unwrap_or(&Style::Studio)
+        *Self::ALL.get(usize::from(i)).unwrap_or(&Ground::Dark)
     }
 }
 
@@ -54,9 +44,6 @@ pub const QUEUE: usize = 32;
 
 #[derive(Clone, Copy, Debug)]
 pub struct AppState<'a> {
-    pub style: Style,
-    /// Light or dark: which of the style's two palettes.
-    pub theme: Theme,
     /// Wall clock, when it is set.
     pub clock: Option<(u8, u8)>,
     /// `None` until the device reads its battery.
@@ -207,16 +194,15 @@ pub fn natural(a: &str, b: &str) -> Ordering {
 }
 
 /// A decoded cover: native RGB565, row-major, with the average of its
-/// top third that theater mode grounds the player in, sampled once when
+/// outer frame that a theater background fills with, sampled once when
 /// the cover is made ([`Cover::new`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Cover<'a> {
     pub width: u16,
     pub height: u16,
     pub pixels: &'a [u16],
-    /// `neo_theater::TopAverage` of the pixels; `None` for a cover wider
-    /// than 1,024 px.
-    pub top: Option<[u8; 3]>,
+    /// The outer frame's average colour (`frame_average`).
+    pub frame: Option<[u8; 3]>,
     /// Changes whenever the pixels do, so a buffer reused for the next
     /// cover is repainted.
     pub serial: u32,
@@ -231,34 +217,42 @@ impl<'a> Cover<'a> {
             width,
             height,
             pixels,
-            top: top_average(width, height, pixels),
+            frame: frame_average(width, height, pixels),
             serial,
             fitted: None,
         }
     }
 }
 
-/// Averages the cover's top third with `neo_theater::TopAverage`, as the
-/// device's row sampler would.
-fn top_average(width: u16, height: u16, pixels: &[u16]) -> Option<[u8; 3]> {
-    let mut avg = neo_theater::TopAverage::new(
-        u32::from(width),
-        u32::from(height),
-        neo_theater::ByteOrder::Little,
-    )?;
-    let w = usize::from(width);
-    if w > 1024 {
+/// The rounded per-channel average of the cover's outer frame: the
+/// pixels within an eighth of the shorter side (at least 1 px) of any
+/// edge. `None` for an empty cover or one short of its pixels.
+fn frame_average(width: u16, height: u16, pixels: &[u16]) -> Option<[u8; 3]> {
+    let (w, h) = (usize::from(width), usize::from(height));
+    if w == 0 || h == 0 || pixels.len() < w * h {
         return None;
     }
-    let mut row = [0u8; 2048];
-    for y in 0..avg.rows_needed() as usize {
-        let src = pixels.get(y * w..(y + 1) * w)?;
-        for (out, p) in row.chunks_exact_mut(2).zip(src) {
-            out.copy_from_slice(&p.to_le_bytes());
+    let band = (w.min(h) / 8).max(1);
+    let mut sum = [0u64; 3];
+    let mut count = 0u64;
+    let mut add = |p: u16| {
+        let p = u32::from(p);
+        sum[0] += u64::from((p >> 11) * 255 / 31);
+        sum[1] += u64::from(((p >> 5) & 63) * 255 / 63);
+        sum[2] += u64::from((p & 31) * 255 / 31);
+        count += 1;
+    };
+    for (y, row) in pixels[..w * h].chunks_exact(w).enumerate() {
+        if y < band || y >= h - band {
+            row.iter().for_each(|&p| add(p));
+        } else {
+            row[..band.min(w)].iter().for_each(|&p| add(p));
+            row[w.saturating_sub(band).max(band)..]
+                .iter()
+                .for_each(|&p| add(p));
         }
-        avg.push_row(&row[..w * 2]);
     }
-    avg.finish()
+    Some(sum.map(|s| ((s + count / 2) / count) as u8))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -438,7 +432,8 @@ pub enum BtAutoOff {
 pub struct Settings {
     pub dac_filter: DacFilter,
     pub power: PowerValues,
-    pub theater: bool,
+    pub menu: Ground,
+    pub player: Ground,
     pub focus: bool,
     pub play_mode: PlayMode,
     pub bt_auto_off: BtAutoOff,
@@ -560,9 +555,8 @@ pub enum Command {
     SetGain(bool),
     SetBalance(i8),
     SetPower(PowerProfile),
-    SetStyle(Style),
-    SetTheme(Theme),
-    SetTheater(bool),
+    SetMenu(Ground),
+    SetPlayer(Ground),
     SetFocus(bool),
     SetLyrics(bool),
     SetPlayMode(PlayMode),

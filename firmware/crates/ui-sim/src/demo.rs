@@ -6,8 +6,8 @@ use neo_eq::presets::{self, Bank, Choice};
 use neo_eq::response;
 use neo_ui::state::{
     AppState, Battery, BtAutoOff, Command, Cover, DacFilter, Entry, EntryKind, EqEdit, EqView,
-    Folder, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying, PlayMode, Playlist, PlaylistStats,
-    PowerProfile, QUEUE, Settings, Style, Theme, sort_entries,
+    Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying, PlayMode, Playlist,
+    PlaylistStats, PowerProfile, QUEUE, Settings, sort_entries,
 };
 use neo_ui::ui::EqShown;
 
@@ -226,8 +226,6 @@ pub struct FolderData {
 }
 
 pub struct Sim {
-    pub style: Style,
-    pub theme: Theme,
     pub clock: Option<(u8, u8)>,
     pub battery: Option<Battery>,
     pub headphones: bool,
@@ -473,8 +471,6 @@ impl Sim {
             },
         ];
         let mut sim = Sim {
-            style: Style::Studio,
-            theme: Theme::Dark,
             clock: Some((9, 41)),
             battery: Some(Battery {
                 percent: 72,
@@ -485,7 +481,8 @@ impl Sim {
             settings: Settings {
                 dac_filter: DacFilter::FastLowLatency,
                 power: PowerProfile::Balanced.values(),
-                theater: true,
+                menu: Ground::Dark,
+                player: Ground::Theater,
                 focus: true,
                 play_mode: PlayMode::All,
                 bt_auto_off: BtAutoOff::Min10,
@@ -567,8 +564,6 @@ impl Sim {
             }
         });
         AppState {
-            style: self.style,
-            theme: self.theme,
             clock: self.clock,
             battery: self.battery,
             headphones: self.headphones,
@@ -665,9 +660,8 @@ impl Sim {
             Command::AuditionEq(_) | Command::RestoreEq | Command::CompareEq(_) => {}
             Command::SetDacFilter(f) => s.dac_filter = f,
             Command::SetPower(p) => s.power = p.values(),
-            Command::SetStyle(st) => self.style = st,
-            Command::SetTheme(t) => self.theme = t,
-            Command::SetTheater(on) => s.theater = on,
+            Command::SetMenu(g) => s.menu = g,
+            Command::SetPlayer(g) => s.player = g,
             Command::SetFocus(on) => s.focus = on,
             Command::SetLyrics(on) => s.lyrics = on,
             Command::SetGain(high) => s.gain_high = high,

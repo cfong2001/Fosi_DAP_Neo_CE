@@ -3,10 +3,10 @@
 
 use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, Raw};
 use neo_ui::scene::{Paint, Retained, Scene, render};
-use neo_ui::screens::{self, ART, HEADER, ROW, palette};
+use neo_ui::screens::{self, ART, HEADER, ROW};
 use neo_ui::state::{
     AppState, Battery, BtAutoOff, Command, Cover, DacFilter, Entry, EntryKind, EqEdit, EqView,
-    Folder, NowPlaying, PlayMode, PowerProfile, Settings, Style, Theme, sort_entries,
+    Folder, Ground, NowPlaying, PlayMode, PowerProfile, Settings, sort_entries,
 };
 use neo_ui::text::{Bitmap, Face, Fonts, GlyphImage, GlyphSource};
 use neo_ui::ui::{DWELL_MS, FOCUS_HIDE_MS, SCROLL_PX_PER_S, Screen, audible, scroll_offset};
@@ -49,8 +49,6 @@ const EQ: EqView<'static> = EqView {
 
 fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> AppState<'a> {
     AppState {
-        style: Style::Studio,
-        theme: Theme::Dark,
         clock: Some((9, 41)),
         battery: Some(Battery {
             percent: 50,
@@ -80,7 +78,8 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
         settings: Settings {
             dac_filter: DacFilter::SlowLowLatency,
             power: PowerProfile::Saver.values(),
-            theater: true,
+            menu: Ground::Dark,
+            player: Ground::Theater,
             focus: true,
             play_mode: PlayMode::All,
             bt_auto_off: BtAutoOff::Min5,
@@ -294,10 +293,15 @@ fn settings_screens_open_on_the_current_choice_and_set_it() {
         Some(Command::SetPower(PowerProfile::High))
     );
     press(&mut ui, Button::Back, 0, &s);
-    ui.raw(Raw::Wheel(3), 0, &s); // Theater mode
+    ui.raw(Raw::Wheel(3), 0, &s); // Menu background
     assert_eq!(
         press(&mut ui, Button::Ok, 0, &s),
-        Some(Command::SetTheater(false))
+        Some(Command::SetMenu(Ground::Light))
+    );
+    ui.raw(Raw::Wheel(1), 0, &s); // Player background, theater to dark
+    assert_eq!(
+        press(&mut ui, Button::Ok, 0, &s),
+        Some(Command::SetPlayer(Ground::Dark))
     );
 }
 
@@ -392,8 +396,12 @@ fn theater_ground_comes_from_the_cover_and_the_bar_inverts_it() {
     let e = entries();
     let cover = Cover::new(2, 2, &RED, 0);
     let mut s = state(&e, 0, Some(cover));
-    let ground = neo_theater::ground([255, 0, 0], Theme::Dark);
-    assert_eq!(screens::player_ground(&s), ground);
+    s.settings.player = Ground::Theater;
+    // The frame of an all-red cover is red; red is light enough for dark ink.
+    let p = screens::player_palette(&s);
+    assert_eq!(p, screens::theater([255, 0, 0]));
+    let ground = p.bg;
+    assert_eq!((ground, p.fg), (0xF800, 0x0000));
     let cols = neo_theater::progress_columns(ground);
     let mut ui = Ui::new(0);
     open_player(&mut ui, 0, &s);
@@ -434,23 +442,31 @@ fn theater_ground_comes_from_the_cover_and_the_bar_inverts_it() {
     let row = bar.rect.y as usize + (bar.rect.h as usize - 6) / 2 + 2;
     assert_eq!(at(bar.rect.x as usize + 10, row), cols.played[2]);
     assert_eq!(at(bar.rect.right() as usize - 10, row), cols.unplayed[2]);
-    // Theater off, or the light theme with no cover: the theme's ground.
-    s.settings.theater = false;
-    assert_eq!(
-        screens::player_ground(&s),
-        palette(Style::Studio, Theme::Dark).ground
-    );
-    s.settings.theater = true;
-    s.theme = Theme::Light;
-    assert_eq!(
-        screens::player_ground(&s),
-        neo_theater::ground([255, 0, 0], Theme::Light)
-    );
+    // A dark or light player, or theater with no cover: Soft focus's own.
+    s.settings.player = Ground::Light;
+    assert_eq!(screens::player_palette(&s), screens::LIGHT);
+    s.settings.player = Ground::Theater;
     s.playing.as_mut().unwrap().cover = None;
-    assert_eq!(
-        screens::player_ground(&s),
-        palette(Style::Studio, Theme::Light).ground
-    );
+    assert_eq!(screens::player_palette(&s), screens::DARK);
+    // The menus keep their own setting.
+    s.settings.menu = Ground::Light;
+    assert_eq!(screens::menu_palette(&s), screens::LIGHT);
+}
+
+#[test]
+fn the_theater_colour_is_the_covers_outer_frame() {
+    // 16 x 16: a 2 px blue frame around a red middle, which is ignored.
+    let px: Vec<u16> = (0..256)
+        .map(|i| {
+            let (x, y) = (i % 16, i / 16);
+            if x < 2 || y < 2 || x >= 14 || y >= 14 {
+                0x001F
+            } else {
+                0xF800
+            }
+        })
+        .collect();
+    assert_eq!(Cover::new(16, 16, &px, 0).frame, Some([0, 0, 255]));
 }
 
 #[test]
@@ -841,28 +857,63 @@ fn contrast(a: u16, b: u16) -> f64 {
     x.max(y) / x.min(y)
 }
 
-/// Every style, light and dark, keeps text, lists and the EQ bands
-/// readable: the same parts that the old two palettes drew.
+fn own_key(what: &'static str) -> &'static str {
+    Box::leak(format!("{what} (own)").into_boxed_str())
+}
+
+/// Soft focus, dark and light, and theater on covers of every hue and
+/// lightness, keeps text, lists and the EQ bands readable.
 #[test]
 fn every_palette_keeps_every_part_readable() {
-    for style in Style::ALL {
-        for theme in [Theme::Dark, Theme::Light] {
-            let p = palette(style, theme);
-            let name = format!("{} {theme:?}", style.name());
-            let check = |what: &str, a: u16, b: u16, min: f64| {
-                let c = contrast(a, b);
-                assert!(c >= min, "{name}: {what} contrast {c:.2} < {min}");
-            };
-            check("text", p.fg, p.bg, 12.0);
-            check("muted text", p.dim, p.bg, 3.0);
-            check("selected row text", p.on_accent, p.accent, 3.0);
-            check("EQ band tile", p.panel, p.bg, 1.25);
-            check("EQ band text", p.fg, p.panel, 9.0);
-            check("grabbed EQ band", p.accent, p.panel, 2.0);
-            check("selected row on ground", p.accent, p.bg, 2.5);
-            check("EQ curve", p.accent, p.bg, 2.5);
-            check("EQ axis", p.line, p.bg, 1.15);
-            check("EQ bars", neo_ui::scene::dim(p.bg, p.fg, 120), p.bg, 2.0);
+    let mut palettes = vec![
+        ("dark".to_string(), screens::DARK, false),
+        ("light".into(), screens::LIGHT, false),
+    ];
+    for r in (0..=255).step_by(51) {
+        for g in (0..=255).step_by(51) {
+            for b in (0..=255).step_by(51) {
+                let rgb = [r as u8, g as u8, b as u8];
+                palettes.push((format!("theater {rgb:?}"), screens::theater(rgb), true));
+            }
+        }
+    }
+    let mut least = std::collections::BTreeMap::<&str, (f64, String)>::new();
+    for (name, p, theater) in &palettes {
+        let mut check = |what: &'static str, a: u16, b: u16, own: f64, th: f64| {
+            let c = contrast(a, b);
+            let min = if *theater { th } else { own };
+            assert!(c >= min, "{name}: {what} contrast {c:.2} < {min}");
+            let e = least
+                .entry(if *theater { what } else { own_key(what) })
+                .or_insert((f64::MAX, String::new()));
+            if c < e.0 {
+                *e = (c, name.clone());
+            }
+        };
+        // Floors: Soft focus's own palettes, then theater's. Theater's
+        // text is at the crossover where white and black contrast alike,
+        // about 4.5 before RGB565 rounding.
+        check("text", p.fg, p.bg, 15.0, 4.4);
+        check("muted text", p.dim, p.bg, 5.5, 3.0);
+        check("text on a card", p.fg, p.surf, 13.0, 3.5);
+        check("selected row text", p.on_sel, p.sel, 7.5, 4.4);
+        check("grabbed control text", p.on_accent, p.accent, 6.5, 4.4);
+        check("EQ band tile", p.panel, p.bg, 1.35, 1.1);
+        check("EQ band text", p.fg, p.panel, 10.0, 3.0);
+        check("grabbed EQ band", p.accent, p.panel, 4.3, 3.0);
+        check("EQ curve", p.accent, p.bg, 6.0, 4.4);
+        check("EQ axis", p.line, p.bg, 1.2, 1.15);
+        check(
+            "EQ bars",
+            neo_ui::scene::dim(p.bg, p.fg, 120),
+            p.bg,
+            3.1,
+            1.5,
+        );
+    }
+    if std::env::var("SHOW").is_ok() {
+        for (what, (c, name)) in least {
+            println!("{what:22} {c:5.2} {name}");
         }
     }
 }

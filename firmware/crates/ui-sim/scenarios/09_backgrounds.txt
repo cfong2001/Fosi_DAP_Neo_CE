@@ -1,0 +1,41 @@
+# The menus' and the player's backgrounds, set apart: dark, light and
+# theater, whose colour is the playing cover's outer frame. The EQ bands
+# with one grabbed, the settings list and Now Playing on each.
+focus off
+play 0
+wheel 3
+press ok                    # Settings
+shot bg_settings_dark
+menu light
+shot bg_settings_light
+menu theater
+shot bg_settings_theater
+press ok                    # Equalizer
+wheel 20                    # the last row
+press ok                    # the editor
+wheel 1
+press ok                    # Bands, on 1 kHz
+press ok                    # grab 1 kHz
+wheel 4
+shot bg_eq_theater
+menu light
+shot bg_eq_light
+menu dark
+shot bg_eq_dark
+press ok                    # let go
+press back                  # the editor's rows
+press back                  # the preset list
+press back                  # Settings
+press back                  # Home, on Settings
+wheel -3
+press ok                    # Now Playing
+player dark
+shot bg_np_dark
+player light
+shot bg_np_light
+player theater
+shot bg_np_theater
+play 1
+shot bg_np_theater_tide
+play 2
+shot bg_np_theater_prism

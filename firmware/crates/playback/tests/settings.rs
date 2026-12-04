@@ -30,7 +30,8 @@ fn every_setting_reads_back_and_the_file_keeps_its_length() {
     s.order_seed = 0xDEAD_BEEF;
     s.order_first = Path::new("/Music/First.flac");
     s.look.lyrics = true;
-    s.look.style = 3;
+    s.look.menu = 1;
+    s.look.player = 0;
     s.look.focus = false;
     s.look.dac_gain_high = true;
     s.look.balance = -7;
@@ -75,16 +76,25 @@ fn unknown_or_bad_lines_keep_defaults() {
     assert_eq!(s.last_frame, 0);
     assert!(!s.look.lyrics, "lyrics are off by default");
     assert!(Settings::parse(b"neo-settings 1\nlyrics on\n").look.lyrics);
-    assert_eq!(s.look.style, 0, "Studio by default");
     assert_eq!(
-        Settings::parse(b"neo-settings 1\nstyle index\n").look.style,
-        4
+        (s.look.menu, s.look.player),
+        (0, 2),
+        "dark menus, theater player"
     );
+    let look = |f: &[u8]| {
+        let l = Settings::parse(f).look;
+        (l.menu, l.player)
+    };
+    assert_eq!(look(b"neo-settings 1\nmenu light\nplayer dark\n"), (1, 0));
     assert_eq!(
-        Settings::parse(b"neo-settings 1\nstyle plaid\n").look.style,
-        0,
-        "an unknown style keeps the default"
+        look(b"neo-settings 1\nmenu plaid\n"),
+        (0, 2),
+        "an unknown name keeps the default"
     );
+    // Files from before: `theme` set both, `theater` the player's.
+    assert_eq!(look(b"neo-settings 1\ntheme light\ntheater on\n"), (1, 2));
+    assert_eq!(look(b"neo-settings 1\ntheme light\ntheater off\n"), (1, 1));
+    assert_eq!(look(b"neo-settings 1\ntheme dark\ntheater off\n"), (0, 0));
     assert!(
         !Settings::parse(b"neo-settings 1\nlyrics maybe\n")
             .look

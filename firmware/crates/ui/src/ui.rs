@@ -5,7 +5,7 @@
 use crate::input::{Button, Gestures, Input, Raw, Speed, list_steps};
 use crate::state::{
     AppState, BtAutoOff, Command, DacFilter, EntryKind, EqEdit, Initial, PlayMode, PowerProfile,
-    QUEUE, Theme,
+    QUEUE,
 };
 
 /// Idle time after which focus mode hides the player's controls.
@@ -95,25 +95,23 @@ pub enum SettingsItem {
     Power,
     Bluetooth,
     BtAutoOff,
-    Theater,
+    Menu,
+    Player,
     Focus,
-    Style,
-    Theme,
     PlayMode,
     Gain,
     Balance,
 }
 
-pub const SETTINGS: [SettingsItem; 12] = [
+pub const SETTINGS: [SettingsItem; 11] = [
     SettingsItem::Eq,
     SettingsItem::DacFilter,
     SettingsItem::Power,
     SettingsItem::Bluetooth,
     SettingsItem::BtAutoOff,
-    SettingsItem::Theater,
+    SettingsItem::Menu,
+    SettingsItem::Player,
     SettingsItem::Focus,
-    SettingsItem::Style,
-    SettingsItem::Theme,
     SettingsItem::PlayMode,
     SettingsItem::Gain,
     SettingsItem::Balance,
@@ -753,13 +751,9 @@ impl Ui {
                 SettingsItem::BtAutoOff => {
                     Some(Command::SetBtAutoOff(next_auto_off(s.bt_auto_off)))
                 }
-                SettingsItem::Theater => Some(Command::SetTheater(!s.theater)),
+                SettingsItem::Menu => Some(Command::SetMenu(s.menu.next())),
+                SettingsItem::Player => Some(Command::SetPlayer(s.player.next())),
                 SettingsItem::Focus => Some(Command::SetFocus(!s.focus)),
-                SettingsItem::Style => Some(Command::SetStyle(state.style.next())),
-                SettingsItem::Theme => Some(Command::SetTheme(match state.theme {
-                    Theme::Dark => Theme::Light,
-                    Theme::Light => Theme::Dark,
-                })),
                 SettingsItem::PlayMode => Some(Command::SetPlayMode(next_mode(s.play_mode))),
                 SettingsItem::Gain => Some(Command::SetGain(!s.gain_high)),
                 SettingsItem::Balance => {

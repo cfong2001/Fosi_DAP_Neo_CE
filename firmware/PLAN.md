@@ -706,7 +706,7 @@ candidate for wave 4 or later, in rough order of value for effort.
 - Battery time estimate from measured discharge curves.
 - Per-headphone EQ profiles switched by jack or Bluetooth device.
 - A spectrum or level meter from the PCM already on core 0.
-- Colour themes chosen at run time (done): Settings, Theme picks Studio, Ulm, Zurich, Soft focus or Index, and Appearance picks light or dark. Only colours change; every screen keeps one layout.
+- Soft focus look with separate menu and player backgrounds, dark, light or theater (colours done; layouts in progress).
 - Higher USB DAC rates, if the USB FIFOs allow (measured).
 
 ## Wave 4: the rest of stock
@@ -834,15 +834,20 @@ stream that ends while paused waits in `Stage::Following` (which is
 settled) instead of opening the next one; it opens on resume. test_ui: 27
 screens equal.
 
-Themes (2026-12-04): five styles, each with a light and a dark palette
-(`screens::PALETTES`), saved as `style` in /NEOCE.CFG and switched from
-Settings. A test holds every palette to contrast floors for text, muted
-text, text on the accent, and the EQ band tiles, axis, bars and curve.
-The weakest is Ulm light's orange row, 2.78 against its ground; the old
-light theme's orange on white was about 2.8. Colours other than black
-showed that the EQ screens left their bottom 4 px row unpainted
-(40 + 116 + 4 × 40 = 316), so stale pixels from the screen before stayed
-there. Those screens now fill the strip, and ui-sim starts its banded
-render from magenta, so any pixel that no item paints fails its check.
-Fonts and layouts per theme, and theater grounds on the menus, are not
-done.
+Soft focus (2026-12-04): the firmware's one look, in light and dark,
+after a short run of five switchable colour themes (be6f298) that the
+listener narrowed to this one. The menus and the player each have their
+own background setting, dark, light or theater (`menu` and `player` in
+/NEOCE.CFG; older files' `theme` and `theater` still read). Theater fills
+with the playing cover's outer frame average (the pixels within an eighth
+of the shorter side of an edge), unmixed, and draws in white or black,
+whichever contrasts more; every other colour is the ground mixed toward
+that ink. A test holds Soft focus's palettes and theater on 216 cover
+colours to contrast floors for text, muted text, cards, the selected
+row, grabbed controls and the EQ parts. Theater text is at least 4.45:1,
+the crossover where white and black contrast alike. The EQ screens left
+their bottom 4 px row unpainted (40 + 116 + 4 x 40 = 316); they now fill
+it, and ui-sim starts its banded render from magenta, so any pixel that
+no item paints fails its check. Still to come: the large titles, grouped
+cards, home tiles, letter badges, wave progress and cover shadow, as
+pre-rendered antialiased masks in the asset blob.

@@ -168,20 +168,21 @@ impl Queued {
     }
 }
 
-/// The colour themes' names in the file, in `neo_ui::state::Style::ALL`
+/// The backgrounds' names in the file, in `neo_ui::state::Ground::ALL`
 /// order.
-pub const STYLES: [&str; 5] = ["studio", "ulm", "zurich", "soft-focus", "index"];
+pub const GROUNDS: [&str; 3] = ["dark", "light", "theater"];
+const THEATER: u8 = 2;
 
 /// What the interface keeps: theme, theater and focus mode, lyrics or
 /// the cover on Now Playing, the DAC filter, gain and balance, the power
 /// values and the Bluetooth auto-off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
-    /// `style NAME`: an index into `STYLES`; 0, Studio, by default.
-    pub style: u8,
-    /// `theme light`; dark by default.
-    pub light: bool,
-    pub theater: bool,
+    /// `menu NAME`: the menus' background, an index into `GROUNDS`; dark
+    /// by default.
+    pub menu: u8,
+    /// `player NAME`: the player's background; theater by default.
+    pub player: u8,
     pub focus: bool,
     /// `lyrics on`: Now Playing shows a track's lyrics instead of its
     /// cover; off by default.
@@ -206,9 +207,8 @@ impl Default for Look {
     /// The interface's Balanced profile, theater and focus on.
     fn default() -> Self {
         Look {
-            style: 0,
-            light: false,
-            theater: true,
+            menu: 0,
+            player: THEATER,
             focus: true,
             lyrics: false,
             dac_filter: 0,
@@ -336,13 +336,30 @@ impl Settings {
                 "last-frame" => s.last_frame = value.parse().unwrap_or(0),
                 "order-seed" => s.order_seed = value.parse::<u64>().unwrap_or(0) as u32,
                 "order-first" => s.order_first = Path::new(value),
-                "style" => {
-                    if let Some(i) = STYLES.iter().position(|&n| n == value) {
-                        s.look.style = i as u8;
+                "menu" | "player" => {
+                    if let Some(i) = GROUNDS.iter().position(|&n| n == value) {
+                        let i = i as u8;
+                        if key == "menu" {
+                            s.look.menu = i;
+                        } else {
+                            s.look.player = i;
+                        }
                     }
                 }
-                "theme" => s.look.light = value == "light",
-                "theater" => s.look.theater = on_off(value).unwrap_or(s.look.theater),
+                // Files before `menu` and `player` wrote `theme` then
+                // `theater`: the theme set both backgrounds, theater on
+                // the player's.
+                "theme" => {
+                    s.look.menu = u8::from(value == "light");
+                    if s.look.player != THEATER {
+                        s.look.player = s.look.menu;
+                    }
+                }
+                "theater" => match on_off(value) {
+                    Some(true) => s.look.player = THEATER,
+                    Some(false) => s.look.player = s.look.menu,
+                    None => {}
+                },
                 "focus" => s.look.focus = on_off(value).unwrap_or(s.look.focus),
                 "lyrics" => s.look.lyrics = on_off(value).unwrap_or(s.look.lyrics),
                 "dac-filter" => {
@@ -464,12 +481,8 @@ impl Settings {
             ("last-frame", Value::Number(self.last_frame as i64)),
             ("order-seed", Value::Number(self.order_seed.into())),
             ("order-first", Value::Text(self.order_first.as_str())),
-            (
-                "style",
-                Value::Text(STYLES[usize::from(l.style).min(STYLES.len() - 1)]),
-            ),
-            ("theme", Value::Text(if l.light { "light" } else { "dark" })),
-            ("theater", Value::Text(on(l.theater))),
+            ("menu", Value::Text(ground_name(l.menu))),
+            ("player", Value::Text(ground_name(l.player))),
             ("focus", Value::Text(on(l.focus))),
             ("lyrics", Value::Text(on(l.lyrics))),
             ("dac-filter", Value::Number(l.dac_filter.into())),
@@ -596,4 +609,8 @@ impl Cursor<'_> {
         }
         self.put("\n");
     }
+}
+
+fn ground_name(i: u8) -> &'static str {
+    GROUNDS[usize::from(i).min(GROUNDS.len() - 1)]
 }

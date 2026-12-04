@@ -8,8 +8,8 @@ use neo_ui_assets as icons;
 use crate::gfx::{HEIGHT, Rect, WIDTH};
 use crate::scene::{Align, Buf, Label, Overflow, Paint, Scene, dim};
 use crate::state::{
-    AppState, BtAutoOff, DacFilter, EntryKind, Folder, Initial, Lyrics, NowPlaying, PlayMode,
-    PowerProfile, Style, Theme,
+    AppState, BtAutoOff, DacFilter, EntryKind, Folder, Ground, Initial, Lyrics, NowPlaying,
+    PlayMode, PowerProfile,
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
@@ -17,19 +17,24 @@ use crate::ui::{
     Toast, Ui, list_len, scroll_offset, visible_rows,
 };
 
+/// Soft focus's colours for one background.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub bg: u16,
     pub fg: u16,
     pub dim: u16,
+    /// Grouped cards on the ground.
+    pub surf: u16,
     pub accent: u16,
-    /// Text on an accent fill: a selected row, a grabbed control.
+    /// Text on an accent fill: a grabbed control.
     pub on_accent: u16,
+    /// The selected row's fill, and the text on it.
+    pub sel: u16,
+    pub on_sel: u16,
     pub line: u16,
-    /// The player's ground with theater off or no cover.
-    pub ground: u16,
     /// The knob's stroke and the badge's tile.
     pub contrast: u16,
+    /// Tiles that must read against the ground, such as the EQ bands'.
     pub panel: u16,
 }
 
@@ -51,67 +56,111 @@ const fn mix(a: u32, b: u32, n: u32) -> u32 {
     out
 }
 
-/// A theme's palette from its mockup colours (ground, ink, muted ink,
-/// rule, accent, text on the accent). The player's ground is the screen's ground. Panels,
-/// such as the EQ bands' tiles, are the ground with 16% of the ink, so
-/// they read against the ground in light and dark alike.
-const fn theme(bg: u32, ink: u32, mute: u32, rule: u32, accent: u32, on: u32) -> Palette {
-    Palette {
-        bg: rgb(bg),
-        fg: rgb(ink),
-        dim: rgb(mute),
-        accent: rgb(accent),
-        on_accent: rgb(on),
-        line: rgb(rule),
-        ground: rgb(bg),
-        contrast: rgb(ink),
-        panel: rgb(mix(bg, ink, 41)),
-    }
-}
+/// Soft focus on a dark ground: blue-grey, a pale blue accent.
+pub const DARK: Palette = Palette {
+    bg: rgb(0x0e1015),
+    fg: rgb(0xe6e7ee),
+    dim: rgb(0x9ca1b0),
+    surf: rgb(0x1c1f27),
+    accent: rgb(0xb1c5ff),
+    on_accent: rgb(0x002c71),
+    sel: rgb(0x2a4386),
+    on_sel: rgb(0xdae2ff),
+    line: rgb(0x2c303b),
+    contrast: rgb(0xe6e7ee),
+    panel: rgb(mix(0x0e1015, 0xe6e7ee, 41)),
+};
 
-/// Each style's dark palette, then its light one, in `Style::ALL` order.
-pub const PALETTES: [[Palette; 2]; 5] = [
-    // Studio: Ulm's warm greys and orange with Zurich's plain type.
+/// Soft focus on a light ground: white cards, a deep blue accent.
+pub const LIGHT: Palette = Palette {
+    bg: rgb(0xf4f5fa),
+    fg: rgb(0x16181d),
+    dim: rgb(0x5d6170),
+    surf: rgb(0xffffff),
+    accent: rgb(0x3a5ba9),
+    on_accent: rgb(0xffffff),
+    sel: rgb(0xdae2ff),
+    on_sel: rgb(0x001848),
+    line: rgb(0xdfe1e8),
+    contrast: rgb(0x16181d),
+    panel: rgb(mix(0xf4f5fa, 0x16181d, 41)),
+};
+
+/// The colours of the home tiles, in `HOME` order, on light and dark.
+pub const TILES: [[u16; 6]; 2] = [
     [
-        theme(0x161615, 0xedece8, 0x9b9a95, 0x3a3a37, 0xff7a33, 0x1b1b1a),
-        theme(0xeeede9, 0x1b1b1a, 0x6b6a66, 0xd3d1cb, 0xee5a12, 0xffffff),
+        rgb(0x3a5ba9),
+        rgb(0x5b6fa8),
+        rgb(0x8a5b9e),
+        rgb(0xa8743a),
+        rgb(0x4f8a5b),
+        rgb(0x5c5f6a),
     ],
-    // Ulm: Braun's warm greys, one orange control.
     [
-        theme(0x1a1a19, 0xebeae6, 0x9b9a95, 0x3b3b38, 0xff7a33, 0x1b1b1a),
-        theme(0xe6e5e1, 0x1d1d1b, 0x6b6a66, 0xc8c6c0, 0xee5a12, 0xffffff),
-    ],
-    // Zurich: black, white and one red.
-    [
-        theme(0x000000, 0xffffff, 0x9a9a9a, 0x3a3a3a, 0xff2d2d, 0xffffff),
-        theme(0xffffff, 0x000000, 0x666666, 0xcfcfcf, 0xe30613, 0xffffff),
-    ],
-    // Soft focus: blue-grey grounds, a soft blue accent.
-    [
-        theme(0x0e1015, 0xe6e7ee, 0x9ca1b0, 0x2c303b, 0xb1c5ff, 0x002c71),
-        theme(0xf4f5fa, 0x16181d, 0x5d6170, 0xdfe1e8, 0x3a5ba9, 0xffffff),
-    ],
-    // Index: transit signage, yellow on black and blue on white.
-    [
-        theme(0x000000, 0xffffff, 0x8d8d93, 0x2c2c2e, 0xfccc0a, 0x000000),
-        theme(0xffffff, 0x000000, 0x5c5c62, 0xd6d6da, 0x0039a6, 0xffffff),
+        rgb(0x3a5ba9),
+        rgb(0x5b6fa8),
+        rgb(0x8a5b9e),
+        rgb(0xa8743a),
+        rgb(0x4f8a5b),
+        rgb(0x7a7d88),
     ],
 ];
 
-pub fn palette(style: Style, theme: Theme) -> &'static Palette {
-    &PALETTES[style as usize][(theme == Theme::Light) as usize]
+/// A theater palette on a cover's frame colour: the ground is that colour,
+/// the ink white or black, whichever contrasts more, and every other
+/// colour the ground mixed toward the ink. The accent and the selected
+/// row are the ink itself, so nothing clashes with the cover.
+pub fn theater(avg: [u8; 3]) -> Palette {
+    let [r, g, b] = avg.map(u32::from);
+    let ground = r << 16 | g << 8 | b;
+    // Relative luminance scaled by 10,000 x 255^2, with sRGB's curve
+    // taken as c^2 (4 + c) / 5 (within 0.01 of it): white text contrasts
+    // more than black below about 0.18.
+    let lin = |c: u32| c * c * (1020 + c) / 1275;
+    let lum = 2126 * lin(r) + 7152 * lin(g) + 722 * lin(b);
+    let dark = lum < 116_500_000;
+    let ink = if dark { 0xffffff } else { 0x000000 };
+    Palette {
+        bg: rgb(ground),
+        fg: rgb(ink),
+        dim: rgb(mix(ground, ink, 204)),
+        surf: rgb(mix(ground, ink, if dark { 36 } else { 26 })),
+        accent: rgb(ink),
+        on_accent: rgb(ground),
+        sel: rgb(ink),
+        on_sel: rgb(ground),
+        line: rgb(mix(ground, ink, 61)),
+        contrast: rgb(ink),
+        panel: rgb(mix(ground, ink, 41)),
+    }
 }
 
-/// The player's ground: the cover's theater colour (`neo_theater`), or the
-/// theme default with theater mode off or no cover.
-pub fn player_ground(state: &AppState) -> u16 {
-    let p = palette(state.style, state.theme);
-    match state.playing.and_then(|n| n.cover) {
-        Some(cover) if state.settings.theater => cover
-            .top
-            .map_or(p.ground, |avg| neo_theater::ground(avg, state.theme)),
-        _ => p.ground,
+fn ground_palette(ground: Ground, state: &AppState) -> Palette {
+    match ground {
+        Ground::Dark => DARK,
+        Ground::Light => LIGHT,
+        Ground::Theater => state
+            .playing
+            .and_then(|n| n.cover)
+            .and_then(|c| c.frame)
+            .map_or(DARK, theater),
     }
+}
+
+/// The menus' colours: their background setting, on the playing cover
+/// for theater.
+pub fn menu_palette(state: &AppState) -> Palette {
+    ground_palette(state.settings.menu, state)
+}
+
+/// The player's colours, as [`menu_palette`] for its own setting.
+pub fn player_palette(state: &AppState) -> Palette {
+    ground_palette(state.settings.player, state)
+}
+
+/// The home tiles' colours for a palette's ground.
+pub fn tiles(p: &Palette) -> &'static [u16; 6] {
+    &TILES[(p.bg == LIGHT.bg) as usize]
 }
 
 pub const HEADER: i16 = 40;
@@ -262,13 +311,13 @@ fn list<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, row: impl Fn(usiz
         }
         let y = ctx.top_y + ROW * slot as i16;
         let selected = i == usize::from(ctx.cursor);
-        let ground = if selected { p.accent } else { p.bg };
-        let ink = if selected { p.on_accent } else { p.fg };
+        let ground = if selected { p.sel } else { p.bg };
+        let ink = if selected { p.on_sel } else { p.fg };
         if selected {
             scene.push(
                 Rect::new(4, y + 3, WIDTH - 8, ROW - 6),
                 Paint::RoundRect {
-                    color: p.accent,
+                    color: p.sel,
                     radius: 8,
                 },
             );
@@ -442,21 +491,29 @@ pub fn build_with<'a>(
     eq: EqPart,
 ) {
     scene.clear();
-    let p = palette(state.style, state.theme);
+    let menu = menu_palette(state);
+    let player_p = player_palette(state);
+    let on_player = ui.locked() || matches!(ui.screen(), Screen::NowPlaying | Screen::TrackInfo);
     if ui.locked() {
-        lock(scene, state, p);
+        lock(scene, state, &player_p);
     } else {
         match ui.screen() {
             Screen::NowPlaying => match state.playing {
-                Some(np) => player(scene, ui, state, &np, now, p, fonts),
-                None => empty(scene, state, p, "Nothing playing"),
+                Some(np) => player(scene, ui, state, &np, now, &player_p, fonts),
+                None => empty(scene, state, &player_p, "Nothing playing"),
             },
-            Screen::TrackInfo => track_info(scene, state, p),
+            Screen::TrackInfo => track_info(scene, state, &player_p),
             _ if ui.overlaid() => eq(scene, ui, state, now, fonts),
-            screen => lists(scene, ui, state, screen, now, p, fonts),
+            screen => lists(scene, ui, state, screen, now, &menu, fonts),
         }
     }
-    overlay(scene, ui, state, now, p);
+    overlay(
+        scene,
+        ui,
+        state,
+        now,
+        if on_player { &player_p } else { &menu },
+    );
 }
 
 fn empty<'a>(scene: &mut Scene<'a>, state: &AppState, p: &Palette, msg: &'a str) {
@@ -577,17 +634,9 @@ fn lists<'a>(
                         BtAutoOff::Never => "Never",
                     }),
                 ),
-                SettingsItem::Theater => ("Theater mode", on_off(s.theater)),
+                SettingsItem::Menu => ("Menu background", Label::Str(s.menu.name())),
+                SettingsItem::Player => ("Player background", Label::Str(s.player.name())),
                 SettingsItem::Focus => ("Focus mode", on_off(s.focus)),
-                SettingsItem::Style => ("Theme", Label::Str(state.style.name())),
-                SettingsItem::Theme => (
-                    "Appearance",
-                    Label::Str(if state.theme == Theme::Dark {
-                        "Dark"
-                    } else {
-                        "Light"
-                    }),
-                ),
                 SettingsItem::PlayMode => ("Play mode", Label::Str(mode_name(s.play_mode))),
                 SettingsItem::Gain => (
                     "Output gain",
@@ -626,7 +675,7 @@ pub fn eq_screens<'a>(
     now: u32,
     fonts: &Fonts,
 ) {
-    let p = palette(state.style, state.theme);
+    let p = &menu_palette(state);
     let screen = ui.screen();
     if !matches!(screen, Screen::Eq | Screen::EqEdit) {
         settings_lists(scene, ui, state, screen, now, p, fonts);
@@ -1100,7 +1149,7 @@ fn player<'a>(
     p: &Palette,
     fonts: &Fonts,
 ) {
-    let ground = player_ground(state);
+    let ground = p.bg;
     let ink = p.fg;
     let hidden = ui.focus_hidden();
     scene.push(Rect::SCREEN, Paint::Fill(ground));
@@ -1408,11 +1457,7 @@ fn track_info<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, p: &Palette) {
 }
 
 fn lock<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, p: &Palette) {
-    let ground = if state.playing.is_some() {
-        player_ground(state)
-    } else {
-        p.bg
-    };
+    let ground = p.bg;
     scene.push(Rect::SCREEN, Paint::Fill(ground));
     if let Some(c) = clock(state) {
         text(

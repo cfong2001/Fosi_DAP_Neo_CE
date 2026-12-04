@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! theme dark|light          theater on|off       focus on|off
+//! menu dark|light|theater   player dark|light|theater
 //! clock 9:41 | clock off    battery 72 [charging] | battery off
 //! bluetooth on|off          headphones on|off    mode once|all|one|shuffle
 //! play <track> [paused]     stop                 elapsed <seconds>
@@ -43,7 +44,7 @@ use std::path::{Path, PathBuf};
 use neo_ui::gfx::Damage;
 use neo_ui::input::{Button, Raw};
 use neo_ui::scene::{Retained, Scene, render};
-use neo_ui::state::{Battery, BtAutoOff, DacFilter, PlayMode, PowerValues, Style, Theme};
+use neo_ui::state::{Battery, BtAutoOff, DacFilter, Ground, PlayMode, PowerValues};
 use neo_ui::text::{Fonts, StockFont};
 use neo_ui::{Band, Ui};
 
@@ -89,6 +90,14 @@ fn button(name: &str) -> Result<Button, String> {
         "voldown" => Button::VolDown,
         _ => return Err(format!("unknown button {name}")),
     })
+}
+
+fn ground(word: Option<&str>) -> Result<Ground, String> {
+    let word = word.unwrap_or("");
+    Ground::ALL
+        .into_iter()
+        .find(|g| g.name().eq_ignore_ascii_case(word))
+        .ok_or(format!("expected dark, light or theater, got {word}"))
 }
 
 fn on(word: &str) -> Result<bool, String> {
@@ -321,21 +330,23 @@ impl<'f> Run<'f> {
         let arg = words.next();
         let s = &mut self.sim;
         match cmd {
+            // Both backgrounds, but a theater player stays theater.
             "theme" => {
-                s.theme = if arg == Some("light") {
-                    Theme::Light
-                } else {
-                    Theme::Dark
+                let g = ground(arg)?;
+                s.settings.menu = g;
+                if s.settings.player != Ground::Theater {
+                    s.settings.player = g;
                 }
             }
-            "style" => {
-                let want = arg.unwrap_or("").replace('-', " ");
-                s.style = *Style::ALL
-                    .iter()
-                    .find(|st| st.name().eq_ignore_ascii_case(&want))
-                    .ok_or("style: studio, ulm, zurich, soft-focus or index")?
+            "theater" => {
+                s.settings.player = if on(arg.unwrap_or(""))? {
+                    Ground::Theater
+                } else {
+                    s.settings.menu
+                }
             }
-            "theater" => s.settings.theater = on(arg.unwrap_or(""))?,
+            "menu" => s.settings.menu = ground(arg)?,
+            "player" => s.settings.player = ground(arg)?,
             "focus" => s.settings.focus = on(arg.unwrap_or(""))?,
             "bluetooth" => s.bluetooth = on(arg.unwrap_or(""))?,
             "headphones" => s.headphones = on(arg.unwrap_or(""))?,
