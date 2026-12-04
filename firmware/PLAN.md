@@ -864,4 +864,19 @@ shadow's corner and edge are antialiased masks in the asset blob, drawn
 at 8 x 8 supersampling (blob version 2, 40,896 bytes). Module 0 overflowed
 by 1,620 bytes: the old progress bar's paint went (408 bytes), and the
 settings parser moved to the `build` overlay, which loads once a mount
-anyway (now 9,044 bytes). Module 0 holds 157,072 of its 159,744 bytes.
+anyway (now 9,044 bytes). The first device run missed 60 fps: full
+screen frames took up to 18.5 ms and the frame showing a cover 17.5 ms.
+Profiled by function on the emulated core, four drawing routines visited
+pixels they did not change: the shadow went over the whole cover box,
+rounded rectangles blended their corner rows pixel by pixel, the no-art
+tile's outline tested all 144 x 144 pixels (about 940,000 instructions)
+and a fitted cover tested every pixel for a corner (about 960,000). Each
+now draws its straight runs as spans or slice copies and works pixel by
+pixel only at the corners, and the shadow writes from a 16-colour table
+over the ground. The output is the same, pixel for pixel. test_frame:
+full screen 11.17 ms median, 12.49 ms longest (12.68 and 15.23 before
+Soft focus), lyric scroll 11.96 ms longest; test_cover: every check
+holds; test_ui: 27 screens equal; test_eq: longest EQ frame 13.04 ms;
+test_settings_write passes. The device walk in test_ui and 05_device.txt
+went from Settings to Music by Home's old row count; it now moves four
+rows. Module 0 holds 158,232 of its 159,744 bytes, 1,512 left.
