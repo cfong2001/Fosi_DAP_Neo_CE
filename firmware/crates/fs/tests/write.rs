@@ -216,6 +216,8 @@ fn reads_between_writes_keep_the_new_chain() {
     // Another file's chain crosses many FAT sectors: reading it between
     // two writes must not drop the new chain's links.
     let mut vol = Volume::mount(volume("fat32_mbr")).unwrap();
+    // The FAT read-ahead must not keep the old links either.
+    vol.lend_fat_cache(Box::leak(Box::new([0u8; 4 * 512])));
     let big = vol.stat("/big.bin").unwrap();
     let data = content(64, 3);
     let mut file = vol.create(NAME).unwrap();

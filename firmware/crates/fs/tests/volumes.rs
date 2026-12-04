@@ -46,8 +46,10 @@ fn trees_match_the_host() {
         let plan = manifest(text);
         let mut vol = Volume::mount_at(Sparse::new(sparse).shifted(first), first).unwrap();
         if first != 0 {
-            // The second time, directories come through a read-ahead cache.
+            // The second time, directories and the FAT come through
+            // read-ahead caches.
             vol.lend_dir_cache(Box::leak(Box::new([0u8; 8 * 512])));
+            vol.lend_fat_cache(Box::leak(Box::new([0u8; 4 * 512])));
         }
         assert!(vol.start_block() >= first, "{name} at {first:#x}");
         assert_eq!(format!("{:?}", vol.kind()), plan.kind, "{name}");

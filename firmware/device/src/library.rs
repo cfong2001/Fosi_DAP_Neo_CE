@@ -151,6 +151,11 @@ fn text_hash(text: &[u8]) -> u32 {
 
 /// The volume's directory cache (`Volume::lend_dir_cache`).
 static DIR_CACHE: Shared<[u8; DIR_SECTORS * 512]> = Shared(UnsafeCell::new([0; DIR_SECTORS * 512]));
+/// The volume's FAT read-ahead (`Volume::lend_fat_cache`): four sectors,
+/// 512 clusters' links on FAT32 in one multiple-block read.
+#[unsafe(link_section = ".tail_ram")]
+static FAT_CACHE: Shared<MaybeUninit<[u8; 4 * 512]>> =
+    Shared(UnsafeCell::new(MaybeUninit::uninit()));
 static TAGS: Slot<Tags> = Slot::new();
 
 /// Appends to the listing's text, dropping what does not fit.
@@ -794,6 +799,9 @@ impl Library {
         // SAFETY: the volume it was lent to before is gone; this is the
         // only volume that uses it.
         vol.lend_dir_cache(unsafe { &mut *DIR_CACHE.0.get() });
+        // SAFETY: as for DIR_CACHE; any bits are bytes, and the volume
+        // reads only the sectors it wrote there.
+        vol.lend_fat_cache(unsafe { (*FAT_CACHE.0.get()).assume_init_mut() });
         let mut cursor = vol.root().cursor();
         while let Some(entry) = vol.next_entry(&mut cursor).map_err(fs_code)? {
             let mut text = Text(self.listing);

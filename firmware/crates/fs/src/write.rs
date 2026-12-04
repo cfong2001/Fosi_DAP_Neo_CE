@@ -90,8 +90,7 @@ impl<D: BlockWrite> Volume<D> {
             if self.fat_cache.lba == self.fat_write.lba {
                 self.fat_cache.lba = u64::MAX;
             }
-            // The directory cache may hold FAT sectors too (`fat_ahead`).
-            self.forget_dirs();
+            self.fat_ahead.count = 0;
         }
         Ok(())
     }
