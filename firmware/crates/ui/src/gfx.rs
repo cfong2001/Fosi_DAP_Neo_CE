@@ -416,7 +416,10 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
             } else {
                 self.fill(Rect::new(clip.x, y, (full.x - clip.x).max(0), 1), ground);
                 let right = full.right().max(clip.x);
-                self.fill(Rect::new(right, y, (clip.right() - right).max(0), 1), ground);
+                self.fill(
+                    Rect::new(right, y, (clip.right() - right).max(0), 1),
+                    ground,
+                );
             }
         }
         let area = full.intersect(&self.clip);
@@ -426,7 +429,10 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
             let mid = lut[zy.map_or(15, edge_level)];
             // The cover hides the shadow's middle: only the spans beside it.
             let (gap0, gap1) = if y >= inside.y && y < inside.bottom() {
-                (inside.x.max(area.x), inside.right().min(area.right()).max(inside.x.max(area.x)))
+                (
+                    inside.x.max(area.x),
+                    inside.right().min(area.right()).max(inside.x.max(area.x)),
+                )
             } else {
                 (area.right(), area.right())
             };
@@ -490,26 +496,42 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
             }
         };
         let r = image.intersect(&self.clip);
+        let (iw, ih) = (image.w as u16, image.h as u16);
+        let pixel = |dx: u16, dy: u16| {
+            if fitted {
+                cover.pixels[usize::from(dy) * usize::from(w) + usize::from(dx)]
+            } else {
+                footprint(cover.pixels, w, h, iw, ih, dx, dy)
+            }
+        };
         for y in r.y..r.bottom() {
             let dy = (y - image.y) as u16;
             let cy = corner(y, image.y, image.bottom());
-            let row = &mut self.fb.row_mut(y)[r.x as usize..r.right() as usize];
-            for (x, p) in (r.x..r.right()).zip(row) {
-                let dx = (x - image.x) as u16;
-                let color = if fitted {
-                    cover.pixels[usize::from(dy) * usize::from(w) + usize::from(dx)]
-                } else {
-                    footprint(cover.pixels, w, h, image.w as u16, image.h as u16, dx, dy)
-                };
-                let a = match (corner(x, image.x, image.right()), cy) {
-                    (Some(cx), Some(cy)) => {
-                        disc_alpha(x, y, i32::from(cx) * 16, i32::from(cy) * 16, rr)
+            // Between the corners every pixel is the cover's own.
+            let (left, right) = match cy {
+                Some(_) => (image.x + radius, image.right() - radius),
+                None => (image.x, image.right()),
+            };
+            let (m0, m1) = (left.max(r.x), right.min(r.right()).max(left.max(r.x)));
+            let row = self.fb.row_mut(y);
+            if fitted {
+                let at = usize::from(dy) * usize::from(w);
+                let (s0, s1) = (at + (m0 - image.x) as usize, at + (m1 - image.x) as usize);
+                row[m0 as usize..m1 as usize].copy_from_slice(&cover.pixels[s0..s1]);
+            } else {
+                for x in m0..m1 {
+                    row[x as usize] = pixel((x - image.x) as u16, dy);
+                }
+            }
+            // The corners, blended into what is under them.
+            if let Some(cy) = cy {
+                for x in (r.x..m0).chain(m1..r.right()) {
+                    let cx = if x < left { left } else { right };
+                    let a = disc_alpha(x, y, i32::from(cx) * 16, i32::from(cy) * 16, rr);
+                    if a != 0 {
+                        let p = &mut row[x as usize];
+                        *p = blend(*p, pixel((x - image.x) as u16, dy), a);
                     }
-                    _ => 255,
-                };
-                // As blend_pixel: the row is inside the clip.
-                if a != 0 {
-                    *p = blend(*p, color, a);
                 }
             }
         }
