@@ -733,6 +733,34 @@ core 1 wakes on its own SysTick, at most 5 ms late at the floor. Not
 measured: battery current, and whether the chip keeps the panel's
 memory and the DAC quiet through each change.
 
+Unit 5a status (2026-12-04): done in emulation; nothing has run on
+hardware. The player is a USB mass storage device for the microSD card
+only; the eMMC is never offered. When VBUS comes, module 0 connects the
+controller (0x60080000) as a high-speed device. A bus reset within 2 s
+means a computer; none means a charger, and the controller goes off
+again with charging unchanged. On a reset, module 0 stops playback,
+writes the settings as at power off, closes the card and sets the top
+clock profile with no doze and the screen lit; the session starts once the
+cores reach that profile. It runs in a new `usb` overlay (6,656 bytes of
+the 17,724 byte window), polled with no USB interrupt, and ends when the
+cable comes out, the computer ejects the card or the power key is held.
+The library then opens the card as a card that went in and rebuilds its
+index when the computer changed it. `crates/usb` holds the device core and
+the Bulk-Only Transport SCSI target (53 host tests); `tests/usb_model.py`
+is the emulated host and `tests/test_usb.py` drives it. In emulation the
+host enumerated the device as 0x071b:0x3203 with stock's SCSI identity,
+read 1 MiB at 5.54 MB/s and wrote 2,158 blocks in 23 runs at 3.98 MB/s
+(high speed, emulated time). The written card equalled an mtools image of
+the same files, fsck.fat passed before and after the index rebuild (2
+tracks, 99 ms, 18 blocks written), playback stayed stopped, and the USB
+screen matched ui-sim pixel for pixel. A full-speed host that ejected the
+card ended the session with the cable in. Module 0 holds 156,896 of its
+159,744 bytes (2,848 free; 4p left 3,128), free RAM is 14,272 bytes
+as before. Not measured: speed against a real card and computer, the
+current drawn while connected (the session holds the top profile), and
+the controller's behaviour with a host that suspends or resets the bus
+mid-transfer; stock's USB audio mode is not built.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
