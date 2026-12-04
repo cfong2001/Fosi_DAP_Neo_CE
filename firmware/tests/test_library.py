@@ -7,8 +7,8 @@ here): /Big holds 1,000 FLAC tracks with audio, and /Library 19 artists of
 track tagged with a title, album, artist and track number. /NEOCE.CFG
 resumes the first track of /Big.
 
-1. Rebuild: booted without /NEOCE.IDX (core 1 off, so the build has core
-   0 to itself but for the interface), the image builds the index in
+1. Rebuild: booted without /NEOCE.IDX (core 1 idle, with no track to
+   play, so the build has core 0 to itself but for the interface), the image builds the index in
    slices of the thread's time and writes /NEOCE.IDX. Measured: the time
    from the first pass to the library being up, the RAM it takes, the
    index file's size, and the thread's longest pass meanwhile.
@@ -166,7 +166,10 @@ def library_counts(board):
 def rebuild(raw, card):
     test_boot.BOOT_LIMIT = 400_000_000
     started = time.monotonic()
-    board = machine.Board(raw, card=card.source())
+    # Core 1 runs and idles: with none, it never answers READY and the
+    # watchdog (device/src/guard.rs) restarts the player, as it would one
+    # whose core 1 hung.
+    board = machine.Board(raw, card=card.source(), core1=True)
     board.pins = {POWER_KEY: 1, OK_KEY: 1, machine.WHEEL_A: 0, machine.WHEEL_B: 0}
     board.start(None, test_boot.BOOT_LIMIT)
     first = board.ms
@@ -183,7 +186,7 @@ def rebuild(raw, card):
     card.written.update(board.sd.card.written)
     idx = sum(1 for e in board.sd_events if e.startswith('block w'))
     print(f'rebuild: {counts[1]:,} tracks in {counts[0]:,} folders indexed {took:,} ms after the first '
-          f'pass (core 1 off), {counts[4] * 2:,} bytes of RAM ({counts[4] * 2 / counts[1]:.1f} a '
+          f'pass (core 1 idle), {counts[4] * 2:,} bytes of RAM ({counts[4] * 2 / counts[1]:.1f} a '
           f'track, before the play order\'s 2 a place); {idx:,} block writes for /NEOCE.IDX; longest pass '
           f'{longest:,} instructions ({longest * 1000 // board.core0_hz} ms at '
           f'{board.core0_hz / 1e6:.1f} MHz); {time.monotonic() - started:.0f} s')
