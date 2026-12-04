@@ -223,9 +223,10 @@ enum Run {
     Running,
 }
 
-/// From a hold to silence in the ring: the half queued (2.9 ms at most),
-/// then the next one's 2 ms ramp, with margin.
-const HOLD_MS: u32 = 8;
+/// From a hold to silence in the ring: the rest of the half playing and
+/// the half already queued (2.9 ms each at most), then the next one's 2 ms
+/// ramp, 7.8 ms in all; 2 ms of silence before the DAC mutes.
+const HOLD_MS: u32 = 10;
 
 /// I2S words per frame: two 24-bit words, whatever the stream.
 const WPF: usize = Width::Word24.words_per_frame();
