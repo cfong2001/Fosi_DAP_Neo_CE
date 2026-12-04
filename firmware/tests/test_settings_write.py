@@ -193,8 +193,8 @@ def settings_keys(text):
     return dict(line.split(' ', 1) for line in lines[1:])
 
 
-def boot_on(raw, blocks, total):
-    board, _, _ = test_boot.boot(raw, card=(lambda lba: blocks.get(lba, bytes(512)), total))
+def boot_on(raw, blocks, total, core1=False):
+    board, _, _ = test_boot.boot(raw, card=(lambda lba: blocks.get(lba, bytes(512)), total), core1=core1)
     return board
 
 
@@ -297,7 +297,10 @@ def growth(raw):
 
 
 def battery(raw, blocks, total):
-    board = boot_on(raw, blocks, total)
+    # With core 1: this case runs past the watchdog's 10.44 s, and the card's
+    # last track resumes, so a core 1 that never answers would have the
+    # guard reset the player (device/src/guard.rs).
+    board = boot_on(raw, blocks, total, core1=True)
     board.pins[machine.POWER_KEY] = 0
     board.battery = test_boot.battery_reading(3900)
     for _ in range(300):

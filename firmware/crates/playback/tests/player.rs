@@ -86,6 +86,16 @@ impl Fake {
     fn held(&self) -> usize {
         self.ring.iter().map(|s| s.2.len()).sum()
     }
+
+    /// Streams with a record, as the link keeps them: each until its last
+    /// byte is read, and the live one from its OPEN.
+    fn streams(&self) -> usize {
+        let unread = self.ring.iter().filter(|s| !s.2.is_empty()).count();
+        let live = self
+            .live
+            .is_some_and(|(tag, ..)| self.ring.back().is_none_or(|s| s.0 != tag || s.2.is_empty()));
+        unread + usize::from(live)
+    }
 }
 
 impl Core1 for Fake {
@@ -114,6 +124,9 @@ impl Core1 for Fake {
     }
     fn open(&mut self, codec: Codec, t: Track, tag: Tag, flush: Flush) -> Result<(), LinkError> {
         assert!(self.ready && self.pending.is_none());
+        if flush == Flush::Keep && !self.can_follow() {
+            return Err(LinkError::Busy);
+        }
         self.opens.push((tag, flush));
         self.seq += 1;
         self.pending = Some(Cmd::Open(codec, t, tag, flush));
@@ -250,6 +263,9 @@ impl Core1 for Fake {
     }
     fn pcm_held(&mut self) -> u32 {
         self.held() as u32
+    }
+    fn can_follow(&mut self) -> bool {
+        self.streams() < neo_link::MAX_STREAMS
     }
     fn stop(&mut self) {
         self.ready = false;
@@ -435,6 +451,34 @@ fn same_program_tracks_join_in_the_ring() {
             QueueEnded
         ]
     );
+}
+
+#[test]
+fn short_tracks_past_the_links_stream_records_wait_and_join() {
+    // Twelve tracks of 100 to 133 frames: while paused, the ring takes all
+    // of more tracks than the link keeps records for. Each further track
+    // waits for a record and joins the one before it with no byte lost or
+    // added.
+    let ts: Vec<Track> = (0..12)
+        .map(|i| track(i + 1, Codec::Flac, F44, 100 + 3 * u32::from(i)))
+        .collect();
+    let mut p = player(ts.iter().copied().map(Some).collect());
+    let mut notices = Vec::new();
+    p.play();
+    run_until(&mut p, &mut notices, |p| !p.sink().played.is_empty());
+    p.pause();
+    let mut waited = 0;
+    run_until(&mut p, &mut notices, |p| {
+        waited += usize::from(matches!(p.stage(), Stage::Following(_)));
+        waited > 100
+    });
+    p.play();
+    run_until(&mut p, &mut notices, |_| false);
+    let want: Vec<u8> = ts.iter().flat_map(|t| pcm(t, 0..t.frames)).collect();
+    assert_eq!(p.sink().played, want);
+    assert_eq!(p.core1_mut().loads, [Codec::Flac]);
+    assert_eq!(started(&notices), (0..12).collect::<Vec<_>>());
+    assert!(!notices.iter().any(|n| matches!(n, Notice::TrackFailed(..))));
 }
 
 #[test]
