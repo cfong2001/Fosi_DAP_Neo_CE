@@ -18,8 +18,8 @@ use neo_ui::text::{GlyphImage, GlyphSource, STOCK_BASELINE, StockFont};
 
 use crate::programs::Emmc;
 
-/// Room for the blob (37,044 bytes in this build).
-const BLOB_MAX: usize = 37 * 1024;
+/// Room for the blob (40,896 bytes in this build).
+const BLOB_MAX: usize = 40 * 1024 + 256;
 /// The stock module that carries it.
 const MODULE: u32 = 61;
 /// Header words of the package: Font B's file offset and length.

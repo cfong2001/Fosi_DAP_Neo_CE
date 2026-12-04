@@ -11,12 +11,12 @@
 //! depend on the blob. [`Assets::parse`] reads the blob:
 //!
 //! ```text
-//! 0   magic "NEOUIA01", version (u32 1), length, CRC-32 (zlib, over the
+//! 0   magic "NEOUIA01", version (u32 2), length, CRC-32 (zlib, over the
 //!     blob with this word zero), 4 bytes zero
-//! 24  per face, SMALL, BODY, LARGE: ascent u8, line height u8, glyphs u16,
+//! 24  per face, SMALL, BODY, LARGE, TITLE: ascent u8, line height u8, glyphs u16,
 //!     glyph table offset u32, coverage offset u32, coverage length u32
-//! 72  icon masks: offset u32, length u32
-//! 80  glyph tables (10 bytes a glyph, sorted by code point: code u16,
+//! 88  icon masks: offset u32, length u32
+//! 96  glyph tables (10 bytes a glyph, sorted by code point: code u16,
 //!     advance u8, left i8, top i8, width u8, height u8, 0, coverage
 //!     offset u16), coverage and icon masks, each 4-aligned
 //! ```
@@ -33,13 +33,13 @@ pub use generated::*;
 pub static BLOB: &[u8] = include_bytes!("../data/ui.blob");
 
 pub const MAGIC: [u8; 8] = *b"NEOUIA01";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The CRC-32 word's offset.
 pub const CRC_AT: usize = 16;
 const HEADER: usize = 24;
 const FACE: usize = 16;
 const GLYPH: usize = 10;
-const FACES: usize = 3;
+const FACES: usize = 4;
 
 /// A face's line metrics, known without the blob.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,10 +150,10 @@ pub enum Bad {
     Layout,
 }
 
-/// The three faces and the icon masks, borrowed from a blob.
+/// The four faces and the icon masks, borrowed from a blob.
 #[derive(Clone, Copy, Debug)]
 pub struct Assets<'a> {
-    /// SMALL, BODY, LARGE.
+    /// SMALL, BODY, LARGE, TITLE.
     pub faces: [Font<'a>; FACES],
     icons: &'a [u8],
 }
@@ -239,7 +239,7 @@ mod tests {
         !crc
     }
 
-    fn copy(buf: &mut [u8; 40_000]) -> &mut [u8] {
+    fn copy(buf: &mut [u8; 48_000]) -> &mut [u8] {
         let out = &mut buf[..BLOB.len()];
         out.copy_from_slice(BLOB);
         out
@@ -247,19 +247,23 @@ mod tests {
 
     #[test]
     fn blob_checks_out_and_matches_the_metrics() {
-        let mut buf = [0u8; 40_000];
+        let mut buf = [0u8; 48_000];
         let zeroed = copy(&mut buf);
         zeroed[CRC_AT..CRC_AT + 4].fill(0);
         assert_eq!(crc32(zeroed), word(BLOB, CRC_AT) as u32);
         let a = Assets::parse(BLOB).unwrap();
-        for (font, m) in a.faces.iter().zip([SMALL, BODY, LARGE]) {
+        for (font, m) in a.faces.iter().zip([SMALL, BODY, LARGE, TITLE]) {
             assert_eq!((font.ascent, font.line_height), (m.ascent, m.line_height));
             assert!(font.record(0).code < font.record(1).code);
+        }
+        // The title face holds letters only.
+        for font in &a.faces[..3] {
             assert!(font.glyph('0').is_some() && font.glyph(':').is_some());
         }
         assert_eq!(a.faces[2].glyph(':').unwrap().code, u16::from(b':'));
         assert!(a.faces[1].glyph('…').is_some() && a.faces[1].glyph('Ł').is_some());
         assert!(a.faces[1].glyph('東').is_none());
+        assert!(a.faces[3].glyph('Q').is_some() && a.faces[3].glyph('X').is_none());
     }
 
     #[test]
@@ -267,6 +271,8 @@ mod tests {
         let a = Assets::parse(BLOB).unwrap();
         for icon in [
             CHEV_LEFT, PREV, PLAY, PAUSE, NEXT, CHEV_RIGHT, HOLD, BLUETOOTH, CHEVRON, SHUFFLE,
+            TILE_NOW, TILE_MUSIC, TILE_LISTS, TILE_QUEUE, TILE_EQ, TILE_SETTINGS, BACK, WAVE,
+            SHADOW_CORNER, SHADOW_EDGE,
         ] {
             assert!(a.icon(icon).unwrap().iter().any(|&b| b != 0));
         }
@@ -274,7 +280,7 @@ mod tests {
 
     #[test]
     fn damaged_blobs_are_refused() {
-        let mut buf = [0u8; 40_000];
+        let mut buf = [0u8; 48_000];
         let blob = copy(&mut buf);
         blob[0] ^= 1;
         assert_eq!(Assets::parse(blob).unwrap_err(), Bad::Magic);

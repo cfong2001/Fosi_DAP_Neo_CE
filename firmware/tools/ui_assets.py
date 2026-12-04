@@ -30,9 +30,9 @@ FIRMWARE = Path(__file__).resolve().parents[1]
 BLOB = FIRMWARE / 'crates' / 'ui-assets' / 'data' / 'ui.blob'
 MODULE = 61
 MAGIC = b'NEOUIA01'
-VERSION = 1
+VERSION = 2
 CRC_AT = 16
-HEADER = 80
+HEADER = 96
 SEGMENT_LOADERS = (0x03067870, 0x0306777A, 0x0306780A, 0x03064D40)
 
 

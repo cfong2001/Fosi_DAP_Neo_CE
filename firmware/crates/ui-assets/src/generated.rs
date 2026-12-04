@@ -15,6 +15,9 @@ pub const BODY: Metrics = Metrics { ascent: 16, line_height: 20 };
 /// Barlow SemiBold 34 px: 15 glyphs, 2199 bytes of coverage.
 pub const LARGE: Metrics = Metrics { ascent: 34, line_height: 41 };
 
+/// Barlow SemiBold 22 px: 34 glyphs, 2704 bytes of coverage.
+pub const TITLE: Metrics = Metrics { ascent: 22, line_height: 27 };
+
 /// Resource 155 (CE), 11x22.
 pub const CHEV_LEFT: Icon = Icon { width: 11, height: 22, offset: 0 };
 /// Resource 155 (CE), 17x20.
@@ -51,3 +54,31 @@ pub const STATE_PLAY: Icon = Icon { width: 7, height: 10, offset: 1844 };
 pub const CARD: Icon = Icon { width: 10, height: 16, offset: 1884 };
 /// Resource 130 (stock), 6x12.
 pub const CHEVRON: Icon = Icon { width: 6, height: 12, offset: 1964 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_NOW: Icon = Icon { width: 12, height: 12, offset: 2000 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_MUSIC: Icon = Icon { width: 12, height: 12, offset: 2072 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_LISTS: Icon = Icon { width: 12, height: 12, offset: 2144 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_QUEUE: Icon = Icon { width: 12, height: 12, offset: 2216 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_EQ: Icon = Icon { width: 12, height: 12, offset: 2288 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_SETTINGS: Icon = Icon { width: 12, height: 12, offset: 2360 };
+/// Drawn by tools/gen_ui_assets.py, 7x12.
+pub const BACK: Icon = Icon { width: 7, height: 12, offset: 2432 };
+/// Drawn by tools/gen_ui_assets.py, 16x8.
+pub const WAVE: Icon = Icon { width: 16, height: 8, offset: 2480 };
+/// Drawn by tools/gen_ui_assets.py, 22x22.
+pub const SHADOW_CORNER: Icon = Icon { width: 22, height: 22, offset: 2544 };
+/// Drawn by tools/gen_ui_assets.py, 12x1.
+pub const SHADOW_EDGE: Icon = Icon { width: 12, height: 1, offset: 2786 };
+
+/// The cover shadow's reach past the cover, its drop, and the cover's
+/// corner radius it was drawn for.
+pub const SHADOW: u8 = 12;
+pub const SHADOW_DROP: u8 = 4;
+pub const SHADOW_RADIUS: u8 = 10;
+/// One period of the progress wave.
+pub const WAVE_PERIOD: u8 = 16;

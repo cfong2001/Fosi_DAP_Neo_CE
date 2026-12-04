@@ -9,7 +9,7 @@
 //! Cyrillic, Greek, CJK, kana and Hangul included.
 
 pub use neo_ui_assets::Assets;
-use neo_ui_assets::{BODY, Font, Icon, LARGE, Metrics, SMALL};
+use neo_ui_assets::{BODY, Font, Icon, LARGE, Metrics, SMALL, TITLE};
 
 use crate::gfx::{Canvas, Framebuffer, Rect};
 
@@ -21,6 +21,9 @@ pub enum Face {
     Body,
     /// Barlow SemiBold 34 px, digits and time punctuation only.
     Large,
+    /// Barlow SemiBold 22 px, only the letters of the fixed screen titles
+    /// (`tools/gen_ui_assets.py`): see [`Fonts::title_face`].
+    Title,
 }
 
 impl Face {
@@ -29,6 +32,7 @@ impl Face {
             Face::Small => SMALL,
             Face::Body => BODY,
             Face::Large => LARGE,
+            Face::Title => TITLE,
         }
     }
 
@@ -41,6 +45,7 @@ impl Face {
             Face::Small => 0,
             Face::Body => 1,
             Face::Large => 2,
+            Face::Title => 3,
         }
     }
 }
@@ -196,6 +201,16 @@ impl<'a> Fonts<'a> {
 
     fn font(&self, face: Face) -> Option<Font<'a>> {
         self.assets.map(|a| a.faces[face.index()])
+    }
+
+    /// [`Face::Title`] when it holds every character of `text`, else
+    /// [`Face::Body`]: a folder's own name may need letters the title face
+    /// leaves out, and a title never mixes the two sizes.
+    pub fn title_face(&self, text: &str) -> Face {
+        match self.font(Face::Title) {
+            Some(f) if text.chars().all(|c| c == ' ' || f.glyph(c).is_some()) => Face::Title,
+            _ => Face::Body,
+        }
     }
 
     /// `icon`'s coverage mask, when the blob is there.

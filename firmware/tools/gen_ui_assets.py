@@ -42,8 +42,13 @@ SOURCES = {
 }
 LATIN = [c for c in range(0x20, 0x7F)] + [c for c in range(0xA0, 0x180) if c != 0xAD] + [0x2026, 0x2013, 0x2014, 0x2019, 0x201C, 0x201D, 0x2022, 0x00B7]
 LARGE = [ord(c) for c in ' 0123456789:/-.']
+# The large titles: only the letters of the fixed screen titles, as the
+# blob is read into RAM. A title with any other letter is drawn in BODY.
+TITLES = ['Library', 'Music', 'Playlists', 'Settings', 'Equalizer', 'Edit EQ', 'DAC filter',
+          'Power Profile', 'Balance', 'Now playing', 'Track info', 'Queue']
+TITLE = sorted({ord(c) for t in TITLES for c in t})
 # (name, size, code points): the line height is the face's ascent + descent.
-FONTS = [('SMALL', 12, LATIN), ('BODY', 16, LATIN), ('LARGE', 34, LARGE)]
+FONTS = [('SMALL', 12, LATIN), ('BODY', 16, LATIN), ('LARGE', 34, LARGE), ('TITLE', 22, TITLE)]
 
 KEY = 0xF800
 GREY = 0x4A69  # the ground CE pre-blended its keyed transport edges toward
@@ -155,6 +160,115 @@ def icons(ce, stock):
     return out
 
 
+SS = 8  # drawn masks are drawn this many times larger, then averaged down
+
+
+def drawn(w, h, paint):
+    """A w x h coverage mask from `paint(draw)` on a canvas SS times larger."""
+    image = Image.new('L', (w * SS, h * SS), 0)
+    paint(ImageDraw.Draw(image), SS)
+    small = image.resize((w, h), Image.BOX)
+    return [(small.getpixel((x, y)) * 15 + 127) // 255 for y in range(h) for x in range(w)]
+
+
+def tile_now(d, k):
+    d.polygon([(3.5 * k, 1.5 * k), (3.5 * k, 10.5 * k), (10.5 * k, 6 * k)], fill=255)
+
+
+def tile_music(d, k):
+    d.ellipse([1 * k, 7.5 * k, 5.5 * k, 11 * k], fill=255)
+    d.rectangle([4.5 * k, 1 * k, 5.6 * k, 9 * k], fill=255)
+    d.polygon([(4.5 * k, 1 * k), (10.5 * k, 2.5 * k), (10.5 * k, 4.5 * k), (5.6 * k, 3.2 * k)], fill=255)
+
+
+def block(d, k, x0, y0, x1, y1):
+    """Whole pixels x0..x1, y0..y1 (end exclusive), so lines stay crisp."""
+    d.rectangle([x0 * k, y0 * k, x1 * k - 1, y1 * k - 1], fill=255)
+
+
+def tile_lists(d, k):
+    for y in (2, 5, 8):
+        block(d, k, 1, y, 3, y + 2)
+        block(d, k, 4, y, 11, y + 2)
+
+
+def tile_queue(d, k):
+    d.polygon([(1 * k, 1 * k), (1 * k, 5 * k), (4.2 * k, 3 * k)], fill=255)
+    block(d, k, 6, 2, 11, 4)
+    for y in (6, 9):
+        block(d, k, 1, y, 11, y + 2)
+
+
+def tile_eq(d, k):
+    for x, knob in ((2.5, 7), (6, 3), (9.5, 6)):
+        d.rectangle([(x - 0.5) * k, 1 * k, (x + 0.5) * k, 11 * k], fill=255)
+        d.rounded_rectangle([(x - 1.6) * k, (knob - 1) * k, (x + 1.6) * k, (knob + 1) * k], radius=0.7 * k, fill=255)
+
+
+def tile_settings(d, k):
+    import math
+    c = 6 * k
+    teeth = []
+    for i in range(16):
+        a = math.pi * 2 * i / 16
+        rad = (5.6 if i % 2 == 0 else 4.3) * k
+        for da in (-0.17, 0.17):
+            teeth.append((c + rad * math.cos(a + da), c + rad * math.sin(a + da)))
+    d.polygon(teeth, fill=255)
+    d.ellipse([c - 1.9 * k, c - 1.9 * k, c + 1.9 * k, c + 1.9 * k], fill=0)
+
+
+def back(d, k):
+    d.line([(5.6 * k, 1 * k), (1.4 * k, 6 * k), (5.6 * k, 11 * k)], fill=255, width=int(1.7 * k), joint='curve')
+
+
+WAVE_PERIOD, WAVE_H = 16, 8
+
+
+def wave(d, k):
+    """One period of the played part of the progress line, 2 px thick."""
+    import math
+    pts = [(x / 4 * k, (WAVE_H / 2 + 2.3 * math.sin(2 * math.pi * x / 4 / WAVE_PERIOD)) * k)
+           for x in range(-8, WAVE_PERIOD * 4 + 9)]
+    d.line(pts, fill=255, width=2 * k, joint='curve')
+
+
+# The cover's shadow: a box blurred out SHADOW px past the cover, which is
+# 144 px with 10 px corners, dropped SHADOW_DROP px. The corner mask covers
+# the shadow's corner square out to the cover's straight edge; the edge
+# profile is one row of the side, outside to inside.
+SHADOW, SHADOW_DROP, SHADOW_R = 12, 4, 10
+
+
+def shadow_image():
+    from PIL import ImageFilter
+    big = 144 + 4 * SHADOW
+    image = Image.new('L', (big, big), 0)
+    o = 2 * SHADOW
+    ImageDraw.Draw(image).rounded_rectangle([o, o, o + 143, o + 143], radius=SHADOW_R, fill=255)
+    return image.filter(ImageFilter.GaussianBlur(SHADOW / 3)), o
+
+
+def shadow_corner():
+    image, o = shadow_image()
+    n = SHADOW + SHADOW_R
+    return [(image.getpixel((o - SHADOW + x, o - SHADOW + y)) * 15 + 127) // 255 for y in range(n) for x in range(n)]
+
+
+def shadow_edge():
+    image, o = shadow_image()
+    return [(image.getpixel((o - SHADOW + x, o + 72)) * 15 + 127) // 255 for x in range(SHADOW)]
+
+
+# (name, width, height, what draws it): masks drawn here, not cut from CE.
+DRAWN = [
+    ('TILE_NOW', 12, 12, tile_now), ('TILE_MUSIC', 12, 12, tile_music),
+    ('TILE_LISTS', 12, 12, tile_lists), ('TILE_QUEUE', 12, 12, tile_queue),
+    ('TILE_EQ', 12, 12, tile_eq), ('TILE_SETTINGS', 12, 12, tile_settings),
+    ('BACK', 7, 12, back), ('WAVE', WAVE_PERIOD, WAVE_H, wave),
+]
+
+
 def font(face, size, codes):
     ttf = ImageFont.truetype(str(face), size)
     ascent, descent = ttf.getmetrics()
@@ -184,14 +298,14 @@ def font(face, size, codes):
 # The blob tools/pack.py stores in module 61 and the device reads at boot
 # (crates/ui-assets/src/lib.rs has the layout and its parser).
 MAGIC = b'NEOUIA01'
-VERSION = 1
+VERSION = 2
 HEADER = 24
 FACE = 16
 GLYPH = 10
 
 
 def blob(faces, icon_data):
-    """faces: [(ascent, line_height, glyphs, data)] in SMALL, BODY, LARGE order."""
+    """faces: [(ascent, line_height, glyphs, data)] in SMALL, BODY, LARGE, TITLE order."""
     import zlib
     body = bytearray()
     at = HEADER + FACE * len(faces) + 8
@@ -239,6 +353,19 @@ def render():
         lines.append(f'/// Resource {rid} ({origin}), {w}x{h}.')
         lines.append(f'pub const {name}: Icon = Icon {{ width: {w}, height: {h}, offset: {len(icon_data)} }};')
         icon_data += data
+    n = SHADOW + SHADOW_R
+    shapes = [(name, w, h, drawn(w, h, paint)) for name, w, h, paint in DRAWN]
+    shapes += [('SHADOW_CORNER', n, n, shadow_corner()), ('SHADOW_EDGE', SHADOW, 1, shadow_edge())]
+    for name, w, h, levels in shapes:
+        lines.append(f'/// Drawn by tools/gen_ui_assets.py, {w}x{h}.')
+        lines.append(f'pub const {name}: Icon = Icon {{ width: {w}, height: {h}, offset: {len(icon_data)} }};')
+        icon_data += pack(levels, w, h)
+    lines += ['', '/// The cover shadow\'s reach past the cover, its drop, and the cover\'s',
+              '/// corner radius it was drawn for.',
+              f'pub const SHADOW: u8 = {SHADOW};', f'pub const SHADOW_DROP: u8 = {SHADOW_DROP};',
+              f'pub const SHADOW_RADIUS: u8 = {SHADOW_R};',
+              '/// One period of the progress wave.',
+              f'pub const WAVE_PERIOD: u8 = {WAVE_PERIOD};']
     files['data/ui.blob'] = blob(faces, bytes(icon_data))
     lines.append('')
     files['src/generated.rs'] = '\n'.join(lines).encode()
