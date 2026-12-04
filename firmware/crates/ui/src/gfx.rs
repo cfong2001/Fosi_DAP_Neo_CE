@@ -380,17 +380,21 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
         let area = Rect::new(b.x - s, b.y - s, b.w + 2 * s, b.h + 2 * s).intersect(&self.clip);
         for y in area.y..area.bottom() {
             let zy = zone(y, b.y, b.bottom());
-            let row = &mut self.fb.row_mut(y)[area.x as usize..area.right() as usize];
-            for (x, p) in (area.x..area.right()).zip(row) {
-                if inside.contains(x, y) {
-                    continue;
-                }
+            // The cover hides the shadow's middle: only the spans beside it.
+            let (gap0, gap1) = if y >= inside.y && y < inside.bottom() {
+                (inside.x.max(area.x), inside.right().min(area.right()))
+            } else {
+                (area.right(), area.right())
+            };
+            let row = self.fb.row_mut(y);
+            for x in (area.x..gap0).chain(gap1.max(gap0)..area.right()) {
                 let cov = match (zone(x, b.x, b.right()), zy) {
                     (Some(zx), Some(zy)) => level(corner, stride, zx, zy),
                     (Some(d), None) | (None, Some(d)) if d < s => level(edge, (s as usize).div_ceil(2), d, 0),
                     _ => 15,
                 };
                 if cov != 0 {
+                    let p = &mut row[x as usize];
                     *p = blend(*p, color, (cov * u32::from(strength) / 15) as u8);
                 }
             }
