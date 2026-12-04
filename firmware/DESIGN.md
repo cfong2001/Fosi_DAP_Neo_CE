@@ -109,7 +109,7 @@ Each driver that times itself from a clock takes the rate from the `Clocks` that
 | SD card | PLL | 394 kHz, 22.5 MHz, then 48 MHz | the same |
 | eMMC | PLL | 394 kHz, 22.5 MHz, then 48 MHz | 394 kHz, then 48 MHz |
 | I2S1 MCLK | ACODEC PLL (CLKSEL3 bit 15) | unchanged | the same |
-| Watchdog | pclk | shortest timeout 2^16 cycles, 1.27 ms | the same |
+| Watchdog | pclk | the guard's 2^29 cycles, 10.44 s, as stock; 2^16 cycles, 1.27 ms, for a restart | the same |
 | SARADC | its converter clock, which neither image sets | unchanged | the same |
 
 Three departures are deliberate.
@@ -134,7 +134,7 @@ Unit 4h cut the time from reset to the first frame from 1,206 ms to 255 ms, and 
 1. Power hold, the clocks, then the tick, with interrupts on from here. Until the keyboard and the player exist, SysTick's handler only counts milliseconds (`READY`), so boot can time waits on `board::now_ms` while it does other work.
 2. Keys, jack and SARADC, then the DAC's power-up starts (`output::Rising`): stock's open, unchanged step for step, run a wait at a time (`dac::Sequence`).
 3. The panel (`Panel::start`): one reset pulse and the ST7789V datasheet's waits, about 132 ms where stock's take 890 ms (crates/hal/src/panel.rs names each source). Boot steps the DAC's power-up through the 120 ms after the reset (`Panel::reset`, `Reset::init`). Then a black fill, and the backlight's PWM starts dark.
-4. The eMMC package, the overlays and the update path, the view, the player. Boot steps the DAC between these stages.
+4. The eMMC package, the overlays and the update path (which first shows why the player last restarted, if it did), the watchdog, the view, the player. Boot steps the DAC between these stages.
 5. `READY`: the engine finishes the DAC's power-up (`Output::service`) while the card mounts and the library comes up. No output starts before the DAC is up. Each start then runs muted and unmutes 4 ms after the bit clock ("Audio output").
 6. The main loop draws the first frame, and the backlight fades in from dark.
 
@@ -144,7 +144,7 @@ The engine lock delays the steps by up to about 25 ms when a mount or a track's 
 
 Two rules keep the panel's short waits valid.
 Table 9 of the datasheet allows 5 ms after reset only when the reset comes in sleep-in mode (a reset in sleep-out mode blanks for up to 120 ms, and sleep out must wait that long).
-The panel powers up in sleep-in mode, every switch-off sends sleep in first, and the update path now sends sleep in before its watchdog restart.
+The panel powers up in sleep-in mode, every switch-off sends sleep in first, and the update path and the guard ("The guard") send sleep in before a watchdog restart.
 Sleep in must also follow sleep out by 120 ms (240 with the margin): `Panel::sleep_after` holds a switch-off that early.
 The update path masks interrupts itself before module 8 takes over RAM, since the tick now runs from boot.
 
@@ -213,6 +213,40 @@ Loading costs about 22.7 core-0 instructions a byte from the eMMC, CRC included 
 With lyrics on, the EQ design and the lyrics share the window, so a track start that also needs a design (another rate, not designed ahead) loads both in turn. `tests/test_latency.py` records every load from power-on: the lyrics overlay takes 102,283 thread instructions (0.51 ms), the EQ design's 278,354 (1.39 ms), so the pair costs 1.9 ms of the thread at such a track start, beside a cover decode of milliseconds to seconds; in that walk the boot's design displaces the lyrics overlay once, the next track loads it again, and the two tracks after find it in place. Keeping the lyrics' parse in module 0 instead would cost about 3.9 KB of its 18.7 KB left.
 The loader reads the eMMC a sector per engine lock (Font B's glyph reads take the lock too), since the engine reads core-1 programs from the same eMMC in its own context: the two never share the host, and the engine waits one sector's read at most. Before unit 4d the thread read it unlocked, which emulation cannot show going wrong, as its eMMC model answers each command at once.
 
+## The guard
+
+A hang in any context, a fault or a panic restarts the player (`device/src/guard.rs`, unit 4n).
+
+The watchdog runs as stock runs it (0x030612a4): interrupt first, reset on the second timeout, and stock's timeout of 2^29 pclk cycles, 10.44 s at 51.4 MHz.
+That is long enough for the longest single pass of the main loop (a large cover's decode); 2.6 s would have been enough for every test here but not for an unknown cover.
+`guard::start` starts it after the update overlay returns, so it never cuts an install short; `power_off` gates its clock off first, as the SDK's close does, since the enable bit cannot be cleared.
+The main loop feeds it at the end of each pass (`guard::feed`), and only when two things hold:
+
+1. The engine ran since the last feed. The engine counts its runs (`guard::ran`); SysTick pends it every millisecond, so a pass that finds no new run waits for the next.
+2. Core 1 has not gone silent: `Link::silent` is set when core 1 does not answer READY in time after a release, and the guard latches it. A hang inside a stream is not a reset: the link's stall timeout (1 s) skips the track and reloads core 1, and only a core 1 that then stays silent stops the feeds. So a bad file costs a skip, not a restart loop through resume.
+
+A hang of the thread stops the feeds directly. A hang of the engine or of SysTick starves the thread. The watchdog's line (IRQ 24) runs at the audio's priority, above the engine lock, so its first timeout is taken unless interrupts are masked or the DMAC handler itself hangs; then the second timeout resets the chip with no note.
+
+### The note
+
+The first timeout's handler and every fault handler (HardFault, and the vectors nothing else takes) read the frame the exception stacked and write a note of three words in TAIL_RAM, which nothing loads or clears at boot: a tag (`NG`, the kind, the exception number of the context that was running), that context's pc, and a check word.
+The kinds: stuck (a context held the main loop off; its pc), engine stopped, core 1 silent, fault (its pc), and failed check.
+A panic compiles to `udf #254` (`-Cpanic=immediate-abort`), so it arrives as a fault, and the handler names it a failed check when the stacked pc holds `0xDEFE`; the panic handler executes the same instruction.
+
+Then `guard::restart` darkens the backlight, sends the panel display off and sleep in (`Panel::sleep`), so the next boot resets it in sleep-in mode as `Panel::start`'s short waits need, and starts the watchdog at its shortest timeout: the chip resets about 3 ms later.
+Nothing in this path touches storage. A fault before `guard::start` writes the note and stops, as before; it shows after the next reset that keeps RAM.
+
+### Showing it
+
+The update overlay, which runs at every boot before anything else is drawn, takes the note (and clears it) and shows "Restarted after a problem:" with one line, such as `stuck at 03051234 in 0` or `decoder core stopped`, for 3 s, then boot goes on.
+The screen was chosen over a comment in `/NEOCE.CFG`: the listener sees it at once, it costs module 0 nothing (the overlay loads at every boot anyway, 7,421 bytes of the window's 17,724), and the settings file is only written after a change and read on a computer.
+The pc and context are for a bug report; the context numbers are 0 for the thread, 15 SysTick, 22 the DMAC and 25 the engine.
+
+### Emulation
+
+`tests/machine.py` models the watchdog (its gate, reset line, CR, TORR and CRR, counting pclk a millisecond at a time), takes an undefined instruction as a HardFault, and raises `ChipReset` at the reset; `tail_ram()` carries TAIL_RAM into the next `Board`.
+`tests/test_watchdog.py` hangs the thread, the engine and core 1 and injects a panic while a track plays, checks the reset, the panel's last commands, that the eMMC was not written and the note, then boots again from that TAIL_RAM and checks the note shows once; its `run60` case plays for a minute while the wheel moves through the library, with no reset.
+
 ## RAM
 
 `tools/ram_map.py` prints core 0's RAM from the module 0 ELF and fails the build (`build.sh`, which keeps the map in `out/neo.img.ram-map.txt`) when a region has less free than its reserve.
@@ -227,7 +261,7 @@ Unit 4e's ELF; used and free in bytes.
 | STACK | `0x03000000` to `0x03004000` | 16,384 | 15,076 at peak (the install path; 14,708 in test_latency) | | | the thread stack, fixed by the boot contract |
 | RAM | `0x03004000` to `0x03050000` | 311,296 | 288,824 | 22,472 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,552, RING 8,280, WINDOW_RAM 8,076, LIBRARY 7,024, HANDLER_STACK 6,144, the rest under 6.1 KB each |
 | CODE | `0x03050000` to `0x03077000` | 159,744 | 155,412 | 4,332 | 1,024 | module 0's code room, which module 1 loads (unit 4g's ELF) |
-| TAIL_RAM | `0x03077000` to `0x0307A000` | 12,288 | 4,096 | 8,192 | 1,024 | the lyrics' line table |
+| TAIL_RAM | `0x03077000` to `0x0307A000` | 12,288 | 4,096 | 8,192 | 1,024 | the lyrics' line table; since unit 4n also the guard's 12-byte note, first |
 | OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 14,178 | 3,546 | | one overlay at a time; the EQ is the largest (unit 4g's ELF) |
 | MODULE8 | `0x0307E53C` to `0x0307E95C` | 1,056 | 1,056 | | | stock module 8 and two context words, only while it installs |
 | HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 125,928 | 8,036 | 1,024 | COVER 72,200, the asset BLOB 37,888, WORK 15,840 |
@@ -431,6 +465,13 @@ A halt also mutes first. Power-off writes the same mute before stock's close.
 
 The emulation cannot show the analog click, the DAC's own clock lock, or whether its serial port needs more than 4 ms on hardware.
 
+### Short tracks
+
+The link keeps a record for each stream until core 0 has read its last byte, not only until core 1 ends it (`neo_link::MAX_STREAMS`, four), and core 1 decodes far ahead of the output: the PCM ring (64 KiB, 32 KiB for mp4 and wma) holds several 100 ms tracks at once.
+Before unit 4n the player posted the next OPEN as soon as a track ended, and the fifth short track failed with `LinkError::Busy`.
+Now a track that ends while every record is taken waits in `Stage::Following` until the oldest stream has played (`Link::can_follow`), then opens the next with `Flush::Keep` as before; the ring still holds the PCM of the tracks before it, so the output plays on and the join is the same.
+`tests/test_short.py` plays twelve 100 ms tracks of five programs at five rates, twice, and checks the second run word for word: tracks of one program at one rate join as the dev image joined the ones it played (the measure counts one frame between), a reload adds nothing, and rate changes take 20 to 33 ms.
+
 ### Two register values
 
 `POWER_UP` writes 0x090003 = 0xAC and 0x0B0000 = 0x1F, where stock's 73-pair table at 0x0306ddac lists 0xA8 and 0x1E, the datasheet's defaults.
@@ -505,7 +546,7 @@ Each milestone ends in a check that a script reruns.
 4. **Library and UI.** Scan, index and browse, sorted by `neo_core::sort`. The check is host tests for the index and a browse of a 10,000-track card on hardware.
 5. **CE features.** Port M3U, gapless warm start, the theater background, the lock-screen title, fitted EQ presets and full-precision Vorbis from Tremor. Each port reuses CE's test vectors.
 6. **Stock features.** Add the other decoders (ALAC, APE, DSD), Bluetooth, USB mass storage, USB DAC, the 21 languages, e-books and lyrics. The check is a parity list against Fosi V162.
-7. **Power work.** Add clock tiers per workload, a tick that stops at idle, storage DMA and a watchdog interrupt before reset, using the SDK as a reference ([source_firmware.md](../research/source_firmware.md) section 3). The check is battery current measured against stock V137 under the plan in [power_and_features.md](../analysis/power_and_features.md).
+7. **Power work.** Add clock tiers per workload, a tick that stops at idle and storage DMA (the watchdog interrupt before reset is done, unit 4n), using the SDK as a reference ([source_firmware.md](../research/source_firmware.md) section 3). The check is battery current measured against stock V137 under the plan in [power_and_features.md](../analysis/power_and_features.md).
 
 ## Lessons
 
@@ -528,4 +569,5 @@ These come from CE's analysis, from NeoPod and from building this skeleton.
 - **Stock's reset helper waits 5 µs.** 0x0305261c ends in a 5 µs busy wait. The audio drivers use `clock::reset_settled`, which keeps it. Milestone 1's PWM reset predates this and skips the wait.
 - **The index's fingerprint leaves out the files the image writes.** It hashes every entry's name, size and first cluster; writing `/NEOCE.IDX` or `/NEOCE.CFG` changes theirs, so with them in it every boot would find the index stale and build it again.
 - **A sector of the FAT goes to every copy before the next is read.** The writer keeps one changed FAT sector in the volume's FAT cache; reading another one through the cache first would drop the change (`crates/fs/src/write.rs`, `fat_sector`).
-- **Unicorn 2.1.4 rejects `yield` in M-profile mode.** `core::hint::spin_loop` emits `yield`, and `halt` uses it. A fault under emulation therefore stops `test_boot.py` with an invalid-instruction error at `halt`, not with a spin.
+- **Unicorn 2.1.4 rejects `yield` in M-profile mode.** `core::hint::spin_loop` emits `yield`, and `halt` uses it. A stop at `halt` under emulation therefore ends with an invalid-instruction error, not a spin; the guard's last loop is a plain branch, since the emulator now takes an invalid instruction as a HardFault.
+- **Unicorn does not move xPSR's exception number on the model's exception entries.** `machine.py` enters exceptions itself, so it stacks the number of the exception it is in, as hardware does, for the guard to read.

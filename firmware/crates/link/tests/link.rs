@@ -222,10 +222,21 @@ fn ready_must_come_in_time_and_name_the_core1_block() {
     let mut link: TestLink = Link::new(Fake::new(Boot::Silent));
     link.load(&mut image(0x400).as_slice(), 1000).unwrap();
     link.poll(1000 + READY_TIMEOUT).unwrap();
+    assert!(!link.silent());
     assert_eq!(
         link.poll(1001 + READY_TIMEOUT),
         Err(LinkError::Timeout(Wait::Ready))
     );
+    // Silent until a READY comes: the guard stops feeding the watchdog.
+    assert!(link.silent());
+    link.port_mut().boot = Boot::Ready {
+        data: CE_DSP_BLOCK,
+        mask: MASK,
+    };
+    link.load(&mut image(0x400).as_slice(), 2_000_000).unwrap();
+    assert!(link.silent());
+    link.poll(2_000_001).unwrap();
+    assert!(!link.silent());
 
     let cases = [
         (CE_HOST_BLOCK, MASK, Violation::Ready),

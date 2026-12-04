@@ -8,6 +8,9 @@
 //! Once module 8 runs, boot never goes on: it owns stock's RAM, and the
 //! player restarts on the new image or stops with a message.
 //!
+//! Before it looks for a file it shows, once, why the player last
+//! restarted, if the guard left a note (`crate::guard`).
+//!
 //! All of it is an overlay (`crate::overlay`): it runs once at boot, so
 //! none of it needs to stay in module 0.
 
@@ -26,6 +29,7 @@ use neo_update::layout::Layout;
 use neo_update::stock::{self, CODE_LEN, Imports};
 
 use crate::board::Board;
+use crate::guard::{self, Kind, Reason};
 use crate::programs::Emmc;
 
 /// The update path's entry point.
@@ -44,7 +48,8 @@ const BAR: u16 = 0x07E0;
 const ROW: u16 = 16;
 const BAR_Y: u16 = 7 * ROW;
 const BAR_HEIGHT: u16 = 12;
-/// How long a refused file's message stays before boot goes on.
+/// How long a refused file's message, or the reason for a restart, stays
+/// before boot goes on.
 const REFUSED_MS: u32 = 3000;
 /// Module 21 waits this long before it loads module 8 (0x0307d376).
 const SETTLE_MS: u32 = 200;
@@ -94,6 +99,9 @@ impl Refused {
 /// the package this image booted from. Returns only if there was none or
 /// it was refused; the screen is clear again then.
 fn run(mut bus: Board, source: Source, panel: &Panel, booted: &(Device3<Emmc>, Package)) {
+    if let Some(reason) = guard::take() {
+        show_restart(panel, &mut bus, &reason);
+    }
     let Ok(internal) = Internal::open(&mut bus, source) else {
         return;
     };
@@ -229,6 +237,47 @@ fn install_with(
     loop {
         mmio::wait_for_interrupt();
     }
+}
+
+/// Why the player restarted, on the top two rows, for [`REFUSED_MS`].
+fn show_restart(panel: &Panel, bus: &mut Board, reason: &Reason) {
+    backlight::show(bus, crate::view::low_percent(Look::default().brightness));
+    say(panel, bus, 0, "Restarted after a problem:");
+    let mut line = [0u8; 32];
+    say(panel, bus, 1, describe(reason, &mut line));
+    bus.delay_ms(REFUSED_MS);
+    panel.fill(bus, 0, 0, WIDTH, 2 * ROW, GROUND);
+}
+
+/// One line of at most 30 characters: what happened and, for a hang in
+/// one context or a fault, where (the pc in hex) and in which context
+/// (its exception number: 0 the thread, 25 the engine).
+fn describe<'a>(reason: &Reason, out: &'a mut [u8; 32]) -> &'a str {
+    let (what, place) = match reason.kind {
+        Kind::Stuck => ("stuck at ", true),
+        Kind::Engine => ("player engine stopped", false),
+        Kind::Core1 => ("decoder core stopped", false),
+        Kind::Fault => ("fault at ", true),
+        Kind::Panic => ("failed check at ", true),
+    };
+    let mut n = what.len();
+    out[..n].copy_from_slice(what.as_bytes());
+    if place {
+        for shift in (0..8).rev() {
+            out[n] = b"0123456789abcdef"[(reason.pc >> (4 * shift) & 0xF) as usize];
+            n += 1;
+        }
+        out[n..n + 4].copy_from_slice(b" in ");
+        n += 4;
+        let context = reason.context;
+        for (digit, show) in [(context / 100, context >= 100), (context / 10 % 10, context >= 10), (context % 10, true)] {
+            if show {
+                out[n] = b'0' + digit;
+                n += 1;
+            }
+        }
+    }
+    core::str::from_utf8(&out[..n]).unwrap_or("?")
 }
 
 fn say(panel: &Panel, bus: &mut impl Bus, row: u16, line: &str) {
