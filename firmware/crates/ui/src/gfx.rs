@@ -281,34 +281,37 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
         let r = rect.intersect(&self.clip);
         let ro = i32::from(radius) * 16;
         let ri = i32::from(radius - width).max(0) * 16;
+        let (left, right) = (rect.x + radius, rect.right() - radius);
         for y in r.y..r.bottom() {
-            for x in r.x..r.right() {
-                let corner = |lo: i16, hi: i16, v: i16| {
-                    if v < lo + radius {
-                        Some(lo + radius)
-                    } else if v >= hi - radius {
-                        Some(hi - radius)
-                    } else {
-                        None
-                    }
-                };
-                let a = match (
-                    corner(rect.x, rect.right(), x),
-                    corner(rect.y, rect.bottom(), y),
-                ) {
-                    (Some(cx), Some(cy)) => {
-                        let (cx, cy) = (i32::from(cx) * 16, i32::from(cy) * 16);
-                        let outer = i32::from(disc_alpha(x, y, cx, cy, ro));
-                        let hole = i32::from(disc_alpha(x, y, cx, cy, ri));
-                        (outer - hole).max(0) as u8
-                    }
-                    _ => {
-                        let inside =
-                            x >= inner.x && x < inner.right() && y >= inner.y && y < inner.bottom();
-                        if inside { 0 } else { 255 }
-                    }
-                };
-                self.blend_pixel(x, y, color, a);
+            // Rows above and below the hole are solid between the corners.
+            let solid = y < inner.y || y >= inner.bottom();
+            let cy = if y < rect.y + radius {
+                Some(rect.y + radius)
+            } else if y >= rect.bottom() - radius {
+                Some(rect.bottom() - radius)
+            } else {
+                None
+            };
+            let Some(cy) = cy else {
+                if solid {
+                    self.fill(Rect::new(r.x, y, r.w, 1), color);
+                } else {
+                    self.fill(Rect::new(r.x, y, (inner.x - r.x).max(0), 1), color);
+                    let x0 = inner.right().max(r.x);
+                    self.fill(Rect::new(x0, y, (r.right() - x0).max(0), 1), color);
+                }
+                continue;
+            };
+            if solid {
+                self.fill(Rect::new(left, y, right - left, 1), color);
+            }
+            // The corners pixel by pixel.
+            let cy = i32::from(cy) * 16;
+            for x in (r.x..left.min(r.right())).chain(right.max(r.x)..r.right()) {
+                let cx = i32::from(if x < left { left } else { right }) * 16;
+                let outer = i32::from(disc_alpha(x, y, cx, cy, ro));
+                let hole = i32::from(disc_alpha(x, y, cx, cy, ri));
+                self.blend_pixel(x, y, color, (outer - hole).max(0) as u8);
             }
         }
     }
