@@ -539,6 +539,43 @@ reload; a queue of five or more short tracks fails the fifth
 run on hardware: the analog click, the DAC's clock lock and whether
 4 ms is enough for its serial port are not measured.
 
+Unit 4n status (2026-12-04): done in emulation. Short tracks: a track
+that ends while the link's four stream records are taken now waits
+(`Stage::Following`) until the oldest stream has played, so any number
+of short tracks plays. `tests/test_short.py` plays twelve 100 ms tracks
+of five programs at five rates: the dev image fails two of them; now all
+twelve play in order, word for word, with 0 underruns, joins as before
+(one frame by the measure), a reload with nothing between and rate
+changes in 20 to 33 ms. `test_output` gains from it too: on dev four
+high rates (96, 128, 176.4, 192 kHz) do not play as given, now they do.
+The guard (DESIGN.md, "The guard"): the watchdog at stock's 2^29 pclk
+cycles (10.44 s), fed by the main loop only when the engine ran and core
+1 answers; a hang, a fault or a panic writes a note to TAIL_RAM, sleeps
+the panel and resets, and the update overlay shows the note once at the
+next boot. `tests/test_watchdog.py`: a hung thread and a hung engine
+reset 10,451 ms after the hang, a core 1 that stops 12,058 ms after (the
+link's stall and READY timeouts first), a panic 10 ms after; each time
+the panel's last commands are display off and sleep in, the eMMC is not
+written, the note names the kind, context and pc, and the next boot
+shows it (its first frame 3,003 ms later), clears it and plays with the
+watchdog fed. A minute of playback with the wheel moving through the
+library: 54,482 feeds, no reset (3 underruns, counted from boot; where they fell was not checked). test_latency's longest thread pass is
+3,141 ms (a 977 KiB cover), so a 2.6 s timeout would have reset there.
+test_update also sees the install's watchdog reset the chip. Module 0
+holds 155,608 of its 159,744 bytes (432 more than dev, 4,136 left); the
+update overlay is 7,421 bytes (in the window of 17,724); free RAM 29,480 bytes (28 less). test_eq
+and test_latency fail as on dev, with the same messages (a 56.36 ms
+frame, 56.42 on dev; 96 kHz's next track); test_output's first-track
+boot underrun is dev's too, now without dev's four rate failures.
+test_settings_write's battery case boots with core 1, since it runs past
+the timeout with a resumed track. Limits: a hang with interrupts masked,
+or in the DMAC handler, resets on the second timeout with no note; a
+fault before the watchdog starts stops with a note but no reset; a
+reset during a settings write can leave `/NEOCE.CFG` as a cut would;
+a persistent hang at boot restarts every 13 s or so. Not yet run on
+hardware: whether TAIL_RAM survives the chip's watchdog reset and the
+boot ROM, and the reset pulse itself.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
@@ -565,8 +602,8 @@ Fosi V162 and patched CE.
 ## Wave 5: hardware and power
 
 Bring-up on the owner's player, recovery tested first. Clock tiers per
-workload, idle with the tick stopped, storage DMA, watchdog interrupt before
-reset. Check: battery current measured against patched CE.
+workload, idle with the tick stopped, storage DMA (the watchdog interrupt
+before reset is done, unit 4n). Check: battery current measured against patched CE.
 
 ## Limits this firmware removes
 
@@ -655,3 +692,6 @@ reset. Check: battery current measured against patched CE.
 | 2026-12-03 | I2S always runs two 24-bit words a frame | a change of width or channels at the same rate then needs no restart; STAGED holds 186 ms of 16-bit 44.1 kHz, still past the 38 ms a reload at 192 kHz needs |
 | 2026-12-03 | A rate change mutes, restarts on silence and unmutes after 4 ms, where stock waits 80 ms before the bit clock | the DAC's filters fill in at most 39.5 frames (1.23 ms at 32 kHz) and its clock switch takes 150 us; nothing documents what 80 ms guards; the rate change took 123 ms and now 53 |
 | 2026-12-03 | The last 2 ms before a change of rate fade out (`Staging::end_here`) | the stop then starts from silence; with the mute the worst click is -53.3 dBFS from an ideal fade |
+| 2026-12-03 | A track that ends while the link's four stream records are taken waits for the oldest to play before its successor opens (`Stage::Following`), instead of a fifth record | the records free only once core 0 reads a stream's last byte; waiting keeps the link's bound and costs no gap, since the ring still holds the earlier tracks' PCM; module 0 got 104 bytes smaller |
+| 2026-12-03 | The watchdog at stock's 10.44 s, fed by the main loop only when the engine ran and core 1 answers; core 1 counts as hung only when it stays silent after a release | a shorter timeout risks a reset in a long cover decode; a hang inside one stream already ends in the link's 1 s stall and a skip, so a bad file cannot loop the player through resume |
+| 2026-12-03 | The reason for a restart is shown on the screen by the update overlay, not written to `/NEOCE.CFG` | the listener sees it at once; it costs module 0 nothing, since the overlay loads at every boot; the settings file is only written after a change and read on a computer |

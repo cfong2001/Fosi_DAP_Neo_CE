@@ -27,6 +27,7 @@
 mod assets;
 mod board;
 mod eq;
+mod guard;
 mod input;
 mod library;
 mod lyrics;
@@ -57,6 +58,7 @@ use neo_rt::{Spsc, prio};
 
 use assets::FontB;
 use board::{Board, Clock, Slot};
+use guard::fault;
 use input::Keyboard;
 use library::{Library, SdFile, Tracks};
 use neo_playback::dsp::Design;
@@ -83,7 +85,7 @@ struct EntryVector {
 }
 
 /// The ARMv7-M exception table at the start of the code segment, up to
-/// the core-1 mailbox's line (IRQ 9).
+/// the watchdog's line (IRQ 24).
 #[repr(C)]
 struct VectorTable {
     initial_sp: *const u32,
@@ -99,7 +101,7 @@ struct VectorTable {
     reserved_13: usize,
     pend_sv: Isr,
     sys_tick: Isr,
-    irq: [Isr; 10],
+    irq: [Isr; 25],
 }
 
 // SAFETY: both tables are immutable and hold only addresses.
@@ -132,6 +134,8 @@ static VECTOR_TABLE: VectorTable = VectorTable {
     sys_tick,
     irq: [
         fault, fault, fault, fault, fault, fault, dmac, fault, fault, engine,
+        fault, fault, fault, fault, fault, fault, fault, fault, fault, fault,
+        fault, fault, fault, fault, guard::timeout,
     ],
 };
 
@@ -327,6 +331,7 @@ extern "C" fn dmac() {
 extern "C" fn engine() {
     // SAFETY: the engine owns the player; the others take the lock.
     let player = unsafe { PLAYER.get() };
+    guard::ran();
     player.poll();
     player.sink_mut().service();
     while let Some(notice) = player.event() {
@@ -350,10 +355,6 @@ extern "C" fn keys() {
     let keyboard = unsafe { KEYBOARD.get() };
     keyboard.poll(board::now_ms());
     keyboard.pend_engine();
-}
-
-extern "C" fn fault() {
-    halt()
 }
 
 fn run(mut bus: Board) -> ! {
@@ -392,6 +393,7 @@ fn run(mut bus: Board) -> ! {
     if let Some(booted) = &package {
         update::OVERLAY.call(|update| (update.run)(bus, source, &panel, booted));
     }
+    guard::start(bus, &panel);
     let decoders = store.status().map_or(0, |n| n as u32);
     let view = make_view(&store);
     make_player(bus, store, source, dac);
@@ -553,6 +555,7 @@ fn run(mut bus: Board) -> ! {
             });
             power_off(&mut bus, &panel, board::now_ms().wrapping_sub(awake_at));
         }
+        guard::feed(&mut bus);
         mmio::wait_for_interrupt();
     }
 }
@@ -727,6 +730,7 @@ pub fn step_volume(player: &mut Play, up: bool) {
 /// sleep in must wait for (`Panel::sleep_after`).
 fn power_off(bus: &mut Board, panel: &Panel, awake_ms: u32) -> ! {
     mmio::disable_interrupts();
+    guard::stop(bus);
     backlight::off(bus);
     panel.sleep_after(bus, awake_ms);
     let mut released_ms = 0;
@@ -753,8 +757,9 @@ fn wait_tick(bus: &mut Board) {
     board::tick();
 }
 
-/// Where faults and panics stop. Unlike the main loop it never waits for an
-/// interrupt, so the boot emulation can tell the two apart.
+/// Where boot stops if it cannot take the registers. Unlike the main loop
+/// it never waits for an interrupt, so the boot emulation can tell the two
+/// apart.
 extern "C" fn halt() -> ! {
     mmio::disable_interrupts();
     loop {
@@ -762,7 +767,10 @@ extern "C" fn halt() -> ! {
     }
 }
 
+/// Panics compile to `udf #254` (`-Cpanic=immediate-abort`), which the
+/// guard notes as a failed check; this keeps any other panic on that path.
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
-    halt()
+    // SAFETY: an undefined instruction, taken as a fault.
+    unsafe { core::arch::asm!("udf #254", options(noreturn)) }
 }

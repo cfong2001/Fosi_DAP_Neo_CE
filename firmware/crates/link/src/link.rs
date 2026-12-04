@@ -240,6 +240,8 @@ pub struct Link<P, R> {
     eq_seq: u32,
     /// `out_lead`, written again at each load.
     lead: u32,
+    /// See [`Link::silent`].
+    silent: bool,
 }
 
 impl<P: Port, R: Reader> Link<P, R> {
@@ -269,6 +271,7 @@ impl<P: Port, R: Reader> Link<P, R> {
             raise: false,
             eq_seq: 0,
             lead: 0,
+            silent: false,
         }
     }
 
@@ -355,6 +358,23 @@ impl<P: Port, R: Reader> Link<P, R> {
     /// True while a command waits for its acknowledgement.
     pub fn busy(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// The ring has room for another stream's record, so an OPEN with
+    /// [`Flush::Keep`] is taken. A stream keeps its record until core 0
+    /// has read its last byte, not only until core 1 ends it, and core 1
+    /// decodes far ahead of the output: short tracks fill all
+    /// [`MAX_STREAMS`] records while their PCM waits in the ring.
+    pub fn can_follow(&mut self) -> bool {
+        self.note_played();
+        self.streams.len() < MAX_STREAMS
+    }
+
+    /// Core 1 did not answer READY in time after its last release and has
+    /// not answered since: it runs nothing. A hang inside a stream ends in
+    /// a stall timeout instead, and the reload after it answers.
+    pub fn silent(&self) -> bool {
+        self.silent
     }
 
     /// Checks `image`, places it and releases core 1 (ABI.md "Load and
@@ -487,7 +507,7 @@ impl<P: Port, R: Reader> Link<P, R> {
         flush: Flush,
     ) -> Result<(), LinkError> {
         self.check_command()?;
-        if flush == Flush::Keep && self.streams.len() == MAX_STREAMS {
+        if flush == Flush::Keep && !self.can_follow() {
             return Err(LinkError::Busy);
         }
         let size = u32::try_from(input.size()).map_err(|_| LinkError::TooLarge)?;
@@ -588,6 +608,7 @@ impl<P: Port, R: Reader> Link<P, R> {
             });
         }
         if p.read32(CE_MB_BASE + CE_MB_B2A_STATUS) & CE_MB_CHANNEL0 == 0 {
+            self.silent |= now > deadline;
             return if now > deadline {
                 Err(LinkError::Timeout(Wait::Ready))
             } else {
@@ -612,6 +633,7 @@ impl<P: Port, R: Reader> Link<P, R> {
             return Err(LinkError::Protocol(Violation::Identity));
         }
         self.boot = Boot::Ready;
+        self.silent = false;
         self.since = now;
         self.events.push(Event::Ready);
         Ok(())

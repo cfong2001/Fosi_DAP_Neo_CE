@@ -11,6 +11,8 @@
 //!   gapless hand-off and `Discard` to start afresh.
 //! - `Decoding(t)`: core 1 decodes `t`. The next track's file is already
 //!   open and probed, so its OPEN follows `t`'s END at once.
+//! - `Following(t)`: `t` ended while the PCM ring held as many streams as
+//!   the link keeps, so the next OPEN waits until the oldest has played.
 //! - `Seeking(t, frame)`: SEEK is posted.
 //! - `Reloading(t)`: `t` needs another program, so the PCM ring drains
 //!   into the sink before the load.
@@ -117,6 +119,11 @@ pub trait Core1 {
     fn front(&mut self) -> Option<(Tag, Format)>;
     fn read_pcm(&mut self, buf: &mut [u8]) -> Result<Option<Chunk>, LinkError>;
     fn pcm_held(&mut self) -> u32;
+    /// The ring takes another stream to follow those it holds
+    /// ([`Link::can_follow`]).
+    fn can_follow(&mut self) -> bool {
+        true
+    }
     /// Holds core 1 in reset.
     fn stop(&mut self);
     /// The EQ for the segment core 1 writes now, the last one opened or
@@ -215,6 +222,7 @@ pub enum Stage {
     Booting(usize),
     Opening(usize, Flush),
     Decoding(usize),
+    Following(usize),
     Seeking(usize, u32),
     Reloading(usize),
     Closing,
@@ -227,6 +235,7 @@ impl Stage {
             Stage::Booting(t)
             | Stage::Opening(t, _)
             | Stage::Decoding(t)
+            | Stage::Following(t)
             | Stage::Seeking(t, _)
             | Stage::Reloading(t) => Some(t),
             Stage::Idle | Stage::Closing => None,
@@ -837,6 +846,7 @@ where
             self.start(track, frame);
         }
         match self.stage {
+            Stage::Following(track) if self.core1.can_follow() => self.hand_off(track, false),
             Stage::Reloading(track) if self.core1.pcm_held() == 0 => self.boot(track),
             Stage::Closing
                 if !self.core1.busy() && self.core1.pcm_held() == 0 && self.sink.pending() == 0 =>
@@ -1045,7 +1055,13 @@ where
                     self.notices
                         .push(Notice::TrackFailed(track, Error::Decode(status)));
                 }
-                self.hand_off(track, false);
+                if self.core1.can_follow() {
+                    self.hand_off(track, false);
+                } else {
+                    // Every stream record is taken by PCM still to play:
+                    // what follows opens once the oldest has played.
+                    self.stage = Stage::Following(track);
+                }
             }
             Event::Played { .. } | Event::Closed => {}
         }
@@ -1222,6 +1238,10 @@ impl<P: Port, R: Reader, I: Images> Core1 for Engine<P, R, I> {
 
     fn pcm_held(&mut self) -> u32 {
         self.link.pcm_held()
+    }
+
+    fn can_follow(&mut self) -> bool {
+        self.link.can_follow()
     }
 
     fn stop(&mut self) {

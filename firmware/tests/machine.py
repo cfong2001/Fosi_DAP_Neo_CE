@@ -85,6 +85,20 @@ The board is modelled only as far as the image needs:
   only ever at the start of a block, as core1/harness/emu.py does. The
   instructions it spends in the EQ (core1/runtime/eq.c and eq_band.S, the
   functions named ce_eq_* and eq_*) are counted apart, in `eq`.
+- The watchdog counts pclk (hclk >> CLKSEL1 PCLK_SHIFT) a millisecond at a
+  time while its clock gate (line 0x8F) is open and its reset (line 0x1F)
+  released, from the CR write that enables it. Each timeout is
+  2^(16 + TORR) cycles; with CR bit 1 the first pends IRQ 24 and the second
+  resets the chip, as does the first without it. A 0x76 to CRR starts the
+  count again and drops the interrupt. A reset raises ChipReset from the
+  run that reaches it; `tail_ram()` is what survives it for the next Board
+  (`retained`).
+- An undefined instruction (a panic's `udf`), which stops Unicorn with
+  UC_ERR_INSN_INVALID, is taken as a HardFault (vector 3), stacked as
+  hardware stacks it, and logged in `traps`.
+- A `b .` (a hang, or the guard's wait for its reset) runs to the end of
+  the millisecond in one step: nothing it does differs instruction by
+  instruction.
 """
 import ctypes
 import struct
@@ -96,6 +110,7 @@ from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
 from unicorn import (UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_INTR, UC_HOOK_MEM_INVALID,
                      UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE, UC_MODE_MCLASS, UC_MODE_THUMB,
                      UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError)
+from unicorn.unicorn_const import UC_ERR_INSN_INVALID
 from unicorn.arm_const import (UC_ARM_REG_BASEPRI, UC_ARM_REG_CONTROL, UC_ARM_REG_LR, UC_ARM_REG_MSP,
                                UC_ARM_REG_PC, UC_ARM_REG_PRIMASK, UC_ARM_REG_PSP, UC_ARM_REG_R0,
                                UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R12, UC_ARM_REG_SP,
@@ -177,6 +192,10 @@ SCB_ICSR, SCB_AIRCR, SCB_SHPR3 = 0xE000ED04, 0xE000ED0C, 0xE000ED20
 PENDSTSET, PENDSTCLR, PENDSVSET = 1 << 26, 1 << 25, 1 << 28
 PENDSV, SYSTICK = 14, 15
 EXCEPTION_EXIT = 8          # Unicorn's interrupt number for a branch to EXC_RETURN
+HARD_FAULT = 3
+WDT_CR, WDT_TORR, WDT_CRR = 0x40120000, 0x40120004, 0x4012000C
+WDT_IRQ, WDT_RESTART = 24, 0x76
+CRU_CLKGATE8, CRU_SOFTRST1, WDT_LINE = 0x401800A0, 0x401800C4, 1 << 15
 FRAME_REGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R12, UC_ARM_REG_LR)
 CHANNEL5 = 1 << 5
 SARADC_DATA, SARADC_CTRL = 0x400D0000, 0x400D0008
@@ -208,6 +227,14 @@ CORE1_BUILD = FIRMWARE / 'target' / 'core1'
 
 class NoWfi(AssertionError):
     """Core 0 ran its budget without reaching a wfi."""
+
+
+# The count `_on_block` keeps for a branch to itself.
+SPIN = object()
+
+
+class ChipReset(AssertionError):
+    """The watchdog reset the chip."""
 
 
 def cru_clocks(word):
@@ -403,8 +430,10 @@ def emmc_blocks(image):
 class Board:
     """Core 0 with module 0 loaded, its accesses checked, and the devices."""
 
-    def __init__(self, raw, card=None, emmc=True, core1=False, overlay=None, emmc_blocks_total=None):
-        """`emmc` may be a block source in place of the image as fw1; with
+    def __init__(self, raw, card=None, emmc=True, core1=False, overlay=None, emmc_blocks_total=None,
+                 retained=None):
+        """`retained` is TAIL_RAM as a reset left it (`tail_ram()`).
+        `emmc` may be a block source in place of the image as fw1; with
         `emmc_blocks_total` the eMMC has that size and takes writes.
         `overlay` is a further (start, end) range of HIGH_RAM, above the
         overlay window, that may be written, read and run: stock module 8's
@@ -425,6 +454,8 @@ class Board:
         for start, end in (STACK, RAM, TAIL_RAM, HIGH_RAM):
             self.uc.mem_map(start, end - start, rw | (UC_PROT_EXEC if start == HIGH_RAM[0] else 0))
             self.uc.mem_write(start, bytes([STALE]) * (end - start))
+        if retained is not None:
+            self.uc.mem_write(TAIL_RAM[0], retained)
         self.uc.mem_map(CODE_BASE, page_up(code_len), UC_PROT_READ | UC_PROT_EXEC)
         self.highram = Highram()
         self.uc.mem_map_ptr(HIGHRAM[0], self.highram.size, rw, self.highram.at(0))
@@ -512,6 +543,15 @@ class Board:
         self.audio_events = []
         self.dma_credit = 0.0
         self.core1_events = []
+        self.wdt_gate = False       # the watchdog's clock gate is open
+        self.wdt_held = False       # its reset line is held
+        self.wdt_left = None        # pclk cycles to its next timeout, None until enabled
+        self.wdt_stage = 0          # 1 once the first timeout pended IRQ 24
+        self.wdt_feeds = 0          # restarts written to CRR while it counted
+        self.chip_reset = None      # the millisecond the watchdog reset the chip
+        self.fault_due = None       # the pc of an instruction taken as a fault
+        self.traps = []             # (ms, vector, pc) per fault taken
+        self.redirect = {}          # vector -> address its entry runs instead (a test's hang)
         self.cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
         self.block_sizes = {}
         self.wfi_hooked, self.new_wfi = set(), None   # wfi addresses in the overlay window
@@ -565,7 +605,13 @@ class Board:
                 uc.emu_stop()
                 return
             count = len(code)
+            if len(code) == 1 and code[0].mnemonic == 'b' and code[0].op_str == f'#{address:#x}':
+                count = SPIN   # a branch to itself
             self.block_sizes[key] = count
+        if count is SPIN:
+            # A `b .` does nothing until an interrupt: run it to the end
+            # of this millisecond, or of the budget, in one go.
+            count = max(1, min(self.per_ms - self.cycles, self.budget - self.steps))
         self.steps += count
         self.total += count
         if not self.active:
@@ -598,6 +644,8 @@ class Board:
     # Interrupts.
 
     def priority(self, vector):
+        if vector == HARD_FAULT:
+            return -1
         if vector == SYSTICK:
             return self.word(SCB_SHPR3) >> 24
         if vector == PENDSV:
@@ -635,7 +683,9 @@ class Board:
         on_psp = not self.active and control & 2
         sp_reg = UC_ARM_REG_PSP if on_psp else UC_ARM_REG_MSP
         sp = uc.reg_read(sp_reg)
-        xpsr = uc.reg_read(UC_ARM_REG_XPSR)
+        # The exception number of what runs, which Unicorn's xPSR does not
+        # follow under this model's entries, as hardware stacks it.
+        xpsr = uc.reg_read(UC_ARM_REG_XPSR) & ~0x1FF | (self.active[-1][0] if self.active else 0)
         frame = sp - 32
         if frame & 7:
             frame -= 4
@@ -657,9 +707,11 @@ class Board:
             self.systick_pending = False
         elif vector == PENDSV:
             self.pendsv_pending = False
-        else:
+        elif vector >= 16:
             self.pending &= ~(1 << (vector - 16))
         self.taken[vector] = self.taken.get(vector, 0) + 1
+        if vector in self.redirect:
+            return self.redirect[vector]
         return self.word(self.word(VTOR) + 4 * vector) & ~1
 
     def _exit(self):
@@ -701,13 +753,21 @@ class Board:
         while True:
             self.irq_due, self.exception_exit, self.resume_at = None, False, None
             self.out_of_budget = False
+            self._check_reset()
             try:
                 self.uc.emu_start(pc | 1, 0)
             except UcError as err:
-                raise AssertionError(f'{err} at pc {self.uc.reg_read(UC_ARM_REG_PC):#010x}') from None
+                if err.errno != UC_ERR_INSN_INVALID:
+                    raise AssertionError(f'{err} at pc {self.uc.reg_read(UC_ARM_REG_PC):#010x}') from None
+                self.fault_due = self.uc.reg_read(UC_ARM_REG_PC)
             if self.faults:
                 raise AssertionError('; '.join(self.faults[:5]))
-            if self.new_wfi:
+            self._check_reset()
+            if self.fault_due is not None:
+                at, self.fault_due = self.fault_due, None
+                self.traps.append((self.ms, HARD_FAULT, at))
+                pc = self._enter(HARD_FAULT, at)
+            elif self.new_wfi:
                 for at in self.new_wfi:
                     self.uc.hook_add(UC_HOOK_CODE, self._on_wfi, begin=at, end=at)
                     self.uc.ctl_remove_cache(at, at + 2)
@@ -754,9 +814,13 @@ class Board:
         the tick wakes it with interrupts off too."""
         self.wait(lambda: self._deliverable(primask=False) is not None, 'wfi')
 
+    def _check_reset(self):
+        if self.chip_reset is not None:
+            raise ChipReset(f'the watchdog reset the chip at {self.chip_reset} ms')
+
     def wait(self, woken, what):
         for _ in range(SLEEP_LIMIT_MS):
-            if woken():
+            if woken() or self.chip_reset is not None:
                 return
             self.tick()
         raise AssertionError(f'{what} with nothing to end it for {SLEEP_LIMIT_MS} ms')
@@ -774,6 +838,7 @@ class Board:
         if self.core1:
             self.core1.run(self.core1_hz // 1000)
         self.advance(1, self.ms)
+        self._watchdog()
         csr = self.word(SYST_CSR)
         if csr & 1:
             self.systick_count += (self.core0_hz if csr & 4 else self.stclk_hz) // 1000
@@ -786,6 +851,30 @@ class Board:
                         self.raised[SYSTICK] = self.total
                     self.systick_pending = True
         self.check_after = 0    # time moved: look at what is pending at once
+
+    def _wdt_period(self):
+        return 1 << (16 + (self.word(WDT_TORR) & 0xF))
+
+    def _watchdog(self):
+        """One millisecond of the watchdog's count."""
+        if self.wdt_left is None or not self.wdt_gate or self.wdt_held or self.chip_reset is not None:
+            return
+        self.wdt_left -= (self.core0_hz >> (self.word(CRU_CLKSEL1) >> 8 & 3)) // 1000
+        if self.wdt_left > 0:
+            return
+        if self.wdt_stage == 0 and self.word(WDT_CR) & 2:
+            self.wdt_stage = 1
+            self.wdt_left += self._wdt_period()
+            if not self.pending >> WDT_IRQ & 1:
+                self.raised[16 + WDT_IRQ] = self.total
+            self.pending |= 1 << WDT_IRQ
+        else:
+            self.chip_reset = self.ms
+            self.uc.emu_stop()
+
+    def tail_ram(self):
+        """TAIL_RAM as it stands: what a reset leaves for the next boot."""
+        return bytes(self.uc.mem_read(TAIL_RAM[0], TAIL_RAM[1] - TAIL_RAM[0]))
 
     def _clock(self):
         """Takes the cores' clocks from the CRU words as they now stand."""
@@ -926,6 +1015,21 @@ class Board:
             return
         elif address == SYST_CVR:
             self.systick_count, self.countflag = 0, False
+        elif address in (CRU_CLKGATE8, CRU_SOFTRST1) and value >> 16 & WDT_LINE:
+            if address == CRU_CLKGATE8:
+                self.wdt_gate = not value & WDT_LINE
+            else:
+                self.wdt_held = bool(value & WDT_LINE)
+                if self.wdt_held:
+                    self.wdt_left, self.wdt_stage = None, 0
+                    self.regs[WDT_CR] = self.regs[WDT_TORR] = 0
+                    self.pending &= ~(1 << WDT_IRQ)
+        elif address == WDT_CR and value & 1 and self.wdt_left is None and self.wdt_gate:
+            self.wdt_left, self.wdt_stage = self._wdt_period(), 0
+        elif address == WDT_CRR and value == WDT_RESTART and self.wdt_left is not None:
+            self.wdt_left, self.wdt_stage = self._wdt_period(), 0
+            self.pending &= ~(1 << WDT_IRQ)
+            self.wdt_feeds += 1
         self.regs[address] = value
 
     # The VOP and its DMA channel, in core-0 time.
