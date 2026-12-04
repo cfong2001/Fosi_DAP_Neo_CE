@@ -529,7 +529,7 @@ Unit 4m. After the EQ and ReplayGain, core 1 runs a look-ahead peak limiter, the
 
 The dither is at the stream's depth: core 1's PCM ring carries the stream's own 16 or 24 bits, and core 0 widens to 24-bit I2S words. A 16-bit stream with processing is dithered at the 16-bit LSB, not the 24-bit one; widening its output to 24 bits would change the ABI and the link's format, and the screen's depth.
 
-On the emulated device (`tests/test_quality.py`), +12 dB on a full-scale 192 kHz 24-bit sine plays every word equal to the model, peak 8,388,604 of 8,388,607 and no sample at full scale, and the limiter costs 14.9 instructions a sample: 1.19 % of core 1 at 480 MHz (target 5 %).
+On the emulated device (`tests/test_quality.py`), +12 dB on a full-scale 192 kHz 24-bit sine plays every word equal to the model, peak 8,388,604 of 8,388,607 and no sample at full scale, and the limiter costs 43.6 instructions a sample over the whole stream, counted from boot: 3.49 % of core 1 at 480 MHz (target 5 %). Its loop is built at O3, which gives GCC a loop for each depth and channel count. On a bench of `limit.c` under Unicorn at 192 kHz stereo 24-bit, the worst block of 1,024 frames, where every frame is a new peak, takes 55 instructions a sample (4.4 %) at O3 and 66 (5.3 %) at -Os. O3 costs each program 1,236 bytes of code; the mp4 program keeps -Os (`limit-small.o`, `SMALL_LIM_PROGRAMS` in `core1/Makefile`), since it would have 352 bytes of its 128 KiB code window left, and AAC plays at most 96 kHz, where the -Os worst case is about 2.7 %.
 
 ### Storage
 
