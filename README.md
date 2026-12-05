@@ -6,15 +6,34 @@ CE is a firmware for the Fosi Audio DAP Neo, written in Rust. It replaces the pl
 
 ## What it gives you over stock
 
-- **Gapless playback.** A track joins the next without a gap, even from FLAC to AAC. Stock reloads the decoder on every track.
-- **Ten formats.** FLAC, WAV, ALAC, APE, DSD, MP3, AAC and HE-AAC, Ogg Vorbis, Opus and WMA play at seven rates from 32 to 192 kHz.
-- **The whole card in one library.** Every folder, file and `.m3u` playlist enters a library of up to 65,534 tracks, sorted in natural order, so `Disc 2` comes before `Disc 10`.
-- **It resumes where you stopped.** At power-on the last track starts at the frame you last heard.
-- **A 31-band EQ.** It has 16 built-in curves, 8 slots for your own, ReplayGain and an automatic preamp. With the EQ off, the output is the decoded PCM bit for bit.
-- **A sharper interface.** Text and icons draw with 16 grey levels. Covers have rounded corners, the player takes its colour from the cover, and synced `.lrc` lyrics replace the cover on request.
-- **Bluetooth, a clock and a USB disk mode.** Settings pairs headphones, sets the date and time, and a cable shows the card to a computer.
+| Area | Stock V137 | CE |
+| --- | --- | --- |
+| Track changes | Copies the decoder again and resets core 1 on every track, and silences the first three decoded buffers, up to about 279 ms for FLAC | Keeps the decoder loaded and joins tracks without a gap, even from FLAC to AAC |
+| Formats | No Opus | FLAC, WAV, ALAC, APE, DSD, MP3, AAC and HE-AAC, Ogg Vorbis, Opus and WMA, at seven rates from 32 to 192 kHz. Core 1 raises 8 to 24, 64 and 128 kHz files to one of those rates |
+| Ogg Vorbis | About 40 dB signal-to-noise against a reference decode | 85 dB or more, from Tremor at full precision |
+| Library | Lists file names, and case and accents split the sort | Shows title tags, with the file name as a fallback. Sorts in natural order, so `Disc 2` comes before `Disc 10`. Holds up to 65,534 tracks |
+| Text | 1-bit fonts | Barlow SemiBold with 16 grey levels. Cyrillic and CJK names draw |
+| Playlists | No `.m3u` support | `.m3u` and `.m3u8` files appear under Playlists |
+| Starting a track | Powers the DAC up at each start and waits 80 ms | Powers the DAC up at boot, muted, so no start waits |
+| EQ | No ReplayGain | 31 bands, 16 built-in curves and 8 of your own. ReplayGain, an automatic preamp and a 2 ms look-ahead limiter run on core 1. With the EQ off, the output is the decoded PCM bit for bit |
+| Clock | No clock on V137 | The clock chip sets the status bar's time. Settings sets the date, the time and 12 or 24-hour time |
+
+CE also adds these, which stock V137 lacks:
+
+- **Resume.** At power-on the last track starts at the frame you last heard, with the same volume, EQ and queue.
+- **A queue.** OK held with Vol+ plays a track next, and OK held with Vol- queues it, up to 32 tracks.
+- **Jump by letter.** In a long list, OK held with the wheel jumps to the next or previous initial.
+- **Covers.** Baseline and progressive JPEG covers show with rounded corners. In theater mode the player takes its colour from the cover. Focus mode hides the controls and enlarges the cover after 5 s without input.
+- **Fast keys.** In emulation a volume step reaches the DAC within 1 ms, a pause is silent 6 to 8 ms after OK comes up, and a skip plays its first sample 11 ms after the hold counts.
+- **Power profiles.** Settings, Power Profile offers three profiles that set brightness, screen-off and power-off together.
+- **A lock screen with the track.** With the player locked, the screen shows the title, artist and elapsed time.
 - **A self-check.** Settings, Self-check reads 8 hardware lines in about 2 s and shows one hex code that holds every result.
-- **Stock's safety net.** The boot validator, the installer and every resource are stock bytes. The image writes only `/NEOCE.CFG` and `/NEOCE.IDX` on the card, and never writes the internal flash.
+- **Safe card writes.** The image writes only `/NEOCE.CFG` and `/NEOCE.IDX`, and a power cut during any write leaves a volume that `fsck.fat` accepts. It never writes the internal flash.
+- **Stock's boot and installer.** The boot validator, the installer and every resource are stock bytes, so stock's recovery paths still work.
+
+Stock also has features CE does not have yet: the USB DAC mode, the e-book reader and 21 menu languages. CE keeps stock's Bluetooth, USB disk mode and `.lrc` lyrics, rewritten in Rust.
+
+Sources: [stock's decoder loader](firmware/ref/analysis/core1_loader_protocol.md), [source firmware notes](firmware/ref/research/source_firmware.md), [DESIGN.md](firmware/DESIGN.md) and [test_latency.py](firmware/tests/test_latency.py).
 
 ## Screens
 
