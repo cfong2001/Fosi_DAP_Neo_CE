@@ -144,7 +144,7 @@ A connected Bluetooth link holds the DAC in reset, so the DAC line shows "Held f
 | `crates/core1-emu` | Host tests that run the built core-1 programs under Unicorn |
 | `core1` | The decoder programs ([ABI.md](core1/ABI.md), [PORTING.md](core1/PORTING.md)) |
 | `device` | The module 0 binary and its linker script `neo.ld` |
-| `tools` | `pack.py` packs the device ELF and ten core-1 programs into a DP3 image; `core1_programs.py` and `overlays.py` place modules 71 to 80 and 39; `build-device.sh` and `overlay_link.py` link module 0 twice and check the overlays; `ram_map.py`, `flash_gate.py`; `gen_font.py`, `gen_ui_assets.py`, `gen_sort_fixture.py` and `ui_review_sheet.py` write generated sources |
+| `tools` | `pack.py` packs the device ELF and ten core-1 programs into a DP3 image; `core1_programs.py` and `overlays.py` place modules 71 to 80 and 39; `build-device.sh` and `overlay_link.py` link module 0 twice and check the overlays; `ram_map.py`, `flash_gate.py`; `gen_font.py`, `gen_ui_assets.py`, `gen_sort_fixture.py`, `ui_review_sheet.py` and `readme_screens.py` write generated sources and figures |
 | `tests` | The emulated player (`machine.py`) and the 21 `test_*.py` suites; `stock_*.py` record stock's routines |
 | `fuzz` | 6 fuzz targets |
 | `ref` | Inputs: the stock V137 image, the two old CE images the asset generator reads, the Rockusb recovery review, the reverse-engineering notes the code cites, and the font files |

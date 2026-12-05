@@ -1,28 +1,39 @@
 # Fosi DAP Neo CE
 
-CE is a firmware for the Fosi Audio DAP Neo, written in Rust, that replaces the player's resident system image and plays the microSD card.
-
-## Abstract
-
-The firmware replaces module 0 of the stock V137 update package, the code that runs on the Neo's system core. It reuses the stock boot chain, the stock installer and stock's contract for the decoder core. Every byte outside modules 0, 39, 61 and 71 to 80 equals the stock image, and a gate checks that on every build.
-
-Ten decoder programs in C run on core 1 and play FLAC, WAV, ALAC, APE, DSD, MP3, AAC, Ogg Vorbis, Opus and WMA. Core 0 runs the library, the interface, the 31-band EQ, Bluetooth, the clock, the USB disk mode and the power logic, in 20 Rust crates.
-
-The image is `firmware/out/neo.img`, 13,631,492 bytes, with SHA-256 `29484ec23a10bbb0af4e680682d5000229026c2b77c464bfc0ed00626d563bf6`. A clean build reproduces it byte for byte.
+CE is a firmware for the Fosi Audio DAP Neo, written in Rust. It replaces the player's resident system image and plays the microSD card.
 
 > **This image has not run on a player yet.** Flash it only to test it, on a unit whose recovery you have already proven. The steps are in [Testing it on a player](firmware/README.md#testing-it-on-a-player).
 
-## Highlights
+## What it gives you over stock
 
-- **Stock code stays in place.** The boot validator, the installer and every resource are stock bytes, and the flash gate refuses an image that changes any other module.
-- **Ten formats.** The decoders play 32, 44.1, 48, 88.2, 96, 176.4 and 192 kHz, and core 1 raises 8 to 24, 64 and 128 kHz to one of those.
-- **Stock's clocks.** Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load.
-- **A library of 36,000 tracks in RAM.** The index takes 160 KiB, two bytes a track and two a place in the play order. Names and tags stay in `/NEOCE.IDX` on the card.
-- **A 31-band EQ.** It has 16 built-in curves, 8 slots for your own, and an automatic preamp. A flat EQ with no gain outputs the decoded PCM bit for bit.
-- **Two files written to the card.** The image writes `/NEOCE.CFG` and `/NEOCE.IDX`, and a power cut during any write leaves a volume that `fsck.fat` accepts.
-- **The internal flash is read only.** Only the stock installer writes the firmware area.
-- **Checked against stock.** 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
-- **Bluetooth, lyrics and a self-check.** Settings, Self-check reads 8 hardware lines in about 2 s and shows one hex code that holds every result.
+- **Gapless playback.** A track joins the next without a gap, even from FLAC to AAC. Stock reloads the decoder on every track.
+- **Ten formats.** FLAC, WAV, ALAC, APE, DSD, MP3, AAC and HE-AAC, Ogg Vorbis, Opus and WMA play at seven rates from 32 to 192 kHz.
+- **The whole card in one library.** Every folder, file and `.m3u` playlist enters a library of up to 65,534 tracks, sorted in natural order, so `Disc 2` comes before `Disc 10`.
+- **It resumes where you stopped.** At power-on the last track starts at the frame you last heard.
+- **A 31-band EQ.** It has 16 built-in curves, 8 slots for your own, ReplayGain and an automatic preamp. With the EQ off, the output is the decoded PCM bit for bit.
+- **A sharper interface.** Text and icons draw with 16 grey levels. Covers have rounded corners, the player takes its colour from the cover, and synced `.lrc` lyrics replace the cover on request.
+- **Bluetooth, a clock and a USB disk mode.** Settings pairs headphones, sets the date and time, and a cable shows the card to a computer.
+- **A self-check.** Settings, Self-check reads 8 hardware lines in about 2 s and shows one hex code that holds every result.
+- **Stock's safety net.** The boot validator, the installer and every resource are stock bytes. The image writes only `/NEOCE.CFG` and `/NEOCE.IDX` on the card, and never writes the internal flash.
+
+## Screens
+
+![Now Playing in two cover colours, synced lyrics, the lock screen, the library, the music list, the EQ editor and the self-check](firmware/crates/ui-sim/review/readme.png)
+
+The panels are the simulator's goldens at 2x. The emulated panel draws each one pixel for pixel ([test_ui.py](firmware/tests/test_ui.py)). [Every screen](firmware/crates/ui-sim/goldens)
+
+These photos show the Neo running the earlier binary-patch build:
+
+<img width="400" alt="The DAP Neo running the earlier CE build, front" src="https://github.com/user-attachments/assets/ace329eb-5f2d-4ff1-ab70-3687fd7c0e25" />
+<img width="400" alt="The DAP Neo running the earlier CE build, second view" src="https://github.com/user-attachments/assets/50edbfa9-f8a5-46ea-8dc8-c997382609b5" />
+
+## How it works
+
+The firmware replaces module 0 of the stock V137 update package, the code that runs on the Neo's system core. It reuses the stock boot chain, the stock installer and stock's contract for the decoder core. Every byte outside modules 0, 39, 61 and 71 to 80 equals the stock image, and a gate checks that on every build.
+
+Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in 20 Rust crates. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
+
+The image is `firmware/out/neo.img`, 13,631,492 bytes, with SHA-256 `29484ec23a10bbb0af4e680682d5000229026c2b77c464bfc0ed00626d563bf6`. A clean build reproduces it byte for byte.
 
 ## Parts
 
