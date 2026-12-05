@@ -54,6 +54,49 @@ Ten decoder programs in C run on core 1. Core 0 runs the library, the interface,
 
 The image is `firmware/out/neo.img`, 13,631,492 bytes, with SHA-256 `29484ec23a10bbb0af4e680682d5000229026c2b77c464bfc0ed00626d563bf6`. A clean build reproduces it byte for byte.
 
+## The Rust port
+
+CE began as a set of byte patches on the stock V137 image. That build is retired. The Rust port replaces stock's system-core code with new code written from the register level up, so every feature is source you can read, test and change. The old patch build stays in commit [a790264](https://github.com/cfong2001/Fosi_DAP_Neo_CE/commit/a790264).
+
+Rust gives the port bounds-checked memory and no heap. The device binary is `no_std` and uses no crates from crates.io. All 20 crates build and test on a PC, so most of the firmware runs under `cargo test` before it reaches the emulator.
+
+## Code size
+
+Non-blank lines in `firmware/`, counted on this branch:
+
+| Code | Lines |
+| --- | --- |
+| Rust, core 0 firmware, tools and fuzz targets | 53,378 |
+| Of which host tests | 11,572 |
+| C written for core 1: the runtime, the decoder glue, and the FLAC, DSD, WAV, MP4 and Ogg readers | 9,043 |
+| Python: packer, gates, generators and the emulation suites | 16,462 |
+| Assembly and linker scripts | 870 |
+| Vendored decoder libraries, unchanged except for the patches beside them | 121,903 |
+
+About 79,750 lines are this project's own.
+
+## Open source
+
+The firmware is GPL-3.0-or-later. Every line that runs on the player is in this repository, and a clean build reproduces the pinned image byte for byte, so anyone can check that a published image comes from this source. The one input that is not open is the stock V137 image in [`firmware/ref`](firmware/ref): the build copies its boot chain, installer and resources unchanged. Fosi Audio and Rockchip own that image.
+
+The Rockchip SDK was read for register meanings only. None of its code is in this repository.
+
+## Libraries
+
+Core 1's decoders vendor these libraries. Each is pinned to a commit, with its licence, in `firmware/core1/codecs/<name>/UPSTREAM`.
+
+| Library | Decodes | Licence |
+| --- | --- | --- |
+| [FAAD2](https://github.com/knik0/faad2) | AAC and HE-AAC | GPL-2.0-or-later |
+| [libmad](https://codeberg.org/tenacityteam/libmad) 0.16.5 | MP3 | GPL-2.0-or-later |
+| [Tremor](https://gitlab.xiph.org/xiph/tremor) | Ogg Vorbis | BSD-3-Clause |
+| [libopus](https://github.com/xiph/opus) | Opus | BSD-3-Clause |
+| [Apple ALAC](https://github.com/macosforge/alac) | ALAC | Apache-2.0 |
+| libdemac, from [Rockbox](https://github.com/Rockbox/rockbox) | APE | GPL-2.0-or-later |
+| libwma, from [Rockbox](https://github.com/Rockbox/rockbox) | WMA | LGPL-2.0-or-later and others, by each file's header |
+
+The project wrote its own FLAC, DSD and WAV decoders and its own MP4 and Ogg readers. The interface uses the [Barlow](https://github.com/jpt/barlow) typeface under the SIL Open Font License. On the PC, the interface simulator uses [`miniz_oxide`](https://crates.io/crates/miniz_oxide) to write PNGs, the core 1 host tests use the `unicorn-engine` crate 2.1.3, and the emulation suites use [Unicorn](https://www.unicorn-engine.org) 2.1.4, [Capstone](https://www.capstone-engine.org) 5.0.7 and pytest.
+
 ## Parts
 
 | Part | What it holds | Where |
@@ -119,7 +162,7 @@ The build prints the image's SHA-256 and the free RAM, and ends with `matches PI
 
 ## Credits
 
-This project is not affiliated with Fosi Audio. Stock firmware remains Fosi Audio and Rockchip property, and addresses and hashes here refer to V137 only. NeoPod by danielNZ27 is the prior modification work for this device. The decoders vendor FAAD2, libmad, Tremor, libopus, libdemac, libwma and Apple's ALAC, each pinned with its licence in `firmware/core1/codecs/<name>/UPSTREAM`. The Rockchip SDK served as a reference for register meanings, and none of its code is reproduced.
+This project is not affiliated with Fosi Audio. Stock firmware remains Fosi Audio and Rockchip property, and addresses and hashes here refer to V137 only. NeoPod by danielNZ27 is the prior modification work for this device. The decoder libraries are listed under [Libraries](#libraries).
 
 ## License
 
