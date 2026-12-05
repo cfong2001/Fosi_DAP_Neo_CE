@@ -1,6 +1,6 @@
 """The USB controller as a device, with a USB host behind it, for machine.py.
 
-The controller is a DesignWare HS OTG core (analysis/usb_msc.md, "The
+The controller is a DesignWare HS OTG core (ref/analysis/usb_msc.md, "The
 controller") without DMA, as crates/usb drives it. The model keeps:
 
 - the receive FIFO as a queue of status entries (GRXSTSP's layout) with

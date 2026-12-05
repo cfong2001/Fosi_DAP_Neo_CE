@@ -52,7 +52,7 @@ from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_A
                                UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M3)
 
 FIRMWARE = Path(__file__).resolve().parents[1]
-REPO = FIRMWARE.parent
+REPO = FIRMWARE / 'ref'
 sys.path.insert(0, str(REPO / 'tools'))
 from rknano_image import Image  # noqa: E402
 

@@ -7,7 +7,7 @@
 //! three against stock. Stock takes the result in that interrupt; here
 //! [`Scan`] polls the done bit once a tick instead, so no handler is
 //! needed, and gives every [`BATTERY_EVERY`]th conversion to the battery. The bands are stock's key mask constants
-//! (`GetKeyMask` 0x030617a0; analysis/ui_controls.md 1.2); [`Ladder`]
+//! (`GetKeyMask` 0x030617a0; ref/analysis/ui_controls.md 1.2); [`Ladder`]
 //! adds hysteresis to them.
 
 use neo_hal_regs::{Bus, grf, masked_write, saradc};

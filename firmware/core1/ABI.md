@@ -74,7 +74,7 @@ breaks its budget.
 
 The stock firmware differs. Its decoders put a 144-byte parameter page and
 an 8 KiB stack below `0x01022000` and their data above it
-(`analysis/core1_loader_protocol.md` section 3). This ABI keeps nothing of
+(`ref/analysis/core1_loader_protocol.md` section 3). This ABI keeps nothing of
 that layout.
 
 ## Program image

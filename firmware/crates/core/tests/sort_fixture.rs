@@ -1,5 +1,5 @@
 //! The natural sort must order names exactly like CE's reference
-//! `patches/sort_keys/host_ref.py`. The fixture holds the reference's answers;
+//! `ref/patches/sort_keys/host_ref.py`. The fixture holds the reference's answers;
 //! `firmware/tools/gen_sort_fixture.py --check` keeps it current.
 
 use std::cmp::Ordering;

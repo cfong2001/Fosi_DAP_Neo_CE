@@ -7,7 +7,7 @@
 # repeats its register's address. Everything after the fourth column is a note.
 #
 # Sources: RKNanoD TRM rev 1.0 and the SDK headers for names and layout
-# (reference only, analysis/rknanod_trm.md), and stock DP3_V137 module 0 for
+# (reference only, ref/analysis/rknanod_trm.md), and stock DP3_V137 module 0 for
 # how each register is used (addresses are stock routines).
 #
 # address    register                  field        bits   note
@@ -78,7 +78,7 @@
 0x40030020   I2S1.CLR                  -            31:0   bit 0 clears the FIFOs; reads 0 when done
 0x40030024   I2S1.TXDR                 -            31:0   transmit FIFO, the DMA destination (mod33 0x0308a8e4)
 
-0x40040000   I2C0.CON                  -            31:0   the DAC's control bus (analysis/dac_audio_path.md)
+0x40040000   I2C0.CON                  -            31:0   the DAC's control bus (ref/analysis/dac_audio_path.md)
 0x40040004   I2C0.CLKDIV               -            31:0   SCL = PCLK / (8 x (CLKDIVL + 1 + CLKDIVH + 1))
 0x40040008   I2C0.MRXADDR              -            31:0
 0x4004000C   I2C0.MRXRADDR             -            31:0
@@ -89,7 +89,7 @@
 0x40040100   I2C0.TXDATA[8]            -            31:0   bytes little-endian, the first is the address byte
 0x40040200   I2C0.RXDATA[8]            -            31:0
 
-0x400B0000   UART1.RBR                 -            31:0   the Bluetooth module's UART (analysis/bluetooth.md): receive buffer, transmit holding register on write, divisor latch low while LCR bit 7 is set; stock 0x0305134c
+0x400B0000   UART1.RBR                 -            31:0   the Bluetooth module's UART (ref/analysis/bluetooth.md): receive buffer, transmit holding register on write, divisor latch low while LCR bit 7 is set; stock 0x0305134c
 0x400B0004   UART1.IER                 -            31:0   interrupt enable, divisor latch high while LCR bit 7 is set
 0x400B0008   UART1.IIR                 -            31:0   interrupt identity on read (4 = received data), FIFO control on write
 0x400B000C   UART1.LCR                 -            31:0   3 = 8 data bits, no parity, 1 stop bit; bit 7 opens the divisor latch
@@ -118,7 +118,7 @@
 0x400F000C   PWM0.CTRL                 SCALE        23:16
 
 # The VOP, the MCU-interface panel controller (TRM chapter 15; stock helpers
-# 0x0306d108..0x0306d2fc, analysis/vop_display.md).
+# 0x0306d108..0x0306d2fc, ref/analysis/vop_display.md).
 0x60070000   VOP.CON                   -            31:0   stock 0x0306d124 (whole word) and 0x0306d2a0 (split)
 0x60070000   VOP.CON                   SPLIT        2:1    bus writes per DATA word: 0 one byte, 1 two, 3 four
 0x60070000   VOP.CON                   BYPASS       11     1: CMD and DATA go straight to the bus, no FIFO
@@ -131,7 +131,7 @@
 0x60070028   VOP.CMD                   -            31:0   stock panel command write (0x0306d2ec)
 0x6007002C   VOP.DATA                  -            31:0   stock panel data write (0x0306d2da); the DMA destination
 
-# The SARADC (stock driver 0x0305fd2c..0x0305ff2e, analysis/ui_controls.md 1.1).
+# The SARADC (stock driver 0x0305fd2c..0x0305ff2e, ref/analysis/ui_controls.md 1.1).
 0x400D0000   SARADC.DATA               -            31:0   the last conversion, 10 bits; stock ISR 0x0305fe92
 0x400D0008   SARADC.CTRL               -            31:0
 0x400D0008   SARADC.CTRL               CHANNEL      2:0
@@ -139,7 +139,7 @@
 0x400D0008   SARADC.CTRL               START        4
 0x400D0008   SARADC.CTRL               DONE         6      conversion done; stock's ISR clears it
 
-# The mailbox between the cores (analysis/core1_loader_protocol.md section 4;
+# The mailbox between the cores (ref/analysis/core1_loader_protocol.md section 4;
 # core1/ABI.md, Mailbox). Unit 0 of stock's driver (0x0306cf28..0x0306d110),
 # channel 0 only: A2B is core 0 to core 1, B2A core 1 to core 0. The sender
 # writes CMD then DAT; the receiver writes 1 << channel to STATUS to clear it.
@@ -153,7 +153,7 @@
 0x40110034   MBOX.B2A_DAT0             -            31:0   stock receive 0x0306cfcc
 
 # Synopsys DesignWare MMC host controllers: SDMMC is drive 0, the card slot;
-# EMMC is drive 1, the internal storage (analysis/storage_stack.md). Both
+# EMMC is drive 1, the internal storage (ref/analysis/storage_stack.md). Both
 # have the same map; mmc.rs addresses EMMC through the SDMMC offsets.
 0x60020000   SDMMC.CTRL                -            31:0   bits 2:0 reset controller, FIFO, DMA (self-clearing); bit 4 interrupt enable; stock 0x0305f8d0
 0x60020004   SDMMC.PWREN               -            31:0   card power; stock 0x0305e318
@@ -234,7 +234,7 @@
 0x600003A4   DMAC.CH_EN_HI             -            31:0
 
 # The USB 2.0 OTG controller, a Synopsys DesignWare HS OTG core used as a
-# device (analysis/usb_msc.md, "The controller"). Stock module 0 brings it
+# device (ref/analysis/usb_msc.md, "The controller"). Stock module 0 brings it
 # up (0x030669d8) and down (0x03066a4e); module 10, stock's device core,
 # drives it with one shared transmit FIFO and the reset FIFO sizes. Names
 # and bits are the DesignWare core's (the SDK's USBReg.h, reference only).

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Write crates/ui-sim/review/sheet.png: the simulator's goldens beside CE's
-renders in media/, with the differences this firmware chose.
+renders in ref/media/, with the differences this firmware chose.
 
 CE's panels are cropped from the README figures and scaled to the panel's
 240 x 320 pixels (player.png and lockscreen.png are drawn at 2x and 3x;
@@ -11,7 +11,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 FIRMWARE = Path(__file__).resolve().parents[1]
-REPO = FIRMWARE.parent
+REPO = FIRMWARE / 'ref'
 GOLDENS = FIRMWARE / 'crates' / 'ui-sim' / 'goldens'
 OUT = FIRMWARE / 'crates' / 'ui-sim' / 'review' / 'sheet.png'
 FONTS = REPO / 'docs' / 'fonts'
@@ -121,7 +121,7 @@ def main():
         rows.append((name, cells, notes, h))
     sheet = Image.new('RGB', (width, 60 + sum(r[3] for r in rows)), BG)
     d = ImageDraw.Draw(sheet)
-    d.text((24, 18), 'neo-ui simulator goldens beside CE\'s renders (media/), 1:1 panel pixels', font=title, fill=FG)
+    d.text((24, 18), 'neo-ui simulator goldens beside CE\'s renders (ref/media/), 1:1 panel pixels', font=title, fill=FG)
     y = 60
     for name, cells, notes, h in rows:
         d.text((24, y + 8), name, font=title, fill=FG)

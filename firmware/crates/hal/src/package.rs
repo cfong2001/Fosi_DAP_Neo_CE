@@ -6,7 +6,7 @@
 //! 32-byte record sits at `0x208 + 32 i`, and a segment's bytes start at
 //! `package + 0x200 + load - base`. All of it goes through device 3, whose
 //! subdevice 0 starts [`DEVICE3_SECTORS`] into the internal eMMC (device-3
-//! read 0x0305e07a; analysis/slot_reclamation/report.md).
+//! read 0x0305e07a; ref/analysis/slot_reclamation/report.md).
 //!
 //! Stock learns which package booted from module 1, which leaves its
 //! address at `0x0302327c`. This firmware does not run module 1, so it finds
@@ -30,7 +30,7 @@ pub const FW1_SECTOR: u32 = 0;
 pub const FW2_FIRST: u32 = 0x6800;
 pub const FW2_STEP: u32 = 0x800;
 /// fw2 candidates tried. The fourth is 15 MiB, where Rockusb writes slot 2
-/// on the measured unit (analysis/slot_reclamation/report.md).
+/// on the measured unit (ref/analysis/slot_reclamation/report.md).
 pub const FW2_CANDIDATES: u32 = 8;
 const MAGIC: &[u8; 8] = b"RKnanoFW";
 const MAGIC_AT: usize = 0x1F8;

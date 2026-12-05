@@ -10,7 +10,7 @@ boot (device/src/assets.rs). `check_packed` is the same rule, read back,
 for tools/flash_gate.py.
 
 Why module 61. It is stock's voice-recorder overlay (`U:\\RECORD`; only
-its first 0x1AA4 bytes are nonzero, analysis/module_catalog.md), a feature
+its first 0x1AA4 bytes are nonzero, ref/analysis/module_catalog.md), a feature
 the Neo has no microphone for, and nothing on the boot or update path runs
 or reads it (`overlays_loaded` checks this on the stock image):
 
@@ -19,7 +19,7 @@ or reads it (`overlays_loaded` checks this on the stock image):
   loader 0x03067870: module 2 (empty) and module 3 + the word that follows
   the package's module table, 1 in DP3_V137, so module 4, the panel driver.
 - The installer, module 8, calls no segment loader at all. It copies the
-  update file whole (header and mirror checked, analysis/boot_slots.md), so
+  update file whole (header and mirror checked, ref/analysis/boot_slots.md), so
   the bytes of any module only travel with the file.
 """
 import struct

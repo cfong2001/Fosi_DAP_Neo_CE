@@ -8,12 +8,12 @@
 //! 0x0305175e), [`set_volume`] is 0x03060efa, [`set_filter`] 0x03060e92,
 //! [`set_rate`] 0x03060d9c and [`POWER_DOWN`] the overlay's close
 //! (0x0308a94e..0x0308a9ce, which calls 0x03051736). Register meanings are
-//! in analysis/dac_audio_path.md and analysis/dac_init_table.txt.
+//! in ref/analysis/dac_audio_path.md and ref/analysis/dac_init_table.txt.
 //!
 //! [`POWER_UP`] writes PCM path signal control 0x090003 = 0xAC and class H
 //! control 0x0B0000 = 0x1F, as stock's executed init does
 //! (`tests/stock/dac_power_up.txt`). The 73-pair table at 0x0306ddac
-//! (analysis/dac_init_table.txt) lists 0xA8 and 0x1E, the datasheet's
+//! (ref/analysis/dac_init_table.txt) lists 0xA8 and 0x1E, the datasheet's
 //! defaults, but only 0x03051718 reads it and nothing calls that routine.
 //! 0xAC adds PCM_AMUTEBEQA (auto-mute only when both channels are silent);
 //! 0x1F adds EXT_VCPFILT, the external VCP_FILT supply the amplifier

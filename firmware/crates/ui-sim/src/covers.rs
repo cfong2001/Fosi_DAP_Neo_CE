@@ -1,4 +1,4 @@
-//! Synthetic covers after the ones CE's renders use (media/theater.png),
+//! Synthetic covers after the ones CE's renders use (ref/media/theater.png),
 //! drawn with integer and correctly-rounded float operations only, so every
 //! machine produces the same pixels.
 

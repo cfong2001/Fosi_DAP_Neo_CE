@@ -1,7 +1,7 @@
 //! The stock update path at boot: an `RKNANOFW.IMG` or `DP3_Vnnn.IMG` in the
 //! root of DAP Sys is installed by stock module 8, as Fosi documents and as
 //! stock's boot did before this firmware replaced its module 0
-//! (crates/update, analysis/boot_slots.md). With no file this returns
+//! (crates/update, ref/analysis/boot_slots.md). With no file this returns
 //! having written nothing. A file that fails the checks, or that fw1
 //! already holds, is named on the screen for a few seconds and boot goes
 //! on, again with nothing written.

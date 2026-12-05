@@ -21,12 +21,13 @@ from pathlib import Path
 
 CRATE = Path(__file__).resolve().parents[1]
 CE = CRATE.parents[2]
-EQ = CE / 'patches' / 'eq_presets'
-STOCK = CE / 'DP3_V137.img'
+REF = CRATE.parents[1] / 'ref'
+EQ = CE / 'patches' / 'eq_presets'  # old build, commit a790264
+STOCK = REF / 'DP3_V137.img'
 BIN = CRATE / 'tests' / 'stock_coeffs.bin'
 CASES = CRATE / 'tests' / 'fit_cases.txt'
 sys.path.insert(0, str(EQ))
-sys.path.insert(0, str(CE / 'tools'))
+sys.path.insert(0, str(REF / 'tools'))
 import eqfit  # noqa: E402
 from rknano_image import Image  # noqa: E402
 

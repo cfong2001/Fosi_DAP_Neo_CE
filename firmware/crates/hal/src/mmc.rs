@@ -1,7 +1,7 @@
 //! The two Synopsys DesignWare MMC host controllers, driven by polling.
 //!
 //! Drive 0 at 0x60020000 serves the microSD slot and drive 1 at 0x60030000
-//! the internal eMMC (analysis/storage_stack.md). Bring-up, clocking and
+//! the internal eMMC (ref/analysis/storage_stack.md). Bring-up, clocking and
 //! the command encoding follow stock module 0: config init 0x0305f96e,
 //! controller init 0x0305f8d0, clock setup 0x0305e21c and the command
 //! engine 0x0305e390, whose command descriptors are this controller's CMD

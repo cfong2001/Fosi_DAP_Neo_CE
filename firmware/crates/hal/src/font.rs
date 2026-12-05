@@ -1,5 +1,5 @@
 //! Printable ASCII as 1-bit 8x16 cells, written by tools/gen_font.py from
-//! Barlow Condensed SemiBold (SIL Open Font License 1.1, docs/fonts/OFL.txt).
+//! Barlow Condensed SemiBold (SIL Open Font License 1.1, ref/docs/fonts/OFL.txt).
 //! Do not edit.
 
 pub const WIDTH: u16 = 8;

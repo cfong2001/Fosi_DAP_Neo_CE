@@ -2,7 +2,7 @@
 for stock_oracle.py.
 
 clock_apply runs stock's clock solver 0x03066efc with only the FLAC
-decoder's bit set (1 << 19, analysis/clock_table.md row 19), from the
+decoder's bit set (1 << 19, ref/analysis/clock_table.md row 19), from the
 reset clocks and an empty clock record, as at power-on. The solver sums
 the rows asked for, raises the result to row 1's floor and caps it at
 row 35, then its apply 0x03066c36 finds dividers and calls the PLL switch
@@ -27,7 +27,7 @@ cores on the PLL and the lossless record in place, as stock changes
 clocks while it plays, for the rows whose clocks this image's lower
 profiles take (crates/hal/src/clock.rs, PROFILES): none (the solver's
 floor, row 1), row 6 (MP3 above 128 kbit/s), row 10 (AAC) and row 14
-(Ogg). analysis/clock_table.md section 5 decodes the rows.
+(Ogg). ref/analysis/clock_table.md section 5 decodes the rows.
 """
 
 CRU = 0x40180000

@@ -124,7 +124,7 @@ from unicorn.arm_const import (UC_ARM_REG_BASEPRI, UC_ARM_REG_CONTROL, UC_ARM_RE
                                UC_ARM_REG_XPSR, UC_CPU_ARM_CORTEX_M3)
 
 FIRMWARE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(FIRMWARE.parent / 'tools'))
+sys.path.insert(0, str(FIRMWARE / 'ref' / 'tools'))
 sys.path.insert(0, str(FIRMWARE / 'tests'))
 sys.path.insert(0, str(FIRMWARE / 'core1' / 'harness'))
 from rknano_image import Image  # noqa: E402
@@ -159,7 +159,7 @@ CRU_PLL_CON0, CRU_PLL_CON1, CRU_PLL_CON2 = 0x40180000, 0x40180004, 0x40180008
 CRU_MODE, CRU_CLKSEL0, CRU_CLKSEL1, CRU_CLKSEL3 = 0x40180010, 0x40180014, 0x40180018, 0x40180020
 GRF_INTER_CON0 = 0x500100C4
 # What the clock words read before anything writes them: the TRM's reset
-# values (analysis/rknanod_trm.md, "Clocks").
+# values (ref/analysis/rknanod_trm.md, "Clocks").
 CLOCK_RESET = {CRU_PLL_CON0: 0x4064, CRU_PLL_CON1: 0x1042, CRU_PLL_CON2: 0x1, CRU_MODE: 0,
                CRU_CLKSEL0: 0x331, CRU_CLKSEL1: 0x100, CRU_CLKSEL3: 0x7, GRF_INTER_CON0: 0x1}
 # Those whose high half enables writes to the low half.
@@ -187,13 +187,13 @@ PWM0_PERIOD, PWM0_DUTY, PWM0_CTRL = 0x400F0004, 0x400F0008, 0x400F000C
 I2C0 = 0x40040000
 I2C_CON, I2C_MRXADDR, I2C_MTXCNT, I2C_MRXCNT, I2C_IPD = (I2C0 + o for o in (0, 8, 0x10, 0x14, 0x1C))
 I2C_TXDATA, I2C_RXDATA = I2C0 + 0x100, I2C0 + 0x200
-# UART1, to the Bluetooth module (analysis/bluetooth.md).
+# UART1, to the Bluetooth module (ref/analysis/bluetooth.md).
 UART1 = 0x400B0000
 UART_RBR, UART_LCR, UART_LSR, UART_USR, UART_RFL, UART_SRR = (
     UART1 + o for o in (0, 0x0C, 0x14, 0x7C, 0x84, 0x88))
 UART_FIFO = 64
 BT_POWER = 7                # GPIO2.7
-# The clock chip on I2C0, PCF8563-compatible (analysis/bluetooth.md).
+# The clock chip on I2C0, PCF8563-compatible (ref/analysis/bluetooth.md).
 RTC_ADDRESS = 0xA2
 I2C_NAK = 1 << 6
 I2S1 = 0x40030000

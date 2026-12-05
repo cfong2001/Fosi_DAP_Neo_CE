@@ -1,5 +1,5 @@
 //! Natural sort for library names, ported from CE's sort keys
-//! (`patches/sort_keys/sort_keys.md`, reference `host_ref.py`).
+//! (`ref/patches/sort_keys/sort_keys.md`, reference `host_ref.py`).
 //!
 //! A name is a slice of UTF-16 code units. It sorts by its key, a sequence of
 //! key units built like this:

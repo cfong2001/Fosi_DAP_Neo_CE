@@ -5,16 +5,10 @@ name: Core-1 firmware
 # under Unicorn against the host harness. See firmware/core1/PORTING.md.
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'firmware/core1/**'
-      - '.github/workflows/firmware-core1.yml'
   push:
-    branches: [main]
-    paths:
-      - 'firmware/core1/**'
-      - '.github/workflows/firmware-core1.yml'
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
   workflow_dispatch:
 
 permissions:

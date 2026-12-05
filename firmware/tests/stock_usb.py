@@ -2,7 +2,7 @@
 stock_oracle.py.
 
 The controller is a Synopsys DesignWare HS OTG core at 0x60080000 used as a
-device (analysis/usb_msc.md, "The controller"). Module 0 powers it up and
+device (ref/analysis/usb_msc.md, "The controller"). Module 0 powers it up and
 down; module 10, stock's USB device core, configures endpoints and moves
 packets for the class modules 11 (audio) and 12 (mass storage).
 

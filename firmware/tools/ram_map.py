@@ -33,7 +33,7 @@ import sys
 from pathlib import Path
 
 FIRMWARE = Path(__file__).resolve().parents[1]
-REPO = FIRMWARE.parent
+REPO = FIRMWARE / 'ref'
 sys.path.insert(0, str(REPO / 'tools'))
 sys.path.insert(0, str(FIRMWARE / 'tools'))
 from rknano_image import Image  # noqa: E402

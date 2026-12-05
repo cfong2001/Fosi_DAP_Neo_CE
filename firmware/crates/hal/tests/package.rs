@@ -14,8 +14,8 @@ use neo_link::{Codec, Reader};
 const FW2_MEASURED: u32 = FW2_FIRST + 2 * FW2_STEP;
 
 fn stock() -> Vec<u8> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../DP3_V137.img");
-    std::fs::read(path).expect("DP3_V137.img at the repository root")
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ref/DP3_V137.img");
+    std::fs::read(path).expect("firmware/ref/DP3_V137.img")
 }
 
 fn u32_at(raw: &[u8], at: usize) -> u32 {

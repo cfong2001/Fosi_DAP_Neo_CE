@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What each core does, and how long it sleeps, in each state of the player.
 
-PLAN.md unit 4p: the player picks the slowest of stock's clock profiles
+Unit 4p: the player picks the slowest of stock's clock profiles
 that gives core 1 its stream's worst case with headroom, and the top one
 while the screen is in use (DESIGN.md, "Power"). tests/machine.py runs the
 image on core 0 and the decoders on core 1, each at one instruction a

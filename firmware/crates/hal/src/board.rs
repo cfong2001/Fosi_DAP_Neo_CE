@@ -3,7 +3,7 @@
 //! [`INIT`] is stock board init (module 0, 0x0305328c) step for step, as
 //! recorded in `tests/stock/board_init.txt`. Its first three steps drive the
 //! power hold high, so the player stays on once the power key is let go.
-//! Pin roles come from analysis/neopod_xref.md A1 and A10; steps on pins
+//! Pin roles come from ref/analysis/neopod_xref.md A1 and A10; steps on pins
 //! with no known role are kept because stock makes them before anything
 //! else runs, and leaving them out would change the board's state.
 
