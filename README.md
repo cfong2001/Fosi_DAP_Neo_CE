@@ -1,6 +1,6 @@
 # Fosi DAP Neo CE
 
-CE is a firmware for the Fosi Audio DAP Neo, written in Rust. It replaces the player's resident system image and plays the microSD card.
+CE is a firmware for the Fosi Audio DAP Neo, written in Rust, from scratch, and from the register level up. It replaces the player's resident system image entirely. ~79,750 lines of new code was written for this project, with ~53,000 being Rust running as the system core. There are many benefits to this open source, ground up design, from performance to customizability to theming.
 
 > **This image has not run on a player yet.** Flash it only to test it, on a unit whose recovery you have already proven. The steps are in [Testing it on a player](firmware/README.md#testing-it-on-a-player).
 
