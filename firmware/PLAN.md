@@ -761,6 +761,33 @@ current drawn while connected (the session holds the top profile), and
 the controller's behaviour with a host that suspends or resets the bus
 mid-transfer; stock's USB audio mode is not built.
 
+Unit 5c plan (2026-12-05, owner approved): USB DAC mode with saving to
+the card. `analysis/usb_capture.md` holds the research. The steps, in order:
+
+1. DAC mode as its own USB configuration: UAC2 at high speed plus a vendor
+   HID interface, no mass storage. Data mode stays mass storage. On USB
+   power both modes run both cores at the top profile (205.7 MHz and
+   480 MHz) with no doze; the cable supplies the power and core 1 has no
+   decoding to do.
+2. Saving the stream: an option on the USB screen, kept in NEOCE.CFG
+   (`usb-record`, `usb-format`). Formats are FLAC, then Opus (libopus,
+   BSD, encoder on core 1, 48 kHz only, so other rates are resampled
+   first). Opus is measured in emulation before it ships. Files are labelled
+   "as received": they equal the source only when the computer sends
+   bit-perfect sound.
+3. The host helper for Windows, Linux and macOS. It answers the player's
+   HID requests with the title, artist and album. Where it can find the
+   playing file (MPRIS on Linux, a player plug-in on Windows), it copies
+   the file itself, bit-identical with its tags and cover. Recording is the
+   fallback for sources with no file.
+
+Card writes this adds, approved by the owner: firmware may create music
+files on the card in DAC mode with the option on. It never overwrites or
+deletes a file. A new append writer checkpoints every 2 s, so a cut loses
+at most the last 2 s. The `read-only` build compiles all of this out. exFAT
+cards stay unwritten. Open risks: SD write stalls against a buffer borrowed
+from idle RAM, 8,000 polled packets a second, and helper coverage on macOS.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
