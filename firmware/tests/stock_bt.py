@@ -1,5 +1,5 @@
 """Stock DP3_V137's Bluetooth module and real-time clock paths, recorded under
-Unicorn for stock_oracle.py (analysis/bluetooth.md has the reading).
+Unicorn for stock_oracle.py (ref/analysis/bluetooth.md has the reading).
 
 Every routine is stock Thumb code. UART1 (0x400B0000) is a model: its
 transmit FIFO always has room, its receive FIFO holds what a scenario

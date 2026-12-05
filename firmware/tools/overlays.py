@@ -22,7 +22,7 @@ Module 0 reads the header and the directory at boot, and an overlay with
 its CRC-32 when it first runs.
 
 Why module 39. Stock module 39 holds ASCII case-folding helpers for stock
-module 0 (analysis/module_catalog.md); its code bytes are 97.9% zero past
+module 0 (ref/analysis/module_catalog.md); its code bytes are 97.9% zero past
 0xBF0, reserved for a larger window. This firmware replaces stock module 0,
 so nothing calls it, and nothing on the boot or update path runs or reads
 it: module 1 loads only modules 2 and 4, and module 8 loads none

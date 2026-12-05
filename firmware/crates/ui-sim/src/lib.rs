@@ -67,7 +67,7 @@ pub fn crate_dir() -> PathBuf {
 
 /// Stock's Font B table, the fallback for scripts Barlow lacks.
 pub fn stock_font_table() -> Result<Vec<u8>, String> {
-    let path = crate_dir().join("../../../DP3_V137.img");
+    let path = crate_dir().join("../../ref/DP3_V137.img");
     let raw = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let start = StockFont::STOCK_OFFSET;
     let table = raw

@@ -2,36 +2,30 @@
 
 This firmware replaces stock module 0, the resident image of the Neo's system core, with Rust built from source.
 It keeps Fosi's update container, the stock boot path and the stock contract for the decoder core.
-CE's reverse engineering supplies the hardware facts, and each one is cited below.
-New features become ordinary code with tests instead of binary patches.
+The reverse engineering of the stock firmware supplies the hardware facts, and each one is cited below.
+The notes it cites are in `ref/analysis`.
+The earlier binary-patch build, which this firmware replaced, is at commit `a790264` on `dev`.
 
-## Goal: replace patched CE, flashed as safely
+## Flash safety
 
-This firmware will replace the patched CE image as the main release.
-The patcher then becomes a legacy tool, kept as a "stock plus fixes" image for people who want Fosi's own code.
-
-The new firmware is meant to be better than patched CE, not identical to it.
-The comparison with known-good firmware is about flashing.
 An image must be one that the stock installer and boot path accept, in the same way as images already flashed on hardware.
-
-`tools/flash_gate.py` checks this on every build, against stock DP3_V137.img.
+`tools/flash_gate.py` checks this on every build, against stock `ref/DP3_V137.img`.
 That is the template the image is packed from, and it has been flashed and booted on hardware.
 
-- **Package.** CE's pre-flash audit (`tools/prepare_flash.py`) must pass: 82 modules, an aligned and matching header mirror, the trailer CRC, the stock 13 MiB transfer and no segment outside it. `validate_grown` must also pass.
-- **Everything outside module 0 is stock.** Every byte except module 0's code and data, its record, the header date, their mirror copies and the CRC equals the template. The boot validator (module 1), the installer (module 8) and every resource are therefore the code that already flashed.
+- **Package.** The pre-flash audit (`ref/tools/prepare_flash.py`) must pass: 82 modules, an aligned and matching header mirror, the trailer CRC, the stock 13 MiB transfer and no segment outside it. `validate_grown` must also pass.
+- **Everything outside module 0 is stock.** Every byte except module 0's code and data, its record, the header date, their mirror copies and the CRC equals the template. The boot validator (module 1), the installer (module 8) and every resource are therefore the code that already flashed. The decoders in modules 71 to 80, the overlays in module 39 and the asset blob in module 61 are the other exceptions the gate checks.
 - **Boot contract.** Code at 0x03050000 within the stock length, the 8-byte entry vector at 0x03004000 with SP 0x03004000 and a reset address inside the code, and .bss inside SYSRAM0 (up to 0x03050000).
 
 The gate does not test behaviour.
 `tests/test_boot.py` checks the reset path under emulation, and the first hardware flash checks the rest.
-The release keeps the patched image as the default until the new firmware boots, plays and recovers on hardware, and its features are at least the patched image's.
 
 ## What runs where
 
-The RKNanoD has two Cortex-M3 cores ([platform_architecture.md](../analysis/platform_architecture.md)).
+The RKNanoD has two Cortex-M3 cores ([platform_architecture.md](ref/analysis/platform_architecture.md)).
 
 - Core 0, the system core, runs this Rust firmware. It owns storage, the library, the UI, input, power and the audio output path.
 - Core 1, the decoder core, runs one decoder program at a time. These programs stay in C, because the decoders worth using (libFLAC, libmad, Tremor, libopus) are C libraries. Every program also runs the EQ and the ReplayGain gain that core 0 designs, on the PCM it decodes (`core1/runtime/eq.c`, ABI.md "EQ"), so core 0 only copies PCM to the output.
-- Core 0 loads a decoder program into core 1's RAM, resets core 1 and exchanges frames with it through the mailbox and shared-RAM contract in [core1_loader_protocol.md](../analysis/core1_loader_protocol.md). That contract is the only boundary between the two languages.
+- Core 0 loads a decoder program into core 1's RAM, resets core 1 and exchanges frames with it through the mailbox and shared-RAM contract in [core1_loader_protocol.md](ref/analysis/core1_loader_protocol.md). That contract is the only boundary between the two languages.
 
 ## Crates
 
@@ -81,7 +75,7 @@ So the cores start on the TRM's reset clocks: core 0 at 12 MHz (the crystal halv
 Boot sets them first, after power hold and before the tick, the panel, storage and audio: `clock::apply(&mut bus, clock::LOSSLESS)` in `device/src/main.rs`.
 
 `LOSSLESS` is what stock runs for every lossless file and at its cap.
-Its solver (0x03066efc) asks 480 MHz of the PLL and core 1, 200 MHz of the system core and its stclk, and 80 MHz of pclk (raised to row 1's 96, then capped at row 35's 80; [clock_table.md](../analysis/clock_table.md) section 6).
+Its solver (0x03066efc) asks 480 MHz of the PLL and core 1, 200 MHz of the system core and its stclk, and 80 MHz of pclk (raised to row 1's 96, then capped at row 35's 80; [clock_table.md](ref/analysis/clock_table.md) section 6).
 One PLL cannot make 200 and 480 MHz together, so its apply (0x03066c36) chooses these:
 
 | Clock | Rate | From |
@@ -191,7 +185,7 @@ So streaming runs at the profile the stream needs (the floor for FLAC at 44.1 kH
 
 ### Measured
 
-`tests/test_power.py` measures each state over 3 emulated seconds once it settles, at one instruction a cycle (unit 4p status in PLAN.md has the numbers before and after).
+`tests/test_power.py` measures each state over 3 emulated seconds once it settles, at one instruction a cycle.
 Core 0's and core 1's clocks, and the instructions each runs a second; dev ran every state at 205.7 and 480 MHz, with core 1 spinning in its wait:
 
 | State | Core 0 | Core 0 load | Core 0 in `wfi` | Core 1 | Core 1 load | Dev's loads |
@@ -326,7 +320,7 @@ The loader reads the eMMC a sector per engine lock (Font B's glyph reads take th
 
 ## Bluetooth and the clock
 
-`analysis/bluetooth.md` gives the module's protocol and the clock chip as stock uses them.
+`ref/analysis/bluetooth.md` gives the module's protocol and the clock chip as stock uses them.
 The module sits on UART1 at 115,200 baud; its power pin is GPIO2.7.
 `neo_bt::Bt` keeps the link: power, the banner, a reconnect to the saved device 3 s after it, the query every second (every 5 s with a link), scan, pair, forget, the stream on and off, the headphone keys and the auto-off, each from stock's code.
 The keys' handler moves UART1's receive FIFO into a 256-byte queue (`bt::RX`) every millisecond while the module is powered; the FIFO holds 64 bytes, under 6 ms of replies.
@@ -400,28 +394,26 @@ It also refuses a section outside its region, stock RAM that module 8 writes out
 
 ### The map
 
-Unit 4e's ELF; used and free in bytes.
+Used and free in bytes, from `out/neo.img.ram-map.txt` for the pinned image.
 
 | Region | Range | Size | Used | Free | Reserve | What |
 | --- | --- | --- | --- | --- | --- | --- |
-| STACK | `0x03000000` to `0x03004000` | 16,384 | 15,076 at peak (the install path; 14,708 in test_latency) | | | the thread stack, fixed by the boot contract |
-| RAM | `0x03004000` to `0x03050000` | 311,296 | 288,824 | 22,472 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,552, RING 8,280, WINDOW_RAM 8,076, LIBRARY 7,024, HANDLER_STACK 6,144, the rest under 6.1 KB each |
-| CODE | `0x03050000` to `0x03077000` | 159,744 | 155,412 | 4,332 | 1,024 | module 0's code room, which module 1 loads (unit 4g's ELF) |
-| TAIL_RAM | `0x03077000` to `0x0307A000` | 12,288 | 4,096 | 8,192 | 1,024 | the lyrics' line table; since unit 4n also the guard's 12-byte note, first |
-| OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 14,178 | 3,546 | | one overlay at a time; the EQ is the largest (unit 4g's ELF) |
+| STACK | `0x03000000` to `0x03004000` | 16,384 | 16,384 | | | the thread stack, fixed by the boot contract |
+| RAM | `0x03004000` to `0x03050000` | 311,296 | 300,984 | 10,312 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,560, RING 8,292, WINDOW_RAM 8,076, VIEW 6,896, LIBRARY 6,576, HANDLER_STACK 6,144, the rest under 6 KB each |
+| CODE | `0x03050000` to `0x03077000` | 159,744 | 155,192 | 4,552 | 1,024 | module 0's code room, which module 1 loads |
+| TAIL_RAM | `0x03077000` to `0x0307A000` | 12,288 | 10,252 | 2,036 | 1,024 | the lyrics' line table, the read-ahead, the FAT cache and the guard's 12-byte note |
+| OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 16,240 | 1,484 | | one overlay at a time; the EQ is the largest |
 | MODULE8 | `0x0307E53C` to `0x0307E95C` | 1,056 | 1,056 | | | stock module 8 and two context words, only while it installs |
-| HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 125,928 | 8,036 | 1,024 | COVER 72,200, the asset BLOB 37,888, WORK 15,840 |
+| HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 132,840 | 1,124 | 1,024 | COVER 72,200, the asset BLOB 41,216, WORK 19,424 |
 
-Free RAM is 38,700 bytes, where unit 4d left 5,088 (4,040 in `.bss`, 1,048 in HIGH_RAM).
-Unit 4j took 4,208 bytes of `.bss`, 4,096 of them for the library's directory cache (`DIR_CACHE`), and gave module 0's code 1,840 bytes back by moving the build to an overlay: free RAM is now 34,492 bytes (`.bss` 18,264), and the code room keeps 9,548 bytes (150,196 used). The table above stays unit 4e's.
-Unit 4l took 9,800 bytes: a 4 KiB read-ahead for track data and a 2 KiB FAT read-ahead in TAIL_RAM, 3,584 bytes more of WORK for the cover decoder's 4 KiB input, which also widens the drawing strips from 16 to 20 rows, and 72 bytes of `.bss`. Free RAM is 19,680 bytes after it.
+Free RAM is 13,472 bytes: 10,312 in RAM, 2,036 in TAIL_RAM and 1,124 in HIGH_RAM.
 The handlers' stack (MSP) is painted at boot; its peak is 3,868 of 6,144 bytes in `tests/test_latency.py`, which requires 1,024 left.
 
-### Where the 33,612 bytes came from
+### Where the reclaimed RAM came from
 
 - **SYSRAM0's last 16 KiB**, `0x0304C000` to `0x03050000`: 16,384 bytes. SYSRAM0 ends at `0x0304FFFF` (the TRM's Table 12-1), and stock's own playback overlays keep their `.bss` there (modules 36 and 40, up to `0x0304FE34`). No record of the boot chain (modules 1, 2, 4) or the update path (module 8) loads into it.
 - **The top of the code room**, `0x03077000` to `0x0307A000`: 12,288 bytes, 11,284 of them below the stock code length. Module 1 copies only the code record's length, so the rest of the room is RAM nothing loads. Stock module 0 kept a 520-byte buffer of its file code just past its code (`0x03079C14`); this firmware replaces that code. Module 0's code room becomes 159,744 bytes (7,372 left); code past it goes to an overlay ("Overlays").
-- **HIGH_RAM's two ends**: 1,696 bytes from module 8's context words (`0x0307E95C`) up to the old start, and 1,196 bytes from the old end up to the top of stock module 39's record (`0x0309F4AC`). SYSRAM1 runs past the TRM's `0x0308FFFF`: stock module 0 indexes arrays at `0x0309C024`, module 39 keeps cells up to `0x0309F4AC`, and CE's sort-keys cave at `0x0309F000` runs on hardware (`analysis/resident_home/resident_home.md`). Nothing is taken above `0x0309F4AC`, where no evidence of RAM exists.
+- **HIGH_RAM's two ends**: 1,696 bytes from module 8's context words (`0x0307E95C`) up to the old start, and 1,196 bytes from the old end up to the top of stock module 39's record (`0x0309F4AC`). SYSRAM1 runs past the TRM's `0x0308FFFF`: stock module 0 indexes arrays at `0x0309C024`, module 39 keeps cells up to `0x0309F4AC`, and the old build's sort-keys cave at `0x0309F000` runs on hardware (`ref/analysis/resident_home/resident_home.md`). Nothing is taken above `0x0309F4AC`, where no evidence of RAM exists.
 - **The handlers' stack**: 8,192 to 6,144 bytes, 2,048 bytes, against its measured peak.
 
 The proof that nothing else uses that RAM, in three parts.
@@ -434,7 +426,7 @@ Hardware has not run this layout.
 
 - **STAGED**, 64 KiB. Its 20 ms target needs at most 30 KiB (192 kHz, 24 bits), but before a program reload the player moves core 1's PCM out into the whole queue so the output plays through the reload. `tests/test_latency.py` joins FLAC to ALAC at 192 kHz and 24 bits with no gap: the ALAC's first word comes 38 ms after the FLAC's last was staged, with 9.3 ms still staged of the 42.7 ms the queue holds at that rate. At 96 kHz the same join took 33 ms with 52 ms left (unit 4e's probe). A smaller queue would run the output dry at 176.4 and 192 kHz.
 - **ARENA**, 160 KiB. It sets the library's capacity. 20,000 tracks in 212 folders take 42,672 bytes before the play order and 82,672 with it (`tests/test_library.py`); 36,000 tracks take 144,000 bytes for the tracks and their places, and the claim of about 36,000 leaves the rest for about 1,600 folders. A build uses the free top as scratch (the album table and one folder's sort keys).
-- **COVER**, 72,200: the 190 px cover, kept while Now Playing can show it. **BLOB**, 37,888: the fonts and icons every frame draws from. **RING**, 8,280: two halves of 512 frames at 176.4 and 192 kHz.
+- **COVER**, 72,200: the 190 px cover, kept while Now Playing can show it. **BLOB**, 41,216: the fonts and icons every frame draws from. **RING**, 8,280: two halves of 512 frames at 176.4 and 192 kHz.
 - **WORK**, 19,424 since unit 4l (15,840 before), is already lent twice: the JPEG decoder's scratch while a cover decodes, the drawing strips otherwise. Since unit 4o the two share it during a decode: the decoder keeps at most 15,616 bytes between slices (`Decoder::work_used`: 2,304 of output sums, the 4 KiB input, 9,216 of planes) and the frames draw from the rest, in strips of 3 rows at least. The cover decode cannot share with the library's build scratch: at power-on the resumed track's cover decodes while the library comes up. The EQ design has no buffer of its own: its 31 bands go back by value on the thread's stack.
 
 ### The reserve
@@ -692,34 +684,21 @@ On the emulated device (`tests/test_quality.py`), +12 dB on a full-scale 192 kHz
 
 `/NEOCE.CFG` keeps the curve as before (`eq`, `eq-gains`, `eq-preamp`), so an older file sounds the same, plus `eq-preset NAME` (what the list shows as playing) and `eq-custom-N NAME: 31 gains` for N from 1 to 8. A gain set that matches no preset shows as "Card EQ". A new settings file is 4 KiB (`MAX_BYTES`), which holds 8 presets with long names; the text is written from a 4 KiB static (`CFG_TEXT`), and rewritten only when its hash changed. The device reads the file into its settings in place (`Settings::read`): a `Settings` by value cost the mount 1.7 KB of the thread's stack.
 
-## Milestones
-
-Each milestone ends in a check that a script reruns.
-
-0. **Skeleton.** The workspace, the boot contract, the natural sort and CI. The check is `test_boot.py` plus the image hash in `PINS.txt`.
-1. **Power hold, LCD and wheel.** Drive power hold on GPIO2.6 high, then bring up the 240 by 320 panel on the 8080 bus on GPIO0 and the backlight PWM on GPIO2.4. Read the wheel quadrature on GPIO2.12 and GPIO2.13 and OK on GPIO2.14 ([neopod_xref.md](../analysis/neopod_xref.md) A1, A10, B2 to B4, B9). Confirm Rockusb recovery (B18) before the first flash. The check is the first hardware boot: the player stays on, draws a test screen and counts wheel steps.
-2. **Storage and FAT.** Read the SD card and internal storage through the DW-MMC controller ([storage_stack.md](../analysis/storage_stack.md), [block_device_dispatch.md](../analysis/block_device_dispatch.md)). The FAT16, FAT32 and exFAT reader lives in `crates/core`. The check is host tests over disk images and a file read on hardware from each medium.
-3. **Audio path.** Feed I2S from a DMA ring in data RAM. Set up the CS43198 over I2C at `0x66`, the 8-bit address form, from the stock sequence ([dac_audio_path.md](../analysis/dac_audio_path.md), [dac_init_table.txt](../analysis/dac_init_table.txt)). Run one decoder, FLAC, on core 1. The check is decoder output that matches the reference decoder bit for bit in emulation, then a FLAC file that plays on hardware.
-4. **Library and UI.** Scan, index and browse, sorted by `neo_core::sort`. The check is host tests for the index and a browse of a 10,000-track card on hardware.
-5. **CE features.** Port M3U, gapless warm start, the theater background, the lock-screen title, fitted EQ presets and full-precision Vorbis from Tremor. Each port reuses CE's test vectors.
-6. **Stock features.** Add the other decoders (ALAC, APE, DSD), Bluetooth, USB mass storage, USB DAC, the 21 languages, e-books and lyrics. The check is a parity list against Fosi V162.
-7. **Power work.** Add clock tiers per workload, a tick that stops at idle and storage DMA (the watchdog interrupt before reset is done, unit 4n), using the SDK as a reference ([source_firmware.md](../research/source_firmware.md) section 3). The check is battery current measured against stock V137 under the plan in [power_and_features.md](../analysis/power_and_features.md).
-
 ## Lessons
 
-These come from CE's analysis, from NeoPod and from building this skeleton.
+These come from the reverse engineering, from NeoPod and from building this firmware.
 
 - **`.data` holds only the entry vector.** Module 1 copies the data segment and nothing else initialises RAM, so a global with a nonzero start value would read garbage. `neo.ld` fails the link instead. Source: NeoPod `platform/device/board/echo_device.ld` and its `docs/architecture.md` image rules.
 - **Stock starts from the data vector, not the code vector table.** Stock's entry vector holds SP `0x03004000` and reset `0x030556b1`. That routine quiets SysTick and the NVIC, zeroes `.bss` and sets VTOR. Only then does it load SP and PC from the code table, whose `0x03061f8b` is the main routine. Source: module 0 disassembly, `0x030556b0` to `0x03055724`.
-- **The stack lives below the data segment.** SP `0x03004000` grows down into `0x03000000` to `0x03004000`, the bottom of SYSRAM0 ([rknanod_trm.md](../analysis/rknanod_trm.md), Table 12-1). No module record in DP3_V137 loads anything there.
+- **The stack lives below the data segment.** SP `0x03004000` grows down into `0x03000000` to `0x03004000`, the bottom of SYSRAM0 ([rknanod_trm.md](ref/analysis/rknanod_trm.md), Table 12-1). No module record in DP3_V137 loads anything there.
 - **Neo jack detection needs pull register bit 1.** The 3.5 mm detect input is GPIO0.13, and NeoPod sets its pull register bit to 1 on every boot. Bit 0 left the unplugged signal unstable and caused repeated pause and resume. NeoPod debounces removal for 150 ms and insertion for 1.2 s. Source: NeoPod `CHANGELOG.md`, v1.7.4 to v1.8.0.
-- **Load decoder programs from internal storage.** NeoPod reads its four core 1 programs and its rescan overlay from `/.echo/` on the SD card (`platform/device/board/core1.c`, `overlay.c`). Without those card files it cannot decode. Stock loads its decoders from the firmware image ([core1_loader_protocol.md](../analysis/core1_loader_protocol.md)), and this firmware will too.
-- **Stock reloads the decoder on every track.** It copies the program again and resets core 1 on each codec open, even for the same codec ([core1_loader_protocol.md](../analysis/core1_loader_protocol.md) section 0). Gapless playback needs the program to stay resident between tracks of one format.
-- **Integer widths must not follow the host.** NeoPod's host build fails `-Werror=conversion` on Linux, where `long` is 64 bits, because it is developed on Windows, where `long` is 32 bits ([source_firmware.md](../research/source_firmware.md) section 1). In Rust, `usize` is 64 bits in host tests and 32 bits on the device. Code in `crates/core` uses fixed-width types for every value it stores or compares.
-- **Pin the compiler.** NeoPod v1.8.2 builds deterministically with one compiler, but GCC 10.3, 13.2 and 14.2 all miss its released image ([source_firmware.md](../research/source_firmware.md) section 1). `rust-toolchain.toml` pins Rust 1.97.0, `PINS.txt` pins the image hash, and CI rebuilds against it. The hash is the same across target directories and checkout paths.
-- **The RKNanoD SDK is a reference only.** 412 of its 533 source files end "All rights reserved", and the upload has no licence file. None of its code may be copied into this GPL-3.0 firmware. Read it for registers, bit meanings and sequences, then write the code fresh ([source_firmware.md](../research/source_firmware.md) section 4).
-- **The SDK's voltage switch pin is the Neo's charge input.** The SDK drives GPIO2A3 to switch the core voltage. On the Neo, GPIO2.3 is the charge-status input that stock board init reads ([neopod_xref.md](../analysis/neopod_xref.md) A1). Leave that switch out of any power code taken from the SDK.
-- **Validate images with `validate_grown`.** `firmware_patch.validate` pins the V137 length `0xD00004` and the mirror at `0xC94000`. It therefore refuses a correct image with any other layout. `validate_grown` derives both values from the image (`patches/framework/tools/validate_grown.py`), and `pack.py` runs it on every image.
+- **Load decoder programs from internal storage.** NeoPod reads its four core 1 programs and its rescan overlay from `/.echo/` on the SD card (`platform/device/board/core1.c`, `overlay.c`). Without those card files it cannot decode. Stock loads its decoders from the firmware image ([core1_loader_protocol.md](ref/analysis/core1_loader_protocol.md)), and this firmware will too.
+- **Stock reloads the decoder on every track.** It copies the program again and resets core 1 on each codec open, even for the same codec ([core1_loader_protocol.md](ref/analysis/core1_loader_protocol.md) section 0). Gapless playback needs the program to stay resident between tracks of one format.
+- **Integer widths must not follow the host.** NeoPod's host build fails `-Werror=conversion` on Linux, where `long` is 64 bits, because it is developed on Windows, where `long` is 32 bits ([source_firmware.md](ref/research/source_firmware.md) section 1). In Rust, `usize` is 64 bits in host tests and 32 bits on the device. Code in `crates/core` uses fixed-width types for every value it stores or compares.
+- **Pin the compiler.** NeoPod v1.8.2 builds deterministically with one compiler, but GCC 10.3, 13.2 and 14.2 all miss its released image ([source_firmware.md](ref/research/source_firmware.md) section 1). `rust-toolchain.toml` pins Rust 1.97.0, `PINS.txt` pins the image hash, and CI rebuilds against it. The hash is the same across target directories and checkout paths.
+- **The RKNanoD SDK is a reference only.** 412 of its 533 source files end "All rights reserved", and the upload has no licence file. None of its code may be copied into this GPL-3.0 firmware. Read it for registers, bit meanings and sequences, then write the code fresh ([source_firmware.md](ref/research/source_firmware.md) section 4).
+- **The SDK's voltage switch pin is the Neo's charge input.** The SDK drives GPIO2A3 to switch the core voltage. On the Neo, GPIO2.3 is the charge-status input that stock board init reads ([neopod_xref.md](ref/analysis/neopod_xref.md) A1). Leave that switch out of any power code taken from the SDK.
+- **Validate images with `validate_grown`.** `firmware_patch.validate` pins the V137 length `0xD00004` and the mirror at `0xC94000`. It therefore refuses a correct image with any other layout. `validate_grown` derives both values from the image (`ref/patches/framework/tools/validate_grown.py`), and `pack.py` runs it on every image.
 - **Keep the audio ring in data RAM.** HIGH_RAM shares its SRAM with the code at `0x03050000`. With the ring there, NeoPod saw I2S underruns at 192 kHz while the screen was on (NeoPod `docs/architecture.md`, device playback).
 - **A new image starts at the next power cycle.** A warm reboot does not work on this hardware (NeoPod `docs/architecture.md`, USB).
 - **Unicorn 2.1.4 breaks IT blocks under memory hooks.** A load or store inside an IT block, at an address a memory hook covers, leaves the IT state live after the block. The next instructions then run as predicated, or a conditional branch faults as invalid. `test_boot.py` therefore models registers with `mmio_map` callbacks and hooks only memory where any access is already a fault.

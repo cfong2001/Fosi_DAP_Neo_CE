@@ -92,7 +92,7 @@ const CHUNK: usize = 2 * SECTOR;
 /// Whether fw1 already holds what module 8 would write: the file's first
 /// `install.len` bytes from device-3 sector 0. Stock has no such test and
 /// installs the same file again at every boot while it stays on DAP Sys
-/// (analysis/boot_slots.md); this reads both and writes nothing. The file's
+/// (ref/analysis/boot_slots.md); this reads both and writes nothing. The file's
 /// trailing CRC is not used: it follows the transfer, so no slot holds it,
 /// and a grown image (DP3_V137_CE.img) is longer than its transfer.
 /// A read error counts as not installed.

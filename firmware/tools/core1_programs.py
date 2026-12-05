@@ -10,7 +10,7 @@ record stays stock. `check_packed` is the same rule, read back, for
 tools/flash_gate.py.
 
 The module for each program follows stock's own codec order where one
-exists (analysis/core1_loader_protocol.md section 2): 71 MP3, 72 WMA,
+exists (ref/analysis/core1_loader_protocol.md section 2): 71 MP3, 72 WMA,
 73 AAC (mp4), 74 WAV, 75 Ogg Vorbis, 76 FLAC, 77 ALAC, 78 APE, 79 DSD
 (stock's DFF slot; one program plays DFF and DSF), and 80, stock's DSF
 slot, holds Opus.

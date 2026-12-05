@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The equalizer's screens on the emulated player: how fast they answer.
 
-PLAN.md unit 4g's targets, on both emulated cores (tests/machine.py), with
+Unit 4g's targets, on both emulated cores (tests/machine.py), with
 a 1 kHz sine at -6 dBFS playing (44.1 kHz, 16-bit stereo WAV, repeated):
 
 - a wheel detent on the preset list redraws the graph in the next frame,

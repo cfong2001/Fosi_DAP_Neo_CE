@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Frame times on the emulated player, through the VOP and its DMA.
 
-PLAN.md unit 3e's check: the full-screen frame time and the time of each
+Unit 3e's check: the full-screen frame time and the time of each
 dirty rectangle, in emulated bus cycles, and 60 frames a second for scroll
 and focus animations. The image boots under tests/machine.py with core 1,
 on tests/test_ui.py's card with a first title too long for Now Playing (so

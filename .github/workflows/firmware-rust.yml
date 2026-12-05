@@ -6,34 +6,10 @@ name: Rust firmware
 # file from DAP Sys with stock module 8.
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'firmware/**'
-      - '.github/workflows/firmware-rust.yml'
-      - 'DP3_V137.img'
-      - 'tools/rknano_image.py'
-      - 'patches/framework/tools/validate_grown.py'
-      - 'tools/prepare_flash.py'
-      - 'tools/firmware_patch.py'
-      - 'tools/official_images.py'
-      - 'release/DP3_V137_CE_minimal.img'
-      - 'patches/sort_keys/host_ref.py'
-      - 'patches/sort_keys/test_vectors.py'
   push:
-    branches: [main]
-    paths:
-      - 'firmware/**'
-      - '.github/workflows/firmware-rust.yml'
-      - 'DP3_V137.img'
-      - 'tools/rknano_image.py'
-      - 'patches/framework/tools/validate_grown.py'
-      - 'tools/prepare_flash.py'
-      - 'tools/firmware_patch.py'
-      - 'tools/official_images.py'
-      - 'release/DP3_V137_CE_minimal.img'
-      - 'patches/sort_keys/host_ref.py'
-      - 'patches/sort_keys/test_vectors.py'
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
   workflow_dispatch:
 
 permissions:

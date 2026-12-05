@@ -1,5 +1,5 @@
 //! The Bluetooth module and the clock chip on the device
-//! (`analysis/bluetooth.md`).
+//! (`ref/analysis/bluetooth.md`).
 //!
 //! The keys' handler drains UART1's receive FIFO into [`RX`] every
 //! millisecond while the module is powered, as stock's receive interrupt

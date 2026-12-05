@@ -9,7 +9,7 @@
 //! pulse of stock's three and the datasheet's waits (about 132 ms, where
 //! stock's are 890), and [`Panel::window`] is its SetWindow (0x0307c832). Stock's
 //! panel ID probe (0x0307c98a) bit-bangs the bus to read an ID it only
-//! stores, so it is left out. analysis/vop_display.md has the trace.
+//! stores, so it is left out. ref/analysis/vop_display.md has the trace.
 //!
 //! Pixels reach the panel two ways. [`Panel::draw`] and [`Panel::fill`]
 //! write one pixel per `VOP.DATA` word (two bus bytes, high first) from the
@@ -95,7 +95,7 @@ pub const INIT: &[Command] = &[
 // doubled for margin. Stock waits about 890 ms here (two reset pulses,
 // 50 + 150 + 30 + 10 + 50 + 150 + 120 + 200 ms, then 120 ms after sleep out
 // and 10 ms after memory write); nothing in stock's trace
-// (analysis/vop_display.md) gives a reason for its second pulse.
+// (ref/analysis/vop_display.md) gives a reason for its second pulse.
 
 /// RESX low: table 9 asks at least tRW = 10 us (a pulse under 5 us is
 /// rejected as a spike). Doubled, 20 us, which the 1 ms tick rounds up.

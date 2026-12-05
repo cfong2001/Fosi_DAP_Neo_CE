@@ -6,7 +6,7 @@
 //! +0x202 is the firmware area in MiB; the fw2 base is half of it. Module
 //! 0's reset zeroes these globals and module 1's validator is not run
 //! again, so this is the fw2 base stock's installer gets
-//! (analysis/boot_slots.md).
+//! (ref/analysis/boot_slots.md).
 
 use neo_fs::BlockDevice;
 

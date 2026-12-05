@@ -9,7 +9,7 @@
 //! departs from stock, the function says so and why.
 //!
 //! The internal eMMC holds the firmware slots and DAP Sys
-//! (analysis/boot_slots.md, storage_stack.md). [`Internal`] has no write
+//! (ref/analysis/boot_slots.md, storage_stack.md). [`Internal`] has no write
 //! path; the only eMMC writes go through [`FirmwareArea`], which reaches
 //! the firmware slots and nothing else. Only [`SdCard`] can be built with
 //! a general write.

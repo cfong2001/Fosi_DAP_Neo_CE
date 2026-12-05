@@ -17,7 +17,7 @@ import struct
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[1] / 'ref'
 sys.path.insert(0, str(REPO / 'tools'))
 sys.path.insert(0, str(REPO / 'patches' / 'framework' / 'tools'))
 from rknano_image import Image, rk_crc32  # noqa: E402

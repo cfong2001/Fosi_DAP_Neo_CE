@@ -48,7 +48,7 @@
 //! While the Bluetooth module plays, it takes the same I2S stream and the
 //! DAC is powered down and held in reset, as stock's playback overlay
 //! holds GPIO2.1 high while a link is up (mod33 0x0308a1ca,
-//! `analysis/bluetooth.md`). Back on the headphone jack, the output stops
+//! `ref/analysis/bluetooth.md`). Back on the headphone jack, the output stops
 //! and the DAC powers up again before the next start ([`Output::route`]).
 //!
 //! The output gain changes only with the DAC's outputs powered down

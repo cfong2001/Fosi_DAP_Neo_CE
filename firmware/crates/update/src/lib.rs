@@ -1,7 +1,7 @@
 //! The stock update path, kept for this firmware.
 //!
 //! Stock looks for an update file on DAP Sys at every boot and installs it
-//! with module 8 (analysis/boot_slots.md, "The update path at boot"). This
+//! with module 8 (ref/analysis/boot_slots.md, "The update path at boot"). This
 //! firmware replaces module 0, which started that chain, so it does the
 //! same steps itself:
 //!

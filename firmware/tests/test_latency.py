@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """How fast the controls answer, under the worst load, on both emulated cores.
 
-PLAN.md unit 3f's targets: a key changes what is heard within 20 ms, a
+Unit 3f's targets: a key changes what is heard within 20 ms, a
 skip plays the next track's first sample within 50 ms, and nothing runs
 dry while the interface and the card are busy. tests/machine.py runs the
 image on core 0 and the decoders on core 1, each at one instruction a

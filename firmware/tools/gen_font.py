@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Write crates/hal/src/font.rs: printable ASCII as 1-bit 8x16 cells.
 
-The glyphs are Barlow Condensed SemiBold (docs/fonts, SIL Open Font License
-1.1, docs/fonts/OFL.txt), the typeface CE's site and redrawn Font B use,
+The glyphs are Barlow Condensed SemiBold (ref/docs/fonts, SIL Open Font License
+1.1, ref/docs/fonts/OFL.txt), the typeface CE's site and redrawn Font B use,
 rendered at 15 px and thresholded at half coverage. Each glyph is 16 rows
 of one byte, bit 7 the leftmost pixel. With --check, fail if the file
 differs from a fresh render (the render depends on the Pillow version;
@@ -15,7 +15,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 FIRMWARE = Path(__file__).resolve().parents[1]
-FACE = FIRMWARE.parent / 'docs' / 'fonts' / 'BarlowCondensed-SemiBold.ttf'
+FACE = FIRMWARE / 'ref' / 'docs' / 'fonts' / 'BarlowCondensed-SemiBold.ttf'
 OUT = FIRMWARE / 'crates' / 'hal' / 'src' / 'font.rs'
 WIDTH, HEIGHT, SIZE, BASELINE = 8, 16, 15, 12
 
@@ -38,7 +38,7 @@ def glyph(font, ch):
 def render():
     font = ImageFont.truetype(str(FACE), SIZE)
     lines = ['//! Printable ASCII as 1-bit 8x16 cells, written by tools/gen_font.py from',
-             '//! Barlow Condensed SemiBold (SIL Open Font License 1.1, docs/fonts/OFL.txt).',
+             '//! Barlow Condensed SemiBold (SIL Open Font License 1.1, ref/docs/fonts/OFL.txt).',
              '//! Do not edit.', '',
              f'pub const WIDTH: u16 = {WIDTH};', f'pub const HEIGHT: u16 = {HEIGHT};',
              '/// The first code point in [`GLYPHS`].', 'pub const FIRST: u8 = 0x20;', '',

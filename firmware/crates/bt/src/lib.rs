@@ -1,5 +1,5 @@
 //! The Bluetooth module's serial protocol and the link's state, as stock
-//! DP3_V137 drives the module (`analysis/bluetooth.md`).
+//! DP3_V137 drives the module (`ref/analysis/bluetooth.md`).
 //!
 //! The module talks in short ASCII frames on UART1 at 115,200 baud.
 //! Commands are `C`, a letter, two ASCII digits, then data; replies have

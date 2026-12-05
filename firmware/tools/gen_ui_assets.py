@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write crates/ui-assets: antialiased fonts and icon masks for crates/ui.
 
-Fonts are Barlow SemiBold (docs/fonts, SIL Open Font License 1.1), the face
+Fonts are Barlow SemiBold (ref/docs/fonts, SIL Open Font License 1.1), the face
 CE redrew its list and status fonts in (patches/antialias/README.md), here
 kept at 16 coverage levels instead of thresholded to 1 bit. Icons are cut
 from CE's resources in release/DP3_V137_CE.img: the v4 transport glyphs and
@@ -29,7 +29,7 @@ import PIL
 from PIL import Image, ImageDraw, ImageFont
 
 FIRMWARE = Path(__file__).resolve().parents[1]
-REPO = FIRMWARE.parent
+REPO = FIRMWARE / 'ref'
 OUT = FIRMWARE / 'crates' / 'ui-assets'
 PILLOW = '13.0.0'
 SOURCES = {

@@ -2,7 +2,7 @@
 stock_oracle.py.
 
 core1_start runs stock's reset-and-start routine 0x0306cb2c for the FLAC
-decoder, module 76 (analysis/core1_loader_protocol.md section 3). Its
+decoder, module 76 (ref/analysis/core1_loader_protocol.md section 3). Its
 segment loader 0x03067870 is stubbed and recorded as `load MODULE FLAGS`:
 the storage reads behind it are crates/hal's storage driver, checked by
 stock_storage.py. The watchdog kick 0x030611e0 and the service poll

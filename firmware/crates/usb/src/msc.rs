@@ -1,5 +1,5 @@
 //! The mass storage class: a Bulk-Only Transport SCSI target over a
-//! [`Disk`], with stock's identity (module 12, analysis/usb_msc.md).
+//! [`Disk`], with stock's identity (module 12, ref/analysis/usb_msc.md).
 //!
 //! One logical unit on bulk endpoints 0x81 and 0x01. The commands are
 //! INQUIRY, TEST UNIT READY, READ CAPACITY (10), READ (10), WRITE (10),

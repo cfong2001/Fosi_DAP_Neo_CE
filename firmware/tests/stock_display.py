@@ -1,5 +1,5 @@
 """Stock DP3_V137's display path through the VOP, recorded under Unicorn for
-stock_oracle.py. analysis/vop_display.md reads these fixtures.
+stock_oracle.py. ref/analysis/vop_display.md reads these fixtures.
 
 The Neo's panel driver is module 4, reached through the LCD driver table in
 the firmware header (file offset 0xdf4: WriteRAM_Prepare, Init, SendData,

@@ -6,8 +6,8 @@ use crate::dap_sys;
 
 /// DP3_V137's module 8 code, read through its module table.
 fn module8() -> [u8; CODE_LEN] {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../DP3_V137.img");
-    let image = std::fs::read(path).expect("DP3_V137.img at the repository root");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ref/DP3_V137.img");
+    let image = std::fs::read(path).expect("firmware/ref/DP3_V137.img");
     let word = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap());
     let record = 0x208 + 32 * MODULE as usize;
     assert_eq!(word(record + 4), CODE_AT);

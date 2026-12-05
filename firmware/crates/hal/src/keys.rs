@@ -7,7 +7,7 @@
 //!
 //! The device reads the keys through [`Debounce`]: a level counts once it
 //! holds for [`DEBOUNCE_SAMPLES`] samples a millisecond apart, where stock
-//! wants the same key mask on two 10 ms ticks (analysis/ui_controls.md
+//! wants the same key mask on two 10 ms ticks (ref/analysis/ui_controls.md
 //! 1.3).
 //!
 //! NeoPod decodes the wheel with a 16-entry transition table, one step per

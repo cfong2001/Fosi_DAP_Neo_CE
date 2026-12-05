@@ -3,7 +3,7 @@
 //! Module 21 (0x0307d2c4) sets four SAVEINFO bytes, loads module 8 with the
 //! segment loader (0x03067870(8, 7): code to its execution address, BSS
 //! cleared) and calls 0x0307e64c, which takes no arguments and returns 0
-//! once both slots hold the new image (analysis/boot_slots.md). Module 8
+//! once both slots hold the new image (ref/analysis/boot_slots.md). Module 8
 //! also reads module 1's version halfword at SAVEINFO +0x2DB, the name
 //! template in module 0's data and the fw2 base global, and it calls
 //! eleven routines of stock module 0, which this firmware replaces.

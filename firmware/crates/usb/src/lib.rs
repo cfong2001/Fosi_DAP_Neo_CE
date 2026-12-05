@@ -1,7 +1,7 @@
 //! USB device support for the Fosi DAP Neo.
 //!
 //! The controller is a Synopsys DesignWare HS OTG core at 0x60080000, used
-//! as a device (analysis/usb_msc.md, "The controller"). Stock powers it up
+//! as a device (ref/analysis/usb_msc.md, "The controller"). Stock powers it up
 //! and down in module 0 and drives it from module 10, its USB device core;
 //! module 12 is its mass storage class and module 11 its audio class.
 //!

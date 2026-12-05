@@ -44,7 +44,7 @@ MEMORY
        (0x0307E95C) to the top of stock module 39's record (0x0309F4AC),
        which nothing loads: SYSRAM1 runs past the TRM's 0x0308FFFF, since
        stock module 0 indexes arrays at 0x0309C024 and module 39 keeps
-       cells up to 0x0309F4AC (analysis/resident_home). */
+       cells up to 0x0309F4AC (ref/analysis/resident_home). */
     HIGH_RAM (rw) : ORIGIN = 0x0307E960, LENGTH = 0x20B4C
 }
 

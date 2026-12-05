@@ -3,7 +3,7 @@
 fake module and ui-sim's goldens.
 
 The fake module (`FakeModule`) answers on UART1 as stock's module does
-(analysis/bluetooth.md): the banner "CV15" 1.5 s after its power pin goes
+(ref/analysis/bluetooth.md): the banner "CV15" 1.5 s after its power pin goes
 high, then replies to the query (CQ00), connect (CL06 + address), scan
 (CS00), stop (CP00) and disconnect (CT00) frames, and it records the
 stream frames (CY0). It knows three devices, the names ui-sim's demo
@@ -115,7 +115,7 @@ shot btdev_self_check
 
 
 class FakeModule:
-    """The Bluetooth module on UART1, as analysis/bluetooth.md describes
+    """The Bluetooth module on UART1, as ref/analysis/bluetooth.md describes
     stock's: replies 20 ms after a frame, the banner 1.5 s after power."""
 
     BANNER_MS = 1500
