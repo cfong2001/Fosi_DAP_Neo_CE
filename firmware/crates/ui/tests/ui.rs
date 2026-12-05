@@ -1,0 +1,942 @@
+//! Navigation, focus-mode and scroll timing, long presses, the lock,
+//! theater colours and the retained model, through the public API.
+
+use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, Raw};
+use neo_ui::scene::{Paint, Retained, Scene, render};
+use neo_ui::screens::{self, ART, HEADER, ROW};
+use neo_ui::state::{
+    AppState, Battery, BtAutoOff, BtView, Command, Cover, DacFilter, Entry, EntryKind, EqEdit,
+    EqView, Folder, Ground, NowPlaying, PlayMode, PowerProfile, Settings, sort_entries,
+};
+use neo_ui::text::{Bitmap, Face, Fonts, GlyphImage, GlyphSource};
+use neo_ui::ui::{DWELL_MS, FOCUS_HIDE_MS, SCROLL_PX_PER_S, Screen, audible, scroll_offset};
+use neo_ui::{Band, Ui};
+
+const RED: [u16; 4] = [0xF800; 4];
+
+fn entries() -> Vec<Entry<'static>> {
+    let track = |n| Entry {
+        kind: EntryKind::Track,
+        file_name: n,
+        title: None,
+    };
+    let mut v: Vec<Entry> = (1..=12)
+        .map(|i| track(Box::leak(format!("Track {i}.mp3").into_boxed_str())))
+        .collect();
+    v.push(Entry {
+        kind: EntryKind::Folder,
+        file_name: "Zebra",
+        title: None,
+    });
+    sort_entries(&mut v);
+    v
+}
+
+const PRESETS: [&str; 3] = ["Warm", "Bright", "Mine"];
+
+/// Off, two built-ins and one of the listener's own, "Warm" playing.
+const EQ: EqView<'static> = EqView {
+    presets: &PRESETS,
+    customs: 1,
+    committed: 1,
+    curve: &[],
+    preamp: -35,
+    preamp_auto: true,
+    name: "Warm",
+    gains: [10; 31],
+    custom: false,
+};
+
+fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> AppState<'a> {
+    AppState {
+        clock: Some((9, 41)),
+        date: None,
+        battery: Some(Battery {
+            percent: 50,
+            charging: false,
+        }),
+        headphones: false,
+        bluetooth: false,
+        bt: BtView::OFF,
+        library: Folder::whole("Music", depth, entries),
+        queue: Folder::whole("Queue", 0, &entries[entries.len().saturating_sub(3)..]),
+        playing: Some(NowPlaying {
+            track: 1,
+            file_name: "a.flac",
+            title: Some("A"),
+            artist: None,
+            album: None,
+            format: "FLAC",
+            sample_rate: 44_100,
+            bits: 16,
+            bitrate_kbps: 900,
+            size_bytes: 1,
+            elapsed_ms: 60_000,
+            duration_ms: 120_000,
+            playing: true,
+            cover,
+            lyrics: None,
+        }),
+        settings: Settings {
+            dac_filter: DacFilter::SlowLowLatency,
+            power: PowerProfile::Saver.values(),
+            menu: Ground::Dark,
+            player: Ground::Theater,
+            focus: true,
+            play_mode: PlayMode::All,
+            bt_auto_off: BtAutoOff::Min5,
+            lyrics: false,
+            gain_high: false,
+            balance: 0,
+            clock_24h: true,
+        },
+        eq: EQ,
+        playlists: &[],
+        check: Default::default(),
+    }
+}
+
+fn press(ui: &mut Ui, b: Button, now: u32, s: &AppState) -> Option<Command> {
+    assert_eq!(ui.raw(Raw::Down(b), now, s), None);
+    ui.raw(Raw::Up(b), now, s)
+}
+
+/// Home's first row is Now Playing.
+fn open_player(ui: &mut Ui, now: u32, s: &AppState) {
+    press(ui, Button::Ok, now, s);
+    assert_eq!(ui.screen(), Screen::NowPlaying);
+}
+
+#[test]
+fn scroll_dwells_scrolls_dwells_and_restarts() {
+    assert_eq!(scroll_offset(0, 5_000), 0);
+    assert_eq!(scroll_offset(-10, 5_000), 0);
+    let over = 60;
+    let travel = over as u32 * 1000 / SCROLL_PX_PER_S;
+    assert_eq!(scroll_offset(over, 0), 0);
+    assert_eq!(scroll_offset(over, DWELL_MS - 1), 0);
+    assert_eq!(scroll_offset(over, DWELL_MS + 1000), SCROLL_PX_PER_S as i16);
+    assert_eq!(scroll_offset(over, DWELL_MS + travel), over);
+    assert_eq!(scroll_offset(over, DWELL_MS + travel + DWELL_MS - 1), over);
+    assert_eq!(scroll_offset(over, 2 * DWELL_MS + travel), 0);
+}
+
+#[test]
+fn title_scroll_restarts_on_a_new_track() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    open_player(&mut ui, 0, &s);
+    ui.tick(10, &s); // the first track seen restarts the clock
+    ui.tick(3_000, &s);
+    assert_eq!(ui.scroll_elapsed(3_000), 2_990);
+    s.playing.as_mut().unwrap().track = 2;
+    ui.tick(3_010, &s);
+    assert_eq!(ui.scroll_elapsed(3_010), 0);
+}
+
+#[test]
+fn focus_hides_after_five_idle_seconds_and_the_first_press_only_wakes() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    open_player(&mut ui, 1_000, &s);
+    ui.tick(1_000 + FOCUS_HIDE_MS - 10, &s);
+    assert!(!ui.focus_hidden());
+    ui.tick(1_000 + FOCUS_HIDE_MS, &s);
+    assert!(ui.focus_hidden());
+    // The waking press does nothing else; the next one acts.
+    assert_eq!(press(&mut ui, Button::Play, 7_000, &s), None);
+    assert!(!ui.focus_hidden());
+    assert_eq!(
+        press(&mut ui, Button::Play, 7_100, &s),
+        Some(Command::TogglePause)
+    );
+    // The wheel wakes too, and the idle clock restarts from the last input.
+    ui.tick(7_100 + FOCUS_HIDE_MS, &s);
+    assert!(ui.focus_hidden());
+    assert_eq!(ui.raw(Raw::Wheel(3), 13_000, &s), None);
+    ui.tick(13_000 + FOCUS_HIDE_MS - 1, &s);
+    assert!(!ui.focus_hidden());
+}
+
+#[test]
+fn focus_needs_the_setting_and_the_player() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    ui.tick(60_000, &s);
+    assert!(!ui.focus_hidden(), "only the player hides");
+    s.settings.focus = false;
+    open_player(&mut ui, 60_000, &s);
+    ui.tick(120_000, &s);
+    assert!(!ui.focus_hidden());
+}
+
+#[test]
+fn focus_layout_enlarges_the_cover_and_drops_the_controls() {
+    let e = entries();
+    let s = state(&e, 0, Some(Cover::new(2, 2, &RED, 0)));
+    let mut ui = Ui::new(0);
+    open_player(&mut ui, 0, &s);
+    let count = |ui: &Ui| {
+        let mut scene = Scene::default();
+        screens::build(ui, &s, 0, &Fonts::NONE, &mut scene);
+        let cover = scene
+            .nodes()
+            .find(|n| matches!(n.paint, Paint::Cover { .. }))
+            .unwrap()
+            .rect;
+        let bars = scene
+            .nodes()
+            .filter(|n| matches!(n.paint, Paint::Wave { .. }))
+            .count();
+        (cover, bars)
+    };
+    assert_eq!(count(&ui), (neo_ui::scene::shadow_box(ART), 1));
+    ui.tick(FOCUS_HIDE_MS, &s);
+    assert_eq!(
+        count(&ui),
+        (neo_ui::scene::shadow_box(screens::ART_FOCUS), 0)
+    );
+}
+
+#[test]
+fn wheel_moves_the_cursor_within_the_list_and_keeps_it_visible() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    press(&mut ui, Button::Ok, 0, &s); // Now Playing
+    press(&mut ui, Button::Back, 0, &s);
+    assert_eq!(ui.screen(), Screen::Home);
+    ui.raw(Raw::Wheel(1), 0, &s);
+    assert_eq!(press(&mut ui, Button::Ok, 0, &s), Some(Command::BrowseRoot));
+    assert_eq!(ui.screen(), Screen::Browse);
+    ui.raw(Raw::Wheel(-3), 0, &s);
+    assert_eq!(ui.level().cursor, 0);
+    ui.raw(Raw::Wheel(10), 0, &s);
+    assert_eq!((ui.level().cursor, ui.level().top), (10, 4));
+    ui.raw(Raw::Wheel(50), 0, &s);
+    assert_eq!((ui.level().cursor, ui.level().top), (12, 6));
+    ui.raw(Raw::Wheel(-8), 0, &s);
+    assert_eq!((ui.level().cursor, ui.level().top), (4, 4));
+}
+
+#[test]
+fn folders_open_in_place_and_back_restores_the_cursor() {
+    let e = entries();
+    let root = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    ui.raw(Raw::Wheel(1), 0, &root);
+    press(&mut ui, Button::Ok, 0, &root);
+    // The folder sorts first; a track opens the player.
+    assert_eq!(
+        press(&mut ui, Button::Ok, 0, &root),
+        Some(Command::OpenEntry(0))
+    );
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::Browse, 0));
+    let inside = state(&e, 1, None);
+    ui.raw(Raw::Wheel(2), 0, &inside);
+    assert_eq!(
+        press(&mut ui, Button::Back, 0, &inside),
+        Some(Command::ParentFolder)
+    );
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::Browse, 0));
+    ui.raw(Raw::Wheel(3), 0, &root);
+    assert_eq!(
+        press(&mut ui, Button::Ok, 0, &root),
+        Some(Command::OpenEntry(3))
+    );
+    assert_eq!(ui.screen(), Screen::NowPlaying);
+    // At the root, Back leaves the browser; a long Back goes home.
+    press(&mut ui, Button::Back, 0, &root);
+    press(&mut ui, Button::Back, 0, &root);
+    assert_eq!(ui.screen(), Screen::Home);
+}
+
+#[test]
+fn long_back_returns_home_from_any_depth() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    ui.raw(Raw::Wheel(5), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!(ui.screen(), Screen::Eq);
+    ui.raw(Raw::Down(Button::Back), 100, &s);
+    assert_eq!(ui.tick(100 + LONG_PRESS_MS, &s), None);
+    assert_eq!(ui.raw(Raw::Up(Button::Back), 900, &s), None);
+    assert_eq!(ui.stack().len(), 1);
+    assert_eq!(ui.screen(), Screen::Home);
+}
+
+#[test]
+fn settings_screens_open_on_the_current_choice_and_set_it() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    ui.raw(Raw::Wheel(5), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!(ui.screen(), Screen::Settings);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::Eq, 1));
+    ui.raw(Raw::Wheel(-1), 0, &s);
+    // OK commits the row and goes back.
+    assert_eq!(press(&mut ui, Button::Ok, 0, &s), Some(Command::SetEq(0)));
+    assert_eq!(ui.screen(), Screen::Settings);
+    ui.raw(Raw::Wheel(1), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::DacFilter, 2));
+    ui.raw(Raw::Wheel(2), 0, &s);
+    let nos = Command::SetDacFilter(DacFilter::NonOversampling);
+    assert_eq!(press(&mut ui, Button::Ok, 0, &s), Some(nos));
+    press(&mut ui, Button::Back, 0, &s);
+    ui.raw(Raw::Wheel(1), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::Power, 2));
+    ui.raw(Raw::Wheel(-2), 0, &s);
+    assert_eq!(
+        press(&mut ui, Button::Ok, 0, &s),
+        Some(Command::SetPower(PowerProfile::High))
+    );
+    press(&mut ui, Button::Back, 0, &s);
+    ui.raw(Raw::Wheel(3), 0, &s); // Menu background
+    assert_eq!(
+        press(&mut ui, Button::Ok, 0, &s),
+        Some(Command::SetMenu(Ground::Light))
+    );
+    ui.raw(Raw::Wheel(1), 0, &s); // Player background, theater to dark
+    assert_eq!(
+        press(&mut ui, Button::Ok, 0, &s),
+        Some(Command::SetPlayer(Ground::Dark))
+    );
+}
+
+#[test]
+fn power_profiles_match_only_all_three_values() {
+    let mut v = PowerProfile::Balanced.values();
+    assert_eq!(
+        (v.brightness_percent, v.screen_off_s, v.power_off_min),
+        (60, 30, 10)
+    );
+    assert_eq!(PowerProfile::matching(v), Some(PowerProfile::Balanced));
+    v.brightness_percent = 61;
+    assert_eq!(PowerProfile::matching(v), None);
+}
+
+#[test]
+fn presses_are_short_until_held_long_enough() {
+    let mut g = Gestures::default();
+    assert_eq!(g.raw(Raw::Down(Button::Ok), 0), None);
+    assert_eq!(
+        g.raw(Raw::Up(Button::Ok), LONG_PRESS_MS - 1),
+        Some(Input::Press(Button::Ok))
+    );
+    g.raw(Raw::Down(Button::Ok), 1_000);
+    assert_eq!(g.tick(1_000 + LONG_PRESS_MS - 1), None);
+    assert_eq!(g.holding(1_000 + 350), Some((Button::Ok, 350)));
+    assert_eq!(g.tick(1_000 + LONG_PRESS_MS), Some(Input::Long(Button::Ok)));
+    assert_eq!(g.tick(1_000 + 2 * LONG_PRESS_MS), None, "fires once");
+    assert_eq!(g.raw(Raw::Up(Button::Ok), 3_000), None, "release is silent");
+    assert_eq!(g.raw(Raw::Wheel(-2), 3_000), Some(Input::Wheel(-2)));
+}
+
+#[test]
+fn power_locks_and_its_long_press_toggles_bluetooth_with_an_indicator() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    press(&mut ui, Button::Power, 0, &s);
+    assert!(ui.locked());
+    assert_eq!(
+        press(&mut ui, Button::Play, 10, &s),
+        None,
+        "keys do nothing while locked"
+    );
+    ui.raw(Raw::Down(Button::Power), 1_000, &s);
+    assert_eq!(ui.power_hold(1_100), None, "a tap shows nothing");
+    assert_eq!(ui.power_hold(1_000 + LONG_PRESS_MS / 2), Some(500));
+    assert_eq!(
+        ui.tick(1_000 + LONG_PRESS_MS, &s),
+        Some(Command::ToggleBluetooth)
+    );
+    assert_eq!(ui.power_hold(1_000 + LONG_PRESS_MS), None);
+    assert_eq!(ui.toast(2_000), Some(neo_ui::ui::Toast::Bluetooth(true)));
+    assert_eq!(ui.raw(Raw::Up(Button::Power), 2_000, &s), None);
+    assert!(ui.locked(), "the long press does not unlock");
+    press(&mut ui, Button::Power, 3_000, &s);
+    assert!(!ui.locked());
+    assert_eq!(ui.toast(10_000), None);
+}
+
+#[test]
+fn entries_sort_naturally_folders_first_with_titles_over_file_names() {
+    let mut v = [
+        Entry {
+            kind: EntryKind::Track,
+            file_name: "b.mp3",
+            title: Some("Track 10"),
+        },
+        Entry {
+            kind: EntryKind::Track,
+            file_name: "a.mp3",
+            title: Some("track 2"),
+        },
+        Entry {
+            kind: EntryKind::Track,
+            file_name: "Track 3.mp3",
+            title: Some("  "),
+        },
+        Entry {
+            kind: EntryKind::Folder,
+            file_name: "Zz",
+            title: None,
+        },
+    ];
+    sort_entries(&mut v);
+    let labels: Vec<&str> = v.iter().map(|e| e.label()).collect();
+    assert_eq!(labels, ["Zz", "track 2", "Track 3.mp3", "Track 10"]);
+}
+
+#[test]
+fn theater_ground_comes_from_the_cover_and_the_bar_inverts_it() {
+    let e = entries();
+    let cover = Cover::new(2, 2, &RED, 0);
+    let mut s = state(&e, 0, Some(cover));
+    s.settings.player = Ground::Theater;
+    // The frame of an all-red cover is red; red is light enough for dark ink.
+    let p = screens::player_palette(&s);
+    assert_eq!(p, screens::theater([255, 0, 0]));
+    let ground = p.bg;
+    assert_eq!((ground, p.fg), (0xF800, 0x0000));
+    let mut ui = Ui::new(0);
+    open_player(&mut ui, 0, &s);
+    let mut scene = Scene::default();
+    screens::build(&ui, &s, 0, &Fonts::NONE, &mut scene);
+    let bar = scene
+        .nodes()
+        .find(|n| matches!(n.paint, Paint::Wave { .. }))
+        .unwrap();
+    let Paint::Wave {
+        played,
+        unplayed,
+        fraction,
+    } = bar.paint
+    else {
+        unreachable!()
+    };
+    // The played wave in the ink, the rest a line between ink and ground.
+    assert_eq!((played, fraction), (p.fg, 500));
+    assert!(unplayed != ground && unplayed != p.fg);
+    // And on screen: the ground behind, the unplayed line after the split.
+    let mut px = vec![0u16; 240 * 320];
+    let mut retained = Retained::default();
+    let damage = retained.update(&scene);
+    render(
+        &scene,
+        &damage,
+        &mut Band {
+            top: 0,
+            pixels: &mut px,
+        },
+        &Fonts::NONE,
+    );
+    let at = |x: usize, y: usize| px[y * 240 + x];
+    assert_eq!(at(5, 200), ground);
+    let row = bar.rect.y as usize + (bar.rect.h as usize - 2) / 2;
+    assert_eq!(at(bar.rect.right() as usize - 10, row), unplayed);
+    // A dark or light player, or theater with no cover: Soft focus's own.
+    s.settings.player = Ground::Light;
+    assert_eq!(screens::player_palette(&s), screens::LIGHT);
+    s.settings.player = Ground::Theater;
+    s.playing.as_mut().unwrap().cover = None;
+    assert_eq!(screens::player_palette(&s), screens::DARK);
+    // The menus keep their own setting.
+    s.settings.menu = Ground::Light;
+    assert_eq!(screens::menu_palette(&s), screens::LIGHT);
+}
+
+#[test]
+fn the_theater_colour_is_the_covers_outer_frame() {
+    // 16 x 16: a 2 px blue frame around a red middle, which is ignored.
+    let px: Vec<u16> = (0..256)
+        .map(|i| {
+            let (x, y) = (i % 16, i / 16);
+            if x < 2 || y < 2 || x >= 14 || y >= 14 {
+                0x001F
+            } else {
+                0xF800
+            }
+        })
+        .collect();
+    assert_eq!(Cover::new(16, 16, &px, 0).frame, Some([0, 0, 255]));
+}
+
+#[test]
+fn a_cursor_move_repaints_two_rows_and_a_still_frame_nothing() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    let mut retained = Retained::default();
+    let mut scene = Scene::default();
+    screens::build(&ui, &s, 0, &Fonts::NONE, &mut scene);
+    assert_eq!(retained.update(&scene).rects(), [neo_ui::Rect::SCREEN]);
+    screens::build(&ui, &s, 0, &Fonts::NONE, &mut scene);
+    assert!(retained.update(&scene).is_empty());
+    ui.raw(Raw::Wheel(1), 0, &s);
+    screens::build(&ui, &s, 0, &Fonts::NONE, &mut scene);
+    let damage = retained.update(&scene);
+    let area = damage
+        .rects()
+        .iter()
+        .fold(neo_ui::Rect::default(), |a, r| a.union(r));
+    assert!(
+        area.y >= HEADER && area.bottom() <= HEADER + 2 * ROW,
+        "{area:?}"
+    );
+}
+
+struct Cyrillic;
+
+impl GlyphSource for Cyrillic {
+    fn glyph(&self, ch: char) -> Option<GlyphImage<'_>> {
+        ('\u{400}'..='\u{4FF}').contains(&ch).then_some(GlyphImage {
+            advance: 11,
+            left: 0,
+            top: 0,
+            width: 16,
+            height: 16,
+            bitmap: Bitmap::Mono16([0xFFFF; 16]),
+        })
+    }
+
+    fn baseline(&self) -> i8 {
+        13
+    }
+}
+
+#[test]
+fn text_falls_back_to_the_next_source_then_a_box() {
+    let assets = neo_ui_assets::Assets::parse(neo_ui_assets::BLOB).unwrap();
+    let faces = Fonts {
+        assets: Some(&assets),
+        fallback: None,
+    };
+    let with = Fonts {
+        fallback: Some(&Cyrillic),
+        ..faces
+    };
+    let a = faces.measure(Face::Body, "A");
+    assert_eq!(with.measure(Face::Body, "AЖ"), a + 11);
+    let tofu = faces.measure(Face::Body, "Ж");
+    assert!(tofu > 0 && tofu != 11);
+    assert_eq!(with.measure(Face::Body, "東"), tofu);
+    let (end, cut) = with.fit(Face::Body, "ЖЖЖЖЖЖЖЖ", 40);
+    assert!(cut && end > 0 && end < "ЖЖЖЖЖЖЖЖ".len());
+}
+
+#[test]
+fn the_neo_keys_alone_reach_every_screen() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    let hold = |ui: &mut Ui, now: u32| {
+        assert_eq!(ui.raw(Raw::Down(Button::Ok), now, &s), None);
+        let cmd = ui.tick(now + LONG_PRESS_MS, &s);
+        assert_eq!(
+            ui.raw(Raw::Up(Button::Ok), now + LONG_PRESS_MS + 10, &s),
+            None
+        );
+        cmd
+    };
+    // Home's Now Playing row, held: the track info; OK closes it.
+    assert_eq!(hold(&mut ui, 0), None);
+    assert_eq!(ui.screen(), Screen::TrackInfo);
+    press(&mut ui, Button::Ok, 1_000, &s);
+    assert_eq!(ui.screen(), Screen::Home);
+    // OK on Now Playing pauses; holding OK goes back.
+    press(&mut ui, Button::Ok, 1_100, &s);
+    assert_eq!(ui.screen(), Screen::NowPlaying);
+    assert_eq!(
+        press(&mut ui, Button::Ok, 1_200, &s),
+        Some(Command::TogglePause)
+    );
+    assert_eq!(hold(&mut ui, 1_300), None);
+    assert_eq!(ui.screen(), Screen::Home);
+    // In a list, holding OK goes back too.
+    ui.raw(Raw::Wheel(5), 3_000, &s);
+    press(&mut ui, Button::Ok, 3_100, &s);
+    assert_eq!(ui.screen(), Screen::Settings);
+    hold(&mut ui, 3_200);
+    assert_eq!(ui.screen(), Screen::Home);
+    // Holding Vol+ or Vol- skips; a tap steps the volume.
+    ui.raw(Raw::Down(Button::VolUp), 5_000, &s);
+    assert_eq!(ui.tick(5_000 + LONG_PRESS_MS, &s), Some(Command::Next));
+    ui.raw(Raw::Up(Button::VolUp), 5_800, &s);
+    ui.raw(Raw::Down(Button::VolDown), 6_000, &s);
+    assert_eq!(ui.tick(6_000 + LONG_PRESS_MS, &s), Some(Command::Prev));
+    ui.raw(Raw::Up(Button::VolDown), 6_800, &s);
+    assert_eq!(
+        press(&mut ui, Button::VolDown, 7_000, &s),
+        Some(Command::Volume(-1))
+    );
+}
+
+/// Every input `audible` acts on gives the same command through the
+/// interface, on Home and on Now Playing; the rest it leaves alone.
+#[test]
+fn audible_inputs_agree_with_the_interface() {
+    let entries = entries();
+    let s = state(&entries, 0, None);
+    let buttons = [
+        Button::Ok,
+        Button::Back,
+        Button::Power,
+        Button::VolUp,
+        Button::VolDown,
+    ];
+    let mut inputs: Vec<Input> = vec![Input::Wheel(1), Input::Wheel(-2)];
+    for b in buttons {
+        inputs.extend([Input::Press(b), Input::Long(b)]);
+    }
+    for now_playing in [false, true] {
+        for &input in &inputs {
+            let mut ui = Ui::new(0);
+            if now_playing {
+                open_player(&mut ui, 0, &s);
+            }
+            assert_eq!(ui.screen() == Screen::NowPlaying, now_playing);
+            let given = ui.input(input, 10, &s);
+            if let Some(cmd) = audible(input, now_playing) {
+                assert_eq!(given, Some(cmd), "{input:?}, now playing {now_playing}");
+                assert_eq!(
+                    ui.screen() == Screen::NowPlaying,
+                    now_playing,
+                    "{input:?} moved"
+                );
+            }
+        }
+    }
+    let mut ui = Ui::new(0);
+    open_player(&mut ui, 0, &s);
+    assert_eq!(ui.hides_at(true), Some(FOCUS_HIDE_MS));
+    assert_eq!(ui.hides_at(false), None);
+}
+
+/// A cover fitted to its box once (`fit_cover`, what the device keeps)
+/// draws the same pixels as the cover resampled at every frame.
+#[test]
+fn a_fitted_cover_draws_as_the_cover_it_came_from() {
+    use neo_ui::gfx::{Canvas, Rect, fit_cover, fit_cover_rows};
+    let mut seed = 0x1234_5678u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as u16
+    };
+    let draw = |cover: &Cover, clip: Rect| {
+        let mut px = vec![0x1234u16; 240 * 320];
+        let mut band = Band {
+            top: 0,
+            pixels: &mut px,
+        };
+        Canvas::new(&mut band, clip).cover(ART, cover, 10, 0x0841, false);
+        px
+    };
+    for (w, h) in [
+        (190, 190),
+        (190, 120),
+        (150, 190),
+        (144, 144),
+        (100, 100),
+        (62, 62),
+        (125, 90),
+    ] {
+        let mut raw: Vec<u16> = (0..w * h).map(|_| noise()).collect();
+        // Room to grow in, as COVER has.
+        raw.resize(190 * 190, 0);
+        let mut kept = raw.clone();
+        let (fw, fh) = fit_cover(&mut kept, w as u16, h as u16, ART).unwrap();
+        // In slices of rows, as the device fits a cover between frames.
+        let mut sliced = raw.clone();
+        for from in (0..fh).step_by(7) {
+            let got = fit_cover_rows(&mut sliced, w as u16, h as u16, ART, from..from + 7);
+            assert_eq!(got, Some((fw, fh)));
+        }
+        let n = usize::from(fw) * usize::from(fh);
+        assert!(sliced[..n] == kept[..n], "{w} x {h} cover fitted in slices");
+        let decoded = Cover::new(w as u16, h as u16, &raw[..w * h], 0);
+        let fitted = Cover {
+            width: fw,
+            height: fh,
+            pixels: &kept[..usize::from(fw) * usize::from(fh)],
+            fitted: Some(ART),
+            ..decoded
+        };
+        for clip in [
+            Rect::SCREEN,
+            Rect::new(0, 60, 240, 16),
+            Rect::new(50, 170, 30, 20),
+        ] {
+            assert!(
+                draw(&decoded, clip) == draw(&fitted, clip),
+                "{w} x {h} cover, clip {clip:?}"
+            );
+        }
+    }
+    // Smaller than its box, with no room to grow: left as decoded.
+    let mut small = vec![0u16; 100 * 100];
+    assert_eq!(fit_cover(&mut small, 100, 100, ART), None);
+}
+
+/// Settings, then Equalizer: the preset list on the row that plays.
+fn open_eq(ui: &mut Ui, s: &AppState) {
+    ui.raw(Raw::Wheel(5), 0, s);
+    press(ui, Button::Ok, 0, s);
+    press(ui, Button::Ok, 0, s);
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::Eq, 1));
+}
+
+#[test]
+fn the_preset_list_auditions_the_row_at_rest_and_restores_on_back() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    open_eq(&mut ui, &s);
+    use neo_ui::ui::{AUDITION_REST_MS, EqShown};
+    assert_eq!(ui.eq_shown(), Some(EqShown::Row(1)));
+    // The graph follows every detent; the sound waits for the wheel to rest.
+    ui.raw(Raw::Wheel(1), 1000, &s);
+    assert_eq!(ui.eq_shown(), Some(EqShown::Row(2)));
+    ui.raw(Raw::Wheel(1), 1050, &s);
+    assert_eq!(ui.tick(1050 + AUDITION_REST_MS - 1, &s), None);
+    assert_eq!(
+        ui.tick(1050 + AUDITION_REST_MS, &s),
+        Some(Command::AuditionEq(3))
+    );
+    assert_eq!(ui.tick(1100 + AUDITION_REST_MS, &s), None);
+    // Back leaves the list and what plays comes back.
+    assert_eq!(
+        press(&mut ui, Button::Back, 2000, &s),
+        Some(Command::RestoreEq)
+    );
+    assert_eq!(ui.screen(), Screen::Settings);
+    // A long OK does the same.
+    press(&mut ui, Button::Ok, 3000, &s);
+    ui.raw(Raw::Down(Button::Ok), 3100, &s);
+    assert_eq!(ui.tick(3100 + LONG_PRESS_MS, &s), Some(Command::RestoreEq));
+    ui.raw(Raw::Up(Button::Ok), 4000, &s);
+    assert_eq!(ui.screen(), Screen::Settings);
+}
+
+#[test]
+fn the_editor_grabs_a_band_steps_half_db_and_compares() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    open_eq(&mut ui, &s);
+    // "Edit current…" is the last row.
+    ui.raw(Raw::Wheel(10), 0, &s);
+    assert_eq!(usize::from(ui.level().cursor), s.eq.edit_row());
+    assert_eq!(press(&mut ui, Button::Ok, 0, &s), Some(Command::RestoreEq));
+    assert_eq!(ui.screen(), Screen::EqEdit);
+    use neo_ui::ui::{EqMode, EqShown};
+    assert_eq!(ui.eq_shown(), Some(EqShown::Current));
+    // Bands, on 1 kHz; OK grabs; a slow detent is 0.5 dB, a fast one 1 dB.
+    ui.raw(Raw::Wheel(1), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!(ui.eq().mode, EqMode::Bands);
+    assert_eq!(ui.eq().band, 17);
+    press(&mut ui, Button::Ok, 100, &s);
+    assert!(ui.eq().grabbed);
+    assert_eq!(
+        ui.raw(Raw::Wheel(1), 1000, &s),
+        Some(Command::EditEq(EqEdit::Band(17, 5)))
+    );
+    assert_eq!(
+        ui.raw(Raw::Wheel(1), 1020, &s),
+        Some(Command::EditEq(EqEdit::Band(17, 10)))
+    );
+    assert_eq!(
+        ui.raw(Raw::Wheel(-1), 2000, &s),
+        Some(Command::EditEq(EqEdit::Band(17, -5)))
+    );
+    // OK lets go; the wheel moves between bands again.
+    press(&mut ui, Button::Ok, 2100, &s);
+    assert_eq!(ui.raw(Raw::Wheel(2), 2200, &s), None);
+    assert_eq!(ui.eq().band, 19);
+    // OK with Power turns the EQ off to compare, and back.
+    ui.raw(Raw::Down(Button::Ok), 3000, &s);
+    assert_eq!(
+        ui.raw(Raw::Down(Button::Power), 3010, &s),
+        Some(Command::CompareEq(true))
+    );
+    ui.raw(Raw::Up(Button::Power), 3020, &s);
+    ui.raw(Raw::Up(Button::Ok), 3030, &s);
+    assert!(ui.eq().compare);
+    // Back leaves the bands, then the editor, ending the comparison.
+    press(&mut ui, Button::Back, 4000, &s);
+    assert_eq!(ui.eq().mode, EqMode::Rows);
+    assert_eq!(
+        press(&mut ui, Button::Back, 4100, &s),
+        Some(Command::CompareEq(false))
+    );
+    assert_eq!(ui.screen(), Screen::Eq);
+}
+
+#[test]
+fn the_tone_controls_and_the_preamp_edit_in_steps() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    open_eq(&mut ui, &s);
+    ui.raw(Raw::Wheel(10), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    // Tone: the wheel picks a control, OK grabs it.
+    press(&mut ui, Button::Ok, 0, &s);
+    ui.raw(Raw::Wheel(2), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!(
+        ui.raw(Raw::Wheel(1), 1000, &s),
+        Some(Command::EditEq(EqEdit::Tone(2, 5)))
+    );
+    press(&mut ui, Button::Back, 1100, &s);
+    press(&mut ui, Button::Back, 1200, &s);
+    // Preamp: from Auto (-3.5 dB) down to a fixed -4.0 dB; up past 0 is Auto.
+    ui.raw(Raw::Wheel(2), 2000, &s);
+    press(&mut ui, Button::Ok, 2000, &s);
+    assert_eq!(
+        ui.raw(Raw::Wheel(-1), 3000, &s),
+        Some(Command::EditEq(EqEdit::Preamp(Some(-40))))
+    );
+    // Reset to flat.
+    press(&mut ui, Button::Ok, 3100, &s);
+    ui.raw(Raw::Wheel(1), 3200, &s);
+    assert_eq!(
+        press(&mut ui, Button::Ok, 3300, &s),
+        Some(Command::EditEq(EqEdit::Flat))
+    );
+}
+
+#[test]
+fn delete_asks_twice_and_only_for_the_listeners_presets() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    assert_eq!(neo_ui::ui::list_len(Screen::EqEdit, &s), 4);
+    s.eq.custom = true;
+    s.eq.committed = 3;
+    let mut ui = Ui::new(0);
+    ui.raw(Raw::Wheel(5), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    ui.raw(Raw::Wheel(10), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    assert_eq!(neo_ui::ui::list_len(Screen::EqEdit, &s), 5);
+    ui.raw(Raw::Wheel(4), 0, &s);
+    assert_eq!(press(&mut ui, Button::Ok, 0, &s), None);
+    assert!(ui.eq().armed);
+    assert_eq!(
+        press(&mut ui, Button::Ok, 0, &s),
+        Some(Command::EditEq(EqEdit::Delete))
+    );
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::Eq, 0));
+}
+
+/// WCAG contrast ratio of two RGB565 colours.
+fn contrast(a: u16, b: u16) -> f64 {
+    let lum = |c: u16| {
+        let ch = |v: u16, max: u16| {
+            let s = f64::from(v) / f64::from(max);
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(c >> 11, 31) + 0.7152 * ch((c >> 5) & 63, 63) + 0.0722 * ch(c & 31, 31)
+    };
+    let (x, y) = (lum(a) + 0.05, lum(b) + 0.05);
+    x.max(y) / x.min(y)
+}
+
+fn own_key(what: &'static str) -> &'static str {
+    Box::leak(format!("{what} (own)").into_boxed_str())
+}
+
+/// Soft focus, dark and light, and theater on covers of every hue and
+/// lightness, keeps text, lists and the EQ bands readable.
+#[test]
+fn every_palette_keeps_every_part_readable() {
+    let mut palettes = vec![
+        ("dark".to_string(), screens::DARK, false),
+        ("light".into(), screens::LIGHT, false),
+    ];
+    for r in (0..=255).step_by(51) {
+        for g in (0..=255).step_by(51) {
+            for b in (0..=255).step_by(51) {
+                let rgb = [r as u8, g as u8, b as u8];
+                palettes.push((format!("theater {rgb:?}"), screens::theater(rgb), true));
+            }
+        }
+    }
+    let mut least = std::collections::BTreeMap::<&str, (f64, String)>::new();
+    for (name, p, theater) in &palettes {
+        let mut check = |what: &'static str, a: u16, b: u16, own: f64, th: f64| {
+            let c = contrast(a, b);
+            let min = if *theater { th } else { own };
+            assert!(c >= min, "{name}: {what} contrast {c:.2} < {min}");
+            let e = least
+                .entry(if *theater { what } else { own_key(what) })
+                .or_insert((f64::MAX, String::new()));
+            if c < e.0 {
+                *e = (c, name.clone());
+            }
+        };
+        // Floors: Soft focus's own palettes, then theater's. Theater's
+        // text is at the crossover where white and black contrast alike,
+        // about 4.5 before RGB565 rounding.
+        check("text", p.fg, p.bg, 15.0, 4.4);
+        check("muted text", p.dim, p.bg, 5.5, 3.0);
+        check("text on a card", p.fg, p.surf, 13.0, 3.5);
+        check("selected row text", p.on_sel, p.sel, 7.5, 4.4);
+        check("grabbed control text", p.on_accent, p.accent, 6.5, 4.4);
+        check("EQ band tile", p.panel, p.bg, 1.35, 1.1);
+        check("EQ band text", p.fg, p.panel, 10.0, 3.0);
+        check("grabbed EQ band", p.accent, p.panel, 4.3, 3.0);
+        check("EQ curve", p.accent, p.bg, 6.0, 4.4);
+        check("EQ axis", p.line, p.bg, 1.2, 1.15);
+        check(
+            "EQ bars",
+            neo_ui::scene::dim(p.bg, p.fg, 120),
+            p.bg,
+            3.1,
+            1.5,
+        );
+    }
+    if std::env::var("SHOW").is_ok() {
+        for (what, (c, name)) in least {
+            println!("{what:22} {c:5.2} {name}");
+        }
+    }
+}
+
+#[test]
+fn self_check_code_packs_verdicts_battery_clock_bluetooth_dac_and_restart() {
+    use neo_ui::state::{Check, SelfCheck, Verdict};
+    let mut c = SelfCheck::default();
+    assert!(!c.done());
+    c.set(Check::Card, Verdict::Pass, 1);
+    c.set(Check::ClockChip, Verdict::Fail, 3);
+    c.set(Check::Dac, Verdict::Pass, 0x81);
+    c.set(Check::Bluetooth, Verdict::Pass, 12);
+    c.set(Check::Battery, Verdict::Pass, 3_912);
+    c.set(Check::Usb, Verdict::Info, 1);
+    c.set(Check::Headphones, Verdict::Info, 0);
+    c.set(Check::Restart, Verdict::Fail, 0x4190_5A3C);
+    assert!(c.done());
+    // 01 10 01 01 01 11 10 10: USB present, headphones absent.
+    let code = c.code();
+    assert_eq!(code, [0x657A, 3_912, 0x3C81, 0x4190, 0x5A3C]);
+    assert_eq!(SelfCheck::from_code(code), c);
+}

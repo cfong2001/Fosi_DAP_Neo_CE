@@ -1,0 +1,1592 @@
+//! The microSD card: its library, the play order built from it, and the
+//! settings file, as the player's queue.
+//!
+//! When a card goes in (or is in at boot) it is opened, its volume
+//! mounted, its root listed into [`Listing`] (a RAM buffer tagged
+//! `NEOLIST1` that the emulation reads, and a debugger can), and
+//! `/NEOCE.CFG` read (`neo_playback::settings`). The last track the
+//! settings name starts at once, found by its path ([`Library::resume`]),
+//! while the library comes up in slices of the thread's time
+//! ([`Library::step`]): a census of the card's folders, then either the
+//! RAM image of `/NEOCE.IDX`, when its fingerprint still matches, or a
+//! build of the index (`neo_playback::library`) that writes a new
+//! `/NEOCE.IDX`. Then the play order is arranged as the settings say and
+//! the player renumbers the track it plays into it, without a break.
+//!
+//! Names and tags stay in `/NEOCE.IDX` and are read through [`IdxCard`], a
+//! small cache of its sectors. Without card writes (the `read-only`
+//! feature, an exFAT card, a full card) the index file is kept in the
+//! upper part of the arena instead, so the library is bounded by RAM, as
+//! before. The card is written only in its root, only those two files,
+//! and only through `neo_fs`'s writer (firmware/DESIGN.md, "Card writes").
+//!
+//! The listener's queue ("Play next", "Add to queue") lives in the play
+//! order itself (`neo_playback::upnext`) and in the settings, so it comes
+//! back at power-on through `/NEOCE.CFG` alone. The interface asks for
+//! changes ([`Library::edit_queue`]); the thread makes them between the
+//! player's stream changes ([`Library::sync_queue`]).
+
+use core::cell::UnsafeCell;
+use core::fmt::Write;
+use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use neo_fs::{File, Volume};
+use neo_hal::card::{self, Detect, Drive, SdCard};
+use neo_hal::mmc::Source;
+use neo_link::{Codec, Reader};
+use neo_playback::Queue;
+use neo_playback::dsp::ReplayGain;
+use neo_playback::library::{
+    self, Builder, Card, Census, Counts, Found, Index, Item, Out, Scope, Step,
+};
+use neo_playback::settings::{MAX_BYTES, Path, QUEUE, ScopeKind, Settings};
+use neo_playback::upnext::UpNext;
+use neo_tags::Tags;
+
+use crate::board::{Board, Slot};
+
+const TEXT: usize = 4096;
+/// The settings file, in the card's root.
+pub const SETTINGS: &str = "/NEOCE.CFG";
+/// The index file, in the card's root.
+pub const INDEX: &str = "/NEOCE.IDX";
+/// Words of RAM for the index and the play order: 160 KiB, 2 bytes a
+/// track and 2 a place in the order, so about 36,000 tracks.
+pub const ARENA_WORDS: usize = 80 * 1024;
+/// Without card writes, the index file's tables take the arena from here.
+const RAM_FILE_AT: usize = ARENA_WORDS / 4;
+/// Directory records a census step reads (a long name and its 8.3
+/// record are about 8; the directory cache holds 128), and a build
+/// step's work.
+const CENSUS_STEP: usize = 96;
+const BUILD_STEP: usize = 4;
+/// Sectors of a directory read at once, through one multiple-block read.
+const DIR_SECTORS: usize = 8;
+
+/// The buffer's tag, written at boot so a reader can find it in RAM.
+pub const MAGIC: [u8; 8] = *b"NEOLIST1";
+
+/// What the listing holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum State {
+    Empty = 0,
+    Listed = 1,
+    /// The card did not open; `code` is the driver error.
+    CardFailed = 2,
+    /// The card opened but no volume mounted or listed; `code` is the
+    /// file system error.
+    VolumeFailed = 3,
+}
+
+/// `text` holds one line per root entry: `D name` for a directory,
+/// `F name size` for a file, in directory order. `index` says what the
+/// library holds once it is up: folders, tracks, playlists, entries
+/// dropped for want of room, and the arena words in use; `how` is 0 while
+/// it comes up, 1 once loaded from the index file, 2 once built and
+/// written there, 3 once built in RAM. `check` is 0 while a loaded index
+/// waits for the census, 1 once the census agreed, 2 once it disagreed and
+/// a build began. `ms` holds `board::now_ms` when the volume mounted, when
+/// the library was up, and when the census ended.
+#[repr(C)]
+struct Listing {
+    magic: [u8; 8],
+    state: u32,
+    code: u32,
+    length: u32,
+    entries: u32,
+    text: [u8; TEXT],
+    index: [u32; 5],
+    how: u32,
+    check: u32,
+    ms: [u32; 3],
+}
+
+struct Shared<T>(UnsafeCell<T>);
+
+// SAFETY: only `Library`, made once in `run`, and the queue inside the
+// engine lock touch these.
+unsafe impl<T> Sync for Shared<T> {}
+
+/// All zero, so it lives in .bss.
+static LISTING: Shared<Listing> = Shared(UnsafeCell::new(Listing {
+    magic: [0; 8],
+    state: 0,
+    code: 0,
+    length: 0,
+    entries: 0,
+    text: [0; TEXT],
+    index: [0; 5],
+    how: 0,
+    check: 0,
+    ms: [0; 3],
+}));
+
+static ARENA: Shared<[u16; ARENA_WORDS]> = Shared(UnsafeCell::new([0; ARENA_WORDS]));
+/// `/NEOCE.CFG`'s text as read or about to be written: 4 KiB, too much for
+/// the stack.
+static CFG_TEXT: Shared<[u8; MAX_BYTES]> = Shared(UnsafeCell::new([0; MAX_BYTES]));
+
+fn cfg_text() -> &'static mut [u8; MAX_BYTES] {
+    // SAFETY: the thread's settings load and save, one call at a time,
+    // are its only users.
+    unsafe { &mut *CFG_TEXT.0.get() }
+}
+
+/// Blocks in a full `/NEOCE.CFG`.
+const CFG_BLOCKS: usize = MAX_BYTES / 512;
+
+/// FNV-1a of block `i` of the settings' text, to know a change without a
+/// second copy of the settings.
+fn block_hash(text: &[u8; MAX_BYTES], i: usize) -> u32 {
+    text_hash(&text[i * 512..i * 512 + 512])
+}
+
+fn text_hash(text: &[u8]) -> u32 {
+    text.iter().fold(0x811C_9DC5, |h, &b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// The volume's directory cache (`Volume::lend_dir_cache`).
+static DIR_CACHE: Shared<[u8; DIR_SECTORS * 512]> = Shared(UnsafeCell::new([0; DIR_SECTORS * 512]));
+/// The volume's FAT read-ahead (`Volume::lend_fat_cache`): four sectors,
+/// 512 clusters' links on FAT32 in one multiple-block read.
+#[unsafe(link_section = ".tail_ram")]
+static FAT_CACHE: Shared<MaybeUninit<[u8; 4 * 512]>> =
+    Shared(UnsafeCell::new(MaybeUninit::uninit()));
+static TAGS: Slot<Tags> = Slot::new();
+
+/// Appends to the listing's text, dropping what does not fit.
+struct Text<'a>(&'a mut Listing);
+
+impl Write for Text<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let at = self.0.length as usize;
+        let n = s.len().min(TEXT - at);
+        self.0.text[at..at + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.0.length += n as u32;
+        Ok(())
+    }
+}
+
+type Sd = Volume<Drive<Board>>;
+
+/// The mounted volume, shared by the library and every open file. It is
+/// a static so an open file costs a few words, not a volume and its caches;
+/// each user borrows it for one call (see `volume`). A flag, not an
+/// `Option`, says whether it holds one, so it stays all zero in .bss.
+struct SharedVolume {
+    mounted: UnsafeCell<bool>,
+    volume: UnsafeCell<MaybeUninit<Sd>>,
+}
+
+// SAFETY: the engine reads the playing file through it in its handler;
+// the thread uses it only inside the engine lock, so no two uses overlap.
+unsafe impl Sync for SharedVolume {}
+
+static VOLUME: SharedVolume = SharedVolume {
+    mounted: UnsafeCell::new(false),
+    volume: UnsafeCell::new(MaybeUninit::uninit()),
+};
+
+/// The volume, for the length of one call: no caller keeps the reference
+/// across another call that borrows it. The thread calls this only inside
+/// the engine lock.
+pub fn volume() -> Option<&'static mut Sd> {
+    // SAFETY: see above; no two contexts use it at once, and `mounted` is
+    // set only while the volume is.
+    unsafe { (*VOLUME.mounted.get()).then(|| (*VOLUME.volume.get()).assume_init_mut()) }
+}
+
+fn set_volume(sd: Option<Sd>) {
+    // SAFETY: as in `volume`. Volume has no Drop, so overwriting leaks nothing.
+    unsafe {
+        *VOLUME.mounted.get() = false;
+        if let Some(sd) = sd {
+            (*VOLUME.volume.get()).write(sd);
+            *VOLUME.mounted.get() = true;
+        }
+    }
+}
+
+/// Where the index file is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Store {
+    None,
+    /// `/NEOCE.IDX`, open.
+    File,
+    /// The arena from [`RAM_FILE_AT`]: the file from its track table on.
+    Ram(u64),
+}
+
+/// Sectors of the index file kept, and the one being written per stream.
+const CACHED: usize = 4;
+
+struct IdxState {
+    store: Store,
+    file: MaybeUninit<File>,
+    /// (sector + 1, bytes) per slot, 0 for empty, and the slot used last.
+    sectors: [(u32, [u8; 512]); CACHED],
+    clock: [u32; CACHED],
+    now: u32,
+}
+
+static IDX: Shared<IdxState> = Shared(UnsafeCell::new(IdxState {
+    store: Store::None,
+    file: MaybeUninit::uninit(),
+    sectors: [(0, [0; 512]); CACHED],
+    clock: [0; CACHED],
+    now: 0,
+}));
+
+fn idx() -> &'static mut IdxState {
+    // SAFETY: the queue (engine) and the thread inside the engine lock
+    // are its only users, one at a time, each for one call.
+    unsafe { &mut *IDX.0.get() }
+}
+
+/// The arena past [`RAM_FILE_AT`] as bytes: the index file without card
+/// writes.
+fn ram_file() -> &'static mut [u8] {
+    // SAFETY: the index takes the arena below RAM_FILE_AT in this mode
+    // (`Library::arena`), so this part has no other user.
+    unsafe {
+        let words = &mut (&mut *ARENA.0.get())[RAM_FILE_AT..];
+        core::slice::from_raw_parts_mut(words.as_mut_ptr().cast(), words.len() * 2)
+    }
+}
+
+/// The index file through its sector cache.
+pub struct IdxCard;
+
+impl Card for IdxCard {
+    fn read(&mut self, at: u64, buf: &mut [u8]) -> bool {
+        let s = idx();
+        if let Store::Ram(base) = s.store {
+            let Some(src) = at
+                .checked_sub(base)
+                .and_then(|a| ram_file().get(a as usize..a as usize + buf.len()))
+            else {
+                return false;
+            };
+            buf.copy_from_slice(src);
+            return true;
+        }
+        if s.store != Store::File {
+            return false;
+        }
+        if at % 512 == 0 && buf.len() >= 512 {
+            // The RAM image: straight from the file, its run of clusters
+            // in one multiple-block read.
+            // SAFETY: Store::File means `file` was written.
+            let file = unsafe { s.file.assume_init_mut() };
+            file.seek(at);
+            return volume().and_then(|vol| vol.read(file, buf).ok()) == Some(buf.len());
+        }
+        let mut done = 0;
+        while done < buf.len() {
+            let pos = at + done as u64;
+            let sector = (pos / 512) as u32 + 1;
+            let slot = match s.sectors.iter().position(|e| e.0 == sector) {
+                Some(slot) => slot,
+                None => {
+                    let slot = (0..CACHED).min_by_key(|&i| s.clock[i]).unwrap_or(0);
+                    s.sectors[slot].0 = 0;
+                    // SAFETY: Store::File means `file` was written.
+                    let file = unsafe { s.file.assume_init_mut() };
+                    let Some(vol) = volume() else {
+                        return false;
+                    };
+                    file.seek(u64::from(sector - 1) * 512);
+                    let got = vol.read(file, &mut s.sectors[slot].1).unwrap_or(0);
+                    if got == 0 {
+                        return false;
+                    }
+                    s.sectors[slot].0 = sector;
+                    slot
+                }
+            };
+            s.now += 1;
+            s.clock[slot] = s.now;
+            let within = (pos % 512) as usize;
+            let n = (512 - within).min(buf.len() - done);
+            buf[done..done + n].copy_from_slice(&s.sectors[slot].1[within..within + n]);
+            done += n;
+        }
+        true
+    }
+}
+
+fn set_store(store: Store, file: Option<File>) {
+    let s = idx();
+    s.store = store;
+    if let Some(mut f) = file {
+        // Reads jump about the file: one run of clusters (as the writer
+        // lays it on a card with room) finds each sector without a walk.
+        if let Some(vol) = volume() {
+            let _ = vol.straighten(&mut f);
+        }
+        s.file.write(f);
+    }
+    for e in &mut s.sectors {
+        e.0 = 0;
+    }
+}
+
+/// A track's file, and what its tags say of its cover and lyrics.
+pub struct Media {
+    pub file: File,
+    pub cover: Option<neo_tags::Location>,
+    pub lyrics: Option<neo_tags::Lyrics>,
+}
+
+/// An open file on the card, as the link's input.
+pub struct SdFile {
+    file: File,
+    /// Names this open in [`AHEAD`]: never 0.
+    id: u32,
+}
+
+/// Bytes of track data read ahead: eight sectors.
+const AHEAD_BYTES: usize = 4096;
+
+/// What [`AHEAD_BYTES`] holds: `len` bytes of open `id` from `at`, a
+/// sector boundary; `id` 0 for nothing.
+struct Ahead {
+    id: u32,
+    at: u64,
+    len: usize,
+}
+
+static AHEAD: Shared<Ahead> = Shared(UnsafeCell::new(Ahead {
+    id: 0,
+    at: 0,
+    len: 0,
+}));
+#[unsafe(link_section = ".tail_ram")]
+static AHEAD_DATA: Shared<MaybeUninit<[u8; AHEAD_BYTES]>> =
+    Shared(UnsafeCell::new(MaybeUninit::uninit()));
+static OPENS: AtomicU32 = AtomicU32::new(0);
+
+impl SdFile {
+    fn new(file: File) -> Self {
+        let id = OPENS.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1);
+        SdFile { file, id }
+    }
+}
+
+impl Reader for SdFile {
+    type Error = neo_fs::Error<neo_hal::mmc::Error>;
+
+    fn size(&self) -> u64 {
+        self.file.size()
+    }
+
+    /// The link reads 512 bytes at a time. Each read that [`AHEAD`]
+    /// does not hold fills it with the eight sectors from the one that
+    /// holds `offset`, one multiple-block read where the clusters follow
+    /// each other: on a timed card 0.67 ms where eight single-block reads
+    /// took 2.4 ms.
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        let volume = volume().ok_or(neo_fs::Error::Device(neo_hal::mmc::Error::NoCard))?;
+        if buf.len() > AHEAD_BYTES / 2 {
+            self.file.seek(offset);
+            return volume.read(&mut self.file, buf);
+        }
+        // SAFETY: the engine, and the thread inside the engine lock, are
+        // its only users, one call at a time, as for the volume; any bits
+        // are bytes, and only the `len` a read wrote are copied out.
+        let (ahead, data) =
+            unsafe { (&mut *AHEAD.0.get(), (*AHEAD_DATA.0.get()).assume_init_mut()) };
+        let end = offset + buf.len() as u64;
+        if ahead.id != self.id || offset < ahead.at || end > ahead.at + ahead.len as u64 {
+            let at = offset & !511;
+            ahead.id = 0;
+            self.file.seek(at);
+            ahead.len = volume.read(&mut self.file, data)?;
+            (ahead.id, ahead.at) = (self.id, at);
+        }
+        let from = ((offset - ahead.at) as usize).min(ahead.len);
+        let n = buf.len().min(ahead.len - from);
+        buf[..n].copy_from_slice(&data[from..from + n]);
+        Ok(n)
+    }
+}
+
+/// The build's entry point.
+struct Build {
+    step: fn(&mut Builder, &mut Index<'static>, &mut Sd, &mut Tags, &mut Staged) -> Step,
+    settings: fn(&mut Settings, &[u8]),
+    write: fn(&Settings, &mut [u8]) -> Option<usize>,
+}
+
+/// A playlist's import ([`Index::import`]).
+pub(crate) type Import = fn(&mut Index<'static>, &mut dyn Card, &mut Sd, &str, bool) -> Imported;
+type Imported = Result<neo_playlist::Stats, neo_playlist::ReadError>;
+
+/// [`Index::import`], which the lyrics overlay's table holds: there is
+/// room in the window for both, and the overlay directory holds 8.
+pub(crate) const IMPORT: Import = Index::import::<Drive<Board>>;
+
+/// [`Index::import`] in the lyrics overlay; an error if it did not load.
+fn import(
+    index: &mut Index<'static>,
+    card: &mut dyn Card,
+    vol: &mut Sd,
+    path: &str,
+    keep: bool,
+) -> Imported {
+    crate::lyrics::OVERLAY
+        .call(|t| (t.import)(index, card, vol, path, keep))
+        .unwrap_or(Err(neo_playlist::ReadError))
+}
+
+fn build_step(
+    builder: &mut Builder,
+    index: &mut Index<'static>,
+    vol: &mut Sd,
+    tags: &mut Tags,
+    out: &mut Staged,
+) -> Step {
+    builder.step(index, vol, tags, out, BUILD_STEP, library::inspect)
+}
+
+crate::overlay! {
+    /// A slice of the index's build: about 4.5 KB of code that runs only
+    /// while a card is indexed, the settings parser, which runs once a
+    /// mount, and their writer, which runs once a save. A build whose
+    /// overlay does not load fails, and the library comes up empty.
+    static BUILD: Build = "build", Build {
+        step: build_step,
+        settings: Settings::read,
+        write: Settings::write,
+    };
+}
+
+static LIBRARY: Slot<Library> = Slot::new();
+
+/// The library, for reading. The thread reads it at any time, the engine
+/// (through the queue) only what the thread changes inside the lock.
+pub fn get() -> &'static Library {
+    // SAFETY: filled by `start` before any context runs; writers are the
+    // thread alone (`get_mut`), inside the engine lock where the engine
+    // could see it.
+    unsafe { LIBRARY.get() }
+}
+
+/// The library, for changing: the thread only, inside the engine lock.
+pub fn get_mut() -> &'static mut Library {
+    // SAFETY: as in `get`.
+    unsafe { LIBRARY.get() }
+}
+
+/// The track that plays while the library comes up: the settings' last
+/// track, found by its path.
+#[derive(Clone)]
+struct Resumed {
+    file: File,
+    codec: Codec,
+    rg: ReplayGain,
+    /// Its file name, title, album and artist for Now Playing, cut to
+    /// [`RESUMED_TEXT`] bytes.
+    text: [[u8; RESUMED_TEXT]; 4],
+    lens: [u8; 4],
+    /// The queue place it plays at: 0 at power-on, the player's cursor
+    /// when a changed card's index gives way to a build.
+    place: usize,
+}
+
+/// Bytes of each string Now Playing shows of the resumed track.
+const RESUMED_TEXT: usize = 128;
+
+/// A queue place's library position while the resumed track plays
+/// outside the play order (see [`Library::position_at`]).
+pub const RESUMED: usize = usize::MAX;
+
+/// The player's queue: the library's play order, or the resumed track
+/// alone while the library comes up.
+pub struct Tracks;
+
+impl Queue for Tracks {
+    type Input = SdFile;
+
+    fn tracks(&self) -> usize {
+        let library = get();
+        match (&library.resumed, library.ready) {
+            (Some(r), _) => r.place + 1,
+            (None, true) => library.index.order_len(),
+            (None, false) => 0,
+        }
+    }
+
+    fn open(&mut self, place: usize) -> Option<(Codec, SdFile)> {
+        let library = get();
+        if let Some(r) = &library.resumed {
+            let mut file = r.file.clone();
+            file.seek(0);
+            return Some((r.codec, SdFile::new(file)));
+        }
+        let index = &library.index;
+        let position = index.order(place)?;
+        let entry = index.entry(&mut IdxCard, position)?;
+        let file = library.open_track(position)?;
+        Some((entry.codec(), SdFile::new(file)))
+    }
+
+    fn replay_gain(&self, place: usize) -> ReplayGain {
+        let library = get();
+        if let Some(r) = &library.resumed {
+            return r.rg;
+        }
+        let index = &library.index;
+        index
+            .order(place)
+            .and_then(|n| index.entry(&mut IdxCard, n))
+            .map(|e| e.rg)
+            .unwrap_or_default()
+    }
+}
+
+/// What brings the library up. It lives in the library's static, one
+/// job at a time, so its size is the largest job's either way.
+#[allow(clippy::large_enum_variant)]
+enum Job {
+    Idle,
+    /// No index file to load: counting the card for a build.
+    Census(Census),
+    /// The index file is loaded and in use: the census checks that it
+    /// still fits the card.
+    Check(Census),
+    /// It does not: the build waits for the player to settle
+    /// ([`Library::sync_queue`]).
+    Stale(Counts),
+    Build(Counts, Builder),
+}
+
+/// The index file being written: a stage of one sector per stream.
+struct Staged {
+    #[cfg(not(feature = "read-only"))]
+    file: Option<neo_fs::NewFile>,
+    stage: [(u64, [u8; 512]); 3],
+    /// A sector did not go to the card: the file is not committed.
+    failed: bool,
+}
+
+impl Out for Staged {
+    fn put(&mut self, stream: usize, at: u64, data: &[u8]) -> bool {
+        if let Store::Ram(base) = idx().store {
+            if stream == 2 {
+                // The header and the RAM image stay in RAM.
+                return true;
+            }
+            let Some(dst) = at
+                .checked_sub(base)
+                .and_then(|a| ram_file().get_mut(a as usize..a as usize + data.len()))
+            else {
+                return false;
+            };
+            dst.copy_from_slice(data);
+            return true;
+        }
+        let mut done = 0;
+        while done < data.len() {
+            let pos = at + done as u64;
+            let sector = pos / 512 + 1;
+            if self.stage[stream].0 != sector {
+                if !self.flush(stream) {
+                    self.failed = true;
+                }
+                if self.failed {
+                    return false;
+                }
+                self.stage[stream].0 = sector;
+                self.stage[stream].1.fill(0);
+            }
+            let within = (pos % 512) as usize;
+            let n = (512 - within).min(data.len() - done);
+            self.stage[stream].1[within..within + n].copy_from_slice(&data[done..done + n]);
+            done += n;
+        }
+        true
+    }
+}
+
+impl Staged {
+    /// Writes a stream's staged sector.
+    fn flush(&mut self, stream: usize) -> bool {
+        let (sector, block) = &self.stage[stream];
+        if *sector == 0 {
+            return true;
+        }
+        #[cfg(not(feature = "read-only"))]
+        if let (Some(file), Some(vol)) = (self.file.as_mut(), volume()) {
+            return vol.write_at(file, (sector - 1) * 512, block).is_ok();
+        }
+        let _ = block;
+        false
+    }
+}
+
+/// A change to the queue the interface asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    /// Library position `position`, at the queue's head when `next`.
+    Put { position: u16, next: bool },
+    /// The queue's track `i` leaves it.
+    Remove(u8),
+}
+
+/// Queue changes waiting for the player to settle: more than a listener
+/// makes between two passes of the main loop.
+const EDITS: usize = 4;
+
+const _: () = assert!(
+    neo_ui::state::QUEUE == QUEUE,
+    "the interface lists the whole queue"
+);
+
+pub struct Library {
+    listing: &'static mut Listing,
+    index: Index<'static>,
+    tags: &'static mut Tags,
+    bus: Board,
+    source: Source,
+    detect: Detect,
+    card: Option<SdCard>,
+    job: Job,
+    staged: Staged,
+    /// The index is up and the play order is the queue.
+    ready: bool,
+    /// The index was built from this card or the census found it
+    /// unchanged: a track opens without checking its directory records.
+    checked: bool,
+    /// What the next [`Library::step`] reports first: the index loaded
+    /// at mount, or a loaded index given up for a build.
+    news: Option<Up>,
+    resumed: Option<Resumed>,
+    /// The card's settings file, or the defaults.
+    pub settings: Settings,
+    /// A path being built, here rather than on the stack, since what uses
+    /// it (a playlist's import) goes deep.
+    path: [u8; 384],
+    /// The hash of each block of `/NEOCE.CFG` as the card holds it, 0 where
+    /// not known, so only a changed block is written.
+    #[cfg_attr(feature = "read-only", allow(dead_code))]
+    on_card: [u32; CFG_BLOCKS],
+    /// The length of the settings' text [`Library::render`] left in the
+    /// save's buffer.
+    #[cfg_attr(feature = "read-only", allow(dead_code))]
+    rendered: Option<usize>,
+    /// The index's card, as `Census::fingerprint` (low word): a queue the
+    /// settings keep is of this card's library positions only.
+    fingerprint: u32,
+    /// Where the queued tracks stand in the play order.
+    up_next: UpNext,
+    edits: [Option<Edit>; EDITS],
+    /// Counts the queue's changes, for the interface's view of it.
+    pub queue_serial: u32,
+}
+
+/// What [`Library::step`] reports.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Up {
+    /// Still coming up, or nothing to do.
+    Busy,
+    /// The library is up: arrange the play order.
+    Ready,
+    /// The loaded index did not fit the card and is gone while a build
+    /// runs: the screens must leave what they showed of it.
+    Dropped,
+}
+
+impl Library {
+    /// Call once: it takes the listing and the arena, and stores the
+    /// library where [`get`] finds it.
+    #[inline(never)]
+    pub fn start(mut bus: Board, source: Source) {
+        // SAFETY: called once from `run`, so these are the only references.
+        let (listing, arena) = unsafe { (&mut *LISTING.0.get(), &mut *ARENA.0.get()) };
+        listing.magic = MAGIC;
+        let present = card::present(&mut bus);
+        LIBRARY.put_with(|| Self {
+            listing,
+            index: Index::new(arena),
+            tags: TAGS.put_with(Tags::default),
+            bus,
+            source,
+            detect: Detect::new(present),
+            card: None,
+            job: Job::Idle,
+            staged: Staged {
+                #[cfg(not(feature = "read-only"))]
+                file: None,
+                stage: [(0, [0; 512]); 3],
+                failed: false,
+            },
+            ready: false,
+            checked: false,
+            news: None,
+            resumed: None,
+            settings: Settings::default(),
+            path: [0; 384],
+            on_card: [0; CFG_BLOCKS],
+            rendered: None,
+            fingerprint: 0,
+            up_next: UpNext::new(),
+            edits: [None; EDITS],
+            queue_serial: 0,
+        });
+    }
+
+    /// Opens the card if one is in. The player must be stopped.
+    pub fn mount(&mut self) {
+        if card::present(&mut self.bus) {
+            self.insert();
+        }
+    }
+
+    /// The library is coming up: [`Library::step`] has work.
+    /// Queue edits wait for the player to settle ([`Library::sync_queue`]).
+    pub fn edits_waiting(&self) -> bool {
+        self.edits.iter().any(Option::is_some)
+    }
+
+    pub fn coming_up(&self) -> bool {
+        !matches!(self.job, Job::Idle)
+    }
+
+    /// The path of queue place `i`.
+    pub fn path_of<'b>(&self, i: usize, out: &'b mut [u8]) -> &'b str {
+        if self.resumed.is_some() {
+            let last = self.settings.last.as_str();
+            out[..last.len()].copy_from_slice(last.as_bytes());
+            return core::str::from_utf8(&out[..last.len()]).unwrap_or("");
+        }
+        match self.index.order(i) {
+            Some(n) => self.index.path(&mut IdxCard, Item::Track(n), out),
+            None => "",
+        }
+    }
+
+    /// Follows card detect: `Some(true)` once a card went in, `Some(false)`
+    /// once one came out. Only the detect pin: call inside the engine lock.
+    pub fn card_change(&mut self, elapsed_ms: u32) -> Option<bool> {
+        self.detect.update(card::present(&mut self.bus), elapsed_ms)
+    }
+
+    /// Opens the card that went in, or forgets the one that came out.
+    /// Call inside the engine lock with the player stopped.
+    pub fn follow_card(&mut self, inserted: bool) {
+        if inserted {
+            self.insert();
+        } else {
+            self.remove();
+        }
+    }
+
+    fn set(&mut self, state: State, code: u32) {
+        self.listing.state = state as u32;
+        self.listing.code = code;
+    }
+
+    fn remove(&mut self) {
+        self.abandon();
+        set_volume(None);
+        set_store(Store::None, None);
+        self.index.clear();
+        self.up_next.forget();
+        self.edits = [None; EDITS];
+        (self.ready, self.resumed, self.job) = (false, None, Job::Idle);
+        (self.checked, self.news) = (false, None);
+        self.listing.check = 0;
+        if let Some(card) = self.card.take() {
+            card.close(&mut self.bus);
+        }
+        self.listing.length = 0;
+        self.listing.entries = 0;
+        self.listing.index = [0; 5];
+        self.listing.how = 0;
+        self.set(State::Empty, 0);
+    }
+
+    fn insert(&mut self) {
+        self.remove();
+        match SdCard::open(&mut self.bus, self.source) {
+            Ok(sd) => {
+                self.card = Some(sd);
+                match self.list(sd) {
+                    Ok(()) => self.set(State::Listed, 0),
+                    Err(code) => self.set(State::VolumeFailed, code),
+                }
+            }
+            Err(error) => self.set(State::CardFailed, error_code(error)),
+        }
+    }
+
+    #[inline(never)]
+    fn list(&mut self, sd: SdCard) -> Result<(), u32> {
+        let drive = Drive {
+            bus: self.bus,
+            card: sd.0,
+        };
+        set_volume(Some(Volume::mount(drive).map_err(fs_code)?));
+        let vol = volume().ok_or(0u32)?;
+        self.listing.ms = [crate::board::now_ms(), 0, 0];
+        // SAFETY: the volume it was lent to before is gone; this is the
+        // only volume that uses it.
+        vol.lend_dir_cache(unsafe { &mut *DIR_CACHE.0.get() });
+        // SAFETY: as for DIR_CACHE; any bits are bytes, and the volume
+        // reads only the sectors it wrote there.
+        vol.lend_fat_cache(unsafe { (*FAT_CACHE.0.get()).assume_init_mut() });
+        let mut cursor = vol.root().cursor();
+        while let Some(entry) = vol.next_entry(&mut cursor).map_err(fs_code)? {
+            let mut text = Text(self.listing);
+            let _ = if entry.is_dir() {
+                writeln!(text, "D {}", entry.name())
+            } else {
+                writeln!(text, "F {} {}", entry.name(), entry.size())
+            };
+            self.listing.entries += 1;
+        }
+        // In place: a Settings by value would cost the mount's stack its
+        // size twice over.
+        self.on_card = [0; CFG_BLOCKS];
+        if !read_settings(&mut self.settings, &mut self.on_card) {
+            parse_settings(&mut self.settings, b"");
+        }
+        let census = Census::new(vol);
+        // An index file whose header is sound is used at once, before the
+        // census says whether it still fits the card.
+        self.job = match open_root(INDEX) {
+            Some(file) => {
+                let size = file.size();
+                set_store(Store::File, Some(file));
+                match self.index.restore(&mut IdxCard, None, size) {
+                    Some(built) => {
+                        self.news = Some(self.up(built, 1));
+                        Job::Check(census)
+                    }
+                    None => Job::Census(census),
+                }
+            }
+            None => Job::Census(census),
+        };
+        Ok(())
+    }
+
+    /// Finds the settings' last track by its path, to play it while the
+    /// library comes up. False if there is none.
+    #[inline(never)]
+    pub fn resume(&mut self) -> bool {
+        // With the index loaded at mount the play order starts it instead,
+        // found through the index ([`Library::arrange`]).
+        let Some(vol) = volume().filter(|_| !self.ready) else {
+            return false;
+        };
+        let Ok(entry) = vol.stat(self.settings.last.as_str()) else {
+            return false;
+        };
+        library::clear(self.tags);
+        let Found::Track(codec) = library::inspect(vol, &entry, self.tags) else {
+            return false;
+        };
+        let Ok(file) = vol.open_file(&entry) else {
+            return false;
+        };
+        let t = &self.tags;
+        let last = self.settings.last.as_str().as_bytes();
+        let name = &last[last.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1)..];
+        let album = t.album.as_str();
+        let artist = match (album.is_empty(), t.album_artist.is_empty()) {
+            (true, _) => "",
+            (false, true) => t.artist.as_str(),
+            (false, false) => t.album_artist.as_str(),
+        };
+        let mut r = Resumed {
+            file,
+            codec,
+            rg: ReplayGain {
+                track_gain: t.track_gain,
+                track_peak: t.track_peak,
+                album_gain: t.album_gain,
+                album_peak: t.album_peak,
+            },
+            text: [[0; RESUMED_TEXT]; 4],
+            lens: [0; 4],
+            place: 0,
+        };
+        // A string cut inside a character shows up to it (view.rs, utf8).
+        let strings = [
+            name,
+            t.title.as_str().as_bytes(),
+            album.as_bytes(),
+            artist.as_bytes(),
+        ];
+        for (i, s) in strings.into_iter().enumerate() {
+            let n = s.len().min(RESUMED_TEXT);
+            r.text[i][..n].copy_from_slice(&s[..n]);
+            r.lens[i] = n as u8;
+        }
+        self.resumed = Some(r);
+        true
+    }
+
+    /// String `which` of the resumed track (as `Index::text` numbers them)
+    /// and its codec's index.
+    pub fn resumed_text<'b>(&self, which: usize, out: &'b mut [u8]) -> (&'b [u8], u8) {
+        let Some(r) = &self.resumed else {
+            return (&out[..0], 0);
+        };
+        let n = usize::from(r.lens[which % 4]).min(out.len());
+        out[..n].copy_from_slice(&r.text[which % 4][..n]);
+        let codec = Codec::ALL.iter().position(|&c| c == r.codec).unwrap_or(0);
+        (&out[..n], codec as u8)
+    }
+
+    /// The library position at queue place `place`: none while the
+    /// resumed track plays outside the play order.
+    pub fn position_at(&self, place: usize) -> Option<usize> {
+        match self.resumed {
+            Some(_) => Some(RESUMED),
+            None => self.index.order(place),
+        }
+    }
+
+    /// The resumed track is playing, outside the play order.
+    pub fn resuming(&self) -> bool {
+        self.resumed.is_some()
+    }
+
+    /// Hands the queue from the resumed track to the play order: true
+    /// once `requeue` (the player's, inside the same lock) took it.
+    pub fn adopt(&mut self, requeue: impl FnOnce() -> bool) -> bool {
+        let resumed = self.resumed.take();
+        if requeue() {
+            return true;
+        }
+        self.resumed = resumed;
+        false
+    }
+
+    /// One slice of bringing the library up: call inside the engine lock
+    /// while [`Library::coming_up`].
+    #[inline(never)]
+    pub fn step(&mut self) -> Up {
+        if let Some(news) = self.news.take() {
+            return news;
+        }
+        let Some(vol) = volume() else {
+            return Up::Busy;
+        };
+        match &mut self.job {
+            Job::Idle | Job::Stale(_) => return Up::Busy,
+            Job::Census(census) | Job::Check(census) => {
+                if !census.step(vol, CENSUS_STEP) {
+                    return Up::Busy;
+                }
+                let counts = census.counts();
+                self.listing.ms[2] = crate::board::now_ms();
+                if !matches!(self.job, Job::Check(_)) {
+                    self.begin(counts, true);
+                } else if counts.fingerprint == self.index.built().fingerprint {
+                    (self.job, self.checked, self.listing.check) = (Job::Idle, true, 1);
+                } else {
+                    self.job = Job::Stale(counts);
+                }
+            }
+            Job::Build(counts, builder) => {
+                let counts = *counts;
+                let (index, tags, staged) = (&mut self.index, &mut *self.tags, &mut self.staged);
+                let step = BUILD
+                    .call(|t| (t.step)(builder, index, vol, tags, staged))
+                    .unwrap_or(Step::Failed);
+                match step {
+                    Step::Working => {}
+                    Step::Done(built) => {
+                        if let Store::Ram(_) = idx().store {
+                            return self.up(built, 3);
+                        }
+                        if self.commit() {
+                            return self.up(built, 2);
+                        }
+                        self.abandon();
+                        self.begin(counts, false);
+                    }
+                    Step::Failed if matches!(idx().store, Store::Ram(_)) => {
+                        self.index.clear();
+                        return self.up(library::Built::default(), 3);
+                    }
+                    Step::Failed => {
+                        self.abandon();
+                        self.begin(counts, false);
+                    }
+                }
+            }
+        }
+        Up::Busy
+    }
+
+    /// Starts a build: into a new `/NEOCE.IDX` when `file` and the card
+    /// takes writes, else into RAM.
+    fn begin(&mut self, counts: Counts, file: bool) {
+        let Some(vol) = volume() else {
+            return;
+        };
+        for stage in &mut self.staged.stage {
+            stage.0 = 0;
+        }
+        #[cfg(not(feature = "read-only"))]
+        {
+            self.staged.file = file.then(|| vol.create(b"NEOCE   IDX").ok()).flatten();
+        }
+        #[cfg(feature = "read-only")]
+        let _ = file;
+        #[cfg(not(feature = "read-only"))]
+        let on_card = self.staged.file.is_some();
+        #[cfg(feature = "read-only")]
+        let on_card = false;
+        // SAFETY: the old index, the only other user of the arena, goes
+        // with this one.
+        let arena = unsafe { &mut (&mut *ARENA.0.get())[..] };
+        let arena = if on_card {
+            arena
+        } else {
+            &mut arena[..RAM_FILE_AT]
+        };
+        self.index = Index::new(arena);
+        let builder = Builder::new(vol, &counts, &mut self.index);
+        // Nothing reads a new index file until it is committed and opened.
+        let store = if on_card {
+            Store::None
+        } else {
+            Store::Ram(self.index.file_start())
+        };
+        set_store(store, None);
+        self.staged.failed = false;
+        self.job = Job::Build(counts, builder);
+    }
+
+    /// Writes what is staged and makes the new `/NEOCE.IDX` the card's.
+    #[cfg(not(feature = "read-only"))]
+    fn commit(&mut self) -> bool {
+        // The streams were staged with Store::None set; write them out.
+        let staged = &mut self.staged;
+        let flushed = (0..3).all(|s| staged.flush(s)) && !staged.failed;
+        let (Some(file), Some(vol)) = (staged.file.take(), volume()) else {
+            return false;
+        };
+        let size = file.allocated(vol);
+        let size = (0..3)
+            .map(|s| staged.stage[s].0 * 512)
+            .max()
+            .unwrap_or(0)
+            .min(size);
+        if !flushed || vol.commit(file, size).is_err() {
+            return false;
+        }
+        match open_root(INDEX) {
+            Some(f) => {
+                set_store(Store::File, Some(f));
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[cfg(feature = "read-only")]
+    fn commit(&mut self) -> bool {
+        false
+    }
+
+    /// Gives back a half-written index file's clusters.
+    fn abandon(&mut self) {
+        #[cfg(not(feature = "read-only"))]
+        if let (Some(file), Some(vol)) = (self.staged.file.take(), volume()) {
+            let _ = vol.discard(file);
+        }
+    }
+
+    fn up(&mut self, built: library::Built, how: u32) -> Up {
+        self.job = Job::Idle;
+        self.ready = true;
+        // A loaded index is checked by the census; a built one is the card's.
+        self.checked = how != 1;
+        self.listing.ms[1] = crate::board::now_ms();
+        self.fingerprint = built.fingerprint as u32;
+        self.up_next.forget();
+        self.listing.index = [
+            built.folders,
+            built.tracks,
+            built.playlists,
+            built.dropped,
+            self.index.words_used() as u32,
+        ];
+        self.listing.how = how;
+        Up::Ready
+    }
+
+    /// Builds the play order from the settings, around the last track if
+    /// it is still on the card, and with the shuffle the settings keep.
+    /// Returns the place to start from and the frame to seek to.
+    #[inline(never)]
+    pub fn arrange(&mut self) -> (usize, u64) {
+        let s = &self.settings;
+        let card = &mut IdxCard;
+        let track = |index: &Index, path: &str| match index.find(&mut IdxCard, path) {
+            Some(Item::Track(p)) => Some(p),
+            _ => None,
+        };
+        let last = track(&self.index, s.last.as_str());
+        let first = track(&self.index, s.order_first.as_str());
+        let playlist = (s.scope == ScopeKind::Playlist)
+            .then(|| self.index.find(card, s.playlist.as_str()))
+            .flatten();
+        let at = |index: &Index, p: Option<usize>| {
+            p.and_then(|p| (0..index.order_len()).find(|&i| index.order(i) == Some(p)))
+        };
+        let place = match (s.scope, playlist, volume()) {
+            (ScopeKind::Playlist, Some(Item::Playlist(_)), Some(vol)) => {
+                let _ = import(&mut self.index, card, vol, s.playlist.as_str(), true);
+                at(&self.index, last)
+            }
+            (ScopeKind::Folder, ..) => self.index.set_scope(card, Scope::Folder, last),
+            (ScopeKind::Album, ..) => self.index.set_scope(card, Scope::Album, last),
+            _ => self.index.set_scope(card, Scope::All, last),
+        };
+        let place = if s.shuffle {
+            let seed = s.order_seed;
+            let first = at(&self.index, first).or(place);
+            self.index.shuffle(seed, first);
+            at(&self.index, last)
+        } else {
+            place
+        };
+        let queue = &mut self.settings.queue;
+        if queue.index != self.fingerprint {
+            queue.clear();
+        }
+        self.splice(place.unwrap_or(0));
+        match place {
+            Some(p) => (p, self.settings.last_frame),
+            None => (0, 0),
+        }
+    }
+
+    /// The play order was made afresh, the player to start at `place`:
+    /// the queue goes back in after it.
+    fn splice(&mut self, place: usize) -> usize {
+        let tracks = self.index.tracks();
+        let before = self.settings.queue;
+        if self.index.order_len() > 0 {
+            self.up_next
+                .splice(&mut self.index, &mut self.settings.queue, place, tracks);
+        }
+        self.queue_changed(&before);
+        place
+    }
+
+    fn queue_changed(&mut self, before: &neo_playback::settings::Queued) {
+        if self.settings.queue != *before {
+            self.queue_serial = self.queue_serial.wrapping_add(1);
+            crate::settings_changed();
+        }
+    }
+
+    /// Asks for a change to the queue, made at the next
+    /// [`Library::sync_queue`]. False when too many wait.
+    pub fn edit_queue(&mut self, edit: Edit) -> bool {
+        match self.edits.iter_mut().find(|e| e.is_none()) {
+            Some(slot) => {
+                *slot = Some(edit);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The tracks queued, by library position, in turn.
+    pub fn queued(&self) -> &[u16] {
+        self.settings.queue.tracks()
+    }
+
+    /// Follows the player's cursor and makes the changes asked for, when
+    /// the player is `settled` (`Player::settled`). True when the places
+    /// after the cursor changed: the player must requeue at `cursor`.
+    /// Before the play order is up, the changes go to the settings alone;
+    /// while the player is not settled, only the tracks it reached leave.
+    #[inline(never)]
+    pub fn sync_queue(&mut self, settled: bool, cursor: usize) -> bool {
+        if settled && self.resumed.is_none() && matches!(self.job, Job::Stale(_)) {
+            return self.give_way(cursor);
+        }
+        let up = self.ready && self.resumed.is_none();
+        let before = self.settings.queue;
+        if up && !settled {
+            self.up_next.passed(&mut self.settings.queue, cursor);
+            self.queue_changed(&before);
+            return false;
+        }
+        let queue = &mut self.settings.queue;
+        let mut moved = up && self.up_next.follow(&mut self.index, queue, cursor);
+        for i in 0..EDITS {
+            let Some(edit) = self.edits[i].take() else {
+                continue;
+            };
+            let order = &mut self.index;
+            match edit {
+                // A position is of the index: none to queue until it is up.
+                Edit::Put { position, next } if up => {
+                    moved |= self.up_next.put(order, queue, usize::from(position), next);
+                    queue.index = self.fingerprint;
+                }
+                Edit::Put { .. } => {}
+                Edit::Remove(i) if up => moved |= self.up_next.remove(order, queue, usize::from(i)),
+                Edit::Remove(i) => {
+                    queue.remove(usize::from(i));
+                }
+            }
+        }
+        self.queue_changed(&before);
+        moved
+    }
+
+    /// The census found that the loaded index no longer fits the card:
+    /// the track at the player's `cursor` plays on alone, as at power-on,
+    /// while a build replaces the index. True when the player must
+    /// requeue at `cursor` (`Player::requeue`); call with it settled.
+    #[inline(never)]
+    fn give_way(&mut self, cursor: usize) -> bool {
+        let Job::Stale(counts) = self.job else {
+            return false;
+        };
+        self.resumed = self
+            .index
+            .order(cursor)
+            .and_then(|position| self.resumed_at(position, cursor));
+        (self.ready, self.listing.how, self.listing.check) = (false, 0, 2);
+        self.up_next.forget();
+        self.begin(counts, true);
+        self.news = Some(Up::Dropped);
+        self.resumed.is_some()
+    }
+
+    /// The track at library position `position` as the resumed track, at
+    /// queue place `place`; the settings' last track becomes its path.
+    fn resumed_at(&mut self, position: usize, place: usize) -> Option<Resumed> {
+        let entry = self.index.entry(&mut IdxCard, position)?;
+        let mut r = Resumed {
+            file: self.open_track(position)?,
+            codec: entry.codec(),
+            rg: entry.rg,
+            text: [[0; RESUMED_TEXT]; 4],
+            lens: [0; 4],
+            place,
+        };
+        for (i, text) in r.text.iter_mut().enumerate() {
+            r.lens[i] = self.index.text(&mut IdxCard, Item::Track(position), i, text).len() as u8;
+        }
+        let path = self
+            .index
+            .path(&mut IdxCard, Item::Track(position), &mut self.path);
+        self.settings.last = Path::new(path);
+        Some(r)
+    }
+
+    /// Opens the track at library position `position`; until the census
+    /// has checked a loaded index, only if its directory records are still
+    /// the ones the index was built from (`Index::open_checked`).
+    pub fn open_track(&self, position: usize) -> Option<File> {
+        let vol = volume()?;
+        if self.checked {
+            self.index.open(&mut IdxCard, vol, Item::Track(position))
+        } else {
+            self.index.open_checked(&mut IdxCard, vol, position)
+        }
+    }
+
+    /// The index, for the interface to browse.
+    pub fn index(&self) -> &Index<'static> {
+        &self.index
+    }
+
+    /// A string of `item` (see `Index::text`), through the cache.
+    pub fn text<'b>(&self, item: Item, which: usize, out: &'b mut [u8]) -> &'b [u8] {
+        self.index.text(&mut IdxCard, item, which, out)
+    }
+
+    /// Plays the folder of library position `position` from it (the
+    /// interface's choice of a track): returns its place in the order.
+    #[inline(never)]
+    pub fn play_folder(&mut self, position: usize, seed: u32) -> usize {
+        self.settings.scope = ScopeKind::Folder;
+        let place = self
+            .index
+            .set_scope(&mut IdxCard, Scope::Folder, Some(position));
+        let place = self.shuffled(place, seed);
+        self.splice(place)
+    }
+
+    /// Plays the playlist `playlist`; `None` if it holds no track.
+    #[inline(never)]
+    pub fn play_playlist(&mut self, playlist: u32, seed: u32) -> Option<usize> {
+        let path = self
+            .index
+            .path(&mut IdxCard, Item::Playlist(playlist), &mut self.path);
+        let vol = volume()?;
+        import(&mut self.index, &mut IdxCard, vol, path, true).ok()?;
+        if self.index.order_len() == 0 {
+            return None;
+        }
+        self.settings.scope = ScopeKind::Playlist;
+        self.settings.playlist = Path::new(path);
+        let place = self.shuffled(Some(0), seed);
+        Some(self.splice(place))
+    }
+
+    /// What playlist `playlist` resolves to, leaving the order alone.
+    #[inline(never)]
+    pub fn playlist_stats(&mut self, playlist: u32) -> neo_playlist::Stats {
+        let path = self
+            .index
+            .path(&mut IdxCard, Item::Playlist(playlist), &mut self.path);
+        match volume() {
+            Some(vol) => import(&mut self.index, &mut IdxCard, vol, path, false).unwrap_or_default(),
+            None => neo_playlist::Stats::default(),
+        }
+    }
+
+    /// Shuffles the order or restores it (as the settings now say),
+    /// keeping library position `position`: its new place.
+    #[inline(never)]
+    pub fn reorder(&mut self, position: usize, seed: u32) -> usize {
+        let card = &mut IdxCard;
+        let place = match self.settings.scope {
+            ScopeKind::Playlist => {
+                let path = self.settings.playlist;
+                if let Some(vol) = volume() {
+                    let _ = import(&mut self.index, card, vol, path.as_str(), true);
+                }
+                (0..self.index.order_len()).find(|&i| self.index.order(i) == Some(position))
+            }
+            ScopeKind::Folder => self.index.set_scope(card, Scope::Folder, Some(position)),
+            ScopeKind::Album => self.index.set_scope(card, Scope::Album, Some(position)),
+            ScopeKind::All => self.index.set_scope(card, Scope::All, Some(position)),
+        };
+        let place = self.shuffled(place, seed);
+        self.splice(place)
+    }
+
+    /// Shuffles with `seed`, the track at `place` first, and keeps both in
+    /// the settings so the order comes back at power-on.
+    fn shuffled(&mut self, place: Option<usize>, seed: u32) -> usize {
+        if !self.settings.shuffle {
+            return place.unwrap_or(0);
+        }
+        let first = place.and_then(|p| self.index.order(p));
+        let path = match first {
+            Some(n) => self
+                .index
+                .path(&mut IdxCard, Item::Track(n), &mut self.path),
+            None => "",
+        };
+        self.settings.order_first = Path::new(path);
+        self.settings.order_seed = seed;
+        self.index.shuffle(seed, place);
+        0
+    }
+
+    /// The file at library position `position`, where its cover picture
+    /// is and where its tags' lyrics are, read from its tags again (the
+    /// index keeps neither).
+    #[inline(never)]
+    pub fn media_of(&mut self, position: usize) -> Option<Media> {
+        let file = self.open_track(position)?;
+        let vol = volume()?;
+        let mut source = library::VolumeFile { volume: vol, file };
+        library::clear(self.tags);
+        if !library::read_tags(&mut source, self.tags) {
+            return None;
+        }
+        Some(Media {
+            file: source.file,
+            cover: self.tags.cover.take().map(|c| c.location),
+            lyrics: self.tags.lyrics.take(),
+        })
+    }
+
+    /// The size of the file at library position `position`.
+    pub fn file_size(&self, position: usize) -> u64 {
+        self.index.entry(&mut IdxCard, position).map_or(0, |e| {
+            u64::from(e.location[1]) | u64::from(e.location[2] & 0xFF) << 32
+        })
+    }
+
+    /// Writes `/NEOCE.CFG` when the settings changed: in place when the
+    /// file is large enough, else as a new 4 KiB file. A half-written
+    /// index file blocks the second way until it is done (one new file
+    /// at a time), so it is tried again later.
+    #[cfg(not(feature = "read-only"))]
+    #[inline(never)]
+    pub fn save(&mut self) -> bool {
+        self.render();
+        loop {
+            match self.save_step() {
+                Some(true) => return true,
+                Some(false) => {}
+                None => return false,
+            }
+        }
+    }
+
+    /// Writes the first block of `/NEOCE.CFG` that differs from the
+    /// settings, so a caller can take the engine lock a block at a time:
+    /// Some(true) once the card holds them, None on a failure.
+    #[cfg(not(feature = "read-only"))]
+    pub fn save_step(&mut self) -> Option<bool> {
+        let (text, len) = self.settings_text()?;
+        let vol = volume()?;
+        match open_root(SETTINGS) {
+            Some(mut file) if file.size() >= len as u64 => {
+                let end = (file.size() as usize).min(MAX_BYTES).div_ceil(512);
+                let Some(i) = (0..end).find(|&i| block_hash(text, i) != self.on_card[i]) else {
+                    return Some(true);
+                };
+                let block: &[u8; 512] = text[i * 512..i * 512 + 512].try_into().ok()?;
+                file.seek((i * 512) as u64);
+                vol.rewrite(&mut file, block).ok()?;
+                self.on_card[i] = block_hash(text, i);
+                Some(false)
+            }
+            _ if self.staged.file.is_none() => {
+                vol.create(b"NEOCE   CFG")
+                    .and_then(|mut file| {
+                        vol.write_at(&mut file, 0, &text[..])?;
+                        vol.commit(file, MAX_BYTES as u64)
+                    })
+                    .ok()?;
+                for (i, hash) in self.on_card.iter_mut().enumerate() {
+                    *hash = block_hash(text, i);
+                }
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// Writes the settings' text, then newlines to MAX_BYTES (the reader
+    /// looks at that much at most), into the save's buffer: in the build
+    /// overlay, so on the thread and outside the engine lock, once a save.
+    #[cfg_attr(feature = "read-only", allow(dead_code))]
+    pub fn render(&mut self) {
+        let settings = &self.settings;
+        self.rendered = BUILD.call(|t| (t.write)(settings, cfg_text())).flatten();
+    }
+
+    /// The text [`Library::render`] made, and its length.
+    #[cfg_attr(feature = "read-only", allow(dead_code))]
+    fn settings_text(&self) -> Option<(&'static mut [u8; MAX_BYTES], usize)> {
+        Some((cfg_text(), self.rendered?))
+    }
+
+    #[cfg(feature = "read-only")]
+    pub fn save(&mut self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "read-only")]
+    pub fn save_step(&mut self) -> Option<bool> {
+        None
+    }
+
+    /// Before the power goes: a half-written index file gives its
+    /// clusters back, then the settings are written.
+    pub fn power_off(&mut self) {
+        self.abandon();
+        self.save();
+    }
+
+    /// Before a computer takes the card over USB: as at power off, then
+    /// the card is closed and forgotten as if it came out. Card detect
+    /// keeps its state; [`Library::follow_card`] opens the card again.
+    /// Call inside the engine lock with the player stopped.
+    pub fn eject(&mut self) {
+        self.power_off();
+        self.remove();
+    }
+
+    pub fn source(&self) -> Source {
+        self.source
+    }
+
+    /// The index's RAM as bytes, for a USB session's transfers, which
+    /// run with the card ejected and no index.
+    pub fn lend_arena(&mut self) -> &mut [u8] {
+        let words = self.index.lend();
+        // SAFETY: u8 has no alignment, and the bytes are the words'.
+        unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast(), words.len() * 2) }
+    }
+}
+
+/// One of the image's files in the card's root, open.
+#[inline(never)]
+fn open_root(path: &str) -> Option<File> {
+    let vol = volume()?;
+    let entry = vol.stat(path).ok()?;
+    vol.open_file(&entry).ok()
+}
+
+/// Reads `/NEOCE.CFG` into `into` and the hash of each of its blocks
+/// into `on_card`; false, leaving both as they were, without one.
+fn read_settings(into: &mut Settings, on_card: &mut [u32; CFG_BLOCKS]) -> bool {
+    let Some(mut file) = open_root(SETTINGS) else {
+        return false;
+    };
+    let Some(vol) = volume() else {
+        return false;
+    };
+    let text = cfg_text();
+    let Ok(n) = vol.read(&mut file, text) else {
+        return false;
+    };
+    for (i, hash) in on_card.iter_mut().enumerate().take(n / 512) {
+        *hash = block_hash(text, i);
+    }
+    parse_settings(into, &text[..n]);
+    true
+}
+
+/// [`Settings::read`] from the "build" overlay: 2 KB that runs once a
+/// mount. Without the overlay the settings stay as they were.
+fn parse_settings(into: &mut Settings, text: &[u8]) {
+    BUILD.call(|t| (t.settings)(into, text));
+}
+
+fn error_code(error: neo_hal::mmc::Error) -> u32 {
+    use neo_hal::mmc::Error::*;
+    match error {
+        NoCard => 1,
+        Timeout => 2,
+        Crc => 3,
+        Data(_) => 4,
+        Busy => 5,
+        Card(_) => 6,
+        Locked => 7,
+        Range => 8,
+    }
+}
+
+fn fs_code(error: neo_fs::Error<neo_hal::mmc::Error>) -> u32 {
+    use neo_fs::Error::*;
+    match error {
+        Device(error) => 0x100 | error_code(error),
+        NoFilesystem => 1,
+        Corrupt => 2,
+        NotFound => 3,
+        NotADirectory => 4,
+        NotAFile => 5,
+        Full => 6,
+        Unsupported => 7,
+    }
+}

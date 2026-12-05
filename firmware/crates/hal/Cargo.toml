@@ -1,0 +1,27 @@
+[package]
+name = "neo-hal"
+description = "Core-0 drivers for the Fosi DAP Neo: GPIO, clocks, power hold, panel, backlight, keys and wheel, audio, storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["sd-write"]
+# Block writes to the microSD card (neo_fs::BlockWrite for a card's
+# Drive). Untested on hardware; the internal eMMC has no write path but
+# FirmwareArea either way.
+sd-write = []
+# The panel bus at the ST7789V's shortest write cycle instead of the
+# default, which is never faster than stock (src/panel.rs, Timing).
+fast-panel = []
+
+[dependencies]
+neo-core = { path = "../core" }
+neo-fs = { path = "../fs" }
+neo-link = { path = "../link" }
+neo-hal-regs = { path = "../hal-regs" }
+
+[dev-dependencies]
+neo-hal-regs = { path = "../hal-regs", features = ["fake"] }

@@ -1,0 +1,61 @@
+# Bluetooth and the clock: the Bluetooth screen off, on and searching,
+# a scan's devices, pairing, a link, forgetting; the Clock screen, an
+# edit of the date and the time, and 12-hour time in the status bar.
+play 0
+wheel 5
+press ok                    # Settings
+wheel 3
+shot settings_bt_row
+press ok                    # Bluetooth
+shot bt_off
+press ok                    # on: no device saved
+wait 1600                   # the toast goes
+shot bt_on_idle
+wheel 2
+press ok                    # Pair new device: the scan starts
+btfound off
+btscan on
+shot bt_scan_searching
+btfound Headphones, Living room speaker, Earbuds
+btscan off
+shot bt_scan_found
+wheel 1
+press ok                    # pair with the speaker
+shot bt_pairing
+bt connected
+shot bt_connected
+press back
+shot settings_bt_connected
+press ok
+wheel 3
+press ok                    # Forget device
+shot bt_forgot
+wheel 1
+press ok                    # Auto-off: 10 min to Never
+shot bt_auto_off_never
+press back
+wheel 1
+press ok                    # Clock
+shot clock
+press ok                    # edit the date: the year first
+wheel 1
+press ok                    # the month
+wheel 2
+shot clock_edit_month
+press ok
+wheel -3                    # the day
+press ok                    # set
+shot clock_date_set
+wheel 2
+press ok                    # 12-hour time
+shot clock_12h
+wheel -1
+press ok                    # edit the time
+wheel 5
+press ok
+wheel -41
+shot clock_edit_minute
+press ok
+shot clock_time_set
+press back
+shot settings_clock_12h

@@ -1,0 +1,71 @@
+name: Core-1 firmware
+
+# Builds the core-1 decoder programs, checks codec pins and licences, runs
+# the host harness (ASan, UBSan) against ffmpeg and runs the built images
+# under Unicorn against the host harness. See firmware/core1/PORTING.md.
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-core1-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core1:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    name: Build and test core-1 programs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: firmware/core1
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install arm-none-eabi-gcc 13.2.1, newlib, ffmpeg and the emulator
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi ffmpeg
+          python -m pip install capstone==5.0.7 unicorn==2.1.4
+          arm-none-eabi-gcc --version | head -n 1
+          ffmpeg -version | head -n 1
+
+      - name: Build core-1 programs and the host harness
+        run: make all
+
+      - name: Check codec pins and licences
+        run: make check-upstream
+
+      - name: Host harness against ffmpeg
+        run: make check-host
+
+      - name: Unicorn harness against the host harness
+        run: make check-emu
+
+      - name: Keep outputs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core1-build
+          path: |
+            firmware/core1/build/out
+            firmware/core1/build/vectors/manifest.json
+            firmware/core1/build/*.map
+          if-no-files-found: ignore

@@ -1,0 +1,46 @@
+# Settings, the EQ's preset list, DAC filter, Power Profile, Bluetooth hold.
+play 0
+wheel 5
+press ok
+shot settings
+press ok                    # Equalizer
+shot eq_off
+wheel 7                     # Acoustic: the graph shows its curve
+shot eq_acoustic_preview
+press ok                    # plays it and goes back
+shot eq_acoustic_set
+wheel 1
+press ok                    # DAC filter
+shot dac_filter
+wheel 3
+press ok
+shot dac_filter_set
+press back
+wheel 1
+press ok                    # Power Profile
+shot power_profile
+power 80 30 10
+shot power_custom
+press back
+down power
+wait 380                    # held 400 ms: the down took 20
+shot bt_hold
+wait 400
+shot bt_toast_on
+up power
+wait 1500
+shot settings_bt_on
+theme light
+shot settings_light
+theme dark
+wheel 7                     # Output gain, then Balance, at the end
+press ok                    # high
+shot settings_gain_high
+wheel 1
+press ok                    # Balance
+shot balance
+wheel -3
+press ok                    # left 3 dB louder
+shot balance_left_3
+press back
+shot settings_balance

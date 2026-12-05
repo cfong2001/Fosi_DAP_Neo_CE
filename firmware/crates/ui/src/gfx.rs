@@ -1,0 +1,676 @@
+//! Rectangles, the framebuffer trait and antialiased drawing over it.
+//!
+//! Everything draws into a [`Canvas`]: a framebuffer plus a clip rectangle.
+//! Edges are antialiased by blending into the pixels already there, which
+//! is what lets one glyph mask or corner land on any ground (CE baked its
+//! edges toward a fixed grey because its blitter could not read back).
+
+use crate::state::Cover;
+
+pub const WIDTH: i16 = 240;
+pub const HEIGHT: i16 = 320;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Rect {
+    pub x: i16,
+    pub y: i16,
+    pub w: i16,
+    pub h: i16,
+}
+
+impl Rect {
+    pub const SCREEN: Rect = Rect::new(0, 0, WIDTH, HEIGHT);
+
+    pub const fn new(x: i16, y: i16, w: i16, h: i16) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub const fn right(&self) -> i16 {
+        self.x + self.w
+    }
+
+    pub const fn bottom(&self) -> i16 {
+        self.y + self.h
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.w <= 0 || self.h <= 0
+    }
+
+    pub fn intersect(&self, o: &Rect) -> Rect {
+        let x = self.x.max(o.x);
+        let y = self.y.max(o.y);
+        let r = self.right().min(o.right());
+        let b = self.bottom().min(o.bottom());
+        Rect::new(x, y, (r - x).max(0), (b - y).max(0))
+    }
+
+    pub fn union(&self, o: &Rect) -> Rect {
+        if self.is_empty() {
+            return *o;
+        }
+        if o.is_empty() {
+            return *self;
+        }
+        let x = self.x.min(o.x);
+        let y = self.y.min(o.y);
+        Rect::new(
+            x,
+            y,
+            self.right().max(o.right()) - x,
+            self.bottom().max(o.bottom()) - y,
+        )
+    }
+
+    pub fn contains(&self, x: i16, y: i16) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+
+    pub fn inset(&self, dx: i16, dy: i16) -> Rect {
+        Rect::new(self.x + dx, self.y + dy, self.w - 2 * dx, self.h - 2 * dy)
+    }
+
+    fn area(&self) -> i32 {
+        if self.is_empty() {
+            0
+        } else {
+            i32::from(self.w) * i32::from(self.h)
+        }
+    }
+}
+
+/// RGB565 pixels for full-width rows of the 240 x 320 screen. A buffer
+/// may hold the whole screen or one band of it, so the device can render
+/// in strips when RAM is short: the renderer clips everything to `rows`.
+pub trait Framebuffer {
+    /// The screen rows this buffer holds.
+    fn rows(&self) -> core::ops::Range<i16>;
+    /// Row `y` (inside [`Framebuffer::rows`]): 240 pixels.
+    fn row_mut(&mut self, y: i16) -> &mut [u16];
+    /// Pixels `x0..x1` of row `y` set to `color`. A buffer may do this
+    /// faster than a pixel at a time.
+    fn fill_span(&mut self, y: i16, x0: usize, x1: usize, color: u16) {
+        self.row_mut(y)[x0..x1].fill(color);
+    }
+}
+
+/// A band of rows starting at screen row `top`, over a caller's buffer of
+/// whole rows. With `top` 0 and 76,800 pixels it is the full screen.
+pub struct Band<'a> {
+    pub top: i16,
+    pub pixels: &'a mut [u16],
+}
+
+impl Framebuffer for Band<'_> {
+    fn rows(&self) -> core::ops::Range<i16> {
+        self.top..self.top + (self.pixels.len() / WIDTH as usize) as i16
+    }
+
+    fn row_mut(&mut self, y: i16) -> &mut [u16] {
+        let start = (y - self.top) as usize * WIDTH as usize;
+        &mut self.pixels[start..start + WIDTH as usize]
+    }
+}
+
+/// Mixes `fg` over `bg` with coverage `alpha` (0 none, 255 all), per channel.
+pub fn blend(bg: u16, fg: u16, alpha: u8) -> u16 {
+    match alpha {
+        0 => bg,
+        255 => fg,
+        _ => {
+            let a = u32::from(alpha) + 1;
+            let mix = |shift: u32, mask: u32| {
+                let b = (u32::from(bg) >> shift) & mask;
+                let f = (u32::from(fg) >> shift) & mask;
+                ((b * (256 - a) + f * a) >> 8) << shift
+            };
+            (mix(11, 31) | mix(5, 63) | mix(0, 31)) as u16
+        }
+    }
+}
+
+/// 8-bit channels to RGB565.
+pub const fn rgb(r: u8, g: u8, b: u8) -> u16 {
+    ((r as u16 >> 3) << 11) | ((g as u16 >> 2) << 5) | (b as u16 >> 3)
+}
+
+/// CE's cover contrast (`patches/player_ui/artwork.c`): each RGB565
+/// component scaled by 1.20 about its midpoint, saturating.
+pub fn contrast(word: u16) -> u16 {
+    let gain = |v: u16, top: i32| {
+        (120 * i32::from(v) - 10 * top + 50)
+            .div_euclid(100)
+            .clamp(0, top) as u16
+    };
+    gain(word >> 11, 31) << 11 | gain((word >> 5) & 63, 63) << 5 | gain(word & 31, 31)
+}
+
+/// Where an image of `w` x `h` lands scaled into `rect`: aspect kept,
+/// as large as fits, centred.
+pub fn fit(rect: Rect, w: u16, h: u16) -> Rect {
+    let (sw, sh) = (i32::from(w.max(1)), i32::from(h.max(1)));
+    let (bw, bh) = (i32::from(rect.w), i32::from(rect.h));
+    let (dw, dh) = if sw * bh >= sh * bw {
+        (bw, (bw * sh / sw).max(1))
+    } else {
+        ((bh * sw / sh).max(1), bh)
+    };
+    Rect::new(
+        rect.x + ((bw - dw) / 2) as i16,
+        rect.y + ((bh - dh) / 2) as i16,
+        dw as i16,
+        dh as i16,
+    )
+}
+
+fn isqrt(n: u32) -> u32 {
+    if n == 0 {
+        return 0;
+    }
+    let mut x = n;
+    let mut y = x.div_ceil(2);
+    while y < x {
+        x = y;
+        y = (x + n / x) / 2;
+    }
+    x
+}
+
+/// Coverage (0..=255) of pixel (x, y) by a disc centred at (cx, cy) with
+/// radius r, all three in 1/16 px: a one-pixel ramp across the edge.
+fn disc_alpha(x: i16, y: i16, cx: i32, cy: i32, r: i32) -> u8 {
+    let dx = i32::from(x) * 16 + 8 - cx;
+    let dy = i32::from(y) * 16 + 8 - cy;
+    let d2 = dx * dx + dy * dy;
+    // Off the ramp, no square root: isqrt(d2) <= r - 8 is d2 < (r - 7)^2.
+    if r > 7 && d2 < (r - 7) * (r - 7) {
+        return 255;
+    }
+    if d2 >= (r + 8) * (r + 8) {
+        return 0;
+    }
+    let d = isqrt(d2 as u32) as i32;
+    ((r - d + 8).clamp(0, 16) * 255 / 16) as u8
+}
+
+/// A framebuffer with a clip rectangle.
+pub struct Canvas<'a, F: Framebuffer + ?Sized> {
+    fb: &'a mut F,
+    clip: Rect,
+}
+
+impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
+    pub fn new(fb: &'a mut F, clip: Rect) -> Self {
+        let rows = fb.rows();
+        let band = Rect::new(0, rows.start, WIDTH, rows.end - rows.start);
+        Self {
+            clip: clip.intersect(&band).intersect(&Rect::SCREEN),
+            fb,
+        }
+    }
+
+    pub fn clip(&self) -> Rect {
+        self.clip
+    }
+
+    /// Runs `f` with the clip narrowed to `rect`.
+    pub fn clipped<R>(&mut self, rect: Rect, f: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = self.clip;
+        self.clip = saved.intersect(&rect);
+        let out = f(self);
+        self.clip = saved;
+        out
+    }
+
+    pub fn fill(&mut self, rect: Rect, color: u16) {
+        let r = rect.intersect(&self.clip);
+        for y in r.y..r.bottom() {
+            self.fb
+                .fill_span(y, r.x as usize, r.right() as usize, color);
+        }
+    }
+
+    pub fn blend_pixel(&mut self, x: i16, y: i16, color: u16, alpha: u8) {
+        if alpha == 0
+            || x < self.clip.x
+            || y < self.clip.y
+            || x >= self.clip.right()
+            || y >= self.clip.bottom()
+        {
+            return;
+        }
+        let p = &mut self.fb.row_mut(y)[x as usize];
+        *p = blend(*p, color, alpha);
+    }
+
+    pub fn put(&mut self, x: i16, y: i16, color: u16) {
+        self.blend_pixel(x, y, color, 255);
+    }
+
+    /// A filled rectangle with antialiased corners of `radius` px.
+    pub fn round_rect(&mut self, rect: Rect, radius: i16, color: u16) {
+        let radius = radius.min(rect.w / 2).min(rect.h / 2).max(0);
+        let r = rect.intersect(&self.clip);
+        let rr = i32::from(radius) * 16;
+        for y in r.y..r.bottom() {
+            let cy = if y < rect.y + radius {
+                Some(rect.y + radius)
+            } else if y >= rect.bottom() - radius {
+                Some(rect.bottom() - radius)
+            } else {
+                None
+            };
+            let Some(cy) = cy else {
+                self.fill(Rect::new(r.x, y, r.w, 1), color);
+                continue;
+            };
+            // The corners pixel by pixel, the straight run between as a span.
+            let (left, right) = (rect.x + radius, rect.right() - radius);
+            self.fill(Rect::new(left, y, right - left, 1), color);
+            for x in (r.x..left.min(r.right())).chain(right.max(r.x)..r.right()) {
+                let cx = if x < left { left } else { right };
+                let a = disc_alpha(x, y, i32::from(cx) * 16, i32::from(cy) * 16, rr);
+                self.blend_pixel(x, y, color, a);
+            }
+        }
+    }
+
+    /// A rounded outline `width` px wide over whatever is inside it.
+    pub fn round_outline(&mut self, rect: Rect, radius: i16, width: i16, color: u16) {
+        let inner = rect.inset(width, width);
+        let r = rect.intersect(&self.clip);
+        let ro = i32::from(radius) * 16;
+        let ri = i32::from(radius - width).max(0) * 16;
+        let (left, right) = (rect.x + radius, rect.right() - radius);
+        for y in r.y..r.bottom() {
+            // Rows above and below the hole are solid between the corners.
+            let solid = y < inner.y || y >= inner.bottom();
+            let cy = if y < rect.y + radius {
+                Some(rect.y + radius)
+            } else if y >= rect.bottom() - radius {
+                Some(rect.bottom() - radius)
+            } else {
+                None
+            };
+            let Some(cy) = cy else {
+                if solid {
+                    self.fill(Rect::new(r.x, y, r.w, 1), color);
+                } else {
+                    self.fill(Rect::new(r.x, y, (inner.x - r.x).max(0), 1), color);
+                    let x0 = inner.right().max(r.x);
+                    self.fill(Rect::new(x0, y, (r.right() - x0).max(0), 1), color);
+                }
+                continue;
+            };
+            if solid {
+                self.fill(Rect::new(left, y, right - left, 1), color);
+            }
+            // The corners pixel by pixel.
+            let cy = i32::from(cy) * 16;
+            for x in (r.x..left.min(r.right())).chain(right.max(r.x)..r.right()) {
+                let cx = i32::from(if x < left { left } else { right }) * 16;
+                let outer = i32::from(disc_alpha(x, y, cx, cy, ro));
+                let hole = i32::from(disc_alpha(x, y, cx, cy, ri));
+                self.blend_pixel(x, y, color, (outer - hole).max(0) as u8);
+            }
+        }
+    }
+
+    /// A filled disc; centre and radius in 1/16 px.
+    pub fn disc(&mut self, cx: i32, cy: i32, r: i32, color: u16) {
+        let x0 = ((cx - r) / 16 - 1) as i16;
+        let y0 = ((cy - r) / 16 - 1) as i16;
+        let n = (2 * r / 16 + 3) as i16;
+        for y in y0..y0 + n {
+            for x in x0..x0 + n {
+                self.blend_pixel(x, y, color, disc_alpha(x, y, cx, cy, r));
+            }
+        }
+    }
+
+    /// A 4-bit coverage mask (high nibble first, rows padded to a byte)
+    /// with its top-left at (x, y), inked in `color`.
+    pub fn mask(&mut self, x: i16, y: i16, w: u8, h: u8, data: &[u8], color: u16) {
+        let stride = usize::from(w).div_ceil(2);
+        // The columns inside the clip, as blend_pixel would keep them.
+        let first = (self.clip.x - x).clamp(0, i16::from(w));
+        let last = (self.clip.right() - x).clamp(first, i16::from(w));
+        if first == last {
+            return;
+        }
+        for row in 0..i16::from(h) {
+            let py = y + row;
+            if py < self.clip.y || py >= self.clip.bottom() {
+                continue;
+            }
+            let line = &data[row as usize * stride..][..stride];
+            let out = &mut self.fb.row_mut(py)[(x + first) as usize..(x + last) as usize];
+            for (col, p) in (first..last).zip(out) {
+                let byte = line[col as usize / 2];
+                let level = if col % 2 == 0 { byte >> 4 } else { byte & 15 };
+                match level {
+                    0 => {}
+                    15 => *p = color,
+                    _ => *p = blend(*p, color, level * 17),
+                }
+            }
+        }
+    }
+
+    /// The soft shadow under a cover drawn at `image`, over `ground`, and
+    /// `ground` across the rest of `bounds`: the box dropped `SHADOW_DROP`
+    /// px and blurred `SHADOW` px past its edges, from the baked `corner`
+    /// mask (mirrored to all four corners) and `edge` profile
+    /// (`neo_ui_assets::SHADOW_CORNER`, `SHADOW_EDGE`), in `color` at
+    /// `strength` (255 full). The cover drawn over it hides the inside,
+    /// which is left as it is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shadow(
+        &mut self,
+        bounds: Rect,
+        image: Rect,
+        corner: &[u8],
+        edge: &[u8],
+        color: u16,
+        strength: u8,
+        ground: u16,
+    ) {
+        use neo_ui_assets::{SHADOW, SHADOW_DROP, SHADOW_RADIUS};
+        let (s, r) = (i16::from(SHADOW), i16::from(SHADOW_RADIUS));
+        let stride = ((s + r) as usize).div_ceil(2);
+        let level = |data: &[u8], stride: usize, x: i16, y: i16| {
+            let byte = data[y as usize * stride + x as usize / 2];
+            usize::from(if x % 2 == 0 { byte >> 4 } else { byte & 15 })
+        };
+        let edge_level = |d: i16| {
+            if d < s {
+                level(edge, (s as usize).div_ceil(2), d, 0)
+            } else {
+                15
+            }
+        };
+        // Every pixel lands on `ground`: 16 colours, one per coverage.
+        let mut lut = [ground; 16];
+        for (cov, c) in lut.iter_mut().enumerate().skip(1) {
+            *c = blend(ground, color, (cov as u32 * u32::from(strength) / 15) as u8);
+        }
+        let b = Rect::new(image.x, image.y + i16::from(SHADOW_DROP), image.w, image.h);
+        // Distance into the shadow from its outer edge, in a corner or edge
+        // zone; `None` in the middle, where the shadow is full.
+        let zone = |v: i16, lo: i16, hi: i16| {
+            if v < lo + r {
+                Some(v - (lo - s))
+            } else if v >= hi - r {
+                Some(hi + s - 1 - v)
+            } else {
+                None
+            }
+        };
+        let inside = image.inset(r, r);
+        let full = Rect::new(b.x - s, b.y - s, b.w + 2 * s, b.h + 2 * s);
+        // `bounds` outside the shadow: ground.
+        let clip = bounds.intersect(&self.clip);
+        for y in clip.y..clip.bottom() {
+            if y < full.y || y >= full.bottom() {
+                self.fill(Rect::new(clip.x, y, clip.w, 1), ground);
+            } else {
+                self.fill(Rect::new(clip.x, y, (full.x - clip.x).max(0), 1), ground);
+                let right = full.right().max(clip.x);
+                self.fill(
+                    Rect::new(right, y, (clip.right() - right).max(0), 1),
+                    ground,
+                );
+            }
+        }
+        let area = full.intersect(&self.clip);
+        let (l, rt) = (b.x + r, b.right() - r);
+        for y in area.y..area.bottom() {
+            let zy = zone(y, b.y, b.bottom());
+            let mid = lut[zy.map_or(15, edge_level)];
+            // The cover hides the shadow's middle: only the spans beside it.
+            let (gap0, gap1) = if y >= inside.y && y < inside.bottom() {
+                (
+                    inside.x.max(area.x),
+                    inside.right().min(area.right()).max(inside.x.max(area.x)),
+                )
+            } else {
+                (area.right(), area.right())
+            };
+            let row = self.fb.row_mut(y);
+            let cov = |zx: i16| match zy {
+                Some(zy) => level(corner, stride, zx, zy),
+                None => edge_level(zx),
+            };
+            for (x0, x1) in [(area.x, gap0), (gap1, area.right())] {
+                for x in x0..x1.min(l) {
+                    row[x as usize] = lut[cov(x - (b.x - s))];
+                }
+                let (m0, m1) = (x0.max(l), x1.min(rt));
+                if m0 < m1 {
+                    row[m0 as usize..m1 as usize].fill(mid);
+                }
+                for x in x0.max(rt)..x1 {
+                    row[x as usize] = lut[cov(b.right() + s - 1 - x)];
+                }
+            }
+        }
+    }
+
+    /// One 16 x 16 cell of 1-bit rows, bit 15 the leftmost pixel.
+    pub fn mono16(&mut self, x: i16, y: i16, rows: &[u16; 16], color: u16) {
+        for (r, bits) in rows.iter().enumerate() {
+            for c in 0..16 {
+                if bits & (0x8000 >> c) != 0 {
+                    self.put(x + c, y + r as i16, color);
+                }
+            }
+        }
+    }
+
+    /// A cover scaled to fit `rect` (aspect kept, centred), with CE's 20%
+    /// contrast and antialiased corners of `radius` px. Padding is `ground`;
+    /// with `over`, the cover's corners blend into what is already drawn
+    /// (a shadow) and the padding is left as it is.
+    /// Downscaling averages each output pixel's source footprint. A cover
+    /// [`fit_cover`] made for `rect` already is that, and is copied.
+    pub fn cover(&mut self, rect: Rect, cover: &Cover, radius: i16, ground: u16, over: bool) {
+        let (w, h) = (cover.width, cover.height);
+        if w == 0 || h == 0 || cover.pixels.len() < usize::from(w) * usize::from(h) {
+            self.fill(rect, ground);
+            return;
+        }
+        let fitted = cover.fitted == Some(rect);
+        let image = cover_image(rect, cover);
+        if !over {
+            self.fill(rect, ground);
+        }
+        let radius = radius.min(image.w / 2).min(image.h / 2);
+        let rr = i32::from(radius) * 16;
+        let corner = |v: i16, lo: i16, hi: i16| {
+            if v < lo + radius {
+                Some(lo + radius)
+            } else if v >= hi - radius {
+                Some(hi - radius)
+            } else {
+                None
+            }
+        };
+        let r = image.intersect(&self.clip);
+        let (iw, ih) = (image.w as u16, image.h as u16);
+        let pixel = |dx: u16, dy: u16| {
+            if fitted {
+                cover.pixels[usize::from(dy) * usize::from(w) + usize::from(dx)]
+            } else {
+                footprint(cover.pixels, w, h, iw, ih, dx, dy)
+            }
+        };
+        for y in r.y..r.bottom() {
+            let dy = (y - image.y) as u16;
+            let cy = corner(y, image.y, image.bottom());
+            // Between the corners every pixel is the cover's own.
+            let (left, right) = match cy {
+                Some(_) => (image.x + radius, image.right() - radius),
+                None => (image.x, image.right()),
+            };
+            let (m0, m1) = (left.max(r.x), right.min(r.right()).max(left.max(r.x)));
+            let row = self.fb.row_mut(y);
+            if fitted {
+                let at = usize::from(dy) * usize::from(w);
+                let (s0, s1) = (at + (m0 - image.x) as usize, at + (m1 - image.x) as usize);
+                row[m0 as usize..m1 as usize].copy_from_slice(&cover.pixels[s0..s1]);
+            } else {
+                for x in m0..m1 {
+                    row[x as usize] = pixel((x - image.x) as u16, dy);
+                }
+            }
+            // The corners, blended into what is under them.
+            if let Some(cy) = cy {
+                for x in (r.x..m0).chain(m1..r.right()) {
+                    let cx = if x < left { left } else { right };
+                    let a = disc_alpha(x, y, i32::from(cx) * 16, i32::from(cy) * 16, rr);
+                    if a != 0 {
+                        let p = &mut row[x as usize];
+                        *p = blend(*p, pixel((x - image.x) as u16, dy), a);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where [`Canvas::cover`] puts `cover` in `rect`.
+pub fn cover_image(rect: Rect, cover: &Cover) -> Rect {
+    if cover.fitted == Some(rect) {
+        centred(rect, cover.width, cover.height)
+    } else {
+        fit(rect, cover.width, cover.height)
+    }
+}
+
+/// `w` x `h` centred in `rect`, as [`fit`] places its result.
+fn centred(rect: Rect, w: u16, h: u16) -> Rect {
+    let (w, h) = (w as i16, h as i16);
+    Rect::new(rect.x + (rect.w - w) / 2, rect.y + (rect.h - h) / 2, w, h)
+}
+
+/// Pixel (dx, dy) of a `sw` x `sh` image scaled to `dw` x `dh`: the
+/// average of its source footprint, with CE's contrast.
+fn footprint(pixels: &[u16], sw: u16, sh: u16, dw: u16, dh: u16, dx: u16, dy: u16) -> u16 {
+    let (sw, sh, dw, dh) = (u32::from(sw), u32::from(sh), u32::from(dw), u32::from(dh));
+    let (dx, dy) = (u32::from(dx), u32::from(dy));
+    let (y0, y1) = (dy * sh / dh, ((dy + 1) * sh / dh).max(dy * sh / dh + 1));
+    let (x0, x1) = (dx * sw / dw, ((dx + 1) * sw / dw).max(dx * sw / dw + 1));
+    let mut sum = [0u32; 3];
+    for sy in y0..y1 {
+        for &p in &pixels[(sy * sw + x0) as usize..(sy * sw + x1) as usize] {
+            sum[0] += u32::from(p >> 11);
+            sum[1] += u32::from((p >> 5) & 63);
+            sum[2] += u32::from(p & 31);
+        }
+    }
+    let n = (y1 - y0) * (x1 - x0);
+    let avg = sum.map(|s| ((s + n / 2) / n) as u16);
+    contrast(avg[0] << 11 | avg[1] << 5 | avg[2])
+}
+
+/// Scales a `width` x `height` cover in `pixels` to fit `rect`, with CE's
+/// contrast, in place, row-major from the start: the pixels
+/// [`Canvas::cover`] draws for `rect`, made once instead of every frame.
+/// Returns the new size, or `None` (the pixels left alone) when `pixels`
+/// cannot hold the fit, or the fit grows one side and shrinks the other.
+/// Shrinking, each pixel's footprint lies at or after its own index in
+/// the source, so no pixel is overwritten before the last pixel that
+/// reads it. Growing, the pass runs backwards for the same reason.
+pub fn fit_cover(pixels: &mut [u16], width: u16, height: u16, rect: Rect) -> Option<(u16, u16)> {
+    fit_cover_rows(pixels, width, height, rect, 0..u16::MAX)
+}
+
+/// [`fit_cover`]'s output rows `rows` only, so the pass can be split:
+/// called for consecutive ranges from row 0, it gives the same pixels.
+/// A growing fit counts its rows from the bottom.
+pub fn fit_cover_rows(
+    pixels: &mut [u16],
+    width: u16,
+    height: u16,
+    rect: Rect,
+    rows: core::ops::Range<u16>,
+) -> Option<(u16, u16)> {
+    if width == 0 || height == 0 || pixels.len() < usize::from(width) * usize::from(height) {
+        return None;
+    }
+    let image = fit(rect, width, height);
+    let (dw, dh) = (image.w as u16, image.h as u16);
+    let grows = dw >= width && dh >= height && (dw, dh) != (width, height);
+    if !grows && (dw > width || dh > height) {
+        return None;
+    }
+    if grows && pixels.len() < usize::from(dw) * usize::from(dh) {
+        return None;
+    }
+    for r in rows.start..rows.end.min(dh) {
+        // Growing, rows run from the bottom and pixels from the right:
+        // each output pixel reads one source pixel at or before its own
+        // index, and every pixel written already lies after it.
+        let dy = if grows { dh - 1 - r } else { r };
+        for i in 0..dw {
+            let dx = if grows { dw - 1 - i } else { i };
+            let p = footprint(pixels, width, height, dw, dh, dx, dy);
+            pixels[usize::from(dy) * usize::from(dw) + usize::from(dx)] = p;
+        }
+    }
+    Some((dw, dh))
+}
+
+/// Up to four damaged rectangles; a fifth merges into the one it grows least.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Damage {
+    rects: [Rect; 4],
+    len: usize,
+}
+
+impl Damage {
+    pub fn full() -> Self {
+        let mut d = Self::default();
+        d.add(Rect::SCREEN);
+        d
+    }
+
+    /// Adds `r`. Rectangles never overlap: one that meets `r` merges into
+    /// it, and so on while the merged one meets another, so no pixel is
+    /// drawn and sent twice.
+    pub fn add(&mut self, r: Rect) {
+        let mut r = r.intersect(&Rect::SCREEN);
+        if r.is_empty() {
+            return;
+        }
+        loop {
+            if let Some(i) = (0..self.len).find(|&i| !self.rects[i].intersect(&r).is_empty()) {
+                r = r.union(&self.take(i));
+            } else if self.len == self.rects.len() {
+                let best = (0..self.len)
+                    .min_by_key(|&i| self.rects[i].union(&r).area() - self.rects[i].area())
+                    .unwrap_or(0);
+                r = r.union(&self.take(best));
+            } else {
+                self.rects[self.len] = r;
+                self.len += 1;
+                return;
+            }
+        }
+    }
+
+    fn take(&mut self, i: usize) -> Rect {
+        let r = self.rects[i];
+        self.len -= 1;
+        self.rects[i] = self.rects[self.len];
+        r
+    }
+
+    pub fn rects(&self) -> &[Rect] {
+        &self.rects[..self.len]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}

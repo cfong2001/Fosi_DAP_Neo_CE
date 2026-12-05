@@ -1,0 +1,510 @@
+//! The library index over crates/fs's fixture volumes: the walk, library
+//! order, reopening files by ordinal, scopes, shuffle, path lookup, M3U
+//! import and the arena bound.
+
+#[path = "../../fs/tests/common/mod.rs"]
+mod common;
+
+use std::cmp::Ordering;
+
+use common::{Planned, Sparse, VOLUMES, expected, manifest, pattern};
+use neo_fs::{DirEntry, Volume};
+use neo_link::Codec;
+use neo_playback::library::{self, Builder, Card, Census, Found, Index, Item, Out, Scope, Step};
+use neo_tags::Tags;
+
+const AUDIO: [(&str, Codec); 4] = [
+    ("flac", Codec::Flac),
+    ("mp3", Codec::Mp3),
+    ("wav", Codec::Wav),
+    ("ogg", Codec::Vorbis),
+];
+
+/// Audio by extension, tags made up from the name: files in the album
+/// folder carry the album and track numbers in reverse name order.
+fn inspect(_: &mut Volume<Sparse>, entry: &DirEntry, tags: &mut Tags) -> Found {
+    let name = entry.name().to_string();
+    if name.ends_with(".m3u") || name == "MiXeD.Txt" {
+        return Found::Playlist;
+    }
+    let ext = name.rsplit('.').next().unwrap_or("");
+    let Some(&(_, codec)) = AUDIO.iter().find(|(e, _)| *e == ext) else {
+        return Found::Other;
+    };
+    *tags = tags_for(&name);
+    Found::Track(codec)
+}
+
+fn tags_for(name: &str) -> Tags {
+    let mut text = Vec::new();
+    text.extend_from_slice(b"fLaC");
+    let block = |text: &mut Vec<u8>, comments: &[String], last: bool| {
+        let mut body = Vec::new();
+        body.extend_from_slice(&0u32.to_le_bytes());
+        body.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+        for c in comments {
+            body.extend_from_slice(&(c.len() as u32).to_le_bytes());
+            body.extend_from_slice(c.as_bytes());
+        }
+        text.push(4 | if last { 0x80 } else { 0 });
+        text.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+        text.extend_from_slice(&body);
+    };
+    let mut comments = vec![format!("TITLE={}", name.to_uppercase())];
+    if name.starts_with("01 - ") || name.starts_with("02 - ") {
+        let number = if name.starts_with("01") { 2 } else { 1 };
+        comments.push("ALBUM=日本語".into());
+        comments.push("ARTIST=Artist Ä".into());
+        comments.push(format!("TRACKNUMBER={number}"));
+        comments.push("REPLAYGAIN_TRACK_GAIN=-7.25 dB".into());
+        comments.push("REPLAYGAIN_TRACK_PEAK=0.988".into());
+    }
+    block(&mut text, &comments, true);
+    let mut tags = Tags::default();
+    let mut scratch = [0u8; 512];
+    neo_tags::read(&mut text.as_slice(), &mut scratch, &mut tags).unwrap();
+    tags
+}
+
+fn natural(a: &str, b: &str) -> Ordering {
+    let (a, b): (Vec<u16>, Vec<u16>) = (a.encode_utf16().collect(), b.encode_utf16().collect());
+    neo_core::sort::compare(&a, &b)
+}
+
+/// Library order restated: folders component by component, a folder
+/// before what it holds, then file names; all natural.
+fn library_order(a: &str, b: &str) -> Ordering {
+    let split = |p: &str| {
+        let mut parts: Vec<String> = p
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        let name = parts.pop().unwrap();
+        (parts, name)
+    };
+    let ((da, na), (db, nb)) = (split(a), split(b));
+    for (x, y) in da.iter().zip(&db) {
+        match natural(x, y) {
+            Ordering::Equal => {}
+            o => return o,
+        }
+    }
+    da.len().cmp(&db.len()).then_with(|| natural(&na, &nb))
+}
+
+fn mount(image: &[u8]) -> Volume<Sparse> {
+    Volume::mount(Sparse::new(image)).unwrap()
+}
+
+fn audio_files(text: &str) -> Vec<(String, u64, u64)> {
+    let m = manifest(text);
+    let mut files: Vec<(String, u64, u64)> = m
+        .entries
+        .iter()
+        .filter_map(|(path, p)| match p {
+            Planned::File {
+                size,
+                seed,
+                hidden: false,
+                ..
+            } if AUDIO.iter().any(|(e, _)| path.ends_with(&format!(".{e}"))) => {
+                Some((path.clone(), *size, *seed))
+            }
+            _ => None,
+        })
+        .collect();
+    files.sort_by(|a, b| library_order(&a.0, &b.0));
+    files
+}
+
+/// The index file in memory.
+#[derive(Default, Clone)]
+struct Mem(Vec<u8>);
+
+impl Card for Mem {
+    fn read(&mut self, at: u64, buf: &mut [u8]) -> bool {
+        let at = at as usize;
+        let Some(src) = self.0.get(at..at + buf.len()) else {
+            return false;
+        };
+        buf.copy_from_slice(src);
+        true
+    }
+}
+
+impl Out for Mem {
+    fn put(&mut self, _: usize, at: u64, data: &[u8]) -> bool {
+        let (at, end) = (at as usize, at as usize + data.len());
+        if self.0.len() < end {
+            self.0.resize(end, 0);
+        }
+        self.0[at..end].copy_from_slice(data);
+        true
+    }
+}
+
+fn census(volume: &mut Volume<Sparse>) -> Census {
+    let mut census = Census::new(volume);
+    while !census.step(volume, 7) {}
+    census
+}
+
+/// Builds the index a `budget` at a time: the index, its file, what it
+/// found.
+fn build<'a>(
+    volume: &mut Volume<Sparse>,
+    arena: &'a mut [u16],
+    budget: usize,
+) -> (Index<'a>, Mem, library::Built) {
+    let census = census(volume);
+    let mut index = Index::new(arena);
+    let mut builder = Builder::new(volume, &census.counts(), &mut index);
+    let mut file = Mem::default();
+    let mut tags = Tags::default();
+    loop {
+        match builder.step(&mut index, volume, &mut tags, &mut file, budget, inspect) {
+            Step::Working => {}
+            Step::Done(built) => return (index, file, built),
+            Step::Failed => panic!("the build failed"),
+        }
+    }
+}
+
+fn text(index: &Index, card: &mut Mem, item: Item, which: usize) -> String {
+    let mut buf = [0u8; 1024];
+    String::from_utf8(index.text(card, item, which, &mut buf).to_vec()).unwrap()
+}
+
+fn path(index: &Index, card: &mut Mem, item: Item) -> String {
+    let mut buf = [0u8; 1024];
+    index.path(card, item, &mut buf).to_string()
+}
+
+#[test]
+fn every_volume_indexes_its_audio_in_library_order_and_reopens_it() {
+    for (name, image, text_) in VOLUMES {
+        let mut volume = mount(image);
+        let mut arena = vec![0u16; 64 * 1024];
+        let (index, mut card, built) = build(&mut volume, &mut arena, 16);
+        let want = audio_files(text_);
+        assert_eq!(built.tracks as usize, want.len(), "{name}");
+        assert_eq!((built.dropped, built.skipped), (0, 0), "{name}");
+        assert_eq!(built.fingerprint, census(&mut volume).fingerprint());
+        for (n, (p, size, seed)) in want.iter().enumerate() {
+            let track = Item::Track(n);
+            assert_eq!(&path(&index, &mut card, track), p, "{name}: track {n}");
+            assert_eq!(
+                index.find(&mut card, &p.to_uppercase()),
+                Some(track),
+                "{name}: {p}"
+            );
+            let mut file = index.open(&mut card, &volume, track).unwrap();
+            let mut data = vec![0u8; *size as usize];
+            assert_eq!(volume.read(&mut file, &mut data).unwrap(), data.len());
+            assert_eq!(data, expected(*size, *seed, None), "{name}: {p} reopened");
+            let file_name = p.rsplit('/').next().unwrap();
+            assert_eq!(text(&index, &mut card, track, 0), file_name);
+            assert_eq!(text(&index, &mut card, track, 1), file_name.to_uppercase());
+        }
+        // The deep folder and the playlist are there too.
+        assert!(matches!(
+            index.find(&mut card, "/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10"),
+            Some(Item::Folder(_))
+        ));
+        assert_eq!(index.playlists().count(), 1, "{name}");
+    }
+}
+
+#[test]
+fn a_build_in_small_slices_gives_the_same_index() {
+    let (_, image, _) = VOLUMES[2];
+    let mut volume = mount(image);
+    let (mut a, mut b) = (vec![0u16; 64 * 1024], vec![0u16; 64 * 1024]);
+    let (one, file_one, built_one) = build(&mut volume, &mut a, 1);
+    let (all, file_all, built_all) = build(&mut volume, &mut b, usize::MAX);
+    assert_eq!(built_one, built_all);
+    assert_eq!(file_one.0, file_all.0);
+    assert_eq!(one.words_used(), all.words_used());
+}
+
+#[test]
+fn folder_and_album_scopes_and_shuffle() {
+    let (_, image, text_) = VOLUMES[2];
+    let mut volume = mount(image);
+    let mut arena = vec![0u16; 64 * 1024];
+    let (mut index, mut card, _) = build(&mut volume, &mut arena, 16);
+    let want = audio_files(text_);
+    let at = |path: &str| want.iter().position(|w| w.0 == path).unwrap();
+    let paths = |index: &Index| -> Vec<String> {
+        (0..index.order_len())
+            .map(|i| want[index.order(i).unwrap()].0.clone())
+            .collect()
+    };
+
+    let many = at("/many/file 007 with a long name.mp3");
+    let place = index.set_scope(&mut card, Scope::Folder, Some(many));
+    let folder: Vec<String> = want
+        .iter()
+        .filter(|w| w.0.starts_with("/many/"))
+        .map(|w| w.0.clone())
+        .collect();
+    assert_eq!(paths(&index), folder);
+    assert_eq!(place, Some(7));
+
+    // The album orders by track number, not by name.
+    let one = at("/Music/Artist Ä/Album 日本語/01 - Track one.flac");
+    index.set_scope(&mut card, Scope::Album, Some(one));
+    assert_eq!(
+        paths(&index),
+        [
+            "/Music/Artist Ä/Album 日本語/02 - Café del Mar.wav",
+            "/Music/Artist Ä/Album 日本語/01 - Track one.flac"
+        ]
+    );
+    assert!(index.album_of(one).is_some());
+    assert_eq!(text(&index, &mut card, Item::Track(one), 2), "日本語");
+    assert_eq!(text(&index, &mut card, Item::Track(one), 3), "Artist Ä");
+    let rg = index.entry(&mut card, one).unwrap().rg;
+    assert_eq!(
+        (rg.track_gain, rg.track_peak, rg.album_gain),
+        (Some(-7250), Some(988_000), None)
+    );
+    // A track without an album plays alone in album scope.
+    index.set_scope(&mut card, Scope::Album, Some(many));
+    assert_eq!(paths(&index), ["/many/file 007 with a long name.mp3"]);
+    assert_eq!(text(&index, &mut card, Item::Track(many), 3), "");
+
+    index.set_scope(&mut card, Scope::All, None);
+    assert_eq!(index.order_len(), want.len());
+    let place = index.set_scope(&mut card, Scope::All, Some(many)).unwrap();
+    index.shuffle(7, Some(place));
+    let shuffled = paths(&index);
+    assert_eq!(shuffled[0], want[many].0);
+    let mut sorted = shuffled.clone();
+    sorted.sort_by(|a, b| library_order(a, b));
+    assert_eq!(sorted, want.iter().map(|w| w.0.clone()).collect::<Vec<_>>());
+    assert_ne!(
+        shuffled[1..],
+        want.iter()
+            .filter(|w| w.0 != want[many].0)
+            .map(|w| w.0.clone())
+            .collect::<Vec<_>>()[..]
+    );
+    index.set_scope(&mut card, Scope::All, Some(many));
+    index.shuffle(7, Some(place));
+    assert_eq!(paths(&index), shuffled, "a seed shuffles the same way");
+}
+
+#[test]
+fn an_m3u_plays_its_resolved_entries_in_order() {
+    let (_, image, _) = VOLUMES[2];
+    let mut device = Sparse::new(image);
+    // Put a playlist into /MiXeD.Txt's first block (seed 6, 513 bytes).
+    let first = pattern(6, 0);
+    let lba = (0..device.total)
+        .find(|&l| device.block(l) == first)
+        .unwrap();
+    let text_ = "#EXTM3U\r\n#EXTINF:12,Someone - Lead\r\nmany\\file 003 with a long name.mp3\r\n\
+                /Music/Artist Ä/Album 日本語/02 - Café del Mar.wav\r\nhttp://example.com/x.mp3\r\n\
+                no such file.flac\r\nD:\\A B C.MP3\r\nmany/file 003 with a long name.mp3\r\n";
+    let mut block = [b'\n'; 512];
+    block[..text_.len()].copy_from_slice(text_.as_bytes());
+    device.set(lba, block);
+    // Its 513th byte too, so the file stays UTF-8.
+    assert_eq!(
+        device.block(lba + 1)[0],
+        pattern(6, 1)[0],
+        "the file is contiguous"
+    );
+    device.set(lba + 1, [b'\n'; 512]);
+    let mut volume = Volume::mount(device).unwrap();
+    let mut arena = vec![0u16; 64 * 1024];
+    let (mut index, mut card, _) = build(&mut volume, &mut arena, 16);
+    let playlist = Item::Playlist(index.playlists().next().unwrap());
+    let path_ = path(&index, &mut card, playlist);
+    assert_eq!(path_, "/MiXeD.Txt");
+    let stats = index.import(&mut card, &mut volume, &path_, true).unwrap();
+    let got: Vec<String> = (0..index.order_len())
+        .map(|i| path(&index, &mut card, Item::Track(index.order(i).unwrap())))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "/many/file 003 with a long name.mp3",
+            "/Music/Artist Ä/Album 日本語/02 - Café del Mar.wav",
+            "/a b c.mp3",
+            "/many/file 003 with a long name.mp3"
+        ]
+    );
+    assert_eq!((stats.resolved, stats.urls), (4, 1));
+    assert!(stats.missing >= 1);
+    let count = index.import(&mut card, &mut volume, &path_, false).unwrap();
+    assert_eq!(count, stats);
+    assert_eq!(index.order_len(), 4, "counting leaves the order");
+}
+
+#[test]
+fn the_arena_bounds_the_index_not_the_names() {
+    let (_, image, text_) = VOLUMES[2];
+    let all = audio_files(text_).len() as u32;
+    let mut volume = mount(image);
+    let mut used = 0;
+    for words in [160usize, 400, 64 * 1024] {
+        let mut arena = vec![0u16; words];
+        let (index, mut card, built) = build(&mut volume, &mut arena, 16);
+        assert_eq!(built.tracks as usize, index.tracks());
+        if words == 64 * 1024 {
+            assert_eq!(built.tracks, all);
+            used = index.words_used();
+        } else {
+            assert!(
+                built.dropped > 0 && built.tracks < all,
+                "{words} words held {built:?}"
+            );
+            // What it holds still reopens.
+            for n in 0..index.tracks() {
+                assert!(index.open(&mut card, &volume, Item::Track(n)).is_some());
+            }
+        }
+    }
+    println!(
+        "{all} tracks in {} bytes of RAM: {} bytes per track",
+        used * 2,
+        used * 2 / all as usize
+    );
+}
+
+#[test]
+fn an_index_file_restores_when_the_folders_are_unchanged() {
+    let (_, image, text_) = VOLUMES[2];
+    let mut volume = mount(image);
+    let mut arena = vec![0u16; 64 * 1024];
+    let (index, mut card, built) = build(&mut volume, &mut arena, 16);
+    let fingerprint = census(&mut volume).fingerprint();
+    assert_eq!(fingerprint, built.fingerprint);
+    let mut other = vec![0u16; index.words_used() + 100];
+    let mut restored = Index::new(&mut other);
+    let size = card.0.len() as u64;
+    assert_eq!(restored.restore(&mut card, Some(fingerprint), size), Some(built));
+    let want = audio_files(text_);
+    for (n, (p, ..)) in want.iter().enumerate() {
+        let t = Item::Track(n);
+        assert_eq!(path(&index, &mut card, t), path(&restored, &mut card, t));
+        assert_eq!(restored.find(&mut card, p), Some(t));
+        assert_eq!(restored.entry(&mut card, n), index.entry(&mut card, n));
+        assert!(restored.open(&mut card, &volume, t).is_some());
+        assert!(restored.open_checked(&mut card, &mut volume, n).is_some(), "{p}");
+    }
+    // Another card's fingerprint, or no room, loads nothing; with none
+    // asked for, a sound file loads whatever card it was built from.
+    assert!(restored.restore(&mut card, Some(fingerprint ^ 1), size).is_none());
+    assert_eq!(restored.tracks(), 0);
+    assert_eq!(restored.restore(&mut card, None, size), Some(built));
+    let mut tiny = vec![0u16; 10];
+    assert!(
+        Index::new(&mut tiny)
+            .restore(&mut card, Some(fingerprint), size)
+            .is_none()
+    );
+    // A file cut short before its heap, or of another version, loads
+    // nothing: an old index is rebuilt, never misread.
+    assert!(restored.restore(&mut card, None, 600).is_none());
+    let mut old = card.clone();
+    old.0[4..8].copy_from_slice(&2u32.to_le_bytes());
+    assert!(restored.restore(&mut old, None, size).is_none());
+    // A file changed in size changes the fingerprint.
+    let (_, other_image, _) = VOLUMES[3];
+    assert_ne!(census(&mut mount(other_image)).fingerprint(), fingerprint);
+}
+
+#[test]
+fn a_changed_record_changes_the_fingerprint_and_stops_the_open() {
+    let (_, image, text_) = VOLUMES[2];
+    let mut volume = mount(image);
+    let mut arena = vec![0u16; 64 * 1024];
+    let (index, mut card, built) = build(&mut volume, &mut arena, 16);
+    let (p, ..) = &audio_files(text_)[0];
+    let short = *volume.stat(p).unwrap().short_name().unwrap();
+    let (lba, at) = Sparse::new(image).find(&short).unwrap();
+    let changed = |byte: usize| {
+        let mut dev = Sparse::new(image);
+        let mut block = dev.block(lba);
+        block[at + byte] ^= 0x01;
+        dev.set(lba, block);
+        Volume::mount(dev).unwrap()
+    };
+    // Reading a file changes its last-access date: the index still fits.
+    let mut read = changed(18);
+    assert_eq!(census(&mut read).fingerprint(), built.fingerprint);
+    assert!(index.open_checked(&mut card, &mut read, 0).is_some());
+    // A new modification time does not, and the track no longer opens.
+    let mut touched = changed(22);
+    assert_ne!(census(&mut touched).fingerprint(), built.fingerprint);
+    assert!(index.open_checked(&mut card, &mut touched, 0).is_none());
+    assert!(index.open_checked(&mut card, &mut touched, 1).is_some());
+}
+
+#[test]
+fn browsing_lists_each_folder_as_the_manifest_has_it() {
+    for (name, image, text_) in VOLUMES {
+        let mut volume = mount(image);
+        let mut arena = vec![0u16; 64 * 1024];
+        let (index, mut card, _) = build(&mut volume, &mut arena, 16);
+        let m = manifest(text_);
+        let dirs: Vec<&String> = m
+            .entries
+            .iter()
+            .filter(|(path, p)| matches!(p, Planned::Dir) && !path.contains("/."))
+            .map(|(path, _)| path)
+            .collect();
+        let files = audio_files(text_);
+        let mut queue = vec![(index.root().unwrap(), String::new())];
+        let mut seen = Vec::new();
+        while let Some((folder, p)) = queue.pop() {
+            seen.push(folder);
+            let mut out = [0u32; 64];
+            let subs = index.subfolders(folder, &mut out).to_vec();
+            let mut want: Vec<String> = dirs
+                .iter()
+                .filter(|d| d.rsplit_once('/').map(|(p, _)| p) == Some(p.as_str()))
+                .map(|d| d.rsplit('/').next().unwrap().to_string())
+                .collect();
+            want.sort_by(|a, b| natural(a, b));
+            let got: Vec<String> = subs
+                .iter()
+                .map(|&f| text(&index, &mut card, Item::Folder(f), 0))
+                .collect();
+            if p.matches('/').count() < library::DEPTH - 1 {
+                assert_eq!(got, want, "{name}: subfolders of {p:?}");
+            }
+            let tracks: Vec<String> = index
+                .tracks_in(folder)
+                .map(|n| text(&index, &mut card, Item::Track(n), 0))
+                .collect();
+            let want: Vec<String> = files
+                .iter()
+                .filter(|(f, ..)| f.rsplit_once('/').map(|(d, _)| d) == Some(p.as_str()))
+                .map(|(f, ..)| f.rsplit('/').next().unwrap().to_string())
+                .collect();
+            assert_eq!(tracks, want, "{name}: tracks of {p:?}");
+            let mut lists = [0u32; 8];
+            for &l in index.playlists_in(folder, &mut lists) {
+                // Its place among the folder's tracks, by name.
+                let list = text(&index, &mut card, Item::Playlist(l), 0);
+                let before = tracks.iter().filter(|t| natural(t, &list).is_lt()).count();
+                assert_eq!(index.playlist_place(l), before, "{name}: {list}");
+            }
+            for (&f, n) in subs.iter().zip(&got) {
+                queue.push((f, format!("{p}/{n}")));
+            }
+        }
+        assert_eq!(seen.len() as u32, index.built().folders, "{name}");
+        let mut out = [0u32; 8];
+        let lists: usize = seen
+            .iter()
+            .map(|&f| index.playlists_in(f, &mut out).len())
+            .sum();
+        assert_eq!(lists, index.playlists().count(), "{name}");
+    }
+}

@@ -1,0 +1,57 @@
+{
+  "about": "FLAC vectors for harness/gen_vectors.py and scenarios for harness/check.py. Every reference is ffmpeg's decode of the file. Base vectors are ffmpeg's FLAC encoder with the extra encoder \"args\" (16-bit vectors pass -sample_fmt s16; ffmpeg writes 24-bit FLAC from s32, with 4608-sample blocks up to 48 kHz, 8192 at 96 kHz and 16384 at 176.4 and 192 kHz). Vectors with \"encode\" come from the encoder in codecs/flac/gen_vectors.py: variable block sizes cycled from \"blocks\", the frame-header sample rate code \"rate_code\", 12 and 20-bit samples, and per frame a cycle of stereo modes and of constant, verbatim and fixed subframes with wasted bits, 5-bit and escaped Rice partitions. Edits put ID3v2 and ID3v1 tags around a file, add a 300 kB PICTURE and 20 kB of PADDING, or add a SEEKTABLE. Invalid files must fail OPEN with the named status. The I/O error cuts flac_192k_s24_2ch at byte 150000, in the second channel of frame 1 (bytes 91194 to 171510). The decoder writes the last channel of a frame in chunks of 1024 samples as it decodes them, so frame 0 and the 7 chunks of frame 1 decoded before the cut play: 16384 + 7 * 1024 frames.",
+  "base": [
+    {"name": "flac_44k1_s16_2ch", "expr": "0.5*sin(2*PI*997*t)|0.4*sin(2*PI*1499*t)+0.1*sin(2*PI*5000*t)", "rate": 44100, "codec": "flac", "format": "flac", "bits": 16, "frames": 44100, "args": ["-sample_fmt", "s16"]},
+    {"name": "flac_48k_s16_1ch_fixed", "expr": "0.8*sin(2*PI*(20*t+(19980/3)*t*t))", "rate": 48000, "codec": "flac", "format": "flac", "bits": 16, "frames": 24000, "args": ["-sample_fmt", "s16", "-compression_level", "0"]},
+    {"name": "flac_96k_s24_2ch_noise", "expr": "2*random(0)-1|2*random(1)-1", "rate": 96000, "codec": "flac", "format": "flac", "bits": 24, "frames": 48000, "args": ["-sample_fmt", "s32"]},
+    {"name": "flac_192k_s24_2ch", "expr": "0.8*sin(2*PI*(20*t+(79980*2)*t*t))|0.6*cos(2*PI*(20*t+(79980*2)*t*t))+0.01*(2*random(2)-1)", "rate": 192000, "codec": "flac", "format": "flac", "bits": 24, "frames": 96000, "args": ["-sample_fmt", "s32"]},
+    {"name": "flac_88k2_s24_1ch_lpc32", "expr": "0.3*sin(2*PI*440*t)+0.2*sin(2*PI*3520*t)+0.1*sin(2*PI*14080*t)", "rate": 88200, "codec": "flac", "format": "flac", "bits": 24, "frames": 44100, "args": ["-sample_fmt", "s32", "-compression_level", "12"]},
+    {"name": "flac_176k4_s24_2ch_mid", "expr": "0.5*sin(2*PI*1000*t)+0.001*(2*random(3)-1)|0.5*sin(2*PI*1000*t)+0.001*(2*random(4)-1)", "rate": 176400, "codec": "flac", "format": "flac", "bits": 24, "frames": 40000, "args": ["-sample_fmt", "s32", "-ch_mode", "mid_side"]},
+    {"name": "flac_44k1_s16_2ch_left", "expr": "0.5*sin(2*PI*600*t)|0.45*sin(2*PI*600*t+0.1)", "rate": 44100, "codec": "flac", "format": "flac", "bits": 16, "frames": 9000, "args": ["-sample_fmt", "s16", "-ch_mode", "left_side"]},
+    {"name": "flac_44k1_s16_2ch_right", "expr": "0.5*sin(2*PI*600*t)|0.45*sin(2*PI*600*t+0.1)", "rate": 44100, "codec": "flac", "format": "flac", "bits": 16, "frames": 9000, "args": ["-sample_fmt", "s16", "-ch_mode", "right_side"]},
+    {"name": "flac_odd_block_s16_2ch", "expr": "0.6*sin(2*PI*220*t)|2*random(5)-1", "rate": 44100, "codec": "flac", "format": "flac", "bits": 16, "frames": 10001, "args": ["-sample_fmt", "s16", "-frame_size", "1153"]},
+    {"name": "flac_tiny_blocks_s24_1ch", "expr": "0.9*sin(2*PI*3000*t)", "rate": 48000, "codec": "flac", "format": "flac", "bits": 24, "frames": 1001, "args": ["-sample_fmt", "s32", "-frame_size", "16"]},
+    {"name": "flac_silence_s16_2ch", "expr": "0|0", "rate": 44100, "codec": "flac", "format": "flac", "bits": 16, "frames": 20000, "args": ["-sample_fmt", "s16"]},
+    {"name": "flac_square_s24_2ch", "expr": "if(mod(n,2),1,-1)|if(mod(floor(n/3),2),-1,1)", "rate": 44100, "codec": "flac", "format": "flac", "bits": 24, "frames": 4410, "args": ["-sample_fmt", "s32"]},
+    {"name": "flac_wasted_s24_2ch", "expr": "floor(256*0.5*sin(2*PI*700*t))/256|floor(64*0.5*sin(2*PI*900*t))/64", "rate": 48000, "codec": "flac", "format": "flac", "bits": 24, "frames": 12000, "args": ["-sample_fmt", "s32"]},
+    {"name": "flac_8k_s16_1ch", "expr": "0.9*sin(2*PI*300*t)", "rate": 8000, "codec": "flac", "format": "flac", "bits": 16, "frames": 8000, "args": ["-sample_fmt", "s16"]},
+    {"name": "flac_one_frame_s16_2ch", "expr": "0.25|-0.25", "rate": 44100, "codec": "flac", "format": "flac", "bits": 16, "frames": 1, "args": ["-sample_fmt", "s16"]},
+    {"name": "flac_own_20bit_2ch", "expr": "0.7*sin(2*PI*500*t)|0.5*sin(2*PI*800*t)+0.2*(2*random(6)-1)", "rate": 37800, "codec": "flac", "format": "flac", "bits": 24, "frames": 30000, "encode": {"bps": 20, "rate_code": 13, "blocks": [4096, 1000, 17, 2304, 255, 4608, 333]}},
+    {"name": "flac_own_12bit_1ch", "expr": "0.8*sin(2*PI*250*t)", "rate": 22000, "codec": "flac", "format": "flac", "bits": 16, "frames": 7000, "encode": {"bps": 12, "rate_code": 12, "blocks": [576, 192, 700, 256]}},
+    {"name": "flac_own_8bit_2ch", "expr": "0.9*sin(2*PI*100*t)|0.9*cos(2*PI*100*t)", "rate": 96000, "codec": "flac", "format": "flac", "bits": 16, "frames": 5000, "encode": {"bps": 8, "rate_code": 14, "blocks": [1152, 512, 4096]}}
+  ],
+  "edits": [
+    {"name": "flac_id3", "base": "flac_44k1_s16_2ch", "edit": "id3", "format": "flac"},
+    {"name": "flac_picture", "base": "flac_192k_s24_2ch", "edit": "picture", "format": "flac"},
+    {"name": "flac_seektable", "base": "flac_44k1_s16_2ch", "edit": "seektable", "format": "flac"}
+  ],
+  "invalid": [
+    {"name": "bad_flac_3ch", "expr": "0.1|0.2|0.3", "rate": 44100, "codec": "flac", "format": "flac", "frames": 100, "args": ["-sample_fmt", "s16"], "open": "UNSUPPORTED"},
+    {"name": "bad_flac_384k", "expr": "0.1", "rate": 384000, "codec": "flac", "format": "flac", "frames": 100, "args": ["-sample_fmt", "s32"], "open": "UNSUPPORTED"},
+    {"name": "bad_flac_s32", "expr": "0.1", "rate": 44100, "codec": "flac", "format": "flac", "frames": 100, "args": ["-sample_fmt", "s32", "-bits_per_raw_sample", "32", "-strict", "experimental"], "open": "UNSUPPORTED"},
+    {"name": "bad_flac_big_block", "base": "flac_8k_s16_1ch", "edit": "big_block", "format": "flac", "open": "UNSUPPORTED"},
+    {"name": "bad_flac_no_streaminfo", "base": "flac_8k_s16_1ch", "edit": "no_streaminfo", "format": "flac", "open": "FORMAT"},
+    {"name": "bad_flac_truncated_meta", "base": "flac_8k_s16_1ch", "edit": "truncated_meta", "format": "flac", "open": "FORMAT"},
+    {"name": "bad_flac_not_flac", "edit": "not_flac", "format": "flac", "open": "FORMAT"},
+    {"name": "bad_flac_empty", "edit": "empty", "format": "flac", "open": "FORMAT"}
+  ],
+  "seeks": [
+    {"vector": "flac_44k1_s16_2ch", "at": 1000, "to": 30000},
+    {"vector": "flac_192k_s24_2ch", "at": 50000, "to": 1000},
+    {"vector": "flac_192k_s24_2ch", "at": 100, "to": 95999},
+    {"vector": "flac_picture", "at": 3000, "to": 70000},
+    {"vector": "flac_seektable", "at": 500, "to": 40000},
+    {"vector": "flac_seektable", "at": 40000, "to": 4609},
+    {"vector": "flac_own_20bit_2ch", "at": 20000, "to": 5413},
+    {"vector": "flac_odd_block_s16_2ch", "at": 9000, "to": 0},
+    {"vector": "flac_96k_s24_2ch_noise", "at": 20000, "to": 48000},
+    {"vector": "flac_tiny_blocks_s24_1ch", "at": 10, "to": 777}
+  ],
+  "gapless": [
+    {"name": "gapless_flac_same_format", "vectors": ["flac_44k1_s16_2ch", "flac_id3", "flac_seektable"]},
+    {"name": "gapless_flac_mixed", "vectors": ["flac_one_frame_s16_2ch", "bad_flac_3ch", "flac_88k2_s24_1ch_lpc32", "bad_flac_empty", "flac_silence_s16_2ch", "flac_own_12bit_1ch"]}
+  ],
+  "io_errors": [
+    {"name": "io_error_flac", "vector": "flac_192k_s24_2ch", "at": 150000, "frames": 23552}
+  ]
+}

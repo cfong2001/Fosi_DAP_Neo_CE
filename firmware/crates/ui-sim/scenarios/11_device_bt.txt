@@ -1,0 +1,82 @@
+# Written by tests/test_bt.py --write: test_ui's card with Bluetooth
+# on and a saved device, the clock chip at 15:42, then the steps.
+world Music
+clock 15:42
+date 2026-12-04
+battery off
+bluetooth on
+headphones on
+theme dark
+theater on
+focus off
+mode all
+autooff 10
+eq off
+dac 0
+power 60 30 10
+noart off
+folder Horizons
+folder Letters
+track Horizons/01 Ember.flac | Ember | Demonstration Ensemble | Horizons | FLAC | 44100 16 339 42458 1000 | dawn.jpg | ember.lrc
+track Horizons/02 Tide.flac | Tide | Demonstration Ensemble | Horizons | FLAC | 44100 16 267 6827 204 | 
+track Untitled.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Время.flac | Время |  |  | FLAC | 44100 16 216 5517 204 | 
+track 東京.flac | 東京の夜 |  |  | FLAC | 44100 16 216 5519 204 | 
+track Letters/2 Two.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/10 Ten.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Apple.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Avocado.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Banana.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Cherry.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Date.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Élan.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Fig.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/The Grape.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Kiwi.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+track Letters/Lime.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
+playlist Road trip.m3u | Road trip | 3 2 1
+play 0
+elapsed 0
+bt starting Headphones
+shot btdev_home
+wait 6000
+bt connected
+wheel 5
+press ok
+wheel 3
+press ok
+shot btdev_connected
+wheel 2
+press ok
+wait 1000
+btscan off
+shot btdev_found
+wheel 1
+press ok
+wait 2500
+bt connected
+shot btdev_paired
+wheel -2
+press ok
+bt off
+wait 1600
+shot btdev_off
+hold ok 800
+wheel 1
+press ok
+shot btdev_clock
+wheel 2
+press ok
+shot btdev_clock_12h
+wheel -1
+press ok
+wheel 1
+press ok
+press ok
+shot btdev_clock_set
+hold ok 800
+wheel 7
+selfcheck 55AD 0000 74A6 0000 0000
+press ok
+wait 2500
+shot btdev_self_check

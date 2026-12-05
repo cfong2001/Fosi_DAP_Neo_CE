@@ -1,0 +1,20 @@
+--- a/libfaad/sbr_dec.c
++++ b/libfaad/sbr_dec.c
+@@ -617,11 +617,16 @@
+     uint8_t dont_process = 0;
+     uint8_t ret = 0;
+     ALIGN qmf_t X_left[MAX_NTSRHFG][64] = {{{0}}};
+-    ALIGN qmf_t X_right[MAX_NTSRHFG][64] = {{{0}}}; /* must set this to 0 */
++    /* A single channel element leaves Xsbr[1] unused: the right channel
++       takes it in place of 20 KiB of stack. */
++    qmf_t (*X_right)[64];
+ 
+     if (sbr == NULL)
+         return 20;
+ 
++    X_right = sbr->Xsbr[1];
++    memset(X_right, 0, sizeof(sbr->Xsbr[1])); /* must set this to 0 */
++
+     /* case can occur due to bit errors */
+     if (sbr->id_aac != ID_SCE && sbr->id_aac != ID_LFE)
+         return 21;

@@ -1,0 +1,10 @@
+# The self-check: its row at the foot of Settings, its results and the
+# code, and the last lines scrolled into view.
+wheel 5
+press ok                    # Settings
+wheel 11
+shot settings_self_check_row
+press ok                    # Self-check: the simulator's results
+shot self_check
+wheel 8
+shot self_check_end

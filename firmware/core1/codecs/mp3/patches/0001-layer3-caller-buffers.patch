@@ -1,0 +1,35 @@
+Subject: layer3: take main_data and overlap from the caller
+
+The core-1 build has no heap. mad_layer_III allocated its main_data and
+overlap buffers on first use; the MP3 glue sets both to static buffers
+before decoding, so report MAD_ERROR_NOMEM instead of allocating.
+
+--- a/src/layer3.c
++++ b/src/layer3.c
+@@ -2596,22 +2596,11 @@
+ 
+   mad_bit_init(&bufend_ptr, stream->bufend);
+ 
+-  /* allocate Layer III dynamic structures */
++  /* the caller provides the Layer III dynamic structures (no heap) */
+ 
+-  if (stream->main_data == 0) {
+-    stream->main_data = malloc(MAD_BUFFER_MDLEN);
+-    if (stream->main_data == 0) {
+-      stream->error = MAD_ERROR_NOMEM;
+-      return -1;
+-    }
+-  }
+-
+-  if (frame->overlap == 0) {
+-    frame->overlap = calloc(2 * 32 * 18, sizeof(mad_fixed_t));
+-    if (frame->overlap == 0) {
+-      stream->error = MAD_ERROR_NOMEM;
+-      return -1;
+-    }
++  if (stream->main_data == 0 || frame->overlap == 0) {
++    stream->error = MAD_ERROR_NOMEM;
++    return -1;
+   }
+ 
+   nch = MAD_NCHANNELS(header);
