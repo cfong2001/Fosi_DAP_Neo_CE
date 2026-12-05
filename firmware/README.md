@@ -5,7 +5,7 @@ It uses what CE learned by reverse engineering the stock firmware.
 Improvements become ordinary code instead of binary patches.
 The design and the milestone plan are in [DESIGN.md](DESIGN.md).
 
-## Hardware-test candidate: plays the microSD card, not a release
+## MVP for a hardware test: plays the microSD card, not a release
 
 This image has not run on a player yet.
 Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release.
@@ -18,7 +18,7 @@ Recovery does not depend on this image: everything outside module 0, the decoder
 What it should do:
 
 - Hold the power rail on GPIO2.6, so the player stays on when you let go of the power key.
-- Set both cores' clocks before anything else starts, to the ones stock plays a lossless file at: the system core at 205.7 MHz, core 1 at 480 MHz, with stock's own register sequence (DESIGN.md, "Clocks"). Every format and every screen runs at these for now.
+- Set both cores' clocks before anything else starts, to the ones stock plays a lossless file at: the system core at 205.7 MHz, core 1 at 480 MHz, with stock's own register sequence (DESIGN.md, "Clocks"). After boot the clocks follow the load through stock's lower profiles, down to 96 MHz, and both cores sleep between interrupts (DESIGN.md, "Power").
 - Bring up the panel and the backlight, at the brightness of the Power Profile (Balanced, 60 %, by default).
 - Read the internal eMMC (read only) and find its ten decoders, the interface's fonts and icons (a blob in stock module 61, `tools/ui_assets.py`) and stock's Font B in the firmware slot it booted from.
 - Show the interface of `crates/ui` (Home, Music, Playlists, Settings with the EQ, DAC filter and Power Profile, Now Playing with the theater ground and the cover, track info, the lock screen): the screens of `crates/ui-sim`'s goldens, drawn in strips and sent to the panel as the rectangles that changed.
@@ -60,6 +60,8 @@ What it should do:
 - Darken the screen after the Power Profile's idle time (the next key only wakes it), and switch off after its idle minutes while not playing.
 - Switch off after the power key is held for 2 seconds: playback stops (muted, DAC powered down, core 1 held in reset), the screen goes dark and the player turns off when you release the key.
 - Index a card put in later and play it as its settings say; stop and clear the list when it comes out.
+- Play through Bluetooth headphones: Settings, Bluetooth scans, pairs and connects; the player reconnects to the saved headphones when Bluetooth comes on, and the headphones' keys pause and skip. While they are connected the wired output is silent, as on stock. Bluetooth switches itself off after 5 minutes without a link.
+- Read the time from the clock chip at boot and show it in the status bar; Settings, Clock sets the date, the time and 12 or 24-hour time.
 - Show the card to a computer as a USB disk while the cable is in, and go back to playing when the cable comes out, the computer ejects the card or the power key is held. A charger only charges.
 
 The power-on press does not count: power-off is armed only after the key has been up once.
@@ -130,6 +132,8 @@ Latency (`tests/test_latency.py`, both cores emulated at the clocks the image se
    - Switch off and on: does it resume the same track at the same place, with the same volume, EQ and queue? Is `/NEOCE.CFG` on the card readable afterwards, and does a PC's disk check find no errors?
    - Does a progressive JPEG cover show?
    - Does the battery figure look right, and does it show charging on USB?
+   - Does Bluetooth find, pair with and play to your headphones, and do their keys pause and skip? Does the wired output come back when you switch Bluetooth off?
+   - Does the clock keep the time you set across a power off, and how far is it off after a day?
    - On a computer, does the card appear as a disk, copy files both ways, and pass a disk check after an eject? Does a charger leave the player playing?
 7. Restore a release with the same Rockusb procedure and check that it boots.
 

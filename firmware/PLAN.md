@@ -786,7 +786,7 @@ measured: the module's real timing (scan length, how fast `CQ` reports a
 link, a pair the headphones refuse), the clock chip's real drift, and the
 current drawn while streaming.
 
-Unit 5c plan (2026-12-05, owner approved): USB DAC mode with saving to
+Unit 5c plan (2026-12-05, owner approved; paused the same day for the MVP, work so far in wip/unit-5c-usb-dac.bundle): USB DAC mode with saving to
 the card. `analysis/usb_capture.md` holds the research. The steps, in order:
 
 1. DAC mode as its own USB configuration: UAC2 at high speed plus a vendor
