@@ -607,12 +607,24 @@ impl View {
         self.m.assets.is_some()
     }
 
+    /// A cover is being decoded or fitted: the clocks stay at the top.
+    pub fn decoding(&self) -> bool {
+        self.m.job.is_some()
+    }
+
     /// A card went in or out: browse its root, forget what was counted.
     pub fn card_changed(&mut self) {
+        self.forget_card();
+        self.follow_settings();
+    }
+
+    /// [`View::card_changed`] without the settings' follow-up, which loads
+    /// an overlay: the USB session, itself in one, calls this, and the
+    /// loop's own `card_changed` follows when the session ends.
+    pub fn forget_card(&mut self) {
         let library = library::get();
         self.m.browser.root(library.index());
         self.m.eq.card_changed();
-        self.follow_settings();
         self.m.now = None;
         self.m.counted = false;
         self.m.window.forget();
@@ -1087,6 +1099,39 @@ impl View {
         if !drawn {
             paint(no_eq);
         }
+    }
+
+    /// A frame built by `build` instead of the interface's screens, on
+    /// the same app state, painted where it differs from the last: the
+    /// USB screen. Generic, so its code goes with its caller's overlay.
+    pub fn paint_with(
+        &mut self,
+        headphones: bool,
+        bus: &mut Board,
+        panel: &Panel,
+        build: impl for<'a> FnOnce(&mut Scene<'a>, &AppState<'a>, &Fonts),
+    ) {
+        // Not `prepare`: the EQ's state, which can load its overlay.
+        let snap = Snap::take();
+        self.refresh(&snap);
+        let mut scratch = Scratch::new();
+        let state = self.m.state(&snap, headphones, self.list(), &mut scratch);
+        let fonts = self.m.fonts();
+        // SAFETY: as in `frame`: the only borrow, cleared before it ends.
+        let scene = unsafe { &mut *(*SCENE.0.get()).as_mut_ptr().cast::<Scene<'_>>() };
+        // The words a cover's decode keeps, as in `frame`.
+        let used = match &self.m.job {
+            // SAFETY: no slice runs during a frame.
+            Some(Job::Decoding(host)) if host.until != 0 => unsafe {
+                (*(*DECODER.0.get()).as_ptr()).work_used()
+            },
+            _ => 0,
+        };
+        build(scene, &state, &fonts);
+        let damage = self.retained.update(scene);
+        flush(scene, &damage, &fonts, bus, panel, used);
+        scene.clear();
+        self.urgent = true;
     }
 
     /// Follows the track the player stands at: its cover, and its lyrics

@@ -148,12 +148,21 @@ impl Backlight {
 
     /// Writes the duty for `now` if it changed: the one register a change
     /// of light touches.
+    #[inline(always)]
     pub fn tick(&mut self, bus: &mut impl Bus, now: u32) {
         let duty = low_time(self.period, self.at(now));
         if duty != self.duty {
             bus.write(pwm0::DUTY, duty);
             self.duty = duty;
         }
+    }
+
+    /// Keeps [`PWM_HZ`] and the light after pclk changed to `pclk_hz`.
+    pub fn retime(&mut self, bus: &mut impl Bus, pclk_hz: u32, now: u32) {
+        self.period = pclk_hz / PWM_HZ;
+        bus.write(pwm0::PERIOD, self.period);
+        self.duty = !0;
+        self.tick(bus, now);
     }
 
     /// The position faded to.

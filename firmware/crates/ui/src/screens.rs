@@ -2107,3 +2107,110 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
         );
     }
 }
+
+/// What the USB screen shows while a computer has the card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsbView {
+    /// The computer configured the device: it sees the card.
+    pub connected: bool,
+    /// The card takes no writes (the read-only build).
+    pub read_only: bool,
+    /// KiB the computer read and wrote.
+    pub read_kib: u32,
+    pub written_kib: u32,
+}
+
+/// `kib` as megabytes with one decimal.
+fn megabytes(kib: u32) -> Buf {
+    let tenths = u64::from(kib) * 10 / 1024;
+    Buf::format(format_args!("{}.{} MB", tenths / 10, tenths % 10))
+}
+
+/// The USB screen: the card belongs to a computer until it is unplugged
+/// or ejected. A card under the large header names the card and the
+/// link, the amounts moved sit under it, and a hint says how to end it.
+pub fn usb<'a>(scene: &mut Scene<'a>, state: &AppState, usb: &UsbView, fonts: &Fonts) {
+    scene.clear();
+    let p = menu_palette(state);
+    big_header(scene, state, ("USB", None), &p, fonts);
+    scene.push(Rect::new(0, HEADER, WIDTH, HEIGHT - HEADER), Paint::Fill(p.bg));
+    let card = Rect::new(CARD_X, HEADER + 8, WIDTH - 2 * CARD_X, 2 * ROW);
+    scene.push(
+        card,
+        Paint::RoundRect {
+            color: p.surf,
+            radius: 12,
+        },
+    );
+    scene.push(
+        Rect::new(CARD_X + 12, HEADER + 18, 16, 16),
+        Paint::Icon {
+            icon: icons::CARD,
+            color: p.accent,
+        },
+    );
+    text(
+        scene,
+        Rect::new(CARD_X + 40, HEADER + 16, 160, 20),
+        Label::Str("microSD card"),
+        Face::Body,
+        p.fg,
+        Align::Left,
+        Overflow::Ellipsis,
+    );
+    let (status, color) = if usb.connected {
+        ("Connected to a computer", p.accent)
+    } else {
+        ("Waiting for the computer", p.dim)
+    };
+    text(
+        scene,
+        Rect::new(CARD_X + 40, HEADER + 42, 170, 15),
+        Label::Str(status),
+        Face::Small,
+        color,
+        Align::Left,
+        Overflow::Ellipsis,
+    );
+    let moved = [("Read", usb.read_kib), ("Written", usb.written_kib)];
+    for (i, (label, kib)) in moved.into_iter().enumerate() {
+        let y = HEADER + 2 * ROW + 24 + i as i16 * 24;
+        text(
+            scene,
+            Rect::new(PAD + 8, y, 100, 15),
+            Label::Str(label),
+            Face::Small,
+            p.dim,
+            Align::Left,
+            Overflow::Clip,
+        );
+        let value = if i == 1 && usb.read_only {
+            Label::Str("read only")
+        } else {
+            Label::Buf(megabytes(kib))
+        };
+        text(
+            scene,
+            Rect::new(WIDTH / 2, y, WIDTH / 2 - PAD - 8, 15),
+            value,
+            Face::Small,
+            p.fg,
+            Align::Right,
+            Overflow::Clip,
+        );
+    }
+    for (i, line) in ["Eject the card on the computer,", "then unplug the cable."]
+        .into_iter()
+        .enumerate()
+    {
+        text(
+            scene,
+            Rect::new(PAD, 268 + i as i16 * 20, WIDTH - 2 * PAD, 15),
+            Label::Str(line),
+            Face::Small,
+            p.dim,
+            Align::Center,
+            Overflow::Ellipsis,
+        );
+    }
+}

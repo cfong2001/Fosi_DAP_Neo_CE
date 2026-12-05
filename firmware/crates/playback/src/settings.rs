@@ -443,7 +443,8 @@ impl Settings {
 
     /// Writes every key into `out`, then newlines to its end. Returns the
     /// text's length, or `None` if it does not fit. One line per key, a
-    /// value a call, with no formatting machinery: it is module 0 code.
+    /// value a call, with no formatting machinery: the device runs it from
+    /// an overlay.
     #[inline(never)]
     pub fn write(&self, out: &mut [u8]) -> Option<usize> {
         let mut w = Cursor {

@@ -9,7 +9,7 @@ the image to CE_CODE_LOAD, releases core 1 at its reset vector and waits
 for the READY doorbell. It then plays the inputs back to back exactly as
 harness/host/ce_host.c does: it serves input requests from the files,
 drains the PCM ring into OUT.raw and posts OPEN, SEEK and CLOSE. Core 0
-runs whenever core 1 enters ce_port_wait and every few thousand blocks.
+runs whenever core 1 enters ce_port_sleep and every few thousand blocks.
 Core 1 is stuck only when it waits twice with nothing new from core 0 in
 between: a slice can end after it found nothing to do and before it waits.
 
@@ -120,7 +120,7 @@ class Core1:
         self.slice_blocks = slice_blocks
         self.func_starts = [f[0] for f in funcs]
         self.funcs = funcs
-        self.wait = self.sym["ce_port_wait"]
+        self.wait = self.sym["ce_port_sleep"]
         self.faults = {self.sym["ce_fault_entry"], self.sym["ce_fault"]}
         self.failure = None
         self.mailbox = {"status": 0, "cmd": 0, "data": 0, "doorbells": 0}
@@ -175,7 +175,9 @@ class Core1:
         return 0
 
     def _mb_write(self, uc, offset, size, value, data):
-        if offset == A["CE_MB_B2A_CMD0"]:
+        if offset in (A["CE_MB_A2B_INTEN"], A["CE_MB_A2B_STATUS"]) and value == A["CE_MB_CHANNEL0"]:
+            pass  # core 1's sleep: its wake line on, a kick acknowledged
+        elif offset == A["CE_MB_B2A_CMD0"]:
             self.mailbox["cmd"] = value
         elif offset == A["CE_MB_B2A_DAT0"]:
             self.mailbox["data"] = value
@@ -189,7 +191,13 @@ class Core1:
         return 0
 
     def _scb_write(self, uc, offset, size, value, data):
-        if offset != SCB_VTOR & (PAGE - 1) or value != A["CE_CODE_EXEC"]:
+        line = 1 << A["CE_MB_A2B_IRQ"]
+        # VTOR at reset, then what core 1's sleep writes: SysTick, the
+        # mailbox line's enable and clear, and the clear of a pending tick.
+        allowed = {SCB_VTOR & (PAGE - 1): (A["CE_CODE_EXEC"],), 0x010: (0, 7),
+                   0x014: (A["CE_WAKE_CLOCKS"] - 1,), 0x018: (0,), 0x100: (line,), 0x280: (line,),
+                   0xD04: (1 << 25,)}
+        if value not in allowed.get(offset, ()):
             self._fail(f"system control write {value:#x} at +{offset:#x}")
 
     def _block(self, uc, address, size, data):
@@ -215,7 +223,7 @@ class Core1:
             self._fail("instruction limit reached")
 
     def run(self):
-        """Run core 1 until it enters ce_port_wait or a slice ends."""
+        """Run core 1 until it enters ce_port_sleep or a slice ends."""
         self.skip_at = self.pc
         self.blocks_since_stop = 0
         try:
@@ -474,7 +482,7 @@ def play(elf, image, codec, paths, out_path, seed=1, seek=None, io_error_at=None
 
 def fence_cases(sym, header):
     """(name, Thumb code, literal) that must each stop the run. The code runs in
-    place of ce_port_wait: ldr r1, [pc, #4]; <op>; bx lr; nop; .word literal."""
+    place of ce_port_sleep: ldr r1, [pc, #4]; <op>; bx lr; nop; .word literal."""
     store, load = 0x6008, 0x6808  # str r0, [r1] / ldr r0, [r1]
     return [
         ("write to the core-0 block", store, A["CE_HOST_BLOCK"]),
@@ -495,7 +503,7 @@ LIBC_MAX_PER_BYTE = {"memset": 0.5, "memcpy": 1.0}  # instructions per byte of a
 
 def call(core1, function, *args):
     """Run one function of the booted program with args in r0 to r2 until it
-    returns to ce_port_wait. Returns the instructions it took."""
+    returns to ce_port_sleep. Returns the instructions it took."""
     for reg, value in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2), args):
         core1.u.reg_write(reg, value)
     core1.u.reg_write(UC_ARM_REG_LR, core1.wait | 1)
@@ -569,7 +577,7 @@ def self_test(elf, image):
     for name, op, literal in fence_cases(symbols(elf)[0], check_image(image)):
         core1 = boot(elf, image)
         wait = core1.wait
-        assert wait % 4 == 0, "ce_port_wait must be word aligned for the patch"
+        assert wait % 4 == 0, "ce_port_sleep must be word aligned for the patch"
         patch = struct.pack("<HHHHI", 0x4901, op, 0x4770, 0xBF00, literal)
         core1.u.mem_write(A["CE_CODE_EXEC"] + wait, patch)
         core1.u.ctl_remove_cache(wait, wait + len(patch))

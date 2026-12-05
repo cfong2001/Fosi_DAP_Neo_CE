@@ -92,6 +92,7 @@ dependencies = [
  "neo-tags",
  "neo-ui",
  "neo-update",
+ "neo-usb",
 ]
 
 [[package]]
@@ -190,6 +191,14 @@ version = "0.0.0"
 dependencies = [
  "neo-fs",
  "neo-hal",
+]
+
+[[package]]
+name = "neo-usb"
+version = "0.0.0"
+dependencies = [
+ "neo-hal",
+ "neo-hal-regs",
 ]
 
 [[package]]

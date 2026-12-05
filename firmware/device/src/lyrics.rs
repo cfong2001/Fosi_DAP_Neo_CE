@@ -25,14 +25,16 @@ use neo_ui::state::{LYRIC_BYTES, LYRIC_WINDOW, Lyrics as Shown};
 use crate::library;
 
 crate::overlay! {
-    /// Finding a track's lyrics and parsing them, once per track.
-    static OVERLAY: Table = "lyrics", Table { load };
+    /// Finding a track's lyrics and parsing them, once per track, and,
+    /// since unit 5b, a playlist's import (once a playlist is chosen).
+    pub(crate) static OVERLAY: Table = "lyrics", Table { load, import: library::IMPORT };
 }
 
 /// A track's file, and where its tags' lyrics are in it.
 type Tagged = (File, neo_tags::Lyrics);
 
-struct Table {
+pub(crate) struct Table {
+    pub(crate) import: library::Import,
     load: fn(usize, Option<Tagged>, &mut [Line]) -> Option<Source>,
 }
 

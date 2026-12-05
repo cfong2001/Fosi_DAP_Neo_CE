@@ -124,6 +124,8 @@ pub struct Run<'f> {
     retained: Retained,
     frame: Vec<u16>,
     fonts: Fonts<'f>,
+    /// The USB screen in place of the interface's (`usb`).
+    usb: Option<neo_ui::screens::UsbView>,
 }
 
 impl<'f> Run<'f> {
@@ -135,6 +137,7 @@ impl<'f> Run<'f> {
             retained: Retained::default(),
             frame: vec![0; PIXELS],
             fonts,
+            usb: None,
         }
     }
 
@@ -169,7 +172,10 @@ impl<'f> Run<'f> {
         self.sim.prepare(self.ui.eq_shown());
         let state = self.sim.state();
         let mut scene = Scene::default();
-        neo_ui::screens::build(&self.ui, &state, self.now, &self.fonts, &mut scene);
+        match &self.usb {
+            Some(usb) => neo_ui::screens::usb(&mut scene, &state, usb, &self.fonts),
+            None => neo_ui::screens::build(&self.ui, &state, self.now, &self.fonts, &mut scene),
+        }
         let damage = self.retained.update(&scene);
         render(
             &scene,
@@ -503,6 +509,29 @@ impl<'f> Run<'f> {
             "world" | "folder" | "track" | "playlist" | "custom" | "card" => {
                 let rest = line[cmd.len()..].trim();
                 self.world(cmd, rest)?;
+            }
+            // `usb off`, `usb waiting`, `usb connected READ_KIB WRITTEN_KIB`
+            // or `usb read-only READ_KIB`: the screen a USB session shows.
+            "usb" => {
+                let mut view = neo_ui::screens::UsbView::default();
+                match arg {
+                    Some("off") => {
+                        self.usb = None;
+                        return Ok(None);
+                    }
+                    Some("waiting") => {}
+                    Some("connected") => {
+                        view.connected = true;
+                        view.read_kib = num(words.next())?;
+                        view.written_kib = num(words.next())?;
+                    }
+                    Some("read-only") => {
+                        (view.connected, view.read_only) = (true, true);
+                        view.read_kib = num(words.next())?;
+                    }
+                    _ => return Err("usb needs off, waiting, connected or read-only".into()),
+                }
+                self.usb = Some(view);
             }
             "shot" => {
                 let name = arg.ok_or("shot needs a name")?.to_string();

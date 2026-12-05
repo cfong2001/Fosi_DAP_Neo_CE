@@ -385,3 +385,29 @@ fn input_requests_are_served_by_file_offset() {
         Err(LinkError::Protocol(Violation::InputOffset))
     );
 }
+
+#[test]
+fn a_hold_waits_for_core_1_to_name_it_and_release_clears_it() {
+    let mut idle: TestLink = Link::new(Fake::new(Boot::Silent));
+    assert!(idle.hold(), "no program runs, so nothing to hold");
+    let mut link = ready_link();
+    let hold = CE_HOST_BLOCK + CE_HOST_OFS_HOLD;
+    let held = CE_DSP_BLOCK + CE_DSP_OFS_HELD;
+    assert!(!link.hold());
+    let seq = link.port_mut().read32(hold);
+    assert_ne!(seq, 0);
+    assert!(!link.hold());
+    assert_eq!(link.port_mut().read32(hold), seq, "asked once");
+    link.port_mut().set(held, seq);
+    assert!(link.hold());
+    link.release();
+    assert_eq!(link.port_mut().read32(hold), 0);
+    // Core 1 has not woken to clear `held` yet: a new hold must not take
+    // the old number for its answer.
+    assert!(!link.hold());
+    let again = link.port_mut().read32(hold);
+    assert!(again != 0 && again != seq);
+    assert!(!link.hold());
+    link.port_mut().set(held, again);
+    assert!(link.hold());
+}

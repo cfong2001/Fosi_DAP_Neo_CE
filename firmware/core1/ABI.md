@@ -400,7 +400,30 @@ data register. The receiver clears the status bit by writing 1 to it.
 |---|---|---|---|
 | B2A (core 1 to core 0) | `+0x30` command, `+0x34` data, `+0x2C` status | `CE_MB_READY` (1) at boot | `0x01021000` |
 | | | `CE_MB_EVENT` (2) after an acknowledgement, a segment end or an input request | `cmd_ack` |
-| A2B (core 0 to core 1) | `+0x08` command, `+0x0C` data, `+0x04` status | `CE_MB_KICK` (1) after a command or new input | `cmd_seq` |
+| A2B (core 0 to core 1) | `+0x08` command, `+0x0C` data, `+0x04` status, `+0x00` enable | `CE_MB_KICK` (1) after a command, new input, a hold or its release | `cmd_seq` |
+
+### Sleep
+
+Core 1 sleeps whenever it has nothing to do (`ce_port_wait`): in `wfi`
+with interrupts masked, so a pending line wakes it and no handler runs.
+Two lines wake it. A2B channel 0 (core 1's NVIC line `CE_MB_A2B_IRQ`, 9)
+rises when core 0 kicks it; core 1 enables it at boot and clears the
+mailbox status and the NVIC line after each sleep. Its own SysTick, at
+`CE_WAKE_CLOCKS` of its clock (1 ms at 480 MHz, 5 ms at 96 MHz), covers
+what core 0 does not ring for: PCM taken from the ring and the EQ. So a
+kick that is lost, or a line number that is wrong on the chip, costs at
+most one SysTick period of delay, never a stall. Core 0 kicks after a
+command, after new input, and around a hold.
+
+### Hold
+
+Core 0 changes the clocks only while core 1 sleeps (unit 4p). It writes a
+nonzero number to `hold` and kicks. Core 1 copies the number to `held` at
+its next wait, even if it still has work, and sleeps until `hold` changes;
+then it writes 0 to `held` and goes on. Core 0 changes the clocks once
+`held` equals the number it posted, then writes 0 to `hold` and kicks. A
+new hold takes a number that `held` does not hold, so a `held` that core 1
+has not cleared yet never answers it.
 
 ## Memory ordering
 
@@ -412,6 +435,9 @@ words, so single reads and writes of them are atomic.
 
 ## Versions
 
+- 2, with sleep: `hold` extends the core-0 block from 692 to 696 bytes and
+  `held` the core-1 block from 76 to 80; zero in `hold` behaves as before.
+  Core 1 sleeps in `wfi` where it spun (Sleep, Hold).
 - 2, with raising: `CE_OPEN_RAISE`; an OPEN without it behaves as before.
 - 2, with the EQ crossfade: `out_lead` and `eq_warm` extend the core-0
   block from 684 to 692 bytes; zero in both behaves as before but for the
@@ -427,9 +453,9 @@ words, so single reads and writes of them are atomic.
 
 These are not known yet. The ABI does not depend on them.
 
-- The NVIC line of the mailbox on core 1. Until it is known, core 1 polls the
-  core-0 block in a busy loop (`ce_port_wait`). The A2B doorbell is defined so
-  that an interrupt-driven wait can be added without changing the ABI.
+- The NVIC line of the mailbox on core 1. Core 1 takes line 9, the RKNanoD
+  SDK's number for it, which no hardware run has confirmed yet. If it is
+  wrong, core 1 wakes on its own SysTick only (Sleep).
 - Which of the two writes (command or data) sets the status bit. Both sides
   write both, command first, as NeoPod's core 1 does.
 - Whether core 1's unaligned word loads from HIGHRAM cost more than two

@@ -37,6 +37,8 @@ Routines:
   clock_apply                         the lossless clock switch; see stock_clock.py
   bt_*, rtc                           Bluetooth UART, power, commands and the clock
                                       chip; see stock_bt.py
+  usb_*                               the USB controller's power-up, power-down,
+                                      endpoints and endpoint 0; see stock_usb.py
 
 Usage: stock_oracle.py [--check]   (--check fails if a fixture is stale)
 """
@@ -62,6 +64,7 @@ import stock_core1  # noqa: E402
 import stock_display  # noqa: E402
 import stock_nvic  # noqa: E402
 import stock_storage  # noqa: E402
+import stock_usb  # noqa: E402
 
 FIXTURES = FIRMWARE / 'crates' / 'hal' / 'tests' / 'stock'
 REGISTERS = FIRMWARE / 'crates' / 'hal-regs' / 'registers.txt'
@@ -296,7 +299,7 @@ def record():
     fixtures['wheel'] = wheel(Stock(image))
     fixtures['adc'] = adc(Stock(image))
     for recorder in (stock_audio, stock_storage, stock_core1, stock_nvic, stock_display,
-                     stock_clock, stock_bt):
+                     stock_clock, stock_bt, stock_usb):
         fixtures.update({name: initial_state() + lines
                          for name, lines in recorder.record(Stock, image).items()})
     names = register_names()

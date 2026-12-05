@@ -206,9 +206,17 @@ def sent(module, letter):
 
 
 def saved(board):
-    texts = [b for b in board.sd.card.written.values() if b.startswith(b'neo-settings')]
-    assert texts, 'no settings written'
-    return texts[-1].split(b'\n\n')[0].decode()
+    """The settings file as last written: its blocks, from the one that
+    starts it, in order (a later save rewrites only the blocks that changed,
+    and the text goes over several)."""
+    written = board.sd.card.written
+    starts = [lba for lba, b in written.items() if b.startswith(b'neo-settings')]
+    assert starts, 'no settings written'
+    lba, text = starts[-1], b''
+    while b'\n\n' not in text:
+        text += board.sd.card.block(lba)
+        lba += 1
+    return text.split(b'\n\n')[0].decode()
 
 
 def check_lost_clock(raw):
@@ -227,6 +235,40 @@ def check_lost_clock(raw):
     log = [entry for _, entry in board.rtc_log]
     assert log[:3] == ['r 0x02 9', 'w 0x00 00', 'w 0x02 0000122605' + '0626'], log
     assert board.rtc_now().replace(second=0) == datetime.datetime(2026, 6, 26, 12, 0), board.rtc_now()
+
+
+def check_dark_link(raw):
+    """The screen goes off with the link up: the thread dozes and the clock
+    profile drops, and the module's frames and replies still get through (the
+    UART runs from the crystal, so no profile changes its divisor; the keys'
+    handler empties its 64-byte FIFO every 4 ms while the thread dozes, and
+    the module's longest reply is 40 bytes). A headphone key (CP) pauses."""
+    test_ui.CFG = CFG.rstrip(b'\n') + b'\nscreen-off 5\n'
+    volume, _ = test_ui.card()
+    make = test_boot.Board
+    test_boot.Board = fitted(make)
+    try:
+        dev = test_ui.Device(raw, volume)
+    finally:
+        test_boot.Board = make
+    board, module = dev.board, dev.board.bt_module
+    dev.laps(7000)
+    assert module.linked == DEVICES[0] and module.stream and module.stream[-1][1] == 0x1E, \
+        (module.linked, module.stream)
+    dev.laps(9000)
+    queries = len(sent(module, 'Q'))
+    dev.laps(12000)
+    more = len(sent(module, 'Q')) - queries
+    assert more >= 2, f'{more} queries in 12 s with the screen off'
+    assert module.linked == DEVICES[0] and module.stream[-1][1] == 0x1E
+    assert any(w for w, ms in board.played if ms > board.ms - 100), 'no sound reached the module'
+    module.say(board, b'CP')
+    sent_at = board.ms
+    dev.laps(400)
+    last = max((ms for w, ms in board.played if w), default=0)
+    assert last < sent_at + 100, f'sound went on {last - sent_at} ms after the headphone key'
+    print(f'dark link: {more} queries answered in 12 s with the screen off, the stream stayed on, '
+          f'CP paused within {max(0, last - sent_at)} ms')
 
 
 def main():
@@ -293,7 +335,11 @@ def main():
             assert not board.word(GPIO2_DR) >> machine.BT_POWER & 1
             assert module.stream[-1][1] == 0 or not module.powered, module.stream
             assert len(board.i2c) > linked_i2c, 'the DAC did not power up again'
-    dev.laps(3500)
+    # The short test tracks repeat and each start saves the settings again,
+    # so pull the headphones (jack-pause is on): playback pauses, and the
+    # settings are quiet for the 3 s the save waits.
+    board.jack_in = 0
+    dev.laps(3600)
     cfg = saved(board)
     for want in ('bluetooth off', 'bt-device 11:22:33:AA:BB:02 Living room speaker', 'clock 12h'):
         assert f'\n{want}\n' in f'\n{cfg}\n', f'"{want}" not in the settings written:\n{cfg}'
@@ -303,6 +349,7 @@ def main():
     assert now.replace(second=0) == datetime.datetime(2026, 12, 4, 16, 42), now
     assert not failures, '; '.join(failures)
     queries = len(sent(module, 'Q'))
+    check_dark_link(raw)
     print(f'test_bt: {len(shots)} screens equal ui-sim\'s goldens; {len(module.frames)} frames to the '
           f'module ({queries} queries); clock chip at {now:%Y-%m-%d %H:%M:%S}; '
           f'{time.monotonic() - started:.0f} s')

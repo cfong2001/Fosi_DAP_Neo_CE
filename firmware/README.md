@@ -10,7 +10,7 @@ The design and the milestone plan are in [DESIGN.md](DESIGN.md).
 This image has not run on a player yet.
 Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release.
 
-Current image: `out/neo.img`, SHA-256 `928e60aca30d00905c8d6e760186b479c82c09e4dabc401342bf72956542eb4f` (PINS.txt).
+Current image: `out/neo.img`, SHA-256 `5a98669de556e76cefd817d9bc1650473a96a9bc9e8783190aea6f5e4d4769c6` (PINS.txt).
 A clean build gives the same bytes.
 Every test under `tests/` passes on it in emulation, and the flash gate accepts it.
 Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM, not to any firmware module.
@@ -50,7 +50,7 @@ What it should do:
 - Join files of one format with no gap, even when the next one needs another decoder.
   A change of rate or depth drains the output first, so there is a short silence.
 - Stay silent on a file at a rate it cannot play, such as 37.8 kHz, and show its rate.
-- Keys, the Neo has OK, Power, Vol+, Vol- and the wheel (`crates/ui/src/input.rs`): the wheel moves through lists and sets the volume on Now Playing, by one of stock's 120 steps per detent; OK opens, and on Now Playing pauses and resumes (after the last file, it starts again from the first); holding OK goes back (and on Home's Now Playing row opens the track info); a tap of Vol+ or Vol- steps the volume and holding one for 0.7 s skips to the next or previous file; a tap of Power locks and unlocks, holding it 0.7 s switches the Bluetooth indicator.
+- Keys, the Neo has OK, Power, Vol+, Vol- and the wheel (`crates/ui/src/input.rs`): the wheel moves through lists and sets the volume on Now Playing, by one of stock's 120 steps per detent; OK opens, and on Now Playing pauses and resumes (after the last file, it starts again from the first); holding OK goes back (and on Home's Now Playing row opens the track info); a tap of Vol+ or Vol- steps the volume and holding one for 0.7 s skips to the next or previous file; a tap of Power locks and unlocks, holding it 0.7 s switches Bluetooth on or off.
   OK held down is a shift until its 0.7 s long press: with the wheel it jumps a list to the first row of the next or previous initial, letter or number, and shows the initial large (on Now Playing it opens the queue); with Vol+ it plays the track under the cursor, or the one playing, next, and with Vol- it adds it to the end of the queue; with Power, on Now Playing, it switches between the track's lyrics and its cover (a toast says "Lyrics on" or "Lyrics off"; a track without lyrics keeps its cover; on other screens the chord does nothing). Power alone still locks.
   The wheel must turn within 0.7 s of OK going down, else OK's hold goes back as before; OK let go after a shift does nothing else.
   In the queue view the wheel moves and OK takes a track out.
@@ -98,9 +98,9 @@ Known limits of this candidate:
 - A 1200 x 1200 JPEG cover takes about 2.5 s to reach the screen. The sound and the keys go on meanwhile.
 - PNG and Ogg covers show the no-art tile.
 - 352.8 and 384 kHz files do not play, and odd rates such as 37.8 kHz stay silent while the screen shows their rate.
-- Bluetooth is only an indicator, and there is no clock.
+- Bluetooth and the clock chip work only in emulation: the module's real timing and the chip's drift are not measured.
 - At most 8 presets of the listener's own. An edit with all 8 taken changes the card's curve instead.
-- Both cores always run at stock's lossless clocks (205.7 and 480 MHz). Clock profiles and idle power saving are not done yet, so battery life will be shorter than stock's.
+- Clock profiles stop at stock's 96 MHz floor. Battery current has not been measured on a player.
 - A skip to a track at another rate drains the output first, so there is a short silence.
 
 Latency (`tests/test_latency.py`, both cores emulated at the clocks the image sets at boot, core 0 at 205.7 MHz and core 1 at 480 MHz, one instruction per cycle (assumed), 31 EQ bands at 44.1 kHz, a 977 KiB cover decoding and full redraws): a volume step reaches the DAC within 1 ms of the key; a pause is silent 6 to 8 ms after OK comes up (the 2 ms fade-out starts before) and a resume sounds within 6 ms; a skip to the next file of the same decoder plays its first sample 11 ms after the hold counts as long; no underrun. The highlighted track now runs ahead of what you hear by the staged 20 ms and the 6 ms ring, not 0.37 s.

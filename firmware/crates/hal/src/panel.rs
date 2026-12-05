@@ -127,6 +127,8 @@ const ROWS: u8 = 0x2B;
 const MEMORY_WRITE: u8 = 0x2C;
 const DISPLAY_OFF: u8 = 0x28;
 const SLEEP_IN: u8 = 0x10;
+const SLEEP_OUT: u8 = 0x11;
+const DISPLAY_ON: u8 = 0x29;
 
 /// `VOP.CON` for commands: bus writes straight from the registers.
 const BYPASS: u32 = 0x800;
@@ -155,6 +157,7 @@ const TCSH_NS: u32 = 10;
 const TWRH_NS: u32 = 15;
 const TWC_NS: u32 = 66;
 
+#[inline(always)]
 fn clocks_for(ns: u32, hz: u32) -> u32 {
     (u64::from(ns) * u64::from(hz)).div_ceil(1_000_000_000) as u32
 }
@@ -162,6 +165,7 @@ fn clocks_for(ns: u32, hz: u32) -> u32 {
 impl Timing {
     /// Stock's choice at `hz` (0x03053e50, run after every clock change):
     /// with q = hz / 8 MHz, CS setup and hold q / 8 and WR low q / 6.
+    #[inline(always)]
     pub fn stock(hz: u32) -> Self {
         let q = hz / 8_000_000;
         let csrw = if q / 8 > 0x3F { 0xF } else { q / 8 };
@@ -174,6 +178,7 @@ impl Timing {
 
     /// The shortest strobe the ST7789V allows at `hz`: each phase at least
     /// its limit, and the WR low phase widened until the cycle reaches 66 ns.
+    #[inline(always)]
     pub fn datasheet(hz: u32) -> Self {
         let csrw = clocks_for(TCS_NS, hz).max(1);
         let rwcs = clocks_for(TCSH_NS, hz)
@@ -186,6 +191,7 @@ impl Timing {
     }
 
     /// Whether every phase and the cycle meet the datasheet at `hz`.
+    #[inline(always)]
     pub fn meets_datasheet(self, hz: u32) -> bool {
         let [c, p, s] = self.phases();
         c >= clocks_for(TCS_NS, hz)
@@ -198,6 +204,7 @@ impl Timing {
     /// This firmware's default: stock's own timing where it meets the
     /// datasheet, otherwise each phase the longer of stock's and the
     /// datasheet's. Never faster than stock, never under the datasheet.
+    #[inline(always)]
     pub fn safe(hz: u32) -> Self {
         let stock = Self::stock(hz);
         if stock.meets_datasheet(hz) {
@@ -214,6 +221,7 @@ impl Timing {
 
     /// The build's choice: [`Timing::safe`], or with the `fast-panel`
     /// feature [`Timing::datasheet`].
+    #[inline(always)]
     pub fn for_clock(hz: u32) -> Self {
         if cfg!(feature = "fast-panel") {
             Self::datasheet(hz)
@@ -222,11 +230,13 @@ impl Timing {
         }
     }
 
+    #[inline(always)]
     fn phases(self) -> [u32; 3] {
         [self.csrw.max(1), self.rwpw.max(1), self.rwcs.max(1)]
     }
 
     /// VOP clocks per bus write.
+    #[inline(always)]
     pub fn clocks(self) -> u32 {
         self.phases().iter().sum()
     }
@@ -319,6 +329,13 @@ impl Panel {
         }
     }
 
+    /// Waits for the bus to go idle, then times it for a system core at
+    /// `hz`: around a clock change, as stock (0x03053e50).
+    pub fn retime(&self, bus: &mut impl Bus, hz: u32) {
+        self.idle(bus);
+        bus.write(vop::TIMING, Timing::for_clock(hz).word());
+    }
+
     /// Whether a transfer is still moving: the channel enabled, or the VOP
     /// still putting bytes on the bus.
     pub fn busy(&self, bus: &mut impl Bus) -> bool {
@@ -406,7 +423,18 @@ impl Panel {
         bus.delay_ms(5);
     }
 
-    /// [`Panel::sleep`], `awake_ms` at least after [`Panel::start`]
+    /// Out of [`Panel::sleep`] (unit 4p): sleep out, the datasheet's wait,
+    /// display on. The panel's memory kept its pixels through the sleep.
+    pub fn wake(&self, bus: &mut impl Bus) {
+        self.idle(bus);
+        bus.write(vop::CON, BYPASS);
+        bus.write(vop::CMD, SLEEP_OUT.into());
+        wait_at_least(bus, SLEEP_OUT_MS);
+        bus.write(vop::CMD, DISPLAY_ON.into());
+        split(bus, SPLIT_TWO);
+    }
+
+    /// [`Panel::sleep`], `awake_ms` at least after [`Panel::start`] or [`Panel::wake`]
     /// returned, held back until [`SLEEP_IN_AFTER_MS`] have passed.
     pub fn sleep_after(&self, bus: &mut impl Bus, awake_ms: u32) {
         if awake_ms < SLEEP_IN_AFTER_MS {

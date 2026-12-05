@@ -691,6 +691,101 @@ went from 156,400 to 153,544 bytes: the decoder moved to the overlay.
 After the merge every emulated test and ui-sim's check pass; nothing
 has run on hardware.
 
+Unit 4p status (2026-12-04): done in emulation; nothing has run on
+hardware. Before is dev at c30e352, after is this unit's image, both
+measured by the new `tests/test_power.py` over 3 emulated seconds a
+state at one instruction a cycle (DESIGN.md, "Power"). Core 0 now picks
+the slowest of five stock profiles whose core 1 meets the stream's
+measured worst case times 2.5, and the top one (205.7 and 480 MHz)
+while the screen is in use, a cover decodes or the library builds. A
+change holds core 1 asleep and runs in a new `power` overlay (1,356
+bytes) with every divider set for the faster clock first. Core 1 sleeps
+in `wfi` at every wait instead of spinning. With the screen off the
+panel sleeps, the thread dozes (a pass every 16 ms, the keys and the
+engine every 4 ms; the tick stays at 1 ms, since Vol+ and Vol- must be
+polled and `delay_ms` counts ticks), and a pause of 2 s parks the
+output. Core 0 instructions a second, dev then this unit, with this
+unit's clocks: FLAC 44.1 kHz screen off 8.58 M then 5.02 M at 96 MHz
+(core 1 96 MHz, 94 % asleep); paused screen off 5.07 M then 0.39 M at
+96 MHz; MP3 320 kbit/s 9.08 M then 5.61 M at 96 MHz (core 1 96 MHz,
+71 % asleep); FLAC 192 kHz 39.73 M then 34.20 M at 100 MHz (core 1
+200 MHz); AAC 9.60 M then 6.11 M at 150 MHz (core 1 300 MHz); FLAC
+96 kHz with 31 bands 18.74 M then 14.54 M at 100 MHz (core 1 400 MHz);
+paused with the screen lit 15.16 M then 15.28 M at 96 MHz (the same
+work at under half the clock); browsing 24.30 M then 23.90 M, both at
+205.7 MHz. No state
+underruns. Keys stay within 10 ms at every profile (test_power's floor
+checks: Vol+ and a wheel detent 1 ms, OK resume 7 ms), headphones out
+reach silence in 7 to 10 ms, and OK lights a dark screen in 22 to 25 ms
+(dev 4 ms; the panel's sleep out takes 10 of them). test_frame's full
+screen is 12.38 ms longest (dev 12.49). Module 0 holds 156,616 of its
+159,744 bytes (dev 158,232): the settings writer moved into the build
+overlay (now 11,624 bytes). Free RAM 14,272 bytes (dev 14,296). Two
+tests changed: test_boot reads the light as a share of the PWM period,
+since a change of profile writes the period and the duty again, and
+test_quality walks to Settings as Home's sixth row (the Soft focus Home
+moved it, so the walk missed Output gain on dev too). test_quality then
+fails on dev and here alike, with 90 words not silent around a gain
+change. Not done: a profile below stock's 96 MHz
+floor, word-wise memcpy and memset for the refill, and the A2B mailbox
+line on core 1 (number 9, from the SDK) is unconfirmed; if it is wrong,
+core 1 wakes on its own SysTick, at most 5 ms late at the floor. Not
+measured: battery current, and whether the chip keeps the panel's
+memory and the DAC quiet through each change.
+
+Unit 5a status (2026-12-04): done in emulation; nothing has run on
+hardware. The player is a USB mass storage device for the microSD card
+only; the eMMC is never offered. When VBUS comes, module 0 connects the
+controller (0x60080000) as a high-speed device. A bus reset within 2 s
+means a computer; none means a charger, and the controller goes off
+again with charging unchanged. On a reset, module 0 stops playback,
+writes the settings as at power off, closes the card and sets the top
+clock profile with no doze and the screen lit; the session starts once the
+cores reach that profile. It runs in a new `usb` overlay (6,656 bytes of
+the 17,724 byte window), polled with no USB interrupt, and ends when the
+cable comes out, the computer ejects the card or the power key is held.
+The library then opens the card as a card that went in and rebuilds its
+index when the computer changed it. `crates/usb` holds the device core and
+the Bulk-Only Transport SCSI target (53 host tests); `tests/usb_model.py`
+is the emulated host and `tests/test_usb.py` drives it. In emulation the
+host enumerated the device as 0x071b:0x3203 with stock's SCSI identity,
+read 1 MiB at 5.54 MB/s and wrote 2,158 blocks in 23 runs at 3.98 MB/s
+(high speed, emulated time). The written card equalled an mtools image of
+the same files, fsck.fat passed before and after the index rebuild (2
+tracks, 99 ms, 18 blocks written), playback stayed stopped, and the USB
+screen matched ui-sim pixel for pixel. A full-speed host that ejected the
+card ended the session with the cable in. Module 0 holds 156,896 of its
+159,744 bytes (2,848 free; 4p left 3,128), free RAM is 14,272 bytes
+as before. Not measured: speed against a real card and computer, the
+current drawn while connected (the session holds the top profile), and
+the controller's behaviour with a host that suspends or resets the bus
+mid-transfer; stock's USB audio mode is not built.
+
+Unit 5b status (2026-12-05): done in emulation; nothing has run on
+hardware. The player drives the Bluetooth module on UART1 as stock's
+recordings show (analysis/bluetooth.md): power-on and banner, a scan, a
+pair, a reconnect to the saved device 3 s after the banner, the query
+every 1 s (5 s with a link), the stream on and off (`CY0`), the headphone
+keys and the 5 minute auto-off. With a link up, GPIO2.1 holds the DAC in
+reset and the module takes the I2S stream; without one, the DAC powers up
+again. The status bar and Settings show the real link. The clock chip
+(0xA2 on I2C0) is read at boot and set from the Clock page (date, time,
+12 or 24 hour), and the choices go to /NEOCE.CFG with the saved device.
+The code runs in the `setup` overlay (7,533 bytes) and, for a playlist's
+import, in the `lyrics` overlay (now 9,451 bytes), since the directory
+holds 8 overlays. Module 0 holds 154,620 of its 159,744 bytes (5,124
+free); free RAM is 13,536 bytes. UART1 runs from the crystal, so clock
+profiles and the doze leave its divisor alone. `tests/test_bt.py` boots
+the image against a scripted module and a clock chip model: 8 screens
+equal ui-sim's goldens pixel for pixel, the saved device connects 3 s
+after the banner, a pair switches devices, Bluetooth off brings the DAC
+back, the clock writes 2026-12-04 16:42 to the chip and 12 hour to the
+card, a lost clock gets stock's 2026-06-26 12:00, and with the screen off
+for 12 s the link stays up and a headphone key pauses within 31 ms. Not
+measured: the module's real timing (scan length, how fast `CQ` reports a
+link, a pair the headphones refuse), the clock chip's real drift, and the
+current drawn while streaming.
+
 ## Features this firmware makes possible
 
 Stock's code space, overlays and fixed buffers ruled these out. Each is a
@@ -718,8 +813,9 @@ Fosi V162 and patched CE.
 ## Wave 5: hardware and power
 
 Bring-up on the owner's player, recovery tested first. Clock tiers per
-workload, idle with the tick stopped, storage DMA (the watchdog interrupt
-before reset is done, unit 4n). Check: battery current measured against patched CE.
+workload and the idle doze (done in emulation, unit 4p; the tick stays at
+1 ms, see DESIGN.md "Power"), storage DMA (the watchdog interrupt before
+reset is done, unit 4n). Check: battery current measured against patched CE.
 
 ## Limits this firmware removes
 
