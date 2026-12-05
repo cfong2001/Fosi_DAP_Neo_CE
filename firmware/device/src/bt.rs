@@ -16,12 +16,12 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use neo_bt::{Bt, Port, event};
+use neo_bt::{Bt, Link, Port, event};
 use neo_hal::rtc::{self, DateTime};
-use neo_hal::{board as pins, uart};
+use neo_hal::{battery, board as pins, dac, uart};
 use neo_rt::Spsc;
 use neo_ui::screens::EqPart;
-use neo_ui::state::{ClockSet, Command};
+use neo_ui::state::{Check, ClockSet, Command, SelfCheck, Verdict};
 
 use crate::board::Board;
 
@@ -88,7 +88,23 @@ pub struct Setup {
     pub read_clock: fn(u32) -> Option<u32>,
     /// Sets the chip's time; the seconds since 2000 it set.
     pub set_clock: fn(u32, ClockSet) -> Option<u32>,
+    /// The self-check's first half ([`check_start`]).
+    pub check_start: fn(&mut SelfCheck, &Bt, Known) -> Option<u32>,
+    /// Its second half, [`CHECK_MS`] later ([`check_finish`]).
+    pub check_finish: fn(&mut SelfCheck, &Bt, u32, Option<u32>, Option<u32>),
 }
+
+/// What the self-check takes from the view.
+pub struct Known {
+    pub pclk_hz: u32,
+    pub card: bool,
+    pub headphones: bool,
+}
+
+/// How long the self-check waits at least, for the clock chip to count,
+/// and at most, for the Bluetooth module's banner (stock waits 5 s).
+pub const CHECK_MS: u32 = 1_500;
+pub const CHECK_MAX_MS: u32 = neo_bt::BANNER_MS;
 
 crate::overlay! {
     /// Bluetooth's link and the clock chip, and their screens.
@@ -98,6 +114,8 @@ crate::overlay! {
         screens: neo_ui::screens::setup_screens,
         read_clock,
         set_clock,
+        check_start,
+        check_finish,
     };
 }
 
@@ -160,4 +178,91 @@ fn set_clock(pclk_hz: u32, c: ClockSet) -> Option<u32> {
         rtc::set(&mut unsafe { Board::shared() }, pclk_hz, &t).ok()
     })?;
     Some(t.seconds())
+}
+
+/// The link is up or on its way: the module answers.
+fn linked(bt: &Bt) -> bool {
+    matches!(bt.link, Link::Idle | Link::Connecting | Link::Connected)
+}
+
+fn verdict(ok: bool) -> Verdict {
+    if ok { Verdict::Pass } else { Verdict::Fail }
+}
+
+/// The checks that need no wait, and the first clock read: its seconds
+/// since 2000. With Bluetooth off it powers the module, whose banner the
+/// view counts until [`check_finish`].
+fn check_start(c: &mut SelfCheck, bt: &Bt, k: Known) -> Option<u32> {
+    *c = SelfCheck::default();
+    c.set(Check::Card, verdict(k.card), u32::from(k.card));
+    c.set(Check::Headphones, Verdict::Info, u32::from(k.headphones));
+    let mv = crate::input::battery_mv();
+    c.set(Check::Battery, verdict(mv >= battery::PLAUSIBLE_MV), mv);
+    let restart = crate::guard::last();
+    c.set(Check::Restart, verdict(restart == 0), restart);
+    // A link holds the DAC in reset (GPIO2.1), so it cannot reply then.
+    let held = bt.link == Link::Connected;
+    let (clock, dac, usb) = neo_rt::engine(|| {
+        // SAFETY: the thread runs after `Board::take`.
+        let bus = &mut unsafe { Board::shared() };
+        let clock = rtc::read(bus, k.pclk_hz).ok();
+        let dac = (!held).then(|| dac::read(bus, dac::POWER).ok());
+        (clock, dac, battery::usb_power(bus))
+    });
+    c.set(Check::Usb, Verdict::Info, u32::from(usb));
+    match dac {
+        None => c.set(Check::Dac, Verdict::Info, 0),
+        Some(r) => c.set(Check::Dac, verdict(r.is_some()), r.map_or(0, u32::from)),
+    }
+    if !bt.on() {
+        Radio.power(true);
+    } else if linked(bt) {
+        c.set(Check::Bluetooth, Verdict::Pass, 15);
+    }
+    match clock {
+        Some(t) => {
+            c.values[Check::ClockChip as usize] = 1 | u32::from(t.valid()) << 1;
+            Some(t.seconds())
+        }
+        None => {
+            c.set(Check::ClockChip, Verdict::Fail, 0);
+            None
+        }
+    }
+}
+
+/// The checks that waited: the clock chip read again against `seconds`,
+/// and the module's banner, `bytes` of it when this check powered it.
+fn check_finish(
+    c: &mut SelfCheck,
+    bt: &Bt,
+    pclk_hz: u32,
+    seconds: Option<u32>,
+    bytes: Option<u32>,
+) {
+    if let Some(before) = seconds {
+        let after = neo_rt::engine(|| {
+            // SAFETY: as above.
+            rtc::read(&mut unsafe { Board::shared() }, pclk_hz).ok()
+        });
+        let mut v = c.value(Check::ClockChip);
+        if let Some(t) = after
+            && (1..=6).contains(&t.seconds().wrapping_sub(before))
+        {
+            v |= 4;
+        }
+        c.set(Check::ClockChip, verdict(v == 7), v);
+    }
+    if c.verdicts[Check::Bluetooth as usize] == Verdict::Pending {
+        let (ok, n) = match bytes {
+            Some(n) => {
+                if !bt.on() {
+                    Radio.power(false);
+                }
+                (n > 0, n.min(14))
+            }
+            None => (linked(bt), 15),
+        };
+        c.set(Check::Bluetooth, verdict(ok), if ok { n } else { 0 });
+    }
 }

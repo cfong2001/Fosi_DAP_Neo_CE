@@ -8,8 +8,8 @@ use neo_ui_assets as icons;
 use crate::gfx::{HEIGHT, Rect, WIDTH};
 use crate::scene::{Align, Buf, Label, Overflow, Paint, Scene, dim};
 use crate::state::{
-    AppState, BtAutoOff, BtLink, DacFilter, EntryKind, Folder, Ground, Initial, Lyrics, NowPlaying,
-    PlayMode, PowerProfile,
+    AppState, BtAutoOff, BtLink, CHECKS, Check, DacFilter, EntryKind, Folder, Ground, Initial,
+    Lyrics, NowPlaying, PlayMode, PowerProfile, SelfCheck, Verdict,
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
@@ -723,6 +723,7 @@ fn title_of(screen: Screen) -> &'static str {
         Screen::Bluetooth => "Bluetooth",
         Screen::BtScan => "Pair new device",
         Screen::Clock => "Clock",
+        Screen::SelfCheck => "Self-check",
     }
 }
 
@@ -900,6 +901,7 @@ fn lists<'a>(
                     Label::Str(if s.gain_high { "High" } else { "Low" }),
                 ),
                 SettingsItem::Balance => ("Balance", balance_name(s.balance)),
+                SettingsItem::SelfCheck => ("Self-check", Label::Str("")),
             };
             let mut r = Row::new(Label::Str(label));
             r.value = Some(value);
@@ -911,6 +913,7 @@ fn lists<'a>(
                     | SettingsItem::Bluetooth
                     | SettingsItem::Clock
                     | SettingsItem::Balance
+                    | SettingsItem::SelfCheck
             );
             r
         }),
@@ -923,7 +926,8 @@ fn lists<'a>(
         | Screen::Balance
         | Screen::Bluetooth
         | Screen::BtScan
-        | Screen::Clock => {}
+        | Screen::Clock
+        | Screen::SelfCheck => {}
     }
 }
 
@@ -1051,6 +1055,25 @@ pub fn setup_screens<'a>(
                 note(scene, ctx.len as i16, "Searching…");
             }
         }
+        Screen::SelfCheck => {
+            let c = &state.check;
+            list(scene, &ctx, p, |i| match i.checked_sub(1) {
+                None => {
+                    let mut r = Row::new(Label::Str("Code"));
+                    let [a, b, d, e, f] = c.code();
+                    r.sub = Some(Label::Buf(Buf::format(format_args!(
+                        "{a:04X} {b:04X} {d:04X} {e:04X} {f:04X}"
+                    ))));
+                    // The code needs the row's width: OK runs the check
+                    // again; the README says so.
+                    if !c.done() {
+                        r.value = Some(Label::Str("Checking…"));
+                    }
+                    r
+                }
+                Some(i) => check_row(c, CHECKS[i]),
+            });
+        }
         _ => {
             let edit = ui.clock_edit();
             let shown = edit.map(|e| e.set);
@@ -1094,6 +1117,85 @@ pub fn setup_screens<'a>(
             }
         }
     }
+}
+
+/// A self-check line: what it checked, its verdict and what it found.
+fn check_row<'a>(c: &SelfCheck, check: Check) -> Row<'a> {
+    let v = c.value(check);
+    let verdict = c.verdicts[check as usize];
+    let (label, sub) = match check {
+        Check::Card => (
+            "microSD card",
+            Label::Str(if v == 1 { "Mounted" } else { "Not mounted" }),
+        ),
+        Check::ClockChip => (
+            "Clock chip",
+            Label::Str(match v {
+                7 => "Counting",
+                _ if v & 1 == 0 => "No reply",
+                _ if v & 2 == 0 => "Its time was lost",
+                _ => "Not counting",
+            }),
+        ),
+        Check::Dac => (
+            "DAC",
+            match verdict {
+                Verdict::Info => Label::Str("Held for Bluetooth"),
+                Verdict::Fail => Label::Str("No reply"),
+                _ => Label::Buf(Buf::format(format_args!("Power register {v:02X}"))),
+            },
+        ),
+        Check::Bluetooth => (
+            "Bluetooth module",
+            match (verdict, v) {
+                (Verdict::Fail, _) => Label::Str("No reply"),
+                (_, 15) => Label::Str("Replying"),
+                _ => Label::Buf(Buf::format(format_args!("{v} bytes of its banner"))),
+            },
+        ),
+        Check::Battery => ("Battery", Label::Buf(Buf::format(format_args!("{v} mV")))),
+        Check::Usb => (
+            "USB power",
+            Label::Str(if v == 1 { "Present" } else { "None" }),
+        ),
+        Check::Headphones => (
+            "Headphones",
+            Label::Str(if v == 1 {
+                "Plugged in"
+            } else {
+                "Not plugged in"
+            }),
+        ),
+        Check::Restart => (
+            "Last restart",
+            if v == 0 {
+                Label::Str("None noted")
+            } else {
+                let kind = match v >> 28 {
+                    1 => "Stuck",
+                    2 => "Engine",
+                    3 => "Core 1",
+                    4 => "Fault",
+                    _ => "Panic",
+                };
+                Label::Buf(Buf::format(format_args!(
+                    "{kind} at {:08X}",
+                    0x0300_0000 | v & 0xF_FFFF
+                )))
+            },
+        ),
+    };
+    let mut r = Row::new(Label::Str(label));
+    r.value = Some(Label::Str(match verdict {
+        Verdict::Pending => "…",
+        Verdict::Pass => "Pass",
+        Verdict::Fail => "Fail",
+        Verdict::Info => "",
+    }));
+    if verdict != Verdict::Pending {
+        r.sub = Some(sub);
+    }
+    r
 }
 
 /// The EQ screens: the preset list under its graph, or the editor. And
@@ -2133,7 +2235,10 @@ pub fn usb<'a>(scene: &mut Scene<'a>, state: &AppState, usb: &UsbView, fonts: &F
     scene.clear();
     let p = menu_palette(state);
     big_header(scene, state, ("USB", None), &p, fonts);
-    scene.push(Rect::new(0, HEADER, WIDTH, HEIGHT - HEADER), Paint::Fill(p.bg));
+    scene.push(
+        Rect::new(0, HEADER, WIDTH, HEIGHT - HEADER),
+        Paint::Fill(p.bg),
+    );
     let card = Rect::new(CARD_X, HEADER + 8, WIDTH - 2 * CARD_X, 2 * ROW);
     scene.push(
         card,

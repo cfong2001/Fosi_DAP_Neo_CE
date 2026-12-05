@@ -100,6 +100,7 @@ fn state<'a>(
         },
         eq: EqView::EMPTY,
         playlists: lists,
+        check: Default::default(),
     }
 }
 

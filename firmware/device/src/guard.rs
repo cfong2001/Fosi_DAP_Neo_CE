@@ -89,6 +89,14 @@ const READABLE: core::ops::Range<u32> = 0x0300_0000..0x030A_0000;
 /// `udf #254`, what a panic compiles to.
 const UDF_PANIC: u16 = 0xDEFE;
 
+/// The note [`take`] found, for the self-check: the kind in bits 31:28,
+/// the context in 27:20 and the pc's low 20 bits; 0 for none.
+static LAST: AtomicU32 = AtomicU32::new(0);
+
+pub fn last() -> u32 {
+    LAST.load(Ordering::Relaxed)
+}
+
 /// The note the last reset left, if any; cleared, so it shows once.
 pub fn take() -> Option<Reason> {
     let note = NOTE.0.get();
@@ -113,6 +121,10 @@ pub fn take() -> Option<Reason> {
         5 => Kind::Panic,
         _ => return None,
     };
+    LAST.store(
+        (kind as u32) << 28 | (tag & 0xFF) << 20 | pc & 0xF_FFFF,
+        Ordering::Relaxed,
+    );
     Some(Reason {
         kind,
         context: tag as u8,
@@ -133,7 +145,10 @@ pub fn start(mut bus: Board, panel: &Panel) {
 
 /// The engine ran: the engine only.
 pub fn ran() {
-    RUNS.store(RUNS.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+    RUNS.store(
+        RUNS.load(Ordering::Relaxed).wrapping_add(1),
+        Ordering::Relaxed,
+    );
 }
 
 /// Feeds the watchdog if the engine ran since the last feed and core 1

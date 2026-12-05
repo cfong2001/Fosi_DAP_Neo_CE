@@ -74,3 +74,9 @@ wheel 1
 press ok
 press ok
 shot btdev_clock_set
+hold ok 800
+wheel 7
+selfcheck 55AD 0000 74A6 0000 0000
+press ok
+wait 2500
+shot btdev_self_check

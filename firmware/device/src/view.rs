@@ -40,8 +40,9 @@ use neo_ui::scene::{Retained, Scene, render};
 use neo_ui::screens::EqPart;
 use neo_ui::state::Cover;
 use neo_ui::state::{
-    AppState, BtAutoOff, BtLink, BtView, Command, DacFilter, Entry, EntryKind, Folder, Initial, Initials,
-    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Ground, Rows, Settings,
+    AppState, BtAutoOff, BtLink, BtView, Command, DacFilter, Entry, EntryKind, Folder, Ground,
+    Initial, Initials, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Rows, SelfCheck,
+    Settings,
 };
 use neo_ui::text::{Fonts, GlyphSource};
 use neo_ui::{Assets, Ui};
@@ -556,6 +557,13 @@ struct Model {
     /// on.
     wall: Option<(u32, u32)>,
     pclk_hz: u32,
+    /// The Self-check screen's results; while it runs, when it started,
+    /// the clock chip's first reading and the banner bytes counted while
+    /// it powered the Bluetooth module.
+    check: SelfCheck,
+    check_at: Option<u32>,
+    check_seconds: Option<u32>,
+    check_bytes: Option<u32>,
     /// The cover of `now`, its frame average taken once.
     cover: Option<Cover<'static>>,
     /// The cover of `now` while it decodes and fits, a slice a pass.
@@ -588,6 +596,10 @@ impl View {
                 bt_playing: false,
                 wall: None,
                 pclk_hz: 0,
+                check: SelfCheck::default(),
+                check_at: None,
+                check_seconds: None,
+                check_bytes: None,
                 cover: None,
                 job: None,
                 serial: 0,
@@ -783,6 +795,7 @@ impl Model {
             },
             eq: self.eq.view(s, &scratch.eq_rows[..eq_rows]),
             playlists: &scratch.lists[..lists],
+            check: self.check,
         }
     }
 
@@ -918,6 +931,20 @@ impl View {
             | Command::BtPair(_)
             | Command::BtReconnect
             | Command::BtForget => bt::SETUP.call(|t| (t.command)(&mut m.bt, cmd, now)),
+            Command::SelfCheck => {
+                let known = bt::Known {
+                    pclk_hz: m.pclk_hz,
+                    card: library::volume().is_some(),
+                    headphones: input::PLUGGED.load(Ordering::Relaxed),
+                };
+                let (c, link) = (&mut m.check, &m.bt);
+                m.check_seconds = bt::SETUP
+                    .call(|t| (t.check_start)(c, link, known))
+                    .flatten();
+                m.check_bytes = (!m.bt.on()).then_some(0);
+                m.check_at = Some(now);
+                None
+            }
             Command::SetClock(c) => {
                 let pclk = m.pclk_hz;
                 if let Some(s) = bt::SETUP.call(|t| (t.set_clock)(pclk, c)).flatten() {
@@ -942,6 +969,23 @@ impl View {
         {
             rx[n] = b;
             n += 1;
+        }
+        let m = &mut self.m;
+        if let Some(bytes) = &mut m.check_bytes {
+            *bytes += n as u32;
+        }
+        // The check ends once the clock chip had time to count and the
+        // module's banner came, or at the banner's limit.
+        let waited = |at: u32| now.wrapping_sub(at);
+        if let Some(at) = m.check_at
+            && waited(at) >= bt::CHECK_MS
+            && (m.check_bytes.is_none_or(|n| n > 0) || waited(at) >= bt::CHECK_MAX_MS)
+        {
+            let (c, link) = (&mut m.check, &m.bt);
+            let (pclk, seconds, bytes) = (m.pclk_hz, m.check_seconds, m.check_bytes);
+            bt::SETUP.call(|t| (t.check_finish)(c, link, pclk, seconds, bytes));
+            (m.check_at, m.check_bytes) = (None, None);
+            self.urgent = true;
         }
         let m = &mut self.m;
         if !m.bt.on() {
@@ -1511,7 +1555,8 @@ impl View {
             | Command::BtPair(_)
             | Command::BtReconnect
             | Command::BtForget
-            | Command::SetClock(_) => {}
+            | Command::SetClock(_)
+            | Command::SelfCheck => {}
             Command::Enqueue { entry, next } => {
                 let library = library::get_mut();
                 let position = match entry {

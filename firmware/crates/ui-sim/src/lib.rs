@@ -381,6 +381,15 @@ impl<'f> Run<'f> {
                 };
             }
             "btscan" => s.bt_scanning = on(arg.unwrap_or(""))?,
+            // The code the next self-check gives: five groups of hex.
+            "selfcheck" => {
+                let mut code = [0u16; 5];
+                for (i, part) in arg.into_iter().chain(words.by_ref()).enumerate() {
+                    *code.get_mut(i).ok_or("selfcheck takes 5 groups")? =
+                        u16::from_str_radix(part, 16).map_err(|_| "selfcheck: hex groups")?;
+                }
+                s.check_code = code;
+            }
             "clock24" => s.settings.clock_24h = on(arg.unwrap_or(""))?,
             "date" => {
                 s.date = match arg {

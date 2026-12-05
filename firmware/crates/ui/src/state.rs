@@ -61,6 +61,8 @@ pub struct AppState<'a> {
     pub settings: Settings,
     pub eq: EqView<'a>,
     pub playlists: &'a [Playlist<'a>],
+    /// The Self-check screen's results.
+    pub check: SelfCheck,
 }
 
 /// The Bluetooth link as its screens show it (`neo_bt::Link`).
@@ -104,6 +106,132 @@ pub struct ClockSet {
     pub day: u8,
     pub hour: u8,
     pub minute: u8,
+}
+
+/// A self-check line's result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Verdict {
+    /// Not measured yet.
+    #[default]
+    Pending = 0,
+    Pass = 1,
+    Fail = 2,
+    /// A state, not a test: the USB cable, the headphones.
+    Info = 3,
+}
+
+/// What the self-check measures, in the order the screen lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    /// The microSD card mounted. Value: 1 mounted.
+    Card,
+    /// The clock chip. Value bits: 1 it replied, 2 its time is valid, 4 it
+    /// counted 1 to 6 seconds over the check's 1.5 to 5 s.
+    ClockChip,
+    /// The DAC on I2C. Value: its power register, read back.
+    Dac,
+    /// The Bluetooth module. Value: the bytes of its banner, at most 14, or
+    /// 15 when it was already on and linked.
+    Bluetooth,
+    /// The battery. Value: the cell in millivolts.
+    Battery,
+    /// USB power. Value: 1 present.
+    Usb,
+    /// Headphones. Value: 1 plugged in.
+    Headphones,
+    /// The note the last restart left. Value: the kind in bits 31:28, the
+    /// context in 27:20 and the pc's low 20 bits (module 0 is at
+    /// 0x0300_0000), 0 for none.
+    Restart,
+}
+
+pub const CHECKS: [Check; 8] = [
+    Check::Card,
+    Check::ClockChip,
+    Check::Dac,
+    Check::Bluetooth,
+    Check::Battery,
+    Check::Usb,
+    Check::Headphones,
+    Check::Restart,
+];
+
+/// The self-check's results, line by line in [`CHECKS`] order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SelfCheck {
+    pub verdicts: [Verdict; 8],
+    pub values: [u32; 8],
+}
+
+impl SelfCheck {
+    pub fn set(&mut self, check: Check, verdict: Verdict, value: u32) {
+        self.verdicts[check as usize] = verdict;
+        self.values[check as usize] = value;
+    }
+
+    pub fn value(&self, check: Check) -> u32 {
+        self.values[check as usize]
+    }
+
+    /// Every line has a result.
+    pub fn done(&self) -> bool {
+        !self.verdicts.contains(&Verdict::Pending)
+    }
+
+    /// The code the screen shows, five groups of four hex digits:
+    /// the verdicts, 2 bits a line with the card's at the top (USB power's
+    /// and the headphones' hold 3 for present, 2 for absent); the battery
+    /// in millivolts; the clock chip's bits, the Bluetooth bytes and the
+    /// DAC's register; then the restart note's two halves.
+    pub fn code(&self) -> [u16; 5] {
+        let mut verdicts = 0u16;
+        for (i, &v) in self.verdicts.iter().enumerate() {
+            let slot = match CHECKS[i] {
+                Check::Usb | Check::Headphones if v == Verdict::Info => {
+                    2 | self.values[i] as u16 & 1
+                }
+                _ => v as u16,
+            };
+            verdicts = verdicts << 2 | slot;
+        }
+        let v = |c: Check| self.value(c);
+        let restart = v(Check::Restart);
+        [
+            verdicts,
+            v(Check::Battery).min(0xFFFF) as u16,
+            ((v(Check::ClockChip) & 0xF) << 12
+                | v(Check::Bluetooth).min(15) << 8
+                | v(Check::Dac) & 0xFF) as u16,
+            (restart >> 16) as u16,
+            restart as u16,
+        ]
+    }
+
+    /// The results a [`code`](Self::code) holds.
+    pub fn from_code(code: [u16; 5]) -> Self {
+        let mut c = SelfCheck::default();
+        for (i, &check) in CHECKS.iter().enumerate() {
+            let slot = code[0] >> (14 - 2 * i) & 3;
+            let (verdict, value) = match (check, slot) {
+                (Check::Usb | Check::Headphones, 2 | 3) => (Verdict::Info, u32::from(slot & 1)),
+                (_, 1) => (Verdict::Pass, 0),
+                (_, 2) => (Verdict::Fail, 0),
+                (_, 3) => (Verdict::Info, 0),
+                _ => (Verdict::Pending, 0),
+            };
+            let value = match check {
+                Check::Card => u32::from(verdict == Verdict::Pass),
+                Check::ClockChip => u32::from(code[2] >> 12),
+                Check::Bluetooth => u32::from(code[2] >> 8 & 0xF),
+                Check::Dac => u32::from(code[2] & 0xFF),
+                Check::Battery => u32::from(code[1]),
+                Check::Restart => u32::from(code[3]) << 16 | u32::from(code[4]),
+                Check::Usb | Check::Headphones => value,
+            };
+            c.set(check, verdict, value);
+        }
+        c
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -621,6 +749,8 @@ pub enum Command {
     BtForget,
     SetClock(ClockSet),
     SetClock24(bool),
+    /// Run the self-check again.
+    SelfCheck,
     /// Queue `library.entries[i]`, or the track playing when `None`: at
     /// the queue's head when `next` ("Play next"), else at its tail ("Add
     /// to queue").

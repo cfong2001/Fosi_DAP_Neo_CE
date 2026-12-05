@@ -4,8 +4,8 @@
 
 use crate::input::{Button, Gestures, Input, Raw, Speed, list_steps};
 use crate::state::{
-    AppState, BtAutoOff, ClockSet, Command, DacFilter, EntryKind, EqEdit, Initial, PlayMode,
-    PowerProfile, QUEUE,
+    AppState, BtAutoOff, CHECKS, ClockSet, Command, DacFilter, EntryKind, EqEdit, Initial,
+    PlayMode, PowerProfile, QUEUE,
 };
 
 /// Idle time after which focus mode hides the player's controls.
@@ -77,6 +77,8 @@ pub enum Screen {
     BtScan,
     /// The date, the time and their format, from Settings.
     Clock,
+    /// The hardware checks and their code, from Settings.
+    SelfCheck,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -116,9 +118,10 @@ pub enum SettingsItem {
     PlayMode,
     Gain,
     Balance,
+    SelfCheck,
 }
 
-pub const SETTINGS: [SettingsItem; 11] = [
+pub const SETTINGS: [SettingsItem; 12] = [
     SettingsItem::Eq,
     SettingsItem::DacFilter,
     SettingsItem::Power,
@@ -130,6 +133,7 @@ pub const SETTINGS: [SettingsItem; 11] = [
     SettingsItem::PlayMode,
     SettingsItem::Gain,
     SettingsItem::Balance,
+    SettingsItem::SelfCheck,
 ];
 
 /// The Bluetooth screen's rows.
@@ -417,7 +421,7 @@ impl Ui {
     pub fn setup(&self) -> bool {
         matches!(
             self.screen(),
-            Screen::Bluetooth | Screen::BtScan | Screen::Clock
+            Screen::Bluetooth | Screen::BtScan | Screen::Clock | Screen::SelfCheck
         )
     }
 
@@ -904,7 +908,12 @@ impl Ui {
                     self.set_cursor((s.balance + 12) as u16, BALANCE_STEPS, now);
                     None
                 }
+                SettingsItem::SelfCheck => {
+                    self.push(Screen::SelfCheck, now);
+                    Some(Command::SelfCheck)
+                }
             },
+            Screen::SelfCheck => Some(Command::SelfCheck),
             Screen::Eq if cursor == state.eq.edit_row() => {
                 self.push(Screen::EqEdit, now);
                 self.eq = EqUi {
@@ -1124,6 +1133,8 @@ pub fn list_len(screen: Screen, state: &AppState) -> usize {
         Screen::Bluetooth => BT_ROWS.len(),
         Screen::BtScan => state.bt.found.len(),
         Screen::Clock => CLOCK_ROWS.len(),
+        // The code, then a line a check.
+        Screen::SelfCheck => 1 + CHECKS.len(),
         Screen::NowPlaying | Screen::TrackInfo => 0,
     }
 }

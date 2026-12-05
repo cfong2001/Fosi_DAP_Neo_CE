@@ -92,6 +92,7 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
         },
         eq: EQ,
         playlists: &[],
+        check: Default::default(),
     }
 }
 
@@ -918,4 +919,24 @@ fn every_palette_keeps_every_part_readable() {
             println!("{what:22} {c:5.2} {name}");
         }
     }
+}
+
+#[test]
+fn self_check_code_packs_verdicts_battery_clock_bluetooth_dac_and_restart() {
+    use neo_ui::state::{Check, SelfCheck, Verdict};
+    let mut c = SelfCheck::default();
+    assert!(!c.done());
+    c.set(Check::Card, Verdict::Pass, 1);
+    c.set(Check::ClockChip, Verdict::Fail, 3);
+    c.set(Check::Dac, Verdict::Pass, 0x81);
+    c.set(Check::Bluetooth, Verdict::Pass, 12);
+    c.set(Check::Battery, Verdict::Pass, 3_912);
+    c.set(Check::Usb, Verdict::Info, 1);
+    c.set(Check::Headphones, Verdict::Info, 0);
+    c.set(Check::Restart, Verdict::Fail, 0x4190_5A3C);
+    assert!(c.done());
+    // 01 10 01 01 01 11 10 10: USB present, headphones absent.
+    let code = c.code();
+    assert_eq!(code, [0x657A, 3_912, 0x3C81, 0x4190, 0x5A3C]);
+    assert_eq!(SelfCheck::from_code(code), c);
 }

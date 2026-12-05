@@ -10,7 +10,7 @@ The design and the milestone plan are in [DESIGN.md](DESIGN.md).
 This image has not run on a player yet.
 Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release.
 
-Current image: `out/neo.img`, SHA-256 `5a98669de556e76cefd817d9bc1650473a96a9bc9e8783190aea6f5e4d4769c6` (PINS.txt).
+Current image: `out/neo.img`, SHA-256 `29484ec23a10bbb0af4e680682d5000229026c2b77c464bfc0ed00626d563bf6` (PINS.txt).
 A clean build gives the same bytes.
 Every test under `tests/` passes on it in emulation, and the flash gate accepts it.
 Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM, not to any firmware module.
@@ -62,6 +62,7 @@ What it should do:
 - Index a card put in later and play it as its settings say; stop and clear the list when it comes out.
 - Play through Bluetooth headphones: Settings, Bluetooth scans, pairs and connects; the player reconnects to the saved headphones when Bluetooth comes on, and the headphones' keys pause and skip. While they are connected the wired output is silent, as on stock. Bluetooth switches itself off after 5 minutes without a link.
 - Read the time from the clock chip at boot and show it in the status bar; Settings, Clock sets the date, the time and 12 or 24-hour time.
+- Check its own hardware: Settings, Self-check reads the card, the clock chip, the DAC, the Bluetooth module, the battery, USB power, the headphone jack and the last restart's note, and shows a hex code that holds every result ("Reading the self-check code").
 - Show the card to a computer as a USB disk while the cable is in, and go back to playing when the cable comes out, the computer ejects the card or the power key is held. A charger only charges.
 
 The power-on press does not count: power-off is armed only after the key has been up once.
@@ -118,7 +119,8 @@ Latency (`tests/test_latency.py`, both cores emulated at the clocks the image se
    Write both slots, read back every byte and compare.
    Do not use the stock updater: the image is named `neo.img` so the updater cannot pick it up.
 5. Unplug USB, put the card in, start with the physical reset button, then the power key. Turn the volume down first: the wheel lowers it.
-6. Record what you see and hear, with the image hash:
+6. Open Settings, Self-check, the last row. It checks the hardware in about 2 s and shows each result, with a code of five groups of hex digits on the top row. OK runs it again. Write the code down with the image hash; see "Reading the self-check code" below.
+7. Record what you see and hear, with the image hash:
    - Does the player stay on after you release the power key?
    - Does Home show? Under Music, is every folder and track there, in natural order? Do Cyrillic and CJK names draw? Does a JPEG cover show on Now Playing, with the ground in its colour?
    - Which file plays first, and does each format sound clean, at the right speed and pitch, with no clicks or dropouts?
@@ -135,9 +137,20 @@ Latency (`tests/test_latency.py`, both cores emulated at the clocks the image se
    - Does Bluetooth find, pair with and play to your headphones, and do their keys pause and skip? Does the wired output come back when you switch Bluetooth off?
    - Does the clock keep the time you set across a power off, and how far is it off after a day?
    - On a computer, does the card appear as a disk, copy files both ways, and pass a disk check after an eject? Does a charger leave the player playing?
-7. Restore a release with the same Rockusb procedure and check that it boots.
+8. Restore a release with the same Rockusb procedure and check that it boots.
 
-If the screen stays dark or the player turns off as soon as you let go of the power key, go straight to step 7.
+If the screen stays dark or the player turns off as soon as you let go of the power key, go straight to step 8.
+
+### Reading the self-check code
+
+The code is `AAAA BBBB CCCC DDDD EEEE` in hex. `SelfCheck::from_code` in `crates/ui/src/state.rs` turns it back into the screen's lines.
+
+- `AAAA` holds 2 bits a line, the first line in the top bits, in this order: microSD card, clock chip, DAC, Bluetooth module, battery, USB power, headphones, last restart. 0 is not measured, 1 pass, 2 fail. For USB power and the headphones, 3 is present and 2 absent.
+- `BBBB` is the battery in millivolts. 0 means the gauge has no plausible reading yet.
+- `CCCC`: the first digit is the clock chip's bits: 1 it replied, 2 its time is valid, 4 it counted. 7 is a pass. The second digit is the Bluetooth banner's byte count, at most 14, or F when Bluetooth was already on and linked. The last two digits are the DAC's power register as read back over I2C.
+- `DDDD EEEE` is the note the last restart left: the kind in the first digit (1 stuck, 2 engine, 3 core 1, 4 fault, 5 panic), the context in the next two, and the program counter's low 5 digits, under 0x0300_0000. All zeros means no restart was noted since power-on.
+
+A connected Bluetooth link holds the DAC in reset, so the DAC line shows "Held for Bluetooth" then, and its 2 bits read 3. With Bluetooth off, the check powers the module, waits up to 5 s for its banner and powers it off again.
 
 `build.sh` names the image `out/neo.img` on purpose.
 Do not rename it to `DP3_Vnnn.IMG` or `RKNANOFW.IMG`.

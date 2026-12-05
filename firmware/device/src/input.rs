@@ -48,7 +48,7 @@ pub static POWER_OFF: AtomicBool = AtomicBool::new(false);
 pub static JACK_CHANGED: AtomicBool = AtomicBool::new(false);
 pub static PLUGGED: AtomicBool = AtomicBool::new(false);
 /// The gauge for the thread: 0 until a plausible sample, else the percent
-/// in bits 7:0, charging in bit 8 and 1 in bit 9.
+/// in bits 7:0, charging in bit 8, 1 in bit 9 and the millivolts in 31:16.
 static BATTERY: AtomicU32 = AtomicU32::new(0);
 /// Set once the cell has stayed low long enough to switch off.
 pub static BATTERY_EMPTY: AtomicBool = AtomicBool::new(false);
@@ -60,6 +60,11 @@ pub fn battery() -> Option<neo_ui::state::Battery> {
         percent: bits as u8,
         charging: bits & 0x100 != 0,
     })
+}
+
+/// The cell's filtered millivolts, 0 before a plausible sample.
+pub fn battery_mv() -> u32 {
+    BATTERY.load(Ordering::Relaxed) >> 16
 }
 
 const OPEN: u32 = 1;
@@ -197,7 +202,10 @@ impl Keyboard {
             Some(Sample::Battery(value)) => {
                 self.gauge.sample(value, battery::usb_power(bus));
                 if let Some(r) = self.gauge.reading() {
-                    let bits = 0x200 | u32::from(r.charging) << 8 | u32::from(r.percent);
+                    let bits = r.millivolts.min(0xFFFF) << 16
+                        | 0x200
+                        | u32::from(r.charging) << 8
+                        | u32::from(r.percent);
                     BATTERY.store(bits, Ordering::Relaxed);
                 }
                 if self.gauge.must_shut_down() {

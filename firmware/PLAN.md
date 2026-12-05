@@ -1003,3 +1003,15 @@ holds; test_ui: 27 screens equal; test_eq: longest EQ frame 13.04 ms;
 test_settings_write passes. The device walk in test_ui and 05_device.txt
 went from Settings to Music by Home's old row count; it now moves four
 rows. Module 0 holds 158,232 of its 159,744 bytes, 1,512 left.
+
+Self-check (2026-12-05): Settings' last row runs the hardware checks a
+first flash needs and shows a code of five hex groups that holds every
+result (README, "Reading the self-check code"; `SelfCheck::code` and
+`from_code` in crates/ui/src/state.rs). The checks live in the "setup"
+overlay (10,188 bytes): the card mounted, the clock chip read twice 1.5
+to 5 s apart, the DAC's power register read back (not while a Bluetooth
+link holds it in reset), the Bluetooth module powered for its banner
+when it is off, the battery's millivolts, USB power, the jack, and the
+last restart's note, which `guard::take` now keeps. Module 0 grew 564
+bytes to 155,184. test_bt runs it on the emulated player: code 55AD 0000
+74A6 0000 0000, the battery failing at the emulator's 0 V.

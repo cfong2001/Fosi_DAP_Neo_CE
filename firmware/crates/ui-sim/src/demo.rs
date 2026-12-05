@@ -5,9 +5,10 @@
 use neo_eq::presets::{self, Bank, Choice};
 use neo_eq::response;
 use neo_ui::state::{
-    AppState, Battery, BtAutoOff, BtLink, BtView, Command, Cover, DacFilter, Entry, EntryKind,
-    EqEdit, EqView, Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying, PlayMode,
-    Playlist, PlaylistStats, PowerProfile, QUEUE, Settings, sort_entries,
+    AppState, Battery, BtAutoOff, BtLink, BtView, Check, Command, Cover, DacFilter, Entry,
+    EntryKind, EqEdit, EqView, Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying,
+    PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings, Verdict,
+    sort_entries,
 };
 use neo_ui::ui::EqShown;
 
@@ -233,6 +234,9 @@ pub struct Sim {
     pub bluetooth: bool,
     /// The link while Bluetooth is on, the saved device, and a scan.
     pub bt_link: BtLink,
+    /// The Self-check screen's results, and the code a run gives them.
+    pub check: SelfCheck,
+    pub check_code: [u16; 5],
     pub bt_device: Option<&'static str>,
     pub bt_found: Vec<&'static str>,
     pub bt_scanning: bool,
@@ -486,6 +490,11 @@ impl Sim {
             headphones: true,
             bluetooth: false,
             bt_link: BtLink::Idle,
+            check: SelfCheck::default(),
+            // A healthy player: every check passed, 3,912 mV, Bluetooth's
+            // banner 12 bytes, the DAC's power register 0x81, no USB cable,
+            // headphones in.
+            check_code: [0x556D, 3_912, 0x7C81, 0, 0],
             bt_device: None,
             bt_found: Vec::new(),
             bt_scanning: false,
@@ -601,6 +610,7 @@ impl Sim {
             settings: self.settings,
             eq: self.eq.view(),
             playlists: &self.playlists,
+            check: self.check,
         }
     }
 
@@ -718,6 +728,7 @@ impl Sim {
                 self.clock = Some((c.hour, c.minute));
             }
             Command::SetClock24(on) => s.clock_24h = on,
+            Command::SelfCheck => self.check = SelfCheck::from_code(self.check_code),
         }
         self.refresh();
     }

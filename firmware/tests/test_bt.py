@@ -23,6 +23,10 @@ finds in a scan. The clock chip (tests/machine.py) holds 2026-12-04
    saved.
 4. Settings, Clock: 12-hour time, then the hour set to 16: the chip gets
    2026-12-04 16:42:00 (weekday 5, a Friday), and "clock 12h" is saved.
+   Settings, Self-check, with Bluetooth off: it powers the module, counts
+   its banner and powers it off again, reads the DAC's power register and
+   the clock chip twice, and fails the battery, which the emulator leaves
+   at 0 V.
 5. A chip that lost its time gets stock's default, 2026-06-26 12:00, and
    its oscillator started, as stock's boot check does.
 
@@ -101,6 +105,12 @@ wheel 1
 press ok
 press ok
 shot btdev_clock_set
+hold ok 800
+wheel 7
+selfcheck 55AD 0000 74A6 0000 0000
+press ok
+wait 2500
+shot btdev_self_check
 '''
 
 
@@ -335,6 +345,15 @@ def main():
             assert not board.word(GPIO2_DR) >> machine.BT_POWER & 1
             assert module.stream[-1][1] == 0 or not module.powered, module.stream
             assert len(board.i2c) > linked_i2c, 'the DAC did not power up again'
+            powered_off = len(module.power)
+        elif name == 'btdev_self_check':
+            # Code 55AD 0000 74A6 0000 0000: the card, the clock chip
+            # (replied, valid, counting), the DAC (power register 0xA6, as
+            # POWER_UP leaves it) and the module (the 4 bytes of CV15) pass;
+            # the battery fails at 0 mV; headphones in, no USB; no restart.
+            probe = module.power[powered_off:]
+            assert [on for _, on in probe] == [True, False], module.power
+            assert not module.powered, 'the module stayed on after the check'
     # The short test tracks repeat and each start saves the settings again,
     # so pull the headphones (jack-pause is on): playback pauses, and the
     # settings are quiet for the 3 s the save waits.
