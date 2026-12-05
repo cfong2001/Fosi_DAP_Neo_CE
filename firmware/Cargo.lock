@@ -55,6 +55,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "neo-bt"
+version = "0.0.0"
+
+[[package]]
 name = "neo-core"
 version = "0.0.0"
 
@@ -74,6 +78,7 @@ version = "0.0.0"
 name = "neo-device"
 version = "0.0.0"
 dependencies = [
+ "neo-bt",
  "neo-cover",
  "neo-eq",
  "neo-fs",
@@ -102,6 +107,7 @@ version = "0.0.0"
 name = "neo-hal"
 version = "0.0.0"
 dependencies = [
+ "neo-core",
  "neo-fs",
  "neo-hal-regs",
  "neo-link",

@@ -5,7 +5,7 @@ use neo_eq::presets::{self, Bank, Choice, Name, SLOTS};
 use neo_playback::Repeat;
 use neo_playback::dsp::Design;
 use neo_playback::dsp::{Preamp, RgMode};
-use neo_playback::settings::{MAX_BYTES, Path, ScopeKind, Settings};
+use neo_playback::settings::{BtDevice, MAX_BYTES, Path, ScopeKind, Settings};
 
 #[test]
 fn every_setting_reads_back_and_the_file_keeps_its_length() {
@@ -35,10 +35,18 @@ fn every_setting_reads_back_and_the_file_keeps_its_length() {
     s.look.focus = false;
     s.look.dac_gain_high = true;
     s.look.balance = -7;
+    s.look.bluetooth = true;
+    s.look.clock_24h = false;
+    s.bt_device = Some(BtDevice {
+        address: [0x11, 0x22, 0x33, 0xAA, 0xBB, 0xCC],
+        name: Name::new("Café buds"),
+    });
     let mut file = [b'#'; 1024];
     let len = s.write(&mut file).unwrap();
     assert!(file[len..].iter().all(|&b| b == b'\n'));
     assert!(file.starts_with(b"neo-settings 1\nvolume 77\n"));
+    let text = core::str::from_utf8(&file[..len]).unwrap();
+    assert!(text.contains("\nbluetooth on\nclock 12h\nbt-device 11:22:33:AA:BB:CC Café buds\n"));
     assert_eq!(Settings::parse(&file), s);
     assert_eq!(Settings::parse(&file[..len]), s);
     // Paths at the limit, and the longest text, fit MAX_BYTES.
@@ -47,6 +55,7 @@ fn every_setting_reads_back_and_the_file_keeps_its_length() {
     s.order_first = s.last;
     s.eq.gains = [-120; 31];
     s.eq_preset = Name::new(&"é".repeat(20));
+    s.bt_device.as_mut().unwrap().name = Name::new(&"é".repeat(20));
     for slot in 0..SLOTS {
         s.eq_bank.add(Choice::Card, &[-120; 31]);
         let c = s.eq_bank.slots[slot].as_mut().unwrap();
@@ -197,4 +206,23 @@ fn the_dac_gain_and_balance_read_back_and_an_older_file_keeps_low_and_centre() {
     let len = s.write(&mut file).unwrap();
     let text = core::str::from_utf8(&file[..len]).unwrap();
     assert!(text.contains("\ndac-gain high\nbalance 12\n"), "{text}");
+}
+
+#[test]
+fn bluetooth_and_clock_default_off_and_24_hour_and_bad_devices_are_dropped() {
+    let s = Settings::parse(b"neo-settings 1\n");
+    assert!(!s.look.bluetooth && s.look.clock_24h && s.bt_device.is_none());
+    for bad in [
+        "11:22:33:44:55",
+        "11:22:33:44:55:66:77 x",
+        "11:22:33:44:55:GG x",
+    ] {
+        let text = format!("neo-settings 1\nbt-device {bad}\n");
+        assert!(
+            Settings::parse(text.as_bytes()).bt_device.is_none(),
+            "{bad}"
+        );
+    }
+    let s = Settings::parse(b"neo-settings 1\nbt-device 01:02:03:04:05:06\n");
+    assert_eq!(s.bt_device.unwrap().address, [1, 2, 3, 4, 5, 6]);
 }

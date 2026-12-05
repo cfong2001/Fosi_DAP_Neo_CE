@@ -45,6 +45,12 @@
 //! EQ, ReplayGain and the limiter before the PCM gets here
 //! (`neo_playback::dsp`, `core1/runtime/eq.c`, `core1/runtime/limit.c`).
 //!
+//! While the Bluetooth module plays, it takes the same I2S stream and the
+//! DAC is powered down and held in reset, as stock's playback overlay
+//! holds GPIO2.1 high while a link is up (mod33 0x0308a1ca,
+//! `analysis/bluetooth.md`). Back on the headphone jack, the output stops
+//! and the DAC powers up again before the next start ([`Output::route`]).
+//!
 //! The output gain changes only with the DAC's outputs powered down
 //! ([`dac::GAIN_CHANGE`]), so a change holds the ring as a pause does
 //! until it plays silence, mutes, runs the change's 20 ms of waits on the
@@ -58,6 +64,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use neo_hal::dac::{self, Balance, Filter, Gain, Sequence, Settings, Step, Volume};
 use neo_hal::dma::{self, Descriptor};
 use neo_hal::i2s::{self, Rate};
+use neo_hal::board as pins;
+use neo_hal::gpio::{Direction, Function, Level};
 use neo_hal::{Bus, dma_irq, i2c, nvic};
 use neo_link::Format;
 use neo_playback::Sink;
@@ -83,6 +91,14 @@ const SETTLE_MS: u32 = 4;
 
 static STAGED: Staging<STAGING_WORDS> = Staging::new();
 
+/// GPIO2.1 high: the DAC held in reset while the Bluetooth module plays
+/// (mod33 0x0308a1ca).
+const HOLD_RESET: &[pins::Step] = &[
+    pins::Step::Mux(pins::DAC_RESET, Function::Gpio),
+    pins::Step::Dir(pins::DAC_RESET, Direction::Out),
+    pins::Step::Drive(pins::DAC_RESET, Level::High),
+];
+
 /// The interpolation filter until the settings give one.
 const BOOT_FILTER: Filter = Filter::FastLowLatency;
 
@@ -104,14 +120,19 @@ impl Rising {
     /// Opens I2C0 and runs the steps up to the first wait.
     pub fn begin(bus: &mut Board, pclk_hz: u32) -> Self {
         i2c::init(bus, pclk_hz);
-        let mut rising = Self {
+        let mut rising = Self::again();
+        rising.poll(bus);
+        rising
+    }
+
+    /// The power-up from its start, on a bus already open.
+    fn again() -> Self {
+        Self {
             sequence: Sequence::new(dac::POWER_UP),
             due: board::now_ms(),
             filter: None,
             outcome: None,
-        };
-        rising.poll(bus);
-        rising
+        }
     }
 
     /// Runs the next steps if their wait has passed: for boot, between
@@ -287,6 +308,8 @@ pub struct Output {
     pub underruns: u32,
     /// The DAC did not answer when it powered up.
     pub dac_failed: bool,
+    /// The Bluetooth module plays the stream; the DAC is down.
+    bluetooth: bool,
 }
 
 impl Output {
@@ -321,6 +344,7 @@ impl Output {
             dac_gain: Gain::Low,
             underruns: 0,
             dac_failed: false,
+            bluetooth: false,
         }
     }
 
@@ -345,6 +369,29 @@ impl Output {
                 let _ = dac::set_filter(&mut self.bus, self.filter);
             }
             self.regain();
+        }
+    }
+
+    /// The stream to the Bluetooth module (true) or to the DAC. To the
+    /// module, the DAC mutes and is held in reset, as stock holds it;
+    /// back, the output stops and the DAC powers up again, and the next
+    /// start sets its rate and volume.
+    pub fn route(&mut self, bluetooth: bool) {
+        if bluetooth == self.bluetooth {
+            return;
+        }
+        self.bluetooth = bluetooth;
+        if bluetooth {
+            if self.dac_up {
+                let _ = dac::mute(&mut self.bus, true);
+            }
+            self.rising = None;
+            self.dac_up = false;
+            pins::run(&mut self.bus, HOLD_RESET);
+        } else {
+            self.halt();
+            self.dac_gain = Gain::Low;
+            self.rising = Some(Rising::again());
         }
     }
 
@@ -447,7 +494,8 @@ impl Output {
                 // Parked and lit again: on silence, so a resume is heard
                 // within a half.
                 let parked = self.paused && DARK.load(Ordering::Relaxed);
-                if !self.dac_up || parked || held == 0 || self.mode.is_none() {
+                let ready = self.dac_up || self.bluetooth;
+                if !ready || parked || held == 0 || self.mode.is_none() {
                     return;
                 }
                 self.waited_ms += 1;

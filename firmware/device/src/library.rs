@@ -422,6 +422,27 @@ struct Build {
     write: fn(&Settings, &mut [u8]) -> Option<usize>,
 }
 
+/// A playlist's import ([`Index::import`]).
+pub(crate) type Import = fn(&mut Index<'static>, &mut dyn Card, &mut Sd, &str, bool) -> Imported;
+type Imported = Result<neo_playlist::Stats, neo_playlist::ReadError>;
+
+/// [`Index::import`], which the lyrics overlay's table holds: there is
+/// room in the window for both, and the overlay directory holds 8.
+pub(crate) const IMPORT: Import = Index::import::<Drive<Board>>;
+
+/// [`Index::import`] in the lyrics overlay; an error if it did not load.
+fn import(
+    index: &mut Index<'static>,
+    card: &mut dyn Card,
+    vol: &mut Sd,
+    path: &str,
+    keep: bool,
+) -> Imported {
+    crate::lyrics::OVERLAY
+        .call(|t| (t.import)(index, card, vol, path, keep))
+        .unwrap_or(Err(neo_playlist::ReadError))
+}
+
 fn build_step(
     builder: &mut Builder,
     index: &mut Index<'static>,
@@ -435,9 +456,8 @@ fn build_step(
 crate::overlay! {
     /// A slice of the index's build: about 4.5 KB of code that runs only
     /// while a card is indexed, the settings parser, which runs once a
-    /// mount, and the settings writer, which runs once a save. A build
-    /// whose overlay does not load fails, and the library comes up empty;
-    /// a save fails as a card write would.
+    /// mount, and their writer, which runs once a save. A build whose
+    /// overlay does not load fails, and the library comes up empty.
     static BUILD: Build = "build", Build {
         step: build_step,
         settings: Settings::read,
@@ -655,6 +675,10 @@ pub struct Library {
     /// not known, so only a changed block is written.
     #[cfg_attr(feature = "read-only", allow(dead_code))]
     on_card: [u32; CFG_BLOCKS],
+    /// The length of the settings' text [`Library::render`] left in the
+    /// save's buffer.
+    #[cfg_attr(feature = "read-only", allow(dead_code))]
+    rendered: Option<usize>,
     /// The index's card, as `Census::fingerprint` (low word): a queue the
     /// settings keep is of this card's library positions only.
     fingerprint: u32,
@@ -708,6 +732,7 @@ impl Library {
             settings: Settings::default(),
             path: [0; 384],
             on_card: [0; CFG_BLOCKS],
+            rendered: None,
             fingerprint: 0,
             up_next: UpNext::new(),
             edits: [None; EDITS],
@@ -1123,7 +1148,7 @@ impl Library {
         };
         let place = match (s.scope, playlist, volume()) {
             (ScopeKind::Playlist, Some(Item::Playlist(_)), Some(vol)) => {
-                let _ = self.index.import(card, vol, s.playlist.as_str(), true);
+                let _ = import(&mut self.index, card, vol, s.playlist.as_str(), true);
                 at(&self.index, last)
             }
             (ScopeKind::Folder, ..) => self.index.set_scope(card, Scope::Folder, last),
@@ -1310,7 +1335,7 @@ impl Library {
             .index
             .path(&mut IdxCard, Item::Playlist(playlist), &mut self.path);
         let vol = volume()?;
-        self.index.import(&mut IdxCard, vol, path, true).ok()?;
+        import(&mut self.index, &mut IdxCard, vol, path, true).ok()?;
         if self.index.order_len() == 0 {
             return None;
         }
@@ -1327,10 +1352,7 @@ impl Library {
             .index
             .path(&mut IdxCard, Item::Playlist(playlist), &mut self.path);
         match volume() {
-            Some(vol) => self
-                .index
-                .import(&mut IdxCard, vol, path, false)
-                .unwrap_or_default(),
+            Some(vol) => import(&mut self.index, &mut IdxCard, vol, path, false).unwrap_or_default(),
             None => neo_playlist::Stats::default(),
         }
     }
@@ -1344,7 +1366,7 @@ impl Library {
             ScopeKind::Playlist => {
                 let path = self.settings.playlist;
                 if let Some(vol) = volume() {
-                    let _ = self.index.import(card, vol, path.as_str(), true);
+                    let _ = import(&mut self.index, card, vol, path.as_str(), true);
                 }
                 (0..self.index.order_len()).find(|&i| self.index.order(i) == Some(position))
             }
@@ -1408,6 +1430,7 @@ impl Library {
     #[cfg(not(feature = "read-only"))]
     #[inline(never)]
     pub fn save(&mut self) -> bool {
+        self.render();
         loop {
             match self.save_step() {
                 Some(true) => return true,
@@ -1452,13 +1475,19 @@ impl Library {
         }
     }
 
-    /// The settings' text, then newlines to MAX_BYTES (the reader looks at
-    /// that much at most), and its length.
+    /// Writes the settings' text, then newlines to MAX_BYTES (the reader
+    /// looks at that much at most), into the save's buffer: in the build
+    /// overlay, so on the thread and outside the engine lock, once a save.
+    #[cfg_attr(feature = "read-only", allow(dead_code))]
+    pub fn render(&mut self) {
+        let settings = &self.settings;
+        self.rendered = BUILD.call(|t| (t.write)(settings, cfg_text())).flatten();
+    }
+
+    /// The text [`Library::render`] made, and its length.
     #[cfg_attr(feature = "read-only", allow(dead_code))]
     fn settings_text(&self) -> Option<(&'static mut [u8; MAX_BYTES], usize)> {
-        let text = cfg_text();
-        let len = BUILD.call(|t| (t.write)(&self.settings, text))??;
-        Some((text, len))
+        Some((cfg_text(), self.rendered?))
     }
 
     #[cfg(feature = "read-only")]

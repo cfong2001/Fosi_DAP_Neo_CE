@@ -105,7 +105,9 @@ The board is modelled only as far as the image needs:
   the millisecond in one step: nothing it does differs instruction by
   instruction.
 """
+import collections
 import ctypes
+import datetime
 import struct
 from fractions import Fraction
 import sys
@@ -185,6 +187,15 @@ PWM0_PERIOD, PWM0_DUTY, PWM0_CTRL = 0x400F0004, 0x400F0008, 0x400F000C
 I2C0 = 0x40040000
 I2C_CON, I2C_MRXADDR, I2C_MTXCNT, I2C_MRXCNT, I2C_IPD = (I2C0 + o for o in (0, 8, 0x10, 0x14, 0x1C))
 I2C_TXDATA, I2C_RXDATA = I2C0 + 0x100, I2C0 + 0x200
+# UART1, to the Bluetooth module (analysis/bluetooth.md).
+UART1 = 0x400B0000
+UART_RBR, UART_LCR, UART_LSR, UART_USR, UART_RFL, UART_SRR = (
+    UART1 + o for o in (0, 0x0C, 0x14, 0x7C, 0x84, 0x88))
+UART_FIFO = 64
+BT_POWER = 7                # GPIO2.7
+# The clock chip on I2C0, PCF8563-compatible (analysis/bluetooth.md).
+RTC_ADDRESS = 0xA2
+I2C_NAK = 1 << 6
 I2S1 = 0x40030000
 I2S_TXCR, I2S_CKR, I2S_DMACR, I2S_XFER, I2S_CLR, I2S_TXDR = (I2S1 + o for o in (0, 8, 0x10, 0x1C, 0x20, 0x24))
 DMAC = 0x60000000
@@ -557,6 +568,17 @@ class Board:
         self.dac = {}               # CS43198 register file, map bytes -> value
         self.address_phase = None
         self.i2c = []               # 'i2c w 0x66 HEX' / 'i2c r 0x66 HEX 0xVV', as the fixtures
+        self.uart_rx = collections.deque()  # bytes in UART1's receive FIFO
+        self.uart_tx = []           # (ms, byte) per byte written to UART1's transmit register
+        self.bt_module = None       # the Bluetooth module: .tick(board), .receive(board, byte)
+        # The clock chip: None (absent, it does not answer) unless a test
+        # sets a time with `rtc_set`; a datetime, or 'lost' for a chip that
+        # lost it (all registers zero).
+        self.rtc = None
+        self.rtc_at = 0             # the millisecond `rtc` was set
+        self.rtc_pointer = 0
+        self.rtc_control = [0, 0]
+        self.rtc_log = []           # (ms, 'w REG HEX' | 'r REG COUNT') per transfer to the chip
         self.ms = 0                 # emulated time
         self.dma = None             # [SAR, words left in the block, next item, control]
         self.cycles = 0             # core-0 instructions into the current millisecond
@@ -889,6 +911,8 @@ class Board:
                 self.core1_cycles += self.core1_hz // 1000
             self.core1.run(self.core1_hz // 1000)
         self.advance(1, self.ms)
+        if self.bt_module:
+            self.bt_module.tick(self)
         self._watchdog()
         csr = self.word(SYST_CSR)
         if csr & 1:
@@ -986,6 +1010,15 @@ class Board:
             return self.word(CFG5) | 1 << 9
         elif address == GPIO2_EXT_PORT:
             return sum(level << pin for pin, level in self.pins.items())
+        elif address == UART_USR:
+            # Transmit FIFO not full and empty; receive FIFO not empty.
+            return 0x6 | (8 if self.uart_rx else 0)
+        elif address == UART_LSR:
+            return 0x60 | (1 if self.uart_rx else 0)
+        elif address == UART_RFL:
+            return len(self.uart_rx)
+        elif address == UART_RBR and not self.word(UART_LCR) & 0x80:
+            return self.uart_rx.popleft() if self.uart_rx else 0
         elif address == GPIO0_EXT_PORT:
             return (0 if self.card_in else 1 << CARD_DETECT) | (self.jack_in << JACK_SENSE)
         elif address == SARADC_DATA:
@@ -1164,6 +1197,12 @@ class Board:
             self.pwm_lit.append((self.ms, 1 - value / period if period else 0.0, period))
         elif I2C0 <= address < I2C0 + 0x300:
             self._on_i2c_write(address, value)
+        elif address == UART_RBR and not self.word(UART_LCR) & 0x80:
+            self.uart_tx.append((self.ms, value & 0xFF))
+            if self.bt_module and self.bt_powered():
+                self.bt_module.receive(self, value & 0xFF)
+        elif address == UART_SRR and value & 3:
+            self.uart_rx.clear()
         elif address == SOFTRST3 and self.core1:
             if value == CORE1_HOLD:
                 self.core1.hold()
@@ -1182,7 +1221,9 @@ class Board:
         elif address == I2C_MTXCNT:
             data = b''.join(self.word(I2C_TXDATA + 4 * i).to_bytes(4, 'little') for i in range(8))[:value]
             frame = data[1:]
-            if len(frame) == 5:
+            if data[0] == RTC_ADDRESS:
+                self._rtc_write(frame)
+            elif len(frame) == 5:
                 muted = self.dac_muted()
                 self.dac[frame[:3]] = frame[4]
                 self._log_mute(muted)
@@ -1191,6 +1232,8 @@ class Board:
             else:
                 self.address_phase = frame
             self.ipd |= 1 << 2
+        elif address == I2C_MRXCNT and self.word(I2C_MRXADDR) & 0xFE == RTC_ADDRESS:
+            self._rtc_read(value)
         elif address == I2C_MRXCNT:
             frame, self.address_phase = self.address_phase, None
             byte = self.dac.get(frame[:3], 0)
@@ -1198,6 +1241,63 @@ class Board:
             self.i2c.append(f'i2c r {self.word(I2C_MRXADDR) & 0xFE:#04x} {frame.hex()} {byte:#04x}')
             self.i2c_ms.append(self.ms)
             self.ipd |= 1 << 3
+
+    # The Bluetooth module's power and the clock chip.
+
+    def bt_powered(self):
+        """GPIO2.7 is an output driven high."""
+        return bool(self.word(GPIO2_DR) >> BT_POWER & 1 and self.word(GPIO2_DR + 4) >> BT_POWER & 1)
+
+    def rtc_set(self, when):
+        """Gives the chip a time (a datetime), or 'lost', from now."""
+        self.rtc, self.rtc_at = when, self.ms
+
+    def rtc_now(self):
+        """The chip's time now: None if absent, 'lost' if it lost it."""
+        if self.rtc is None or self.rtc == 'lost':
+            return self.rtc
+        return self.rtc + datetime.timedelta(seconds=(self.ms - self.rtc_at) // 1000)
+
+    def _rtc_registers(self):
+        now = self.rtc_now()
+        regs = bytearray(16)
+        regs[0:2] = bytes(self.rtc_control)
+        if now != 'lost':
+            bcd = lambda v: v // 10 << 4 | v % 10  # noqa: E731
+            regs[2:9] = bytes([bcd(now.second), bcd(now.minute), bcd(now.hour), bcd(now.day),
+                               (now.weekday() + 1) % 7, bcd(now.month), bcd(now.year % 100)])
+        return regs
+
+    def _rtc_write(self, frame):
+        """A write to the chip: its register pointer, then the bytes."""
+        self.ipd |= 1 << 2
+        if self.rtc is None:
+            self.ipd |= I2C_NAK
+            return
+        reg, data = frame[0], frame[1:]
+        if data:
+            self.rtc_log.append((self.ms, f'w {reg:#04x} {data.hex()}'))
+        regs = self._rtc_registers()
+        regs[reg:reg + len(data)] = data
+        self.rtc_control = list(regs[0:2])
+        if reg <= 2 < reg + len(data) and len(data) >= 7 + 2 - reg:
+            raw = regs[2:9]
+            bcd = lambda v: (v >> 4) * 10 + (v & 0xF)  # noqa: E731
+            try:
+                self.rtc_set(datetime.datetime(2000 + bcd(raw[6]), bcd(raw[5] & 0x1F), bcd(raw[3] & 0x3F),
+                                               bcd(raw[2] & 0x3F), bcd(raw[1] & 0x7F), bcd(raw[0] & 0x7F)))
+            except ValueError:
+                self.rtc_set('lost')
+            self.rtc_weekday = raw[4]
+        self.rtc_pointer = reg + len(data)
+
+    def _rtc_read(self, count):
+        self.ipd |= 1 << 3
+        regs = self._rtc_registers()
+        data = bytes(regs[(self.rtc_pointer + i) % 16] for i in range(count)) + bytes(3)
+        for i in range((count + 3) // 4):
+            self.poke(I2C_RXDATA + 4 * i, int.from_bytes(data[4 * i:4 * i + 4], 'little'))
+        self.rtc_log.append((self.ms, f'r {self.rtc_pointer:#04x} {count}'))
 
     # The DMA and I2S, in emulated time.
 
@@ -1228,10 +1328,13 @@ class Board:
 
     def output_rate(self):
         """Words per second the I2S link takes: LRCK, which must be the
-        DAC's rate, by the width."""
+        DAC's rate, by the width. With the DAC held in reset (GPIO2.1
+        high) the Bluetooth module takes the stream at LRCK."""
         assert self.word(CRU_CLKSEL3) & I2S1_FROM_ACODEC, 'I2S1 is not clocked from the ACODEC PLL'
-        rate = DAC_RATES.get(self.dac.get(DAC_RATE, 0))
         lrck = self.lrck()
+        if self.word(GPIO2_DR) >> DAC_RESET & 1 and self.word(GPIO2_DR + 4) >> DAC_RESET & 1:
+            return lrck * self.words_per_frame()
+        rate = DAC_RATES.get(self.dac.get(DAC_RATE, 0))
         assert lrck == rate, f'LRCK at {float(lrck):.1f} Hz with the DAC set to {rate} Hz'
         return rate * self.words_per_frame()
 

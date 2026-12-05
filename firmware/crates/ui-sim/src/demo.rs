@@ -5,9 +5,9 @@
 use neo_eq::presets::{self, Bank, Choice};
 use neo_eq::response;
 use neo_ui::state::{
-    AppState, Battery, BtAutoOff, Command, Cover, DacFilter, Entry, EntryKind, EqEdit, EqView,
-    Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying, PlayMode, Playlist,
-    PlaylistStats, PowerProfile, QUEUE, Settings, sort_entries,
+    AppState, Battery, BtAutoOff, BtLink, BtView, Command, Cover, DacFilter, Entry, EntryKind,
+    EqEdit, EqView, Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying, PlayMode,
+    Playlist, PlaylistStats, PowerProfile, QUEUE, Settings, sort_entries,
 };
 use neo_ui::ui::EqShown;
 
@@ -227,9 +227,15 @@ pub struct FolderData {
 
 pub struct Sim {
     pub clock: Option<(u8, u8)>,
+    pub date: Option<(u16, u8, u8)>,
     pub battery: Option<Battery>,
     pub headphones: bool,
     pub bluetooth: bool,
+    /// The link while Bluetooth is on, the saved device, and a scan.
+    pub bt_link: BtLink,
+    pub bt_device: Option<&'static str>,
+    pub bt_found: Vec<&'static str>,
+    pub bt_scanning: bool,
     pub settings: Settings,
     pub tracks: Vec<Track>,
     pub covers: Vec<Cover<'static>>,
@@ -472,12 +478,17 @@ impl Sim {
         ];
         let mut sim = Sim {
             clock: Some((9, 41)),
+            date: Some((2026, 12, 4)),
             battery: Some(Battery {
                 percent: 72,
                 charging: false,
             }),
             headphones: true,
             bluetooth: false,
+            bt_link: BtLink::Idle,
+            bt_device: None,
+            bt_found: Vec::new(),
+            bt_scanning: false,
             settings: Settings {
                 dac_filter: DacFilter::FastLowLatency,
                 power: PowerProfile::Balanced.values(),
@@ -489,6 +500,7 @@ impl Sim {
                 lyrics: false,
                 gain_high: false,
                 balance: 0,
+                clock_24h: true,
             },
             tracks,
             covers: crate::covers::all()
@@ -565,9 +577,20 @@ impl Sim {
         });
         AppState {
             clock: self.clock,
+            date: self.date,
             battery: self.battery,
             headphones: self.headphones,
             bluetooth: self.bluetooth,
+            bt: BtView {
+                link: if self.bluetooth {
+                    self.bt_link
+                } else {
+                    BtLink::Off
+                },
+                device: self.bt_device,
+                found: &self.bt_found,
+                scanning: self.bt_scanning,
+            },
             library: Folder::whole(
                 self.folders[*self.path.last().unwrap()].title,
                 (self.path.len() - 1) as u8,
@@ -668,7 +691,33 @@ impl Sim {
             Command::SetBalance(b) => s.balance = b,
             Command::SetPlayMode(m) => s.play_mode = m,
             Command::SetBtAutoOff(v) => s.bt_auto_off = v,
-            Command::ToggleBluetooth => self.bluetooth = !self.bluetooth,
+            Command::ToggleBluetooth => {
+                self.bluetooth = !self.bluetooth;
+                self.bt_scanning = false;
+                self.bt_link = if self.bt_device.is_some() {
+                    BtLink::Connecting
+                } else {
+                    BtLink::Idle
+                };
+            }
+            // The scan finds the demo's devices at once.
+            Command::BtScan(on) => {
+                self.bt_scanning = on;
+                if on {
+                    self.bt_found = vec!["Headphones", "Living room speaker", "Earbuds"];
+                }
+            }
+            Command::BtPair(i) => {
+                self.bt_device = self.bt_found.get(i).copied();
+                (self.bt_link, self.bt_scanning) = (BtLink::Connecting, false);
+            }
+            Command::BtReconnect => self.bt_link = BtLink::Connecting,
+            Command::BtForget => (self.bt_device, self.bt_link) = (None, BtLink::Idle),
+            Command::SetClock(c) => {
+                self.date = Some((c.year, c.month, c.day));
+                self.clock = Some((c.hour, c.minute));
+            }
+            Command::SetClock24(on) => s.clock_24h = on,
         }
         self.refresh();
     }

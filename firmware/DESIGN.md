@@ -180,6 +180,15 @@ A pause holds the DMA on silence so a resume is heard within a half, which costs
 After 2 s of pause with the screen dark the output parks (`Output::park`): the DAC muted, the bit clock and the DMA stopped, what was staged kept.
 When the screen lights it starts again on silence, so the resume that follows is as quick as from a short pause.
 
+### Bluetooth
+
+The module needs neither a clock profile nor a stop to the doze.
+UART1 takes its clock from the 24 MHz crystal (`CLKSEL9`, 0x00C00040 in stock's own open), so its divisor 13 holds at every profile; stock's solver, replayed by `clock::apply`, never writes that register, and stock keeps the same 115,200 baud across its profile changes.
+A change holds the keys' handler off for the PLL's lock, a few hundred microseconds, and the module's longest reply is 40 bytes (11.5 bytes a millisecond), under the FIFO's 64.
+While the thread dozes the handler runs every 4 ms and moves at most 46 bytes, so nothing is lost, and the link's timers (1 s and 5 s) and the headphone keys wait at most one 16 ms pass.
+So streaming runs at the profile the stream needs (the floor for FLAC at 44.1 kHz) and the screen-off doze goes on with the link up.
+`tests/test_bt.py` keeps the link up through 12 s with the screen off after the doze starts, checks that the queries are still answered and that a headphone key (`CP`) pauses within 100 ms.
+
 ### Measured
 
 `tests/test_power.py` measures each state over 3 emulated seconds once it settles, at one instruction a cycle (unit 4p status in PLAN.md has the numbers before and after).
@@ -235,7 +244,7 @@ Five contexts share core 0 (`crates/rt/src/lib.rs`). The NVIC uses PRIGROUP 5, s
 | DMAC block interrupt | 0x00 (`AUDIO`) | engine, keys, thread | refills the I2S ring's half that played |
 | SysTick | 0x10 (`CLOCK`) | engine, keys, thread | counts the millisecond and pends PendSV |
 | Engine (core 1's mailbox line) | 0x40 (`ENGINE`) | keys, thread | the player, the link and the card reads they need |
-| PendSV | 0x80 (`INPUT`) | thread | the keys, the wheel and the jack, then the engine |
+| PendSV | 0x80 (`INPUT`) | thread | the keys, the wheel and the jack, UART1's receive FIFO, then the engine |
 | Thread | | | the interface, covers, the library, card writes |
 
 The watchdog's first timeout (IRQ 24, unit 4n's guard) also runs at `AUDIO`, only on the way to a reset.
@@ -302,9 +311,10 @@ At boot `overlay::open` reads the directory from the package the image booted fr
 - `eq`: the EQ design (`neo_playback::dsp::Design::update` and the band design, sine and peak search under it) and, since unit 4g, the EQ screens' own work: the graph (`neo_eq::response::graph`), matching what plays to a preset, a preset's gains, an edit (`device/src/eq.rs`) and the screens' scene code (`neo_ui::screens::eq_screens`), 14,178 bytes. Since unit 4m it also draws the other lists Settings opens, DAC filter, Power Profile and Balance (`Ui::overlaid`), 16,160 bytes in all. The thread runs it when the EQ or the stream's rate changes, and on every frame of the EQ screens. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat, and its screens show only their header.
   The screens' scene holds strings from the window, so `View::frame` builds the scene, paints it and clears it inside one `Overlay::call`: no node outlives the call. Nothing else of the frame needs another overlay meanwhile.
 
-- `lyrics` (unit 4d): finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`), 3,930 bytes. The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
+- `lyrics` (unit 4d): finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`), 3,930 bytes. The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them. Since unit 5b the same overlay also holds a playlist's import (`neo_playback::library::Index::import` and the M3U reading under it), 9,451 bytes in all: the directory holds 8 overlays and a ninth did not fit, and the thread runs the import inside the engine lock when a playlist is chosen, counted, reordered or resumed. An import whose overlay does not load fails as a missing playlist does.
 - `build` (unit 4j): a slice of the library's build (`neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it), 5,208 bytes. The thread runs it for each build slice, only while the library is built: after a card change, or when the census disagrees with the index file. Since unit 4p it also holds the settings writer (`Settings::write`), which runs only when the settings change. The census, the index loading and the checked open stay in module 0. A track start that loads the EQ design or the lyrics meanwhile displaces it, and the next slice loads it again (about 0.6 ms, from the loading cost below).
 - `power` (unit 4p): a change of clock profile (`device/src/power.rs` `change`, `clock::apply` and the retiming under it), 1,356 bytes. The thread runs it only when the profile changes, inside the engine lock, as the build overlay runs inside it too.
+- `setup` (unit 5b): the Bluetooth link (`neo_bt::Bt`'s step and commands, through `device/src/bt.rs`), the clock chip's read and write (`neo_hal::rtc`) and the Bluetooth, device scan and Clock screens (`neo_ui::screens::setup_screens`), 7,533 bytes. The thread runs it about once a second while Bluetooth is on, at once when the module sent bytes or playback started or stopped, on a Bluetooth or clock command, on each frame of those screens, and once at boot to read the clock. Nothing of it runs while Bluetooth is off.
 - `cover` (unit 4o): the JPEG decoder (`neo_cover::Decoder::step` and all under it: the Huffman and marker reading, the 8, 4, 2 and 1-point IDCTs, the progressive scans, the box filter), 7,996 bytes. The thread runs it a slice a pass while a cover decodes; its state lives in module 0 (`DECODER`, 1,932 bytes of `.bss`), so the window can hold another overlay between slices and the next slice loads it again.
 
 Module 0 went from 165,296 to 147,632 bytes of code, 23,396 left: the overlays took 18,424 bytes out of the graph link's 166,056, and the loader with its two callers costs 760.
@@ -313,6 +323,24 @@ Loading costs about 22.7 core-0 instructions a byte from the eMMC, CRC included 
 
 With lyrics on, the EQ design and the lyrics share the window, so a track start that also needs a design (another rate, not designed ahead) loads both in turn. `tests/test_latency.py` records every load from power-on: the lyrics overlay takes 102,283 thread instructions (0.51 ms), the EQ design's 278,354 (1.39 ms), so the pair costs 1.9 ms of the thread at such a track start, beside a cover decode of milliseconds to seconds; in that walk the boot's design displaces the lyrics overlay once, the next track loads it again, and the two tracks after find it in place. Keeping the lyrics' parse in module 0 instead would cost about 3.9 KB of its 18.7 KB left.
 The loader reads the eMMC a sector per engine lock (Font B's glyph reads take the lock too), since the engine reads core-1 programs from the same eMMC in its own context: the two never share the host, and the engine waits one sector's read at most. Before unit 4d the thread read it unlocked, which emulation cannot show going wrong, as its eMMC model answers each command at once.
+
+## Bluetooth and the clock
+
+`analysis/bluetooth.md` gives the module's protocol and the clock chip as stock uses them.
+The module sits on UART1 at 115,200 baud; its power pin is GPIO2.7.
+`neo_bt::Bt` keeps the link: power, the banner, a reconnect to the saved device 3 s after it, the query every second (every 5 s with a link), scan, pair, forget, the stream on and off, the headphone keys and the auto-off, each from stock's code.
+The keys' handler moves UART1's receive FIFO into a 256-byte queue (`bt::RX`) every millisecond while the module is powered; the FIFO holds 64 bytes, under 6 ms of replies.
+The thread hands the queue to the link in the `setup` overlay (`View::wireless`).
+The power steps and the clock chip's transfers write GPIO2 and I2C0, which the engine also uses for the DAC, so they run inside the engine lock.
+
+While a device is connected the module takes the I2S stream from the same lines as the DAC, and `Output::route` mutes the DAC and holds it in reset (GPIO2.1 high), as stock does.
+When the link drops, the output stops and the DAC powers up again, and the next start sets its rate and volume.
+The volume keys change only the DAC's volume: stock sends no volume to the module.
+
+The clock chip is PCF8563-compatible, at 0xA2 on I2C0, which runs at 200 kHz for it.
+The thread reads it once at boot and counts from SysTick after that; setting the time writes the chip and restarts the count.
+A chip that lost its time gets stock's default, 2026-06-26 12:00, and its oscillator is started.
+`tests/test_bt.py` runs both against a scripted module and a chip model in `tests/machine.py`.
 
 ## Covers
 

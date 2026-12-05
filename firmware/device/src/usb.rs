@@ -226,7 +226,7 @@ fn session(mut bus: Board, panel: &Panel, light: &mut Backlight, view: &mut View
         seen: 0,
     });
     let opened = neo_rt::engine(|| SdCard::open(&mut bus, library::get_mut().source()));
-    view.card_changed();
+    view.forget_card();
     let Ok(card) = opened else {
         power::down(&mut bus);
         return Ended::CardFailed;

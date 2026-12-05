@@ -1,0 +1,22 @@
+# Stock DP3_V137 bt_route, recorded by firmware/tests/stock_oracle.py.
+# Lossless clocks: system core 205714285 Hz, pclk 51428571 Hz; brightness setting 2. Do not edit.
+set 0x40160000 0x80000001  GPIO0.DR
+set 0x40170000 0x80000001  GPIO1.DR
+set 0x50030000 0x80000001  GPIO2.DR
+set 0x40160004 0x80000001  GPIO0.DDR
+set 0x40170004 0x80000001  GPIO1.DDR
+set 0x50030004 0x80000001  GPIO2.DDR
+case saveinfo+0x2d4 1 +0x2d3 1 latch 1
+pin mux 2.1 0
+pin dir 2.1 1
+pin level 2.1 1
+latch 0
+case saveinfo+0x2d4 1 +0x2d3 1 latch 0
+latch 0
+case saveinfo+0x2d4 1 +0x2d3 0 latch 0
+pin mux 2.1 0
+pin dir 2.1 1
+pin level 2.1 0
+latch 1
+case saveinfo+0x2d4 0 +0x2d3 0 latch 1
+latch 1

@@ -5,8 +5,8 @@ use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, Raw};
 use neo_ui::scene::{Paint, Retained, Scene, render};
 use neo_ui::screens::{self, ART, HEADER, ROW};
 use neo_ui::state::{
-    AppState, Battery, BtAutoOff, Command, Cover, DacFilter, Entry, EntryKind, EqEdit, EqView,
-    Folder, Ground, NowPlaying, PlayMode, PowerProfile, Settings, sort_entries,
+    AppState, Battery, BtAutoOff, BtView, Command, Cover, DacFilter, Entry, EntryKind, EqEdit,
+    EqView, Folder, Ground, NowPlaying, PlayMode, PowerProfile, Settings, sort_entries,
 };
 use neo_ui::text::{Bitmap, Face, Fonts, GlyphImage, GlyphSource};
 use neo_ui::ui::{DWELL_MS, FOCUS_HIDE_MS, SCROLL_PX_PER_S, Screen, audible, scroll_offset};
@@ -50,12 +50,14 @@ const EQ: EqView<'static> = EqView {
 fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> AppState<'a> {
     AppState {
         clock: Some((9, 41)),
+        date: None,
         battery: Some(Battery {
             percent: 50,
             charging: false,
         }),
         headphones: false,
         bluetooth: false,
+        bt: BtView::OFF,
         library: Folder::whole("Music", depth, entries),
         queue: Folder::whole("Queue", 0, &entries[entries.len().saturating_sub(3)..]),
         playing: Some(NowPlaying {
@@ -86,6 +88,7 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
             lyrics: false,
             gain_high: false,
             balance: 0,
+            clock_24h: true,
         },
         eq: EQ,
         playlists: &[],
@@ -191,7 +194,10 @@ fn focus_layout_enlarges_the_cover_and_drops_the_controls() {
     };
     assert_eq!(count(&ui), (neo_ui::scene::shadow_box(ART), 1));
     ui.tick(FOCUS_HIDE_MS, &s);
-    assert_eq!(count(&ui), (neo_ui::scene::shadow_box(screens::ART_FOCUS), 0));
+    assert_eq!(
+        count(&ui),
+        (neo_ui::scene::shadow_box(screens::ART_FOCUS), 0)
+    );
 }
 
 #[test]

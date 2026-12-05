@@ -29,9 +29,11 @@ pub mod mmc;
 pub mod nvic;
 pub mod package;
 pub mod panel;
+pub mod rtc;
 pub mod test_card;
 pub mod text;
 pub mod tone;
+pub mod uart;
 pub mod watchdog;
 
 #[cfg(test)]

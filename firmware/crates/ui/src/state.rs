@@ -44,12 +44,16 @@ pub const QUEUE: usize = 32;
 
 #[derive(Clone, Copy, Debug)]
 pub struct AppState<'a> {
-    /// Wall clock, when it is set.
+    /// Wall clock, hours and minutes in 24-hour time, when it is set.
     pub clock: Option<(u8, u8)>,
+    /// The date the clock gives: year, month and day.
+    pub date: Option<(u16, u8, u8)>,
     /// `None` until the device reads its battery.
     pub battery: Option<Battery>,
     pub headphones: bool,
+    /// The Bluetooth module is on.
     pub bluetooth: bool,
+    pub bt: BtView<'a>,
     pub library: Folder<'a>,
     /// The tracks queued to play next, in order.
     pub queue: Folder<'a>,
@@ -57,6 +61,49 @@ pub struct AppState<'a> {
     pub settings: Settings,
     pub eq: EqView<'a>,
     pub playlists: &'a [Playlist<'a>],
+}
+
+/// The Bluetooth link as its screens show it (`neo_bt::Link`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BtLink {
+    #[default]
+    Off,
+    /// Waiting for the module.
+    Starting,
+    /// On, with no link.
+    Idle,
+    Connecting,
+    Connected,
+}
+
+/// What the Bluetooth screens show.
+#[derive(Clone, Copy, Debug)]
+pub struct BtView<'a> {
+    pub link: BtLink,
+    /// The saved device, which the module reconnects to.
+    pub device: Option<&'a str>,
+    /// What a scan found, and whether it goes on.
+    pub found: &'a [&'a str],
+    pub scanning: bool,
+}
+
+impl BtView<'_> {
+    pub const OFF: BtView<'static> = BtView {
+        link: BtLink::Off,
+        device: None,
+        found: &[],
+        scanning: false,
+    };
+}
+
+/// A date and time the Clock screen sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ClockSet {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -444,6 +491,8 @@ pub struct Settings {
     pub gain_high: bool,
     /// -12 (left louder) to 12 (right louder) dB between the channels.
     pub balance: i8,
+    /// The clock in 24-hour time; else with AM and PM.
+    pub clock_24h: bool,
 }
 
 /// Points on the EQ graph (`neo_eq::response::GRAPH`): 61 about a sixth
@@ -562,6 +611,16 @@ pub enum Command {
     SetPlayMode(PlayMode),
     SetBtAutoOff(BtAutoOff),
     ToggleBluetooth,
+    /// Start (true) or stop a scan for devices to pair.
+    BtScan(bool),
+    /// Pair with the scan's device `i`.
+    BtPair(usize),
+    /// Connect to the saved device now.
+    BtReconnect,
+    /// Drop the link and the saved device.
+    BtForget,
+    SetClock(ClockSet),
+    SetClock24(bool),
     /// Queue `library.entries[i]`, or the track playing when `None`: at
     /// the queue's head when `next` ("Play next"), else at its tail ("Add
     /// to queue").

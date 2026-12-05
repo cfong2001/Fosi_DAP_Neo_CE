@@ -35,6 +35,8 @@ Routines:
   vop_timing, lcd_*, vop_dma          the panel through the VOP; see stock_display.py
   nvic                                interrupt priorities and lines; see stock_nvic.py
   clock_apply                         the lossless clock switch; see stock_clock.py
+  bt_*, rtc                           Bluetooth UART, power, commands and the clock
+                                      chip; see stock_bt.py
   usb_*                               the USB controller's power-up, power-down,
                                       endpoints and endpoint 0; see stock_usb.py
 
@@ -56,6 +58,7 @@ from rknano_image import Image  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stock_audio  # noqa: E402
+import stock_bt  # noqa: E402
 import stock_clock  # noqa: E402
 import stock_core1  # noqa: E402
 import stock_display  # noqa: E402
@@ -296,7 +299,7 @@ def record():
     fixtures['wheel'] = wheel(Stock(image))
     fixtures['adc'] = adc(Stock(image))
     for recorder in (stock_audio, stock_storage, stock_core1, stock_nvic, stock_display,
-                     stock_clock, stock_usb):
+                     stock_clock, stock_bt, stock_usb):
         fixtures.update({name: initial_state() + lines
                          for name, lines in recorder.record(Stock, image).items()})
     names = register_names()

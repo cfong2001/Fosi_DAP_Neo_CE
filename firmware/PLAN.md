@@ -761,6 +761,31 @@ current drawn while connected (the session holds the top profile), and
 the controller's behaviour with a host that suspends or resets the bus
 mid-transfer; stock's USB audio mode is not built.
 
+Unit 5b status (2026-12-05): done in emulation; nothing has run on
+hardware. The player drives the Bluetooth module on UART1 as stock's
+recordings show (analysis/bluetooth.md): power-on and banner, a scan, a
+pair, a reconnect to the saved device 3 s after the banner, the query
+every 1 s (5 s with a link), the stream on and off (`CY0`), the headphone
+keys and the 5 minute auto-off. With a link up, GPIO2.1 holds the DAC in
+reset and the module takes the I2S stream; without one, the DAC powers up
+again. The status bar and Settings show the real link. The clock chip
+(0xA2 on I2C0) is read at boot and set from the Clock page (date, time,
+12 or 24 hour), and the choices go to /NEOCE.CFG with the saved device.
+The code runs in the `setup` overlay (7,533 bytes) and, for a playlist's
+import, in the `lyrics` overlay (now 9,451 bytes), since the directory
+holds 8 overlays. Module 0 holds 154,620 of its 159,744 bytes (5,124
+free); free RAM is 13,536 bytes. UART1 runs from the crystal, so clock
+profiles and the doze leave its divisor alone. `tests/test_bt.py` boots
+the image against a scripted module and a clock chip model: 8 screens
+equal ui-sim's goldens pixel for pixel, the saved device connects 3 s
+after the banner, a pair switches devices, Bluetooth off brings the DAC
+back, the clock writes 2026-12-04 16:42 to the chip and 12 hour to the
+card, a lost clock gets stock's 2026-06-26 12:00, and with the screen off
+for 12 s the link stays up and a headphone key pauses within 31 ms. Not
+measured: the module's real timing (scan length, how fast `CQ` reports a
+link, a pair the headphones refuse), the clock chip's real drift, and the
+current drawn while streaming.
+
 Unit 5c plan (2026-12-05, owner approved): USB DAC mode with saving to
 the card. `analysis/usb_capture.md` holds the research. The steps, in order:
 
