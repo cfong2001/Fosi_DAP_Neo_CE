@@ -6,7 +6,7 @@ This workspace builds the Rust firmware for the Fosi Audio DAP Neo and packs it 
 
 The workspace replaces module 0 of the stock V137 package, the system core's resident code, and keeps every other stock byte except the decoders, the overlays and the asset blob. It holds 20 host-testable crates, the `device` binary for core 0, ten decoder programs for core 1, and the Python tools that pack and gate the image. The design is in [DESIGN.md](DESIGN.md).
 
-Current image: `out/neo.img`, 13,631,492 bytes, SHA-256 `29484ec23a10bbb0af4e680682d5000229026c2b77c464bfc0ed00626d563bf6`, pinned in [PINS.txt](PINS.txt). A clean build gives the same bytes.
+Current image: `out/neo.img`, 13,631,492 bytes, SHA-256 `894592f1b527634109b3f1fb08ccebecae6ee515ccc304bcc67caf958ca2c2e6`, pinned in [PINS.txt](PINS.txt). A clean build gives the same bytes.
 
 > **Not a release.** This image has not run on a player. Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release. Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM.
 
@@ -63,6 +63,18 @@ Current image: `out/neo.img`, 13,631,492 bytes, SHA-256 `29484ec23a10bbb0af4e680
 | Presets | At most 8 of your own; an edit with all 8 taken changes the card's curve |
 | Power | Clock profiles stop at stock's 96 MHz floor, and battery current has not been measured on a player |
 | Rate changes | A skip to a track at another rate drains the output first, which leaves a short silence |
+
+## USB DAC
+
+With the cable in a computer, the player asks whether to be a USB disk or a USB DAC. The wheel or a volume key moves the choice, OK takes it, and five seconds without a key takes the one shown. The choice is kept as `usb-mode` in `/NEOCE.CFG`. In DAC mode the player is a USB sound card (UAC1, 16 and 24 bit, stereo, 44.1 and 48 kHz) and plays through its own DAC and headphone output.
+
+- The audio endpoint is isochronous with an asynchronous feedback endpoint. The audio PLL runs from the 24 MHz crystal, not from the USB clock, so the player can steer the host: the feedback value follows how full the ring is.
+- The host's volume and mute work through a feature unit. The player's volume keys and wheel set the analog volume, and both apply.
+- OK on the DAC screen turns the equalizer on or off for the USB stream. It is off by default and kept as `usb-eq`.
+- A mute, a stop or an underrun fades out and fills with silence, so it does not click. The self-check screen shows the underrun and overrun counts.
+- The screen follows the usual screen timeout. The DAC screen shows the rate, the bit depth, live or idle, the volume, and the battery.
+
+Limits: the controller runs at full speed in DAC mode. The high-speed descriptors and feedback format are written and tested on the host only. The isochronous register sequences, the periodic transmit FIFO and the frame parity bits come from the DesignWare layout, not from stock, and nothing has run on a real player yet. The equalizer's cost on core 0 is not measured.
 
 ## Safety rules
 

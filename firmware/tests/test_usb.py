@@ -139,6 +139,13 @@ def charger(board):
     print('charger: connected, no bus reset within 2 s, disconnected; playback went on')
 
 
+def choose_disk(host):
+    """The first bus reset opens the mode chooser. Leave it alone: after
+    its countdown the player takes the USB disk and connects again."""
+    yield from host.attach()
+    yield ('wait', 5500)
+
+
 def computer(board, before, total):
     host = usb_model.Host('high')
     hz = board.core0_hz
@@ -147,6 +154,7 @@ def computer(board, before, total):
         target = Path(tmp) / 'card.img'
 
         def script():
+            yield from choose_disk(host)
             seen['enumerated'] = yield from host.enumerate()
             seen['start_ms'] = board.ms
             seen['start_sd'] = len(board.sd_events)
@@ -257,6 +265,7 @@ def eject(board, before):
     seen = {}
 
     def script():
+        yield from choose_disk(host)
         e = yield from host.enumerate()
         seen['packet'] = struct.unpack_from('<H', e['config'], 22)[0]
         _, _, seen['ready'] = yield from host.command(bytes(6))

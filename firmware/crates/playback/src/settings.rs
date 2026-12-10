@@ -32,6 +32,16 @@ pub enum ScopeKind {
     Playlist,
 }
 
+/// What a computer sees when the cable goes in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum UsbMode {
+    /// The microSD card as a USB disk.
+    #[default]
+    Disk,
+    /// A USB sound card, played through the player's DAC.
+    Dac,
+}
+
 /// A path, cut at a character boundary to [`PATH`] bytes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Path {
@@ -85,6 +95,12 @@ pub struct Settings {
     pub repeat: Repeat,
     /// Pause when the headphones come out.
     pub jack_pause: bool,
+    /// `usb-mode disk|dac`: what the player offers a computer, as the
+    /// listener last chose it when the cable went in.
+    pub usb_mode: UsbMode,
+    /// `usb-eq on`: the EQ that plays also processes the USB stream in DAC
+    /// mode; off by default.
+    pub usb_eq: bool,
     /// Where playback stood: the track's path and the frame last heard.
     pub last: Path,
     pub last_frame: u64,
@@ -265,6 +281,8 @@ impl Default for Settings {
             shuffle: false,
             repeat: Repeat::Off,
             jack_pause: true,
+            usb_mode: UsbMode::Disk,
+            usb_eq: false,
             last: Path::EMPTY,
             last_frame: 0,
             order_seed: 0,
@@ -363,6 +381,14 @@ impl Settings {
                     }
                 }
                 "jack-pause" => s.jack_pause = on_off(value).unwrap_or(s.jack_pause),
+                "usb-mode" => {
+                    s.usb_mode = match value {
+                        "disk" => UsbMode::Disk,
+                        "dac" => UsbMode::Dac,
+                        _ => s.usb_mode,
+                    }
+                }
+                "usb-eq" => s.usb_eq = on_off(value).unwrap_or(s.usb_eq),
                 "last" => s.last = Path::new(value),
                 "last-frame" => s.last_frame = value.parse().unwrap_or(0),
                 "order-seed" => s.order_seed = value.parse::<u64>().unwrap_or(0) as u32,
@@ -512,6 +538,14 @@ impl Settings {
             ("shuffle", Value::Text(on(self.shuffle))),
             ("repeat", Value::Text(repeat)),
             ("jack-pause", Value::Text(on(self.jack_pause))),
+            (
+                "usb-mode",
+                Value::Text(match self.usb_mode {
+                    UsbMode::Disk => "disk",
+                    UsbMode::Dac => "dac",
+                }),
+            ),
+            ("usb-eq", Value::Text(on(self.usb_eq))),
             ("last", Value::Text(self.last.as_str())),
             ("last-frame", Value::Number(self.last_frame as i64)),
             ("order-seed", Value::Number(self.order_seed.into())),

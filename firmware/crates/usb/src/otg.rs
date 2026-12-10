@@ -6,7 +6,8 @@
 //! words and request queue (GNPTXSTS) before each packet (module 10
 //! 0x0307d44a), and so does this driver. A periodic (isochronous or
 //! interrupt) IN endpoint would need the periodic transmit FIFO sized
-//! first; nothing here uses one yet.
+//! first; the audio class's feedback endpoint does that
+//! ([`Usb::periodic_fifo`]).
 //!
 //! [`Usb`] holds the state of each endpoint's transfer. Data stays with
 //! the caller: [`crate::Device::poll`] asks the function for the bytes to
@@ -43,6 +44,12 @@ const ADDRESS: u32 = 0x7F << 4;
 pub(crate) const ENABLE: u32 = 1 << 31;
 pub(crate) const DISABLE: u32 = 1 << 30;
 const SET_DATA0: u32 = 1 << 28;
+/// For an isochronous endpoint the same two bits set the frame parity it
+/// serves: bit 28 even, bit 29 odd (the DesignWare core's SetEvenFr and
+/// SetOddFr; stock's audio class does not use them in its recording).
+const SET_EVEN_FRAME: u32 = 1 << 28;
+const SET_ODD_FRAME: u32 = 1 << 29;
+const TX_FIFO_NUMBER: u32 = 22;
 pub(crate) const SET_NAK: u32 = 1 << 27;
 pub(crate) const CLEAR_NAK: u32 = 1 << 26;
 pub(crate) const STALL: u32 = 1 << 21;
@@ -94,6 +101,19 @@ pub enum Kind {
     Isochronous = 1,
     Bulk = 2,
     Interrupt = 3,
+}
+
+/// Words of the periodic FIFO: a feedback packet is 4 bytes at most, and
+/// the core wants room for a few of them.
+pub const FEEDBACK_WORDS: usize = 16;
+
+/// The bit that makes an isochronous endpoint serve `frame`'s parity.
+const fn parity(frame: u16) -> u32 {
+    if frame & 1 == 0 {
+        SET_EVEN_FRAME
+    } else {
+        SET_ODD_FRAME
+    }
 }
 
 const fn at(base: Reg, step: u32, n: usize) -> Reg {
@@ -438,6 +458,126 @@ impl<B: Bus> Usb<B> {
                 at += 1;
             }
         }
+    }
+
+    /// The frame number the core counts (DSTS bits 21:8): a millisecond at
+    /// full speed, a microframe at high speed.
+    pub fn frame(&mut self) -> u16 {
+        (self.bus.read(usb::DSTS) >> 8 & 0x3FFF) as u16
+    }
+
+    /// Gives IN endpoint 1 a periodic transmit FIFO of [`FEEDBACK_WORDS`]
+    /// words after the shared one, unless the core already has one that
+    /// size. False when the core's FIFO RAM has no room for it.
+    ///
+    /// Stock leaves the FIFOs at their reset sizes and has no periodic IN
+    /// endpoint, so this is the DesignWare databook's layout (GHWCFG3 for
+    /// the RAM's depth, DIEPTXF1 for the FIFO), not a recorded sequence.
+    /// Call it with the FIFOs empty, before the endpoint is configured.
+    pub fn periodic_fifo(&mut self) -> bool {
+        let have = self.bus.read(usb::DIEPTXF1);
+        if have >> 16 >= FEEDBACK_WORDS as u32 {
+            return true;
+        }
+        let shared = self.bus.read(usb::GNPTXFSIZ);
+        let start = (shared & 0xFFFF) + (shared >> 16);
+        let total = self.bus.read(usb::GHWCFG3) >> 16;
+        if start + FEEDBACK_WORDS as u32 > total {
+            return false;
+        }
+        self.bus
+            .write(usb::DIEPTXF1, (FEEDBACK_WORDS as u32) << 16 | start);
+        let _ = self.flush_periodic();
+        true
+    }
+
+    fn flush_periodic(&mut self) -> Result<(), Timeout> {
+        self.bus
+            .modify(usb::GRSTCTL, |v| v & !(0x1F << 6) | FLUSH_TX | 1 << 6);
+        wait(&mut self.bus, |v| v & FLUSH_TX == 0)
+    }
+
+    /// Activates isochronous OUT endpoint `n` with packets of up to `size`
+    /// bytes. It takes nothing until [`Usb::arm_iso_out`].
+    pub fn configure_iso_out(&mut self, n: usize, size: u16) {
+        self.size_out[n] = size;
+        self.rx[n] = Transfer::default();
+        self.bus.modify(usb::DAINTMSK, |v| v | 1 << (16 + n));
+        self.bus.write(
+            out_ctl(n),
+            SET_NAK | ACTIVE | (Kind::Isochronous as u32) << 18 | u32::from(size),
+        );
+        self.bus.write(out_int(n), 0xFF);
+    }
+
+    /// Arms isochronous OUT endpoint `n` for one packet in `frame`, the
+    /// frame whose parity (and no other) the core accepts. Arming an
+    /// armed endpoint only moves it to `frame`.
+    pub fn arm_iso_out(&mut self, n: usize, frame: u16) {
+        let size = u32::from(self.size_out[n]);
+        if !self.rx[n].busy {
+            self.bus.write(out_size(n), 1 << PACKET_COUNT | size);
+            self.rx[n] = Transfer {
+                len: size as usize,
+                done: 0,
+                busy: true,
+            };
+        }
+        self.bus
+            .modify(out_ctl(n), |v| v | ENABLE | CLEAR_NAK | parity(frame));
+    }
+
+    /// Activates isochronous IN endpoint `n` on periodic FIFO 1, for
+    /// packets of up to `size` bytes; it sends nothing until
+    /// [`Usb::send_iso_in`].
+    pub fn configure_iso_in(&mut self, n: usize, size: u16) {
+        self.size_in[n] = size;
+        self.tx[n] = Transfer::default();
+        self.bus.modify(usb::DAINTMSK, |v| v | 1 << n);
+        self.bus.write(
+            in_ctl(n),
+            SET_NAK
+                | ACTIVE
+                | 1 << TX_FIFO_NUMBER
+                | (Kind::Isochronous as u32) << 18
+                | u32::from(size),
+        );
+        self.bus.modify(usb::DCTL, |v| v | CLEAR_IN_NAK);
+    }
+
+    /// Queues `data` (at most one packet) on isochronous IN endpoint `n`
+    /// for `frame`. False, and nothing queued, if the periodic FIFO has
+    /// no room. A packet still queued from before is dropped first: a
+    /// feedback value is worth only its newest.
+    pub fn send_iso_in(&mut self, n: usize, data: &[u8], frame: u16) -> bool {
+        if self.tx[n].busy {
+            self.abort_iso_in(n);
+        }
+        let words = data.len().div_ceil(4) as u32;
+        if self.bus.read(at(usb::DTXFSTS1, 0x20, n - 1)) & 0xFFFF < words {
+            return false;
+        }
+        self.bus
+            .write(in_size(n), 1 << PACKET_COUNT | data.len() as u32);
+        self.bus
+            .modify(in_ctl(n), |v| v | ENABLE | CLEAR_NAK | parity(frame));
+        self.push(n, data);
+        self.tx[n] = Transfer {
+            len: data.len(),
+            done: data.len(),
+            busy: true,
+        };
+        true
+    }
+
+    /// Drops what isochronous IN endpoint `n` holds: the endpoint
+    /// disabled and NAKing, and its periodic FIFO flushed.
+    pub fn abort_iso_in(&mut self, n: usize) {
+        if self.bus.read(in_ctl(n)) & ENABLE != 0 {
+            self.bus.modify(in_ctl(n), |v| v | DISABLE | SET_NAK);
+        }
+        let _ = self.flush_periodic();
+        self.tx[n] = Transfer::default();
     }
 
     /// Back to the state a bus reset leaves: address 0, every endpoint but

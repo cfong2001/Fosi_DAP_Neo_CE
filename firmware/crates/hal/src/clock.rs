@@ -545,15 +545,30 @@ mod tests {
         // 400 x 2 x 44,100 x 2.5: 88.2 MHz.
         assert_eq!(calc_need_hz(mp3, format(44_100, 2, 16), 0), 88_200_000);
         assert_eq!(PROFILES[pick(false, 88_200_000)], FLOOR);
-        assert_eq!(PROFILES[pick(false, calc_need_hz(flac, format(44_100, 2, 16), 0))], FLOOR);
+        assert_eq!(
+            PROFILES[pick(false, calc_need_hz(flac, format(44_100, 2, 16), 0))],
+            FLOOR
+        );
         // 192 kHz FLAC: 134 MHz; with 31 bands at 96 kHz, 305 MHz.
-        assert_eq!(PROFILES[pick(false, calc_need_hz(flac, format(192_000, 2, 24), 0))], MP3);
-        assert_eq!(PROFILES[pick(false, calc_need_hz(flac, format(96_000, 2, 24), 31))], OGG);
+        assert_eq!(
+            PROFILES[pick(false, calc_need_hz(flac, format(192_000, 2, 24), 0))],
+            MP3
+        );
+        assert_eq!(
+            PROFILES[pick(false, calc_need_hz(flac, format(96_000, 2, 24), 31))],
+            OGG
+        );
         // 192 kHz FLAC with 31 bands: 610 MHz, past every profile.
-        assert_eq!(PROFILES[pick(false, calc_need_hz(flac, format(192_000, 2, 24), 31))], LOSSLESS);
+        assert_eq!(
+            PROFILES[pick(false, calc_need_hz(flac, format(192_000, 2, 24), 31))],
+            LOSSLESS
+        );
         // HE-AAC at 48 kHz: 221 MHz, stock's own AAC row.
         let mp4 = Codec::Aac.bit() | Codec::Alac.bit();
-        assert_eq!(PROFILES[pick(false, calc_need_hz(mp4, format(48_000, 2, 16), 0))], AAC);
+        assert_eq!(
+            PROFILES[pick(false, calc_need_hz(mp4, format(48_000, 2, 16), 0))],
+            AAC
+        );
         for top in [Codec::Ape, Codec::Dsd] {
             let need = calc_need_hz(top.bit(), format(44_100, 2, 16), 0);
             assert_eq!(PROFILES[pick(false, need)], LOSSLESS);

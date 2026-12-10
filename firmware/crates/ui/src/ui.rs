@@ -321,7 +321,14 @@ pub struct Ui {
     eq: EqUi,
     /// The Clock screen's edit, while one is under way.
     clock: Option<ClockEdit>,
+    /// What takes the lists' inputs and the jump by letter: [`Ui::lists_input`],
+    /// or the device's way to it (its "browse" overlay).
+    lists: ListsPart,
 }
+
+/// What takes the inputs of the lists (browsing, Settings, the queue and
+/// the pickers) and the jump by letter.
+pub type ListsPart = fn(&mut Ui, Input, u32, &AppState) -> Option<Command>;
 
 /// Which lyric line Now Playing shows, and when it took over from the
 /// line before, for the scroll between them.
@@ -369,6 +376,13 @@ pub fn audible(input: Input, now_playing: bool) -> Option<Command> {
 
 impl Ui {
     pub fn new(now: u32) -> Self {
+        Self::with_lists(now, Self::lists_input)
+    }
+
+    /// A [`Ui`] whose lists' inputs go to `lists`, which is
+    /// [`Ui::lists_input`] or calls it: the device keeps that code in an
+    /// overlay.
+    pub fn with_lists(now: u32, lists: ListsPart) -> Self {
         Self {
             stack: [Level::new(Screen::Home); DEPTH],
             depth: 1,
@@ -388,6 +402,20 @@ impl Ui {
                 ..EqUi::default()
             },
             clock: None,
+            lists,
+        }
+    }
+
+    /// Hands the lists' inputs to `lists` from now on.
+    pub fn set_lists(&mut self, lists: ListsPart) {
+        self.lists = lists;
+    }
+
+    /// The input of a list, or the jump by letter, which the lists take.
+    pub fn lists_input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
+        match input {
+            Input::Letter(steps) => self.jump(steps, state, now),
+            _ => self.list_input(input, now, state),
         }
     }
 
@@ -406,14 +434,25 @@ impl Ui {
     }
 
     /// The screen's code is in one of the device's overlays: the EQ
-    /// screens' and the other lists Settings opens in "eq", and the
-    /// [`Ui::setup`] screens in theirs.
+    /// screens' and the other lists Settings opens in "eq", the
+    /// [`Ui::setup`] screens in theirs and the [`Ui::browse`] screens in
+    /// "browse". Only Now playing is not.
     pub fn overlaid(&self) -> bool {
-        self.setup()
-            || matches!(
-                self.screen(),
-                Screen::Eq | Screen::EqEdit | Screen::DacFilter | Screen::Power | Screen::Balance
-            )
+        self.screen() != Screen::NowPlaying
+    }
+
+    /// The library's lists, Settings, the queue and Track info, whose code
+    /// is in the device's "browse" overlay.
+    pub fn browse(&self) -> bool {
+        matches!(
+            self.screen(),
+            Screen::Home
+                | Screen::Browse
+                | Screen::Playlists
+                | Screen::Settings
+                | Screen::Queue
+                | Screen::TrackInfo
+        )
     }
 
     /// The Bluetooth and Clock screens, whose code is in the device's
@@ -649,7 +688,7 @@ impl Ui {
                 self.push(Screen::Queue, now);
                 return None;
             }
-            Input::Letter(steps) => return self.jump(steps, state, now),
+            Input::Letter(_) => return (self.lists)(self, input, now, state),
             _ => {}
         }
         match self.screen() {
@@ -675,7 +714,7 @@ impl Ui {
                 }
                 None
             }
-            _ => self.list_input(input, now, state),
+            _ => (self.lists)(self, input, now, state),
         }
     }
 
@@ -1134,7 +1173,7 @@ pub fn list_len(screen: Screen, state: &AppState) -> usize {
         Screen::BtScan => state.bt.found.len(),
         Screen::Clock => CLOCK_ROWS.len(),
         // The code, then a line a check.
-        Screen::SelfCheck => 1 + CHECKS.len(),
+        Screen::SelfCheck => 1 + CHECKS.len() + usize::from(state.check.usb_audio.is_some()),
         Screen::NowPlaying | Screen::TrackInfo => 0,
     }
 }

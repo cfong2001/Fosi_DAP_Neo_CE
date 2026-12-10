@@ -61,11 +61,11 @@ use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use neo_hal::board as pins;
 use neo_hal::dac::{self, Balance, Filter, Gain, Sequence, Settings, Step, Volume};
 use neo_hal::dma::{self, Descriptor};
-use neo_hal::i2s::{self, Rate};
-use neo_hal::board as pins;
 use neo_hal::gpio::{Direction, Function, Level};
+use neo_hal::i2s::{self, Rate};
 use neo_hal::{Bus, dma_irq, i2c, nvic};
 use neo_link::Format;
 use neo_playback::Sink;
@@ -221,7 +221,10 @@ pub fn refill() {
     if !LIVE.load(Ordering::Acquire) {
         return;
     }
-    REFILLS.store(REFILLS.load(Ordering::Relaxed).wrapping_add(1), Ordering::Release);
+    REFILLS.store(
+        REFILLS.load(Ordering::Relaxed).wrapping_add(1),
+        Ordering::Release,
+    );
     let half = ring.half;
     let Some(feed) = ring.feed.as_mut() else {
         return;
@@ -564,6 +567,12 @@ impl Output {
         STAGED.reset();
         IN_RING.store(0, Ordering::Release);
         (self.dry, self.waited_ms) = (false, 0);
+    }
+
+    /// Stops the clocks and the DMA and drops what is staged: after a USB
+    /// DAC session, whose stream the player does not play on.
+    pub fn idle(&mut self) {
+        self.halt();
     }
 
     /// Mutes, stops and powers the DAC down: before power off.

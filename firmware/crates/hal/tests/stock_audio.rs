@@ -539,7 +539,10 @@ fn balance_trims_the_channels_in_opposite_directions() {
     let volume = Volume::new(100).unwrap();
     let mut regs = |offset: i8| {
         dac::set_volume(&mut rig, volume, Balance::from_offset(offset)).unwrap();
-        (rig.dac[&vec![0x09, 0x00, 0x01]], rig.dac[&vec![0x09, 0x00, 0x02]])
+        (
+            rig.dac[&vec![0x09, 0x00, 0x01]],
+            rig.dac[&vec![0x09, 0x00, 0x02]],
+        )
     };
     let (b, a) = regs(0);
     assert_eq!(b, a);

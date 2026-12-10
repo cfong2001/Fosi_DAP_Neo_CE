@@ -38,11 +38,11 @@ unsafe extern "C" {
 /// The stock module that carries the overlays (tools/overlays.py).
 const MODULE: u32 = 39;
 const MAGIC: &[u8; 8] = b"NEOOVL01";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const HEADER: usize = 32;
 const ENTRY: usize = 28;
 /// Overlays the directory may list.
-const MAX: usize = 8;
+const MAX: usize = 24;
 const NAME: usize = 16;
 /// A sector: what the loader reads from the eMMC per engine lock.
 const PIECE: usize = 512;

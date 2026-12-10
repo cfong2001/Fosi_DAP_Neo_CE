@@ -278,12 +278,20 @@ def test_module_61_record_and_data_stay_stock(images, what, reason):
 
 # Rule 6: module 0's overlays in module 39.
 
+# The overlays the image carries (DESIGN.md, "Overlays"): the directory is
+# format version 2, which holds up to 24.
+OVERLAYS = {'boot', 'browse', 'cover', 'eq', 'library', 'lyrics', 'order', 'power', 'save',
+            'setup', 'update', 'usb', 'usbchoice'}
+
+
 def test_built_image_carries_the_overlays(images):
     candidate, template = images
     report = fg.gate(candidate, template)
-    assert set(report['overlays']['overlays']) == {'build', 'eq', 'lyrics', 'update'}
+    assert set(report['overlays']['overlays']) == OVERLAYS
     start, end = fg.overlays.region(fg.Image(template))
     length = report['overlays']['bytes']
+    assert struct.unpack_from('<I', candidate, start + 8)[0] == 2, 'the directory is format version 2'
+    assert len(report['overlays']['overlays']) > 8, 'more overlays than version 1 held'
     assert candidate[start:start + 8] == fg.overlays.MAGIC and not any(candidate[start + length:end])
 
 
@@ -326,7 +334,9 @@ def grow_first_overlay(raw, at):
 @pytest.mark.parametrize('what, change', [
     ('CRC-32 does not match the header', lambda raw, at: raw.__setitem__(at + 100, raw[at + 100] ^ 1)),
     ('magic', lambda raw, at: (raw.__setitem__(at, 0x4F), restamp_blob(raw, at))),
-    ('version', lambda raw, at: (struct.pack_into('<I', raw, at + 8, 2), restamp_blob(raw, at))),
+    ('version', lambda raw, at: (struct.pack_into('<I', raw, at + 8, 1), restamp_blob(raw, at))),
+    ('the directory holds 1 to 24', lambda raw, at: (struct.pack_into('<I', raw, at + 20, 25),
+                                                      restamp_blob(raw, at))),
     ('window', lambda raw, at: (struct.pack_into('<I', raw, at + 24, 0x0307B000),
                                 restamp_blob(raw, at))),
     ('another module 0', lambda raw, at: (struct.pack_into('<I', raw, at + 28, 0),

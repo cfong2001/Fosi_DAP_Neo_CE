@@ -21,8 +21,8 @@ use neo_hal::mmc::Source;
 use neo_hal::package::{Device3, Module, Package};
 use neo_hal::panel::{Panel, WIDTH};
 use neo_hal::{backlight, text, watchdog};
-use neo_playback::settings::Look;
 use neo_hal_regs::mmio;
+use neo_playback::settings::Look;
 use neo_update::check::{self, Reject};
 use neo_update::dap_sys::{self, Found};
 use neo_update::layout::Layout;
@@ -119,7 +119,10 @@ fn run(mut bus: Board, source: Source, panel: &Panel, booted: &(Device3<Emmc>, P
         return;
     };
     // Boot keeps the backlight dark until the main loop: light it now.
-    backlight::show(&mut bus, crate::view::low_percent(Look::default().brightness));
+    backlight::show(
+        &mut bus,
+        crate::view::low_percent(Look::default().brightness),
+    );
     say(panel, &mut bus, 0, "Firmware update");
     let mut name = [0u8; 12];
     say(panel, &mut bus, 1, file_name(&found.name, &mut name));
@@ -270,7 +273,11 @@ fn describe<'a>(reason: &Reason, out: &'a mut [u8; 32]) -> &'a str {
         out[n..n + 4].copy_from_slice(b" in ");
         n += 4;
         let context = reason.context;
-        for (digit, show) in [(context / 100, context >= 100), (context / 10 % 10, context >= 10), (context % 10, true)] {
+        for (digit, show) in [
+            (context / 100, context >= 100),
+            (context / 10 % 10, context >= 10),
+            (context % 10, true),
+        ] {
             if show {
                 out[n] = b'0' + digit;
                 n += 1;

@@ -733,7 +733,8 @@ pub fn build<'a>(ui: &Ui, state: &AppState<'a>, now: u32, fonts: &Fonts, scene: 
 }
 
 /// What the device's overlays draw: the Bluetooth and Clock screens'
-/// ("setup"), else the EQ's and Settings' other lists ("eq").
+/// ("setup"), the library's lists and Track info ("browse"), else the
+/// EQ's and Settings' other lists ("eq").
 fn overlaid_screens<'a>(
     scene: &mut Scene<'a>,
     ui: &Ui,
@@ -743,25 +744,44 @@ fn overlaid_screens<'a>(
 ) {
     if ui.setup() {
         setup_screens(scene, ui, state, now, fonts);
+    } else if ui.browse() {
+        browse_screens(scene, ui, state, now, fonts);
     } else {
         eq_screens(scene, ui, state, now, fonts);
     }
 }
 
-/// What draws the screens [`Ui::overlaid`] names, [`eq_screens`] or the
+/// The library's lists (Library, Music, Playlists, Settings and Queue) and
+/// Track info: the screens [`Ui::browse`] names, which the device keeps in
+/// its "browse" overlay.
+pub fn browse_screens<'a>(
+    scene: &mut Scene<'a>,
+    ui: &Ui,
+    state: &AppState<'a>,
+    now: u32,
+    fonts: &Fonts,
+) {
+    match ui.screen() {
+        Screen::TrackInfo => track_info(scene, state, &player_palette(state)),
+        screen => lists(scene, ui, state, screen, now, &menu_palette(state), fonts),
+    }
+}
+
+/// What draws every screen but Now playing: [`overlaid_screens`] or the
 /// device's way to it.
 pub type EqPart = for<'a> fn(&mut Scene<'a>, &Ui, &AppState<'a>, u32, &Fonts);
 
-/// [`build`], with the EQ screens drawn by `eq`. The device keeps their
-/// code in its "eq" overlay and builds and paints those screens while the
-/// overlay is in the window, so its strings outlive no frame.
+/// [`build`], with the screens but Now playing drawn by `other`. The device
+/// keeps their code in its "eq", "setup" and "browse" overlays and builds
+/// and paints those screens while the overlay is in the window, so its
+/// strings outlive no frame.
 pub fn build_with<'a>(
     ui: &Ui,
     state: &AppState<'a>,
     now: u32,
     fonts: &Fonts,
     scene: &mut Scene<'a>,
-    eq: EqPart,
+    other: EqPart,
 ) {
     scene.clear();
     let menu = menu_palette(state);
@@ -775,9 +795,7 @@ pub fn build_with<'a>(
                 Some(np) => player(scene, ui, state, &np, now, &player_p, fonts),
                 None => empty(scene, state, &player_p, "Nothing playing"),
             },
-            Screen::TrackInfo => track_info(scene, state, &player_p),
-            _ if ui.overlaid() => eq(scene, ui, state, now, fonts),
-            screen => lists(scene, ui, state, screen, now, &menu, fonts),
+            _ => other(scene, ui, state, now, fonts),
         }
     }
     overlay(
@@ -1071,7 +1089,8 @@ pub fn setup_screens<'a>(
                     }
                     r
                 }
-                Some(i) => check_row(c, CHECKS[i]),
+                Some(i) if i < CHECKS.len() => check_row(c, CHECKS[i]),
+                Some(_) => usb_audio_row(c.usb_audio.unwrap_or_default()),
             });
         }
         _ => {
@@ -1117,6 +1136,18 @@ pub fn setup_screens<'a>(
             }
         }
     }
+}
+
+/// The line after the checks, once a USB DAC session ran: what its buffer
+/// counted. It is information, not a pass or a fail.
+fn usb_audio_row<'a>(counts: crate::state::UsbAudio) -> Row<'a> {
+    let mut r = Row::new(Label::Str("USB audio"));
+    r.value = Some(Label::Str(""));
+    r.sub = Some(Label::Buf(Buf::format(format_args!(
+        "{} under, {} over",
+        counts.underruns, counts.overruns
+    ))));
+    r
 }
 
 /// A self-check line: what it checked, its verdict and what it found.
@@ -2318,4 +2349,247 @@ pub fn usb<'a>(scene: &mut Scene<'a>, state: &AppState, usb: &UsbView, fonts: &F
             Overflow::Ellipsis,
         );
     }
+}
+
+/// What the USB DAC screen shows while a computer plays through the player.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DacView {
+    /// The computer configured the device.
+    pub connected: bool,
+    /// A stream is playing: the computer selected a format and the sound
+    /// is running. Otherwise the DAC is idle.
+    pub live: bool,
+    /// The stream's rate in Hz and depth in bits; 0 while idle.
+    pub rate: u32,
+    pub bits: u8,
+    /// The player's own volume, 0 to 120 steps: the analog level.
+    pub volume: u8,
+    /// The computer's volume in whole dB (0 or less) and its mute.
+    pub host_db: i16,
+    pub host_muted: bool,
+    /// The EQ processes the stream.
+    pub eq: bool,
+}
+
+/// `hz` as kHz with up to one decimal: 44.1 kHz, 48 kHz.
+fn khz(hz: u32) -> Buf {
+    let tenths = (hz + 50) / 100;
+    if tenths % 10 == 0 {
+        Buf::format(format_args!("{} kHz", tenths / 10))
+    } else {
+        Buf::format(format_args!("{}.{} kHz", tenths / 10, tenths % 10))
+    }
+}
+
+/// The USB DAC screen: the player is a sound card for a computer. A card
+/// under the large header says what the player is and whether sound is
+/// running; the rate, depth, the computer's volume and the EQ sit below,
+/// then the player's volume as a meter. The status bar shows the battery
+/// and its charging.
+pub fn dac<'a>(scene: &mut Scene<'a>, state: &AppState, dac: &DacView, fonts: &Fonts) {
+    scene.clear();
+    let p = menu_palette(state);
+    big_header(scene, state, ("USB DAC", None), &p, fonts);
+    scene.push(
+        Rect::new(0, HEADER, WIDTH, HEIGHT - HEADER),
+        Paint::Fill(p.bg),
+    );
+    let card = Rect::new(CARD_X, HEADER + 8, WIDTH - 2 * CARD_X, 2 * ROW);
+    scene.push(
+        card,
+        Paint::RoundRect {
+            color: p.surf,
+            radius: 12,
+        },
+    );
+    scene.push(
+        Rect::new(CARD_X + 12, HEADER + 18, 16, 16),
+        Paint::Icon {
+            icon: icons::HEADPHONES,
+            color: p.accent,
+        },
+    );
+    text(
+        scene,
+        Rect::new(CARD_X + 40, HEADER + 16, 160, 20),
+        Label::Str("Headphone amp"),
+        Face::Body,
+        p.fg,
+        Align::Left,
+        Overflow::Ellipsis,
+    );
+    let (status, color) = match (dac.connected, dac.live) {
+        (false, _) => ("Waiting for the computer", p.dim),
+        (true, false) => ("Idle", p.dim),
+        (true, true) => ("Live", p.accent),
+    };
+    text(
+        scene,
+        Rect::new(CARD_X + 40, HEADER + 42, 170, 15),
+        Label::Str(status),
+        Face::Small,
+        color,
+        Align::Left,
+        Overflow::Ellipsis,
+    );
+    let rate = match dac.rate {
+        0 => Label::Str("none"),
+        hz => Label::Buf(khz(hz)),
+    };
+    let depth = match dac.bits {
+        0 => Label::Str("none"),
+        bits => Label::Buf(Buf::format(format_args!("{bits} bit"))),
+    };
+    let host = if dac.host_muted {
+        Label::Str("muted")
+    } else {
+        Label::Buf(Buf::format(format_args!("{} dB", dac.host_db)))
+    };
+    let eq = Label::Str(if dac.eq { "on" } else { "off" });
+    let lines = [
+        ("Sample rate", rate),
+        ("Bit depth", depth),
+        ("Computer volume", host),
+        ("EQ", eq),
+    ];
+    for (i, (label, value)) in lines.into_iter().enumerate() {
+        let y = HEADER + 2 * ROW + 20 + i as i16 * 22;
+        text(
+            scene,
+            Rect::new(PAD + 8, y, 110, 15),
+            Label::Str(label),
+            Face::Small,
+            p.dim,
+            Align::Left,
+            Overflow::Clip,
+        );
+        text(
+            scene,
+            Rect::new(WIDTH / 2, y, WIDTH / 2 - PAD - 8, 15),
+            value,
+            Face::Small,
+            p.fg,
+            Align::Right,
+            Overflow::Clip,
+        );
+    }
+    let y = HEADER + 2 * ROW + 20 + 4 * 22 + 6;
+    text(
+        scene,
+        Rect::new(PAD + 8, y, 90, 15),
+        Label::Str("Volume"),
+        Face::Small,
+        p.dim,
+        Align::Left,
+        Overflow::Clip,
+    );
+    text(
+        scene,
+        Rect::new(WIDTH / 2, y, WIDTH / 2 - PAD - 8, 15),
+        Label::Buf(Buf::format(format_args!("{}", dac.volume))),
+        Face::Small,
+        p.fg,
+        Align::Right,
+        Overflow::Clip,
+    );
+    scene.push(
+        Rect::new(PAD + 8, y + 20, WIDTH - 2 * PAD - 16, 6),
+        Paint::Meter {
+            fraction: (u32::from(dac.volume.min(120)) * 1000 / 120) as u16,
+            fill: p.accent,
+            track: p.surf,
+        },
+    );
+    for (i, line) in ["OK turns the EQ on or off.", "Unplug the cable to leave."]
+        .into_iter()
+        .enumerate()
+    {
+        text(
+            scene,
+            Rect::new(PAD, 276 + i as i16 * 20, WIDTH - 2 * PAD, 15),
+            Label::Str(line),
+            Face::Small,
+            p.dim,
+            Align::Center,
+            Overflow::Ellipsis,
+        );
+    }
+}
+
+/// The choice offered when a computer is found: the card as a disk, or the
+/// player as a sound card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsbChoice {
+    /// The highlighted row: the USB DAC (else the disk).
+    pub dac: bool,
+    /// Whole seconds before the highlighted row is taken.
+    pub seconds: u8,
+}
+
+/// The mode chooser: two cards, the highlighted one filled, and a line
+/// that counts down to taking it.
+pub fn usb_choice<'a>(scene: &mut Scene<'a>, state: &AppState, choice: &UsbChoice, fonts: &Fonts) {
+    scene.clear();
+    let p = menu_palette(state);
+    big_header(scene, state, ("USB", None), &p, fonts);
+    scene.push(
+        Rect::new(0, HEADER, WIDTH, HEIGHT - HEADER),
+        Paint::Fill(p.bg),
+    );
+    let rows = [
+        ("USB disk", "The card, for copying files", false),
+        ("USB DAC", "A sound card for the computer", true),
+    ];
+    for (i, (title, sub, dac)) in rows.into_iter().enumerate() {
+        let on = choice.dac == dac;
+        let card = Rect::new(
+            CARD_X,
+            HEADER + 8 + i as i16 * (2 * ROW + 8),
+            WIDTH - 2 * CARD_X,
+            2 * ROW,
+        );
+        scene.push(
+            card,
+            Paint::RoundRect {
+                color: if on { p.sel } else { p.surf },
+                radius: 12,
+            },
+        );
+        text(
+            scene,
+            Rect::new(CARD_X + 14, card.y + 12, card.w - 28, 20),
+            Label::Str(title),
+            Face::Body,
+            if on { p.on_sel } else { p.fg },
+            Align::Left,
+            Overflow::Ellipsis,
+        );
+        text(
+            scene,
+            Rect::new(CARD_X + 14, card.y + 38, card.w - 28, 15),
+            Label::Str(sub),
+            Face::Small,
+            if on { p.on_sel } else { p.dim },
+            Align::Left,
+            Overflow::Ellipsis,
+        );
+    }
+    text(
+        scene,
+        Rect::new(PAD, 236, WIDTH - 2 * PAD, 15),
+        Label::Buf(Buf::format(format_args!("Starts in {} s", choice.seconds))),
+        Face::Small,
+        p.dim,
+        Align::Center,
+        Overflow::Clip,
+    );
+    text(
+        scene,
+        Rect::new(PAD, 276, WIDTH - 2 * PAD, 15),
+        Label::Str("Turn to choose, OK to start."),
+        Face::Small,
+        p.dim,
+        Align::Center,
+        Overflow::Ellipsis,
+    );
 }

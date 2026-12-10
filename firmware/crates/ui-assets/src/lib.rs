@@ -270,9 +270,26 @@ mod tests {
     fn icons_inside_the_data() {
         let a = Assets::parse(BLOB).unwrap();
         for icon in [
-            CHEV_LEFT, PREV, PLAY, PAUSE, NEXT, CHEV_RIGHT, HOLD, BLUETOOTH, CHEVRON, SHUFFLE,
-            TILE_NOW, TILE_MUSIC, TILE_LISTS, TILE_QUEUE, TILE_EQ, TILE_SETTINGS, BACK, WAVE,
-            SHADOW_CORNER, SHADOW_EDGE,
+            CHEV_LEFT,
+            PREV,
+            PLAY,
+            PAUSE,
+            NEXT,
+            CHEV_RIGHT,
+            HOLD,
+            BLUETOOTH,
+            CHEVRON,
+            SHUFFLE,
+            TILE_NOW,
+            TILE_MUSIC,
+            TILE_LISTS,
+            TILE_QUEUE,
+            TILE_EQ,
+            TILE_SETTINGS,
+            BACK,
+            WAVE,
+            SHADOW_CORNER,
+            SHADOW_EDGE,
         ] {
             assert!(a.icon(icon).unwrap().iter().any(|&b| b != 0));
         }

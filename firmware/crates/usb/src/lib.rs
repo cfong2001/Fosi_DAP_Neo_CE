@@ -13,6 +13,7 @@
 //!   requests and its endpoints' transfers.
 //! - [`msc`]: the mass storage class, a Bulk-Only Transport SCSI target
 //!   over a [`msc::Disk`].
+//! - [`uac`]: the USB audio class 1 sound card, with asynchronous feedback.
 //!
 //! The driver is polled. Nothing enables the controller's interrupt line
 //! (IRQ 5); a caller runs [`device::Device::poll`] in a loop, and a later
@@ -26,6 +27,7 @@ pub mod device;
 pub mod msc;
 pub mod otg;
 pub mod power;
+pub mod uac;
 
 pub use device::{Device, Function, Setup};
 pub use otg::{Kind, Speed, Usb};

@@ -5,7 +5,7 @@ use neo_eq::presets::{self, Bank, Choice, Name, SLOTS};
 use neo_playback::Repeat;
 use neo_playback::dsp::Design;
 use neo_playback::dsp::{Preamp, RgMode};
-use neo_playback::settings::{BtDevice, MAX_BYTES, Path, ScopeKind, Settings};
+use neo_playback::settings::{BtDevice, MAX_BYTES, Path, ScopeKind, Settings, UsbMode};
 
 #[test]
 fn every_setting_reads_back_and_the_file_keeps_its_length() {
@@ -25,6 +25,8 @@ fn every_setting_reads_back_and_the_file_keeps_its_length() {
     s.shuffle = true;
     s.repeat = Repeat::One;
     s.jack_pause = false;
+    s.usb_mode = UsbMode::Dac;
+    s.usb_eq = true;
     s.last = Path::new("/Music/Artist Ä/日本語/02 - Café.flac");
     s.last_frame = 1_234_567;
     s.order_seed = 0xDEAD_BEEF;
@@ -225,4 +227,28 @@ fn bluetooth_and_clock_default_off_and_24_hour_and_bad_devices_are_dropped() {
     }
     let s = Settings::parse(b"neo-settings 1\nbt-device 01:02:03:04:05:06\n");
     assert_eq!(s.bt_device.unwrap().address, [1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn the_usb_mode_defaults_to_the_disk_and_ignores_what_it_cannot_read() {
+    let s = Settings::default();
+    assert_eq!(s.usb_mode, UsbMode::Disk);
+    assert!(!s.usb_eq);
+    let read = |text: &str| Settings::parse(text.as_bytes());
+    let file = "neo-settings 1\nusb-mode dac\nusb-eq on\n";
+    assert_eq!(read(file).usb_mode, UsbMode::Dac);
+    assert!(read(file).usb_eq);
+    // A file from before the keys, and bad values, keep the defaults.
+    assert_eq!(read("neo-settings 1\nvolume 40\n").usb_mode, UsbMode::Disk);
+    assert_eq!(
+        read("neo-settings 1\nusb-mode dsc\nusb-eq maybe\n"),
+        read("neo-settings 1\n")
+    );
+    // Written as plain words in the file.
+    let mut out = [0u8; 1024];
+    let mut s = Settings::default();
+    s.usb_mode = UsbMode::Dac;
+    let len = s.write(&mut out).unwrap();
+    let text = core::str::from_utf8(&out[..len]).unwrap();
+    assert!(text.contains("\nusb-mode dac\nusb-eq off\n"));
 }

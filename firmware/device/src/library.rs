@@ -31,6 +31,7 @@ use core::fmt::Write;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use neo_cover::cache::{Identity, REGION_BYTES};
 use neo_fs::{File, Volume};
 use neo_hal::card::{self, Detect, Drive, SdCard};
 use neo_hal::mmc::Source;
@@ -415,22 +416,46 @@ impl Reader for SdFile {
     }
 }
 
-/// The build's entry point.
-struct Build {
-    step: fn(&mut Builder, &mut Index<'static>, &mut Sd, &mut Tags, &mut Staged) -> Step,
-    settings: fn(&mut Settings, &[u8]),
+/// The "library" overlay's entry points: what a card's coming up runs,
+/// from its opening to the last slice of the index's build.
+struct Lifecycle {
+    /// [`Library::mount`], once at boot.
+    mount: fn(&mut Library),
+    /// [`Library::follow_card`].
+    follow_card: fn(&mut Library, bool),
+    /// [`Library::resume`].
+    resume: fn(&mut Library) -> bool,
+    /// [`Library::step`].
+    step: fn(&mut Library) -> Up,
+    /// [`Library::give_way`].
+    give_way: fn(&mut Library, usize) -> bool,
+}
+
+/// The "save" overlay's entry point.
+struct Save {
+    /// [`Settings::write`], once a save.
     write: fn(&Settings, &mut [u8]) -> Option<usize>,
 }
 
-/// A playlist's import ([`Index::import`]).
-pub(crate) type Import = fn(&mut Index<'static>, &mut dyn Card, &mut Sd, &str, bool) -> Imported;
 type Imported = Result<neo_playlist::Stats, neo_playlist::ReadError>;
 
-/// [`Index::import`], which the lyrics overlay's table holds: there is
-/// room in the window for both, and the overlay directory holds 8.
-pub(crate) const IMPORT: Import = Index::import::<Drive<Board>>;
+/// The "order" overlay's entry points: what makes the play order, from the
+/// library's coming up to the listener's choice of a folder, a playlist or
+/// the shuffle.
+struct Order {
+    /// [`Library::arrange`].
+    arrange: fn(&mut Library) -> (usize, u64),
+    /// [`Library::play_folder`].
+    play_folder: fn(&mut Library, usize, u32) -> usize,
+    /// [`Library::play_playlist`].
+    play_playlist: fn(&mut Library, u32, u32) -> Option<usize>,
+    /// [`Library::playlist_stats`].
+    playlist_stats: fn(&mut Library, u32) -> neo_playlist::Stats,
+    /// [`Library::reorder`].
+    reorder: fn(&mut Library, usize, u32) -> usize,
+}
 
-/// [`Index::import`] in the lyrics overlay; an error if it did not load.
+/// [`Index::import`]: a playlist's tracks, found in the index.
 fn import(
     index: &mut Index<'static>,
     card: &mut dyn Card,
@@ -438,9 +463,7 @@ fn import(
     path: &str,
     keep: bool,
 ) -> Imported {
-    crate::lyrics::OVERLAY
-        .call(|t| (t.import)(index, card, vol, path, keep))
-        .unwrap_or(Err(neo_playlist::ReadError))
+    Index::import::<Drive<Board>>(index, card, vol, path, keep)
 }
 
 fn build_step(
@@ -454,13 +477,36 @@ fn build_step(
 }
 
 crate::overlay! {
-    /// A slice of the index's build: about 4.5 KB of code that runs only
-    /// while a card is indexed, the settings parser, which runs once a
-    /// mount, and their writer, which runs once a save. A build whose
-    /// overlay does not load fails, and the library comes up empty.
-    static BUILD: Build = "build", Build {
-        step: build_step,
-        settings: Settings::read,
+    /// A card's coming up: opening the card and listing it, the settings'
+    /// parser, the resumed track, and the census and the index's build a
+    /// slice at a time. Code that runs once a card goes in and while it is
+    /// indexed. A build whose overlay does not load fails, and the
+    /// library comes up empty.
+    static LIFECYCLE: Lifecycle = "library", Lifecycle {
+        mount: Library::mount,
+        follow_card: Library::follow_card,
+        resume: Library::resume,
+        step: Library::step,
+        give_way: Library::give_way,
+    };
+}
+
+crate::overlay! {
+    /// The play order: the choice of a folder or a playlist, the shuffle,
+    /// and the playlists' import, which run when the listener chooses one,
+    /// and the order's arrangement once a card is indexed.
+    static ORDER: Order = "order", Order {
+        arrange: Library::arrange,
+        play_folder: Library::play_folder,
+        play_playlist: Library::play_playlist,
+        playlist_stats: Library::playlist_stats,
+        reorder: Library::reorder,
+    };
+}
+
+crate::overlay! {
+    /// The settings' writer: code that runs once a save.
+    static SAVE: Save = "save", Save {
         write: Settings::write,
     };
 }
@@ -480,6 +526,89 @@ pub fn get() -> &'static Library {
 pub fn get_mut() -> &'static mut Library {
     // SAFETY: as in `get`.
     unsafe { LIBRARY.get() }
+}
+
+/// [`Library::mount`] in the "library" overlay. The library stays empty
+/// if it did not load.
+pub fn mount() {
+    let library = get_mut();
+    LIFECYCLE.call(|t| (t.mount)(library));
+}
+
+/// [`Library::follow_card`] in the "library" overlay.
+pub fn follow_card(inserted: bool) {
+    let library = get_mut();
+    if LIFECYCLE
+        .call(|t| (t.follow_card)(library, inserted))
+        .is_none()
+        && inserted
+    {
+        library.remove();
+    }
+}
+
+/// [`Library::resume`] in the "library" overlay.
+pub fn resume() -> bool {
+    let library = get_mut();
+    LIFECYCLE.call(|t| (t.resume)(library)).unwrap_or(false)
+}
+
+/// [`Library::step`] in the "library" overlay. A library whose overlay
+/// does not load stays empty.
+pub fn step() -> Up {
+    let library = get_mut();
+    LIFECYCLE.call(|t| (t.step)(library)).unwrap_or_else(|| {
+        library.job = Job::Idle;
+        Up::Busy
+    })
+}
+
+/// [`Library::give_way`] in the "library" overlay: false if it did not
+/// load, as for a track that does not need it.
+fn give_way(library: &mut Library, cursor: usize) -> bool {
+    LIFECYCLE
+        .call(|t| (t.give_way)(library, cursor))
+        .unwrap_or(false)
+}
+
+/// [`Library::arrange`] in the "order" overlay: the play order stays as it
+/// was, and the first track starts, if it did not load.
+pub fn arrange() -> (usize, u64) {
+    let library = get_mut();
+    ORDER.call(|t| (t.arrange)(library)).unwrap_or((0, 0))
+}
+
+/// [`Library::play_folder`] in the "order" overlay.
+pub fn play_folder(position: usize, seed: u32) -> usize {
+    let library = get_mut();
+    ORDER
+        .call(|t| (t.play_folder)(library, position, seed))
+        .unwrap_or(0)
+}
+
+/// [`Library::play_playlist`] in the "order" overlay: none if it did not
+/// load.
+pub fn play_playlist(playlist: u32, seed: u32) -> Option<usize> {
+    let library = get_mut();
+    ORDER
+        .call(|t| (t.play_playlist)(library, playlist, seed))
+        .flatten()
+}
+
+/// [`Library::playlist_stats`] in the "order" overlay.
+pub fn playlist_stats(playlist: u32) -> neo_playlist::Stats {
+    let library = get_mut();
+    ORDER
+        .call(|t| (t.playlist_stats)(library, playlist))
+        .unwrap_or_default()
+}
+
+/// [`Library::reorder`] in the "order" overlay.
+pub fn reorder(position: usize, seed: u32) -> usize {
+    let library = get_mut();
+    ORDER
+        .call(|t| (t.reorder)(library, position, seed))
+        .unwrap_or(0)
 }
 
 /// The track that plays while the library comes up: the settings' last
@@ -999,9 +1128,7 @@ impl Library {
             Job::Build(counts, builder) => {
                 let counts = *counts;
                 let (index, tags, staged) = (&mut self.index, &mut *self.tags, &mut self.staged);
-                let step = BUILD
-                    .call(|t| (t.step)(builder, index, vol, tags, staged))
-                    .unwrap_or(Step::Failed);
+                let step = build_step(builder, index, vol, tags, staged);
                 match step {
                     Step::Working => {}
                     Step::Done(built) => {
@@ -1057,6 +1184,8 @@ impl Library {
         };
         self.index = Index::new(arena);
         let builder = Builder::new(vol, &counts, &mut self.index);
+        // The cover cache's room follows the heap, in a file on the card.
+        let builder = builder.with_cache(if on_card { REGION_BYTES } else { 0 });
         // Nothing reads a new index file until it is committed and opened.
         let store = if on_card {
             Store::None
@@ -1074,16 +1203,34 @@ impl Library {
         // The streams were staged with Store::None set; write them out.
         let staged = &mut self.staged;
         let flushed = (0..3).all(|s| staged.flush(s)) && !staged.failed;
-        let (Some(file), Some(vol)) = (staged.file.take(), volume()) else {
+        let (Some(mut file), Some(vol)) = (staged.file.take(), volume()) else {
             return false;
         };
         let size = file.allocated(vol);
-        let size = (0..3)
+        let mut size = (0..3)
             .map(|s| staged.stage[s].0 * 512)
             .max()
             .unwrap_or(0)
             .min(size);
-        if !flushed || vol.commit(file, size).is_err() {
+        if !flushed {
+            return false;
+        }
+        if let Some((at, len)) = self.index.cache() {
+            // Reserve the cover cache's region by writing its last sector:
+            // the clusters before it are taken but not written, which a
+            // checked slot does not need. A card with no room for it gives
+            // the clusters back and keeps an index without a cache.
+            if vol.write_at(&mut file, at + len - 512, &[0; 512]).is_ok() {
+                size = at + len;
+            } else {
+                self.index.drop_cache();
+                if vol.truncate(&mut file, size).is_err() {
+                    let _ = vol.discard(file);
+                    return false;
+                }
+            }
+        }
+        if vol.commit(file, size).is_err() {
             return false;
         }
         match open_root(INDEX) {
@@ -1219,7 +1366,7 @@ impl Library {
     #[inline(never)]
     pub fn sync_queue(&mut self, settled: bool, cursor: usize) -> bool {
         if settled && self.resumed.is_none() && matches!(self.job, Job::Stale(_)) {
-            return self.give_way(cursor);
+            return give_way(self, cursor);
         }
         let up = self.ready && self.resumed.is_none();
         let before = self.settings.queue;
@@ -1285,7 +1432,10 @@ impl Library {
             place,
         };
         for (i, text) in r.text.iter_mut().enumerate() {
-            r.lens[i] = self.index.text(&mut IdxCard, Item::Track(position), i, text).len() as u8;
+            r.lens[i] = self
+                .index
+                .text(&mut IdxCard, Item::Track(position), i, text)
+                .len() as u8;
         }
         let path = self
             .index
@@ -1352,7 +1502,9 @@ impl Library {
             .index
             .path(&mut IdxCard, Item::Playlist(playlist), &mut self.path);
         match volume() {
-            Some(vol) => import(&mut self.index, &mut IdxCard, vol, path, false).unwrap_or_default(),
+            Some(vol) => {
+                import(&mut self.index, &mut IdxCard, vol, path, false).unwrap_or_default()
+            }
             None => neo_playlist::Stats::default(),
         }
     }
@@ -1416,6 +1568,55 @@ impl Library {
         })
     }
 
+    /// Whose cover the track at `position` has, for the cover cache: its
+    /// entry's location and the key of its directory records, which any
+    /// change of the file changes. `None` for a track with no entry (the
+    /// resumed one) or when the index file has no cache region.
+    pub fn cover_identity(&self, position: usize) -> Option<Identity> {
+        if idx().store != Store::File || self.index.cache().is_none() {
+            return None;
+        }
+        let e = self.index.entry(&mut IdxCard, position)?;
+        Some(Identity([
+            e.location[0],
+            e.location[1],
+            e.location[2],
+            e.key,
+        ]))
+    }
+
+    /// Sectors of the cover cache's region from `sector`: `buf`'s length,
+    /// a multiple of 512, in one read when the file's clusters follow each
+    /// other.
+    pub fn cover_read(&mut self, sector: usize, buf: &mut [u8]) -> bool {
+        let Some((at, len)) = self.index.cache() else {
+            return false;
+        };
+        let from = sector as u64 * 512;
+        buf.len().is_multiple_of(512)
+            && from + buf.len() as u64 <= len
+            && IdxCard.read(at + from, buf)
+    }
+
+    /// Writes one sector of the cover cache's region in place: no FAT or
+    /// directory sector changes, so the volume is as sound after it as
+    /// before, and a cut leaves the sector old or new.
+    #[cfg(not(feature = "read-only"))]
+    pub fn cover_write(&mut self, sector: usize, block: &[u8; 512]) -> bool {
+        let (Some((at, len)), Some(vol)) = (self.index.cache(), volume()) else {
+            return false;
+        };
+        let from = sector as u64 * 512;
+        let s = idx();
+        if s.store != Store::File || from + 512 > len {
+            return false;
+        }
+        // SAFETY: Store::File means `file` was written.
+        let file = unsafe { s.file.assume_init_mut() };
+        file.seek(at + from);
+        vol.rewrite(file, block).is_ok()
+    }
+
     /// The size of the file at library position `position`.
     pub fn file_size(&self, position: usize) -> u64 {
         self.index.entry(&mut IdxCard, position).map_or(0, |e| {
@@ -1476,12 +1677,12 @@ impl Library {
     }
 
     /// Writes the settings' text, then newlines to MAX_BYTES (the reader
-    /// looks at that much at most), into the save's buffer: in the build
+    /// looks at that much at most), into the save's buffer: in the save
     /// overlay, so on the thread and outside the engine lock, once a save.
     #[cfg_attr(feature = "read-only", allow(dead_code))]
     pub fn render(&mut self) {
         let settings = &self.settings;
-        self.rendered = BUILD.call(|t| (t.write)(settings, cfg_text())).flatten();
+        self.rendered = SAVE.call(|t| (t.write)(settings, cfg_text())).flatten();
     }
 
     /// The text [`Library::render`] made, and its length.
@@ -1557,10 +1758,9 @@ fn read_settings(into: &mut Settings, on_card: &mut [u32; CFG_BLOCKS]) -> bool {
     true
 }
 
-/// [`Settings::read`] from the "build" overlay: 2 KB that runs once a
-/// mount. Without the overlay the settings stay as they were.
+/// [`Settings::read`], which runs once a mount.
 fn parse_settings(into: &mut Settings, text: &[u8]) {
-    BUILD.call(|t| (t.settings)(into, text));
+    Settings::read(into, text);
 }
 
 fn error_code(error: neo_hal::mmc::Error) -> u32 {

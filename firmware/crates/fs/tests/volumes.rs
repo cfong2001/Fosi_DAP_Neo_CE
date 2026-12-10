@@ -201,7 +201,13 @@ fn listing(vol: &mut Volume<Sparse>) -> Vec<(String, u64, u64, u32, bool)> {
             if entry.is_dir() {
                 stack.push((child.clone(), vol.open_dir(&entry).unwrap()));
             }
-            out.push((child, at, entry.size(), entry.first_cluster(), entry.is_dir()));
+            out.push((
+                child,
+                at,
+                entry.size(),
+                entry.first_cluster(),
+                entry.is_dir(),
+            ));
         }
     }
     out
