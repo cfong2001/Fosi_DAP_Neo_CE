@@ -97,7 +97,7 @@ the exact installed version, confirm read-only Rockusb enumeration, and capture
 and compare two full internal-flash reads. Confirm slot mapping from those
 bytes and retain the unit's own backup plus matching official recovery image.
 Then use a writer with complete readback and test CE boot/playback/display on
-hardware. See [the recovery plan](../release/FLASH_REVIEW.md).
+hardware. See [the recovery plan](../FLASH_REVIEW.md).
 
 Date precedence applies to selecting packages through the stock boot/update
 path. A raw writer replacing both slot headers is a different path; NeoPod's

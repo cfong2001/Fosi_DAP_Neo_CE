@@ -29,7 +29,7 @@ There are 82 module records, but not 82 independently running processes. Modules
 
 ## Boot, update and logical storage
 
-The stock package is 13 MiB of payload plus a four-byte CRC, not a disk image. The module table maps load addresses to file offsets. The updater (module 8) and slot validator (module 1) are separate execution paths. The slot validator checks `RKnanoFW` magic and a 512-byte header mirror. It scans secondary candidate slots in 1 MiB steps starting at logical sector `0x6800` (13 MiB) and uses a four-byte BCD date for precedence. Both paths are documented at instruction addresses in [flash_security_and_port.md](flash_security_and_port.md).
+The stock package is 13 MiB of payload plus a four-byte CRC, not a disk image. The module table maps load addresses to file offsets. The updater (module 8) and slot validator (module 1) are separate execution paths. The slot validator checks `RKnanoFW` magic and a 512-byte header mirror. It scans secondary candidate slots in 1 MiB steps starting at logical sector `0x6800` (13 MiB) and uses a four-byte BCD date for precedence. Both paths are documented at instruction addresses in [flash_security_and_port.md](https://github.com/cfong2001/Fosi_DAP_Neo_CE/blob/a790264/analysis/flash_security_and_port.md).
 
 The storage vtable at `0x0306e958` contains logical device ID 3 and callback entries `0x0305e021` (read) and `0x0305fc09` (write). Its callbacks add `0x2000` logical sectors to address arguments before lower-level I/O. Device ID 4 uses a different vtable at `0x0306e980`. Do not equate these to the storage medium's physical LBAs.
 

@@ -19,7 +19,7 @@ labels and addresses arrive interleaved, so only its unambiguous parts
 are used, and they are marked. Nobody has recorded a SHA-256 for the PDF
 yet. The first person to download it should add one here.
 
-![RKNanoD power domains and where CE's code runs](../media/rknanod_power_domains.png)
+![RKNanoD power domains and where CE's code runs](https://github.com/cfong2001/Fosi_DAP_Neo_CE/blob/a790264/media/rknanod_power_domains.png?raw=true)
 
 ## Power domains (chapter 5)
 
