@@ -31,7 +31,7 @@ CE also adds these, which stock V137 lacks:
 - **Safe card writes.** The image writes only `/NEOCE.CFG` and `/NEOCE.IDX`, and a power cut during any write leaves a volume that `fsck.fat` accepts. It never writes the internal flash.
 - **Stock's boot and installer.** The boot validator, the installer and every resource are stock bytes, so stock's recovery paths still work.
 
-Stock also has features CE does not have yet: the USB DAC mode, the e-book reader and 21 menu languages. CE keeps stock's Bluetooth, USB disk mode and `.lrc` lyrics, rewritten in Rust.
+Stock also has features CE does not have yet: the e-book reader and 21 menu languages. CE now has a USB DAC mode too, but it has not been tested on hardware. CE keeps stock's Bluetooth, USB disk mode and `.lrc` lyrics, rewritten in Rust.
 
 Sources: [stock's decoder loader](firmware/ref/analysis/core1_loader_protocol.md), [source firmware notes](firmware/ref/research/source_firmware.md), [DESIGN.md](firmware/DESIGN.md) and [test_latency.py](firmware/tests/test_latency.py).
 
@@ -52,7 +52,7 @@ The firmware replaces module 0 of the stock V137 update package, the code that r
 
 Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in 20 Rust crates. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
 
-The image is `firmware/out/neo.img`, 13,631,492 bytes, with SHA-256 `29484ec23a10bbb0af4e680682d5000229026c2b77c464bfc0ed00626d563bf6`. A clean build reproduces it byte for byte.
+The image is `firmware/out/neo.img`, 13,631,492 bytes, with SHA-256 `5aee1ef264b1c48ddeb4952d305afcc8ca2beb0cd8bc2280df72b609aa87782d`. A clean build reproduces it byte for byte.
 
 ## The Rust port
 

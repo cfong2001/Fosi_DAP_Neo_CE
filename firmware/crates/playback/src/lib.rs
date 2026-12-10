@@ -591,10 +591,11 @@ where
     pub fn settle_paused(&mut self) -> bool {
         let ahead = matches!(self.stage, Stage::Decoding(t) if t != self.cursor);
         match self.audible {
-            Some(a) if self.transport == Transport::Paused
-                && self.restart.is_none()
-                && ahead
-                && a.track == self.cursor =>
+            Some(a)
+                if self.transport == Transport::Paused
+                    && self.restart.is_none()
+                    && ahead
+                    && a.track == self.cursor =>
             {
                 self.seek(u32::try_from(a.frame).unwrap_or(u32::MAX));
                 true

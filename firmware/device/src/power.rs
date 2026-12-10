@@ -86,7 +86,10 @@ impl Power {
             return true;
         }
         if held {
-            if OVERLAY.call(|t| (t.change)(bus, panel, light, from, want)).is_some() {
+            if OVERLAY
+                .call(|t| (t.change)(bus, panel, light, from, want))
+                .is_some()
+            {
                 self.0 = want;
             }
             with_player(|p| p.core1_mut().link.release());

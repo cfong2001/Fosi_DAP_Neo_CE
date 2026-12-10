@@ -386,7 +386,10 @@ fn an_index_file_restores_when_the_folders_are_unchanged() {
     let mut other = vec![0u16; index.words_used() + 100];
     let mut restored = Index::new(&mut other);
     let size = card.0.len() as u64;
-    assert_eq!(restored.restore(&mut card, Some(fingerprint), size), Some(built));
+    assert_eq!(
+        restored.restore(&mut card, Some(fingerprint), size),
+        Some(built)
+    );
     let want = audio_files(text_);
     for (n, (p, ..)) in want.iter().enumerate() {
         let t = Item::Track(n);
@@ -394,11 +397,18 @@ fn an_index_file_restores_when_the_folders_are_unchanged() {
         assert_eq!(restored.find(&mut card, p), Some(t));
         assert_eq!(restored.entry(&mut card, n), index.entry(&mut card, n));
         assert!(restored.open(&mut card, &volume, t).is_some());
-        assert!(restored.open_checked(&mut card, &mut volume, n).is_some(), "{p}");
+        assert!(
+            restored.open_checked(&mut card, &mut volume, n).is_some(),
+            "{p}"
+        );
     }
     // Another card's fingerprint, or no room, loads nothing; with none
     // asked for, a sound file loads whatever card it was built from.
-    assert!(restored.restore(&mut card, Some(fingerprint ^ 1), size).is_none());
+    assert!(
+        restored
+            .restore(&mut card, Some(fingerprint ^ 1), size)
+            .is_none()
+    );
     assert_eq!(restored.tracks(), 0);
     assert_eq!(restored.restore(&mut card, None, size), Some(built));
     let mut tiny = vec![0u16; 10];

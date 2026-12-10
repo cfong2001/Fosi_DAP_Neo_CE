@@ -717,10 +717,15 @@ def check_words(board, expected, what):
 
 
 def core0_filters():
-    """Whether module 0 still holds a PCM filter (Dsp::process)."""
+    """Whether module 0's resident code holds a PCM filter (Dsp::process).
+
+    The USB DAC session runs the same filter from the usb overlay, which
+    sits at or above the end of the resident code, so overlay symbols do
+    not count."""
     elf = FIRMWARE / 'target' / 'thumbv7m-none-eabi' / 'release' / 'neo-device'
     _, funcs = __import__('emu').symbols(elf)
-    return any('dsp' in name and 'process' in name for _, _, name in funcs)
+    return any('dsp' in name and 'process' in name and addr < 0x03077000
+               for addr, _, name in funcs)
 
 
 def check_library(raw, refs):

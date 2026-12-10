@@ -1285,7 +1285,10 @@ impl Library {
             place,
         };
         for (i, text) in r.text.iter_mut().enumerate() {
-            r.lens[i] = self.index.text(&mut IdxCard, Item::Track(position), i, text).len() as u8;
+            r.lens[i] = self
+                .index
+                .text(&mut IdxCard, Item::Track(position), i, text)
+                .len() as u8;
         }
         let path = self
             .index
@@ -1352,7 +1355,9 @@ impl Library {
             .index
             .path(&mut IdxCard, Item::Playlist(playlist), &mut self.path);
         match volume() {
-            Some(vol) => import(&mut self.index, &mut IdxCard, vol, path, false).unwrap_or_default(),
+            Some(vol) => {
+                import(&mut self.index, &mut IdxCard, vol, path, false).unwrap_or_default()
+            }
             None => neo_playlist::Stats::default(),
         }
     }

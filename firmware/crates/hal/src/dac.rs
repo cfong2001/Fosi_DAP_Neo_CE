@@ -308,7 +308,15 @@ fn run_step(bus: &mut impl MicroDelay, step: Step, settings: Settings) -> Result
             let value = read(bus, map)? & !bits;
             bus.delay_us(100);
             bus.delay_us(100);
-            write(bus, map, if let Set(..) = step { value | bits } else { value })?;
+            write(
+                bus,
+                map,
+                if let Set(..) = step {
+                    value | bits
+                } else {
+                    value
+                },
+            )?;
         }
         Ms(ms) => bus.delay_ms(ms),
         Step::Filter => write(bus, FILTER, settings.filter.register())?,
@@ -425,7 +433,14 @@ pub const GAIN_CHANGE: &[Step] = &[
 
 /// Runs [`GAIN_CHANGE`] for `gain`: 20 ms of waits.
 pub fn set_gain(bus: &mut impl MicroDelay, gain: Gain) -> Result<(), i2c::Error> {
-    run(bus, GAIN_CHANGE, Settings { gain, ..Settings::default() })
+    run(
+        bus,
+        GAIN_CHANGE,
+        Settings {
+            gain,
+            ..Settings::default()
+        },
+    )
 }
 
 pub fn set_filter(bus: &mut impl MicroDelay, filter: Filter) -> Result<(), i2c::Error> {

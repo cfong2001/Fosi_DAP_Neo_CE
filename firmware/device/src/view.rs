@@ -795,7 +795,10 @@ impl Model {
             },
             eq: self.eq.view(s, &scratch.eq_rows[..eq_rows]),
             playlists: &scratch.lists[..lists],
-            check: self.check,
+            check: neo_ui::state::SelfCheck {
+                usb_audio: crate::usb::audio_counts(),
+                ..self.check
+            },
         }
     }
 

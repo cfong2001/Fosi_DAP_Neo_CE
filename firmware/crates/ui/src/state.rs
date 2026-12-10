@@ -161,6 +161,18 @@ pub const CHECKS: [Check; 8] = [
 pub struct SelfCheck {
     pub verdicts: [Verdict; 8],
     pub values: [u32; 8],
+    /// The USB audio counters of the last DAC session, once there was one:
+    /// buffer underruns and overruns. Not part of the code.
+    pub usb_audio: Option<UsbAudio>,
+}
+
+/// What a USB DAC session counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsbAudio {
+    /// The ring ran short, or the DAC ran dry, while the stream played.
+    pub underruns: u32,
+    /// The host sent more than the ring could take.
+    pub overruns: u32,
 }
 
 impl SelfCheck {

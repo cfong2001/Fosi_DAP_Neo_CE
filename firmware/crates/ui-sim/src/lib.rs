@@ -117,6 +117,15 @@ fn num<T: std::str::FromStr>(word: Option<&str>) -> Result<T, String> {
 }
 
 /// One script's run: the simulated firmware, the interface and the frame.
+/// The USB screens, which stand in for the interface's while a session
+/// has the player.
+#[derive(Clone, Copy)]
+enum UsbScreen {
+    Disk(neo_ui::screens::UsbView),
+    Dac(neo_ui::screens::DacView),
+    Choice(neo_ui::screens::UsbChoice),
+}
+
 pub struct Run<'f> {
     pub sim: demo::Sim,
     pub ui: Ui,
@@ -125,7 +134,7 @@ pub struct Run<'f> {
     frame: Vec<u16>,
     fonts: Fonts<'f>,
     /// The USB screen in place of the interface's (`usb`).
-    usb: Option<neo_ui::screens::UsbView>,
+    usb: Option<UsbScreen>,
 }
 
 impl<'f> Run<'f> {
@@ -173,7 +182,13 @@ impl<'f> Run<'f> {
         let state = self.sim.state();
         let mut scene = Scene::default();
         match &self.usb {
-            Some(usb) => neo_ui::screens::usb(&mut scene, &state, usb, &self.fonts),
+            Some(UsbScreen::Disk(usb)) => {
+                neo_ui::screens::usb(&mut scene, &state, usb, &self.fonts)
+            }
+            Some(UsbScreen::Dac(dac)) => neo_ui::screens::dac(&mut scene, &state, dac, &self.fonts),
+            Some(UsbScreen::Choice(choice)) => {
+                neo_ui::screens::usb_choice(&mut scene, &state, choice, &self.fonts)
+            }
             None => neo_ui::screens::build(&self.ui, &state, self.now, &self.fonts, &mut scene),
         }
         let damage = self.retained.update(&scene);
@@ -390,6 +405,17 @@ impl<'f> Run<'f> {
                 }
                 s.check_code = code;
             }
+            // `usbaudio UNDER OVER` or `usbaudio off`: the DAC counters the
+            // next self-check shows.
+            "usbaudio" => {
+                s.check_usb_audio = match arg {
+                    Some("off") | None => None,
+                    Some(_) => Some(neo_ui::state::UsbAudio {
+                        underruns: num(arg)?,
+                        overruns: num(words.next())?,
+                    }),
+                }
+            }
             "clock24" => s.settings.clock_24h = on(arg.unwrap_or(""))?,
             "date" => {
                 s.date = match arg {
@@ -520,7 +546,10 @@ impl<'f> Run<'f> {
                 self.world(cmd, rest)?;
             }
             // `usb off`, `usb waiting`, `usb connected READ_KIB WRITTEN_KIB`
-            // or `usb read-only READ_KIB`: the screen a USB session shows.
+            // or `usb read-only READ_KIB`: the screen a USB disk session
+            // shows. `usb dac waiting`, `usb dac idle VOLUME` and
+            // `usb dac live RATE BITS VOLUME HOST_DB [muted] [eq]`: the DAC
+            // screen. `usb choose disk|dac SECONDS`: the mode chooser.
             "usb" => {
                 let mut view = neo_ui::screens::UsbView::default();
                 match arg {
@@ -538,9 +567,54 @@ impl<'f> Run<'f> {
                         (view.connected, view.read_only) = (true, true);
                         view.read_kib = num(words.next())?;
                     }
-                    _ => return Err("usb needs off, waiting, connected or read-only".into()),
+                    Some("dac") => {
+                        let mut dac = neo_ui::screens::DacView::default();
+                        match words.next() {
+                            Some("waiting") => {}
+                            Some("idle") => {
+                                dac.connected = true;
+                                dac.volume = num(words.next())?;
+                            }
+                            Some("live") => {
+                                dac.connected = true;
+                                dac.live = true;
+                                dac.rate = num(words.next())?;
+                                dac.bits = num(words.next())?;
+                                dac.volume = num(words.next())?;
+                                dac.host_db = num(words.next())?;
+                                for flag in words.by_ref() {
+                                    match flag {
+                                        "muted" => dac.host_muted = true,
+                                        "eq" => dac.eq = true,
+                                        _ => return Err("usb dac live: muted or eq".into()),
+                                    }
+                                }
+                            }
+                            _ => return Err("usb dac needs waiting, idle or live".into()),
+                        }
+                        self.usb = Some(UsbScreen::Dac(dac));
+                        return Ok(None);
+                    }
+                    Some("choose") => {
+                        let dac = match words.next() {
+                            Some("disk") => false,
+                            Some("dac") => true,
+                            _ => return Err("usb choose needs disk or dac".into()),
+                        };
+                        let seconds = num(words.next())?;
+                        self.usb = Some(UsbScreen::Choice(neo_ui::screens::UsbChoice {
+                            dac,
+                            seconds,
+                        }));
+                        return Ok(None);
+                    }
+                    _ => {
+                        return Err(
+                            "usb needs off, waiting, connected, read-only, dac or choose".into(),
+                        );
+                    }
                 }
-                self.usb = Some(view);
+                self.usb = Some(UsbScreen::Disk(view));
             }
             "shot" => {
                 let name = arg.ok_or("shot needs a name")?.to_string();
