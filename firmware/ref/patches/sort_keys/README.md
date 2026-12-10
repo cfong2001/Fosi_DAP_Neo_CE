@@ -1,7 +1,7 @@
 # Natural-sort keys
 
 Shipped in both images (Standard and Minimal) as patches 0027 to 0031 in
-[`../framework/patches/`](../framework/patches/).
+[`../framework/patches/`](https://github.com/cfong2001/Fosi_DAP_Neo_CE/tree/a790264/patches/framework/patches).
 
 Library sort keys are built with case folding, Latin-1 accent folding, one
 leading "The " stripped, and digit runs compared as numbers, and the

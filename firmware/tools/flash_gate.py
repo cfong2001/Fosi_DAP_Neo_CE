@@ -6,7 +6,7 @@ packed from, and it has been flashed and booted on hardware. The gate checks
 six things.
 
 1. Package integrity, with the same audit CE runs before any flash
-   (tools/prepare_flash.py) and the layout-generalized validator.
+   (ref/tools/prepare_flash.py) and the layout-generalized validator.
 2. Every byte outside modules 0, 39, 61 and 71..80 equals the template. That keeps
    the boot validator (module 1), the installer (module 8), every other
    module and every resource exactly as flashed before. The only bytes

@@ -16,7 +16,7 @@ For newer model-specific evidence, see the [NeoPod flashing comparison](analysis
 | Area | Finding | Disposition |
 |---|---|---|
 | Firmware dates | CE is dated 2026-10-23; official V155 is 2026-11-02. The bundled V137 recovery date, 2026-10-24, is also older than V155. | Prepare a matched-date pair from the official image matching the device; do not assume the bundled recovery can replace V155. |
-| Package integrity | Both headers agree; mirror is sector aligned; outer Rockchip CRC passes; all 82 module records and six resource sections are in bounds. | Rechecked by `tools/prepare_flash.py` for every input and prepared output. |
+| Package integrity | Both headers agree; mirror is sector aligned; outer Rockchip CRC passes; all 82 module records and six resource sections are in bounds. | Rechecked by `ref/tools/prepare_flash.py` for every input and prepared output. |
 | Stored module overlap | Code and initialized-data payloads do not overlap in the file. | Checked separately from intentional runtime overlay reuse. |
 | Update transfer | The Standard image is 8,192 bytes longer than stock, but its rounded updater transfer remains 13 MiB. The mirror and all nonzero payload bytes are inside that transfer; omitted bytes before the outer CRC are zero padding. | Both measured 13 MiB slot writes passed full readback; prior CE builds booted. Each new candidate still needs acceptance. |
 | Runtime placement | Row code uses bounded, censused resident pockets; no new persistent RAM or overlay growth. Stock framebuffer spans and fallback remain in use. | Stock/fast pixels, display context, ABI and write bounds pass emulation. Hardware tripwire/normal-use testing remains required for computed callers missed by static analysis. |
@@ -29,7 +29,7 @@ For newer model-specific evidence, see the [NeoPod flashing comparison](analysis
 
 Use the verified official image for the **same DP3 model and firmware
 currently installed**, retained unchanged. The tool accepts only the
-known V137 or user-supplied V155 SHA-256 and a pinned CE release image.
+known official SHA-256s and the build pinned in `firmware/PINS.txt`.
 `flash-review.json` is an offline example against the supplied V155 reference,
 not confirmation that V155 is installed on a device. For a player still on
 V137 or an earlier stock release, identify the actual installed version
@@ -41,7 +41,7 @@ Example using the supplied V155 reference:
 
 ```sh
 python firmware/ref/tools/prepare_flash.py \
-  --candidate firmware/ref/release/DP3_V137_CE.img \
+  --candidate firmware/out/neo.img \
   --official /path/to/DP3_V155.img \
   --date 20261113 \
   --output /path/to/new-review-directory

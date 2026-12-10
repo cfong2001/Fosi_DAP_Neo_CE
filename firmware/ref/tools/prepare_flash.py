@@ -1,38 +1,28 @@
 #!/usr/bin/env python3
-"""Offline package review and matched-date recovery preparation; no device I/O."""
+"""Offline package review and matched-date recovery preparation; no device I/O.
+
+The candidate is the image the Rust build writes, firmware/out/neo.img, and
+it must match the hash pinned in firmware/PINS.txt. The tool reads its inputs
+and writes only new files inside the output directory. It opens no device, no
+internal storage and no SD card. Writing the internal firmware area stays with
+the documented Rockusb or stock updater route, and CE itself writes only
+/NEOCE.CFG and /NEOCE.IDX on the card.
+"""
 import argparse
 import datetime as dt
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import struct
 from rknano_image import Image,rk_crc32
 from firmware_patch import bcd_date
 ROOT=Path(__file__).resolve().parents[1]
-BOOT_PATCH_DIR = ROOT / 'patches' / 'boot_recovery'
+FIRMWARE=ROOT.parent
+PINS=FIRMWARE/'PINS.txt'
+BUILT=FIRMWARE/'out'/'neo.img'
+TEMPLATE=ROOT/'DP3_V137.img'
 from official_images import OFFICIAL as _OFFICIAL_IMAGES
 OFFICIAL={sha:version for sha,(version,_date) in _OFFICIAL_IMAGES.items()}
-
-POWER_RESTART_POLL = 0x03067CF4
-POWER_RESTART_STOCK = bytes.fromhex(
-    '0a20 fcf725fe f9f799fc 0028 f8d1 0024 f9f794fc 0028 fad0 641c 0a2c f8d9'
-)
-POWER_RESTART_DEBOUNCED = bytes.fromhex(
-    '0024 '      # movs r4, #0          Keep waiting for the first release.
-    '0a20 '      # poll: movs r0, #10
-    'fcf724fe '  # bl 0x03064944        Stock 10 ms delay.
-    'f9f798fc '  # bl 0x03061630        Read the active-high Power button.
-    '20b1 '      # cbz r0, released
-    '002c '      # cmp r4, #0
-    'f7d0 '      # beq poll
-    '013c '      # subs r4, #1
-    'f5d1 '      # bne poll
-    '02e0 '      # b 0x03067D12          Stock reset with arguments (0, 0).
-    '0b24 '      # released: movs r4, #11
-    'f2e7 '      # b poll
-    '00bf'       # nop
-)
 
 def digest(raw):return hashlib.sha256(raw).hexdigest()
 def image_date(raw):
@@ -81,44 +71,20 @@ def redated(raw,date):
 
 def release_pins():
     pins={}
-    for line in (ROOT/'release/SHA256SUMS').read_text().splitlines():
-        h,name=line.split();pins[h]=name.lstrip('*')
+    for line in PINS.read_text().splitlines():
+        if line.startswith('#') or not line.strip():continue
+        name,h=line.split()[:2];pins[h]=name
     return pins
 
-def debounce_power_restart(raw):
-    image = Image(raw)
-    code_offset, code_size = image.module_region(0, 'code')
-    relative = POWER_RESTART_POLL - image.modules[0]['code_exec']
-    offset = code_offset + relative
-    end = offset + len(POWER_RESTART_STOCK)
-    if (not 0 <= relative <= code_size - len(POWER_RESTART_STOCK)
-            or raw[offset:end] != POWER_RESTART_STOCK):
-        raise ValueError('unexpected shutdown power-button polling code')
-    output = bytearray(raw)
-    output[offset:end] = POWER_RESTART_DEBOUNCED
-    struct.pack_into('<I', output, len(output) - 4, rk_crc32(output[:-4]))
-    return bytes(output)
+def gate_report(raw):
+    """Run the flash gate (tools/flash_gate.py) on a prepared candidate."""
+    import sys
+    sys.path.insert(0,str(FIRMWARE/'tools'))
+    import flash_gate
+    return flash_gate.gate(raw,TEMPLATE.read_bytes())
 
-
-def apply_boot_patches(raw, names):
-    manifests = {p.parent.name: p for p in BOOT_PATCH_DIR.glob('*/manifest.txt')}
-    if unknown := set(names) - manifests.keys():
-        raise ValueError('unknown boot patch: ' + ', '.join(sorted(unknown)))
-    spec = importlib.util.spec_from_file_location(
-        'firmware_build', ROOT / 'patches' / 'framework' / 'build.py')
-    framework = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(framework)
-
-    patches = [patch for name in dict.fromkeys(names)
-               for patch in framework.load_manifest(manifests[name])]
-    patched, edits = framework.apply_patches(raw, patches)
-    output = bytearray(patched)
-    struct.pack_into('<I', output, len(output) - 4, rk_crc32(output[:-4]))
-    return bytes(output), edits
-
-
-def prepare(candidate,official,date=None,*,debounce_power_on=False,boot_patches=()):
-    if digest(candidate) not in release_pins():raise ValueError('candidate is not one of the pinned CE release images')
+def prepare(candidate,official,date=None):
+    if digest(candidate) not in release_pins():raise ValueError('candidate is not the build pinned in firmware/PINS.txt')
     if digest(official) not in OFFICIAL:raise ValueError('official recovery source is not a verified DP3 image (' + '/'.join(sorted(OFFICIAL.values())) + ')')
     c=audit(candidate);o=audit(official)
     latest=max(image_date(candidate),image_date(official))
@@ -126,46 +92,29 @@ def prepare(candidate,official,date=None,*,debounce_power_on=False,boot_patches=
     if build<=latest:raise ValueError('candidate date must be newer than both input images')
     recovery_date=build+dt.timedelta(days=1)
     ce=redated(candidate,build);recovery=redated(official,recovery_date)
-    if debounce_power_on:
-        ce = debounce_power_restart(ce)
-    if boot_patches:
-        ce, boot_patch_edits = apply_boot_patches(ce, boot_patches)
+    gate=gate_report(ce)
     report={'status':'OFFLINE CHECKS PASSED; DEVICE QUALIFICATION REQUIRED',
             'source_candidate':c,'source_official':{**o,'version':OFFICIAL[digest(official)]},
             'prepared_candidate':audit(ce),'prepared_recovery':audit(recovery),
             'source_candidate_not_newer_than_official':image_date(candidate)<=image_date(official),
-            'modified_code_or_resources':debounce_power_on or bool(boot_patches),
+            'flash_gate':{'prepared_candidate':'passed','module0':gate['module0']},
+            'modified_code_or_resources':False,
             'official_source_matches_device_verified':False,
             'full_device_backup_verified':False,
             'release_gate':'Do not flash until a full device backup, readback-verified slot map, recovery entry and restore procedure are established on this unit.',
             'recovery_note':'Recovery is the supplied official firmware with a newer header date; no CE code is present. Date ordering is a traced validator rule, not proof of early-boot acceptance.'}
-    if debounce_power_on:
-        report['candidate_patch'] = {
-            'module': 0,
-            'address': hex(POWER_RESTART_POLL),
-            'bytes': len(POWER_RESTART_DEBOUNCED),
-            'behavior': 'After release, require eleven consecutive Power samples 10 ms apart.',
-        }
-    if boot_patches:
-        report['boot_patches'] = boot_patch_edits
     return ce,recovery,report
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--candidate',type=Path,default=ROOT/'release/DP3_V137_CE.img')
+    p.add_argument('--candidate',type=Path,default=BUILT)
     p.add_argument('--official',type=Path,required=True,help='verified official image matching the firmware/model currently on the device')
     p.add_argument('--date',help='YYYYMMDD, strictly newer than both inputs; otherwise next day after the newer input')
-    p.add_argument('--debounce-power-on', action='store_true',
-                   help='apply the post-shutdown Power button fix to the CE candidate')
-    p.add_argument('--boot-patch', action='append', default=[],
-                   choices=sorted(p.parent.name for p in BOOT_PATCH_DIR.glob('*/manifest.txt')),
-                   help='apply an opt-in boot repair to the CE candidate (repeatable)')
     p.add_argument('--output',type=Path,required=True,help='new directory; existing paths are refused')
     a=p.parse_args()
     if a.output.exists() or a.output.is_symlink():p.error('output already exists')
     date=dt.datetime.strptime(a.date,'%Y%m%d').date() if a.date else None
-    ce,recovery,report=prepare(a.candidate.read_bytes(),a.official.read_bytes(),date,
-                               debounce_power_on=a.debounce_power_on,boot_patches=a.boot_patch)
+    ce,recovery,report=prepare(a.candidate.read_bytes(),a.official.read_bytes(),date)
     a.output.mkdir(parents=True,exist_ok=False)
     for name,raw in (('DP3_CE_candidate.img',ce),('DP3_official_recovery.img',recovery)):
         with (a.output/name).open('xb') as f:f.write(raw)

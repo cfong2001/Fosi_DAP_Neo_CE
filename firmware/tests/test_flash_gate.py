@@ -252,7 +252,8 @@ def restamp_blob(raw, start):
 @pytest.mark.parametrize('what, change', [
     ('CRC-32', lambda raw, at: raw.__setitem__(at + 100, raw[at + 100] ^ 1)),
     ('magic', lambda raw, at: (raw.__setitem__(at, 0x4F), restamp_blob(raw, at))),
-    ('version', lambda raw, at: (struct.pack_into('<I', raw, at + 8, 2), restamp_blob(raw, at))),
+    ('version', lambda raw, at: (struct.pack_into('<I', raw, at + 8, fg.ui_assets.VERSION + 1),
+                 restamp_blob(raw, at))),
     ('leaves module 61', lambda raw, at: struct.pack_into('<I', raw, at + 12, 0x20000)),
     ('not zero', lambda raw, at: raw.__setitem__(
         at + struct.unpack_from('<I', raw, at + 12)[0] + 3, 0x5A)),
