@@ -295,27 +295,56 @@ The first two are checked at build time; the third is the caller's to keep (a `D
 ### Where they are stored
 
 `tools/pack.py` takes the final ELF's `.overlay.<name>` sections and writes them into stock module 39's code bytes (`tools/overlays.py`): a header with the window address and the CRC-32 of the module 0 code they were linked with, a directory of name, offset, length and CRC-32, then the code.
+The directory is format version 2, which lists up to 24 overlays (version 1 listed 8).
+The loader refuses any other version, so an older blob does not load; the flash gate refuses it too.
 Module 39 holds stock's ASCII case-folding helpers for stock module 0, which this firmware replaces, so nothing calls it; module 1 loads only modules 2 and 4 and module 8 loads none, and its 138,928 bytes are the largest such region.
 The flash gate's rule 6 accepts module 39 stock, or that blob from its first byte and zeros after it, each overlay inside the window and matching its CRC-32, and the blob's module 0 CRC equal to the image's module 0; its record and data stay stock.
 At boot `overlay::open` reads the directory from the package the image booted from, the one whose module 0 is the running code (`package::find_booted`); `load` reads an overlay into the window, checks its CRC-32 and runs it after a barrier.
 
 ### What runs as an overlay
 
-- `update`: the whole update path (`device/src/update.rs` and `neo_update`, the DAP Sys walk, the checks, module 8's linking and its imports), 6,905 bytes. It runs once at each boot.
-- `eq`: the EQ design (`neo_playback::dsp::Design::update` and the band design, sine and peak search under it) and, since unit 4g, the EQ screens' own work: the graph (`neo_eq::response::graph`), matching what plays to a preset, a preset's gains, an edit (`device/src/eq.rs`) and the screens' scene code (`neo_ui::screens::eq_screens`), 14,178 bytes. Since unit 4m it also draws the other lists Settings opens, DAC filter, Power Profile and Balance (`Ui::overlaid`), 16,160 bytes in all. The thread runs it when the EQ or the stream's rate changes, and on every frame of the EQ screens. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat, and its screens show only their header.
-  The screens' scene holds strings from the window, so `View::frame` builds the scene, paints it and clears it inside one `Overlay::call`: no node outlives the call. Nothing else of the frame needs another overlay meanwhile.
+Thirteen overlays carry the code that runs rarely, or on screens where a load of 0.1 to 2 ms goes unseen.
+The directory is format version 2 and lists up to 24; the first format listed 8, which two features outgrew.
+Sizes are bytes in the pinned image, from the build's check.
 
-- `lyrics` (unit 4d): finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`), 3,930 bytes. The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them. Since unit 5b the same overlay also holds a playlist's import (`neo_playback::library::Index::import` and the M3U reading under it), 9,451 bytes in all: the directory holds 8 overlays and a ninth did not fit, and the thread runs the import inside the engine lock when a playlist is chosen, counted, reordered or resumed. An import whose overlay does not load fails as a missing playlist does.
-- `build` (unit 4j): a slice of the library's build (`neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it), 5,208 bytes. The thread runs it for each build slice, only while the library is built: after a card change, or when the census disagrees with the index file. Since unit 4p it also holds the settings writer (`Settings::write`), which runs only when the settings change. The census, the index loading and the checked open stay in module 0. A track start that loads the EQ design or the lyrics meanwhile displaces it, and the next slice loads it again (about 0.6 ms, from the loading cost below).
-- `power` (unit 4p): a change of clock profile (`device/src/power.rs` `change`, `clock::apply` and the retiming under it), 1,356 bytes. The thread runs it only when the profile changes, inside the engine lock, as the build overlay runs inside it too.
-- `setup` (unit 5b): the Bluetooth link (`neo_bt::Bt`'s step and commands, through `device/src/bt.rs`), the clock chip's read and write (`neo_hal::rtc`) and the Bluetooth, device scan and Clock screens (`neo_ui::screens::setup_screens`), 7,533 bytes. The thread runs it about once a second while Bluetooth is on, at once when the module sent bytes or playback started or stopped, on a Bluetooth or clock command, on each frame of those screens, and once at boot to read the clock. Nothing of it runs while Bluetooth is off.
-- `cover` (unit 4o): the JPEG decoder (`neo_cover::Decoder::step` and all under it: the Huffman and marker reading, the 8, 4, 2 and 1-point IDCTs, the progressive scans, the box filter), 8,164 bytes. The thread runs it a slice a pass while a cover decodes; its state lives in module 0 (`DECODER`, 1,932 bytes of `.bss`), so the window can hold another overlay between slices and the next slice loads it again. Since the cover cache it also holds the cache's lookup, its reads back from the card and its writes (`neo_cover::cache`, `View::load_cached`, `View::store_step`), 10,720 bytes in all.
+- `update`, 7,461: the whole update path (`device/src/update.rs` and `neo_update`, the DAP Sys walk, the checks, module 8's linking and its imports). It runs once at each boot.
+- `boot`, 2,804: what boot builds once after the overlays open, the interface and the player in their statics (`make_view`, the asset load, `make_player`, `Library::start`).
+- `eq`, 16,240: the EQ design (`neo_playback::dsp::Design::update` and the band design under it), the graph, matching what plays to a preset, a preset's gains, an edit (`device/src/eq.rs`) and the scene code of the EQ screens and of the lists Settings opens, DAC filter, Power Profile and Balance (`neo_ui::screens::eq_screens`). The thread runs it when the EQ or the stream's rate changes, and on every frame of those screens. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat, and its screens show only their header.
+- `browse`, 12,768: the library's lists, Settings, the queue, Playlists and Track info (`neo_ui::screens::browse_screens`: the rows, the cover tiles of Home, the initials, the Settings rows) and the inputs of those lists and the jump by letter (`Ui::lists_input`, through a hook the interface keeps, `Ui::set_lists`). The thread runs it on every frame of those screens and on each wheel step or key they take. Now playing, its lyrics, the volume popup and the lock screen stay in module 0, since they draw on every frame of playback.
+- `setup`, 10,368: the Bluetooth link (`neo_bt::Bt`'s step and commands, through `device/src/bt.rs`), the clock chip's read and write (`neo_hal::rtc`) and the Bluetooth, device scan, Clock and Self-check screens (`neo_ui::screens::setup_screens`). The thread runs it about once a second while Bluetooth is on, at once when the module sent bytes or playback started or stopped, on a Bluetooth or clock command, on each frame of those screens, and once at boot to read the clock. Nothing of it runs while Bluetooth is off.
+- `library`, 17,504: what a card's coming up runs (`device/src/library.rs`): opening and listing the card (`mount`, `follow_card`), the settings parser (`Settings::read`), the resumed track (`resume`), the census and the index's build a slice at a time (`step`, with `neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it) and the hand-over to a rebuild (`give_way`). The thread runs it at boot, when a card goes in and for each build slice. A build whose overlay does not load fails, and the library comes up empty. A track start or a frame that loads another overlay meanwhile displaces it, and the next slice loads it again (about 2 ms).
+- `order`, 8,899: what makes the play order (`Library::arrange`, `play_folder`, `play_playlist`, `reorder`, `playlist_stats`, `Index::find`, `set_scope`, the shuffle and the playlists' import, `Index::import` with the M3U reading under it). The thread runs it once when a library is up, and when the listener chooses a folder, a playlist or the shuffle. An import whose overlay does not load fails as a missing playlist does.
+- `save`, 2,912: the settings' writer (`Settings::write`), which runs once a save.
+- `lyrics`, 3,946: finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`). The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
+- `power`, 1,356: a change of clock profile (`device/src/power.rs` `change`, `clock::apply` and the retiming under it). The thread runs it only when the profile changes, inside the engine lock.
+- `cover`, 10,720: the JPEG decoder (`neo_cover::Decoder::step` and all under it: the Huffman and marker reading, the 8, 4, 2 and 1-point IDCTs, the progressive scans, the box filter) and the cover cache's lookup, its reads back from the card and its writes (`neo_cover::cache`, `View::load_cached`, `View::store_step`). The thread runs it a slice a pass while a cover decodes; its state lives in module 0 (`DECODER`, 1,932 bytes of `.bss`), so the window can hold another overlay between slices and the next slice loads it again.
+- `usb`, 16,764: the USB controller's power-up and power-down, a mass storage session and a DAC session (`device/src/usb.rs`, `neo_usb`). Module 0 keeps `Watch`, which follows VBUS each pass, and the setup of a session, which calls the EQ's overlay and so cannot be inside one. The isochronous data path of the DAC session runs inside the overlay for the whole session, so nothing replaces it while it runs.
+- `usbchoice`, 1,256: the question that asks whether the player is a USB disk or a USB DAC, which runs before the session's overlay loads.
 
-Module 0 went from 165,296 to 147,632 bytes of code, 23,396 left: the overlays took 18,424 bytes out of the graph link's 166,056, and the loader with its two callers costs 760.
-The directory takes 416 bytes of `.bss`; HIGH_RAM is unchanged.
-Loading costs about 22.7 core-0 instructions a byte from the eMMC, CRC included (emulation, core 0 at an assumed 200 MHz, the card model never busy): the update overlay loads in 156,527 instructions, 0.78 ms, at every boot, and the EQ design's in about 1.3 ms, once after boot, since nothing else replaces it while the player runs.
+The screens' scene holds strings from the window, so `View::frame` builds the scene, paints it and clears it inside one `Overlay::call` for every screen but Now playing: no node outlives the call.
+Nothing else of the frame needs another overlay meanwhile.
+A screen whose overlay does not load shows its header.
 
-With lyrics on, the EQ design and the lyrics share the window, so a track start that also needs a design (another rate, not designed ahead) loads both in turn. `tests/test_latency.py` records every load from power-on: the lyrics overlay takes 102,283 thread instructions (0.51 ms), the EQ design's 278,354 (1.39 ms), so the pair costs 1.9 ms of the thread at such a track start, beside a cover decode of milliseconds to seconds; in that walk the boot's design displaces the lyrics overlay once, the next track loads it again, and the two tracks after find it in place. Keeping the lyrics' parse in module 0 instead would cost about 3.9 KB of its 18.7 KB left.
+A feature picks its overlay by what it calls.
+Two overlays that both reach a function leave it in module 0, and so does everything that function reaches, so a function that more than one path needs stays in module 0 with its callees.
+Three rules came out of that: an entry point is a function nothing else calls (`Library::step`, not a wrapper around the build's own `step`); the code a driver calls goes into the driver's overlay (so `Library::step` and the builder share one); and a view or a library function that calls an overlay cannot itself be inside one (`Watch::session` calls the EQ's overlay, so it stays).
+`tools/overlay_link.py check` refuses any build that breaks them.
+
+Module 0's used CODE went from 155,192 bytes on dev to 130,732, with the USB DAC and the cover cache both in.
+Each of the two features alone leaves less than the other needs: the USB DAC leaves about 2,300 bytes of the room and the cover cache 2,936, so both together would have left about 680, under the 1,024 reserve.
+Now 29,012 bytes of the room are free.
+The directory takes 1,184 bytes of `.bss`, 768 more than the 8-entry directory did; HIGH_RAM is unchanged.
+Loading costs about 22.7 core-0 instructions a byte from the eMMC, CRC included (emulation, core 0 at an assumed 200 MHz, the card model never busy): the library overlay, the largest that module 0 runs from the thread, loads in about 2 ms, the browse overlay in about 1.5 ms and the boot overlay in 0.3 ms.
+
+What stays in module 0, and why it cannot go.
+The audio engine, the output and the DMA handlers (about 12 KB), the display path that paints a frame (`flush`, the scene's retained diff, the glyph and shape drawing, about 15 KB) and Now playing (about 6 KB) run on every frame or in an interrupt.
+The tags reader (`neo_playback::library::read_tags` and the ID3, FLAC, Ogg and MP4 parsers and the genre names, 18 KB) is called by the library build for every file, and at each track start for the cover and the lyrics.
+The build runs inside the library overlay, which cannot call another overlay, and the reader alone is about as large as the window, so it cannot join the build.
+Splitting the build to call the reader for each file from the thread would load two overlays a file, more than 3 ms a file on each of up to 36,000 files.
+The FAT code that both the settings writer, the index file's commit and the library overlay use (about 10 KB) stays for the same reason: two overlays reach it.
+The loader, the directory and the eMMC and card drivers must be there to load anything.
+
+With lyrics on, the EQ design and the lyrics share the window, so a track start that also needs a design (another rate, not designed ahead) loads both in turn. `tests/test_latency.py` records every load from power-on and its walk shows each overlay it loads, its size and its cost.
 The loader reads the eMMC a sector per engine lock (Font B's glyph reads take the lock too), since the engine reads core-1 programs from the same eMMC in its own context: the two never share the host, and the engine waits one sector's read at most. Before unit 4d the thread read it unlocked, which emulation cannot show going wrong, as its eMMC model answers each command at once.
 
 ## Bluetooth and the clock
@@ -437,14 +466,14 @@ Used and free in bytes, from `out/neo.img.ram-map.txt` for the pinned image.
 | Region | Range | Size | Used | Free | Reserve | What |
 | --- | --- | --- | --- | --- | --- | --- |
 | STACK | `0x03000000` to `0x03004000` | 16,384 | 16,384 | | | the thread stack, fixed by the boot contract |
-| RAM | `0x03004000` to `0x03050000` | 311,296 | 301,120 | 10,176 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,560, RING 8,292, WINDOW_RAM 8,076, VIEW 7,008, LIBRARY 6,576, HANDLER_STACK 6,144, the rest under 6 KB each |
-| CODE | `0x03050000` to `0x03077000` | 159,744 | 156,808 | 2,936 | 1,024 | module 0's code room, which module 1 loads |
+| RAM | `0x03004000` to `0x03050000` | 311,296 | 306,656 | 4,640 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,560, RING 8,292, WINDOW_RAM 8,076, VIEW 7,032, LIBRARY 6,600, HANDLER_STACK 6,144, the rest under 6 KB each |
+| CODE | `0x03050000` to `0x03077000` | 159,744 | 130,732 | 29,012 | 1,024 | module 0's code room, which module 1 loads |
 | TAIL_RAM | `0x03077000` to `0x0307A000` | 12,288 | 10,252 | 2,036 | 1,024 | the lyrics' line table, the read-ahead, the FAT cache and the guard's 12-byte note |
-| OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 16,240 | 1,484 | | one overlay at a time; the EQ is the largest |
+| OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 17,504 | 220 | | one overlay at a time; the library's is the largest |
 | MODULE8 | `0x0307E53C` to `0x0307E95C` | 1,056 | 1,056 | | | stock module 8 and two context words, only while it installs |
 | HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 132,840 | 1,124 | 1,024 | COVER 72,200, the asset BLOB 41,216, WORK 19,424 |
 
-Free RAM is 13,336 bytes: 10,176 in RAM, 2,036 in TAIL_RAM and 1,124 in HIGH_RAM.
+Free RAM is 7,800 bytes: 4,640 in RAM, 2,036 in TAIL_RAM and 1,124 in HIGH_RAM.
 The handlers' stack (MSP) is painted at boot; its peak is 3,868 of 6,144 bytes in `tests/test_latency.py`, which requires 1,024 left.
 
 ### Where the reclaimed RAM came from

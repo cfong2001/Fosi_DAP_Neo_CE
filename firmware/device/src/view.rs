@@ -151,6 +151,41 @@ crate::overlay! {
     };
 }
 
+/// The "browse" overlay's entry points.
+struct BrowseTable {
+    /// The lists' inputs and the jump by letter ([`Ui::lists_input`]).
+    input: neo_ui::ui::ListsPart,
+    /// The library's lists, Settings, the queue and Track info under their
+    /// header (`View::frame`).
+    screens: EqPart,
+}
+
+crate::overlay! {
+    /// The screens that browse the library and Settings: code that runs
+    /// only while one of them shows.
+    static BROWSE: BrowseTable = "browse", BrowseTable {
+        input: Ui::lists_input,
+        screens: neo_ui::screens::browse_screens,
+    };
+}
+
+/// Until [`View::start_lists`]: the boot overlay builds the view, and may
+/// not name what loads an overlay.
+fn no_lists(_: &mut Ui, _: neo_ui::input::Input, _: u32, _: &AppState) -> Option<Command> {
+    None
+}
+
+/// [`Ui::lists_input`] in the "browse" overlay; no command if it did not
+/// load.
+fn lists_input(
+    ui: &mut Ui,
+    input: neo_ui::input::Input,
+    now: u32,
+    state: &AppState,
+) -> Option<Command> {
+    BROWSE.call(|t| (t.input)(ui, input, now, state)).flatten()
+}
+
 /// A cover on its way to the screen, which shows the no-art tile meanwhile.
 enum Job {
     Decoding(Picture),
@@ -646,7 +681,7 @@ impl View {
         // SAFETY: called once, before any frame borrows SCENE.
         unsafe { (*SCENE.0.get()).write(Scene::default()) };
         Self {
-            ui: Ui::new(0),
+            ui: Ui::with_lists(0, no_lists),
             retained: Retained::default(),
             m: Model {
                 assets,
@@ -989,6 +1024,12 @@ impl View {
         }
     }
 
+    /// Hands the lists' inputs to the "browse" overlay, once at boot after
+    /// the boot overlay built the view.
+    pub fn start_lists(&mut self) {
+        self.ui.set_lists(lists_input);
+    }
+
     /// Reads the clock chip, once at boot: before the engine runs, the bus
     /// at the peripheral clock `pclk_hz`.
     pub fn start_clock(&mut self, pclk_hz: u32) {
@@ -1175,7 +1216,7 @@ impl View {
             let Some(record) = library::get().index().playlists().nth(k) else {
                 break;
             };
-            self.m.stats[k] = neo_rt::engine(|| library::get_mut().playlist_stats(record));
+            self.m.stats[k] = neo_rt::engine(|| library::playlist_stats(record));
         }
         self.urgent = true;
     }
@@ -1209,13 +1250,18 @@ impl View {
             flush(scene, &damage, &fonts, bus, panel, used);
             scene.clear();
         };
-        // The EQ screens' code is in the "eq" overlay: they are built and
-        // painted, and the scene cleared, while it is in the window, so
-        // no node outlives it. Without the overlay they show their header.
-        let drawn = if ui.setup() {
+        // Every screen but Now playing has its code in an overlay ("eq",
+        // "setup" or "browse"): it is built and painted, and the scene
+        // cleared, while the overlay is in the window, so no node outlives
+        // it. Without the overlay the screen shows its header.
+        let drawn = if ui.locked() || !ui.overlaid() {
+            false
+        } else if ui.setup() {
             bt::SETUP.call(|t| paint(t.screens)).is_some()
+        } else if ui.browse() {
+            BROWSE.call(|t| paint(t.screens)).is_some()
         } else {
-            ui.overlaid() && crate::eq::EQ.call(|t| paint(t.screens)).is_some()
+            crate::eq::EQ.call(|t| paint(t.screens)).is_some()
         };
         if !drawn {
             paint(no_eq);
@@ -1700,7 +1746,7 @@ impl View {
                     }
                     (Item::Playlist(p), _) => {
                         let depth = self.m.browser.depth + 1;
-                        if let Some(place) = library::get_mut().play_playlist(p, seed) {
+                        if let Some(place) = library::play_playlist(p, seed) {
                             start(player, place);
                         }
                         self.m.browser.place = Place::Queue { playlist: p, depth };
@@ -1708,7 +1754,7 @@ impl View {
                     }
                     (Item::Track(_), Place::Queue { .. }) => start(player, i),
                     (Item::Track(position), Place::Folder(_)) => {
-                        let place = library::get_mut().play_folder(position, seed);
+                        let place = library::play_folder(position, seed);
                         start(player, place);
                     }
                 }
@@ -1731,7 +1777,7 @@ impl View {
             Command::OpenPlaylist(i) => {
                 let record = library::get().index().playlists().take(PLAYLISTS).nth(i);
                 if let Some(record) = record {
-                    if let Some(place) = library::get_mut().play_playlist(record, seed) {
+                    if let Some(place) = library::play_playlist(record, seed) {
                         start(player, place);
                     }
                     self.m.browser.place = Place::Queue {
@@ -1848,7 +1894,7 @@ impl View {
                 if reshuffle && let Some(position) = self.m.now.map(|n| n.position) {
                     let (_, frame) = player.position();
                     let playing = player.transport() == Transport::Playing;
-                    let place = library::get_mut().reorder(position, seed);
+                    let place = library::reorder(position, seed);
                     player.jump(place);
                     if playing {
                         player.play();

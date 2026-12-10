@@ -733,7 +733,8 @@ pub fn build<'a>(ui: &Ui, state: &AppState<'a>, now: u32, fonts: &Fonts, scene: 
 }
 
 /// What the device's overlays draw: the Bluetooth and Clock screens'
-/// ("setup"), else the EQ's and Settings' other lists ("eq").
+/// ("setup"), the library's lists and Track info ("browse"), else the
+/// EQ's and Settings' other lists ("eq").
 fn overlaid_screens<'a>(
     scene: &mut Scene<'a>,
     ui: &Ui,
@@ -743,25 +744,44 @@ fn overlaid_screens<'a>(
 ) {
     if ui.setup() {
         setup_screens(scene, ui, state, now, fonts);
+    } else if ui.browse() {
+        browse_screens(scene, ui, state, now, fonts);
     } else {
         eq_screens(scene, ui, state, now, fonts);
     }
 }
 
-/// What draws the screens [`Ui::overlaid`] names, [`eq_screens`] or the
+/// The library's lists (Library, Music, Playlists, Settings and Queue) and
+/// Track info: the screens [`Ui::browse`] names, which the device keeps in
+/// its "browse" overlay.
+pub fn browse_screens<'a>(
+    scene: &mut Scene<'a>,
+    ui: &Ui,
+    state: &AppState<'a>,
+    now: u32,
+    fonts: &Fonts,
+) {
+    match ui.screen() {
+        Screen::TrackInfo => track_info(scene, state, &player_palette(state)),
+        screen => lists(scene, ui, state, screen, now, &menu_palette(state), fonts),
+    }
+}
+
+/// What draws every screen but Now playing: [`overlaid_screens`] or the
 /// device's way to it.
 pub type EqPart = for<'a> fn(&mut Scene<'a>, &Ui, &AppState<'a>, u32, &Fonts);
 
-/// [`build`], with the EQ screens drawn by `eq`. The device keeps their
-/// code in its "eq" overlay and builds and paints those screens while the
-/// overlay is in the window, so its strings outlive no frame.
+/// [`build`], with the screens but Now playing drawn by `other`. The device
+/// keeps their code in its "eq", "setup" and "browse" overlays and builds
+/// and paints those screens while the overlay is in the window, so its
+/// strings outlive no frame.
 pub fn build_with<'a>(
     ui: &Ui,
     state: &AppState<'a>,
     now: u32,
     fonts: &Fonts,
     scene: &mut Scene<'a>,
-    eq: EqPart,
+    other: EqPart,
 ) {
     scene.clear();
     let menu = menu_palette(state);
@@ -775,9 +795,7 @@ pub fn build_with<'a>(
                 Some(np) => player(scene, ui, state, &np, now, &player_p, fonts),
                 None => empty(scene, state, &player_p, "Nothing playing"),
             },
-            Screen::TrackInfo => track_info(scene, state, &player_p),
-            _ if ui.overlaid() => eq(scene, ui, state, now, fonts),
-            screen => lists(scene, ui, state, screen, now, &menu, fonts),
+            _ => other(scene, ui, state, now, fonts),
         }
     }
     overlay(

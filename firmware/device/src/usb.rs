@@ -81,6 +81,17 @@ crate::overlay! {
     static OVERLAY: Table = "usb", Table { connect, disconnect, session, dac };
 }
 
+/// The "usbchoice" overlay's entry point: the question a computer is
+/// answered with, which runs before the session's overlay loads.
+pub struct Choice {
+    choose: fn(Board, &Panel, &mut Backlight, &mut View, UsbMode) -> Option<UsbMode>,
+}
+
+crate::overlay! {
+    /// Asks whether the player is a USB disk or a USB DAC.
+    static CHOICE: Choice = "usbchoice", Choice { choose };
+}
+
 /// How long after power comes a bus reset still means a computer.
 pub const LISTEN_MS: u32 = 2000;
 /// GINTSTS's bus reset bit.
@@ -189,7 +200,10 @@ impl Watch {
         view: &mut View,
     ) -> Option<bool> {
         let current = library::get().settings.usb_mode;
-        let chosen = choose(bus, panel, light, view, current);
+        // An overlay that does not load answers as a cable that came out.
+        let chosen = CHOICE
+            .call(|t| (t.choose)(bus, panel, light, view, current))
+            .flatten();
         let Some(mode) = chosen else {
             // The cable came out, or the power key was held, meanwhile.
             self.phase = if power::vbus(&mut bus) {

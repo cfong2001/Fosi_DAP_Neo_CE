@@ -93,6 +93,25 @@ class Refusals(unittest.TestCase):
         self.assertEqual(report['overlays'], {'x': 3})
         self.assertEqual(image[:start], pack.pack(TEMPLATE, module(code=code))[0][:start])
 
+    def test_directory_is_version_2_and_holds_24(self):
+        self.assertEqual(pack.overlays.VERSION, 2)
+        self.assertEqual(pack.overlays.MAX, 24)
+        code = VECTOR + bytes(0x40)
+        extra = [(f'.overlay.o{k}', pack.SHT_PROGBITS, pack.overlays.WINDOW, bytes([k + 1] * 8))
+                 for k in range(pack.overlays.MAX)]
+        image, *_rest, linked = pack.pack(TEMPLATE, module(code=code, extra=extra))
+        self.assertEqual(len(linked), 24)
+        stock = pack.Image(TEMPLATE)
+        report = pack.overlays.check_packed(stock, pack.Image(image))
+        self.assertEqual(sorted(report['overlays']), sorted(f'o{k}' for k in range(24)))
+        start, _ = pack.overlays.region(stock)
+        self.assertEqual(struct.unpack_from('<I', image, start + 8)[0], 2)
+
+    def test_directory_of_25_is_refused(self):
+        extra = [(f'.overlay.o{k}', pack.SHT_PROGBITS, pack.overlays.WINDOW, bytes(8))
+                 for k in range(pack.overlays.MAX + 1)]
+        self.refused(TEMPLATE, module(extra=extra), 'directory holds 1 to 24')
+
 
 if __name__ == '__main__':
     unittest.main()

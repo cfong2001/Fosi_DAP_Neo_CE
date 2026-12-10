@@ -52,7 +52,7 @@ The firmware replaces module 0 of the stock V137 update package, the code that r
 
 Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in 20 Rust crates. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
 
-The image is `firmware/out/neo.img`, 13,631,492 bytes, with SHA-256 `5aee1ef264b1c48ddeb4952d305afcc8ca2beb0cd8bc2280df72b609aa87782d`. A clean build reproduces it byte for byte.
+The image is `firmware/out/neo.img`, 13,631,492 bytes, with SHA-256 `894592f1b527634109b3f1fb08ccebecae6ee515ccc304bcc67caf958ca2c2e6`. A clean build reproduces it byte for byte.
 
 ## The Rust port
 
@@ -103,7 +103,7 @@ The project wrote its own FLAC, DSD and WAV decoders and its own MP4 and Ogg rea
 | --- | --- | --- |
 | Module 0 | The system core's firmware: drivers, library, interface, player | [`firmware/device`](firmware/device), [`firmware/crates`](firmware/crates) |
 | Decoder programs | 10 programs for core 1, in modules 71 to 80, with the shared EQ, gain and limiter | [`firmware/core1`](firmware/core1) |
-| Overlays | The update path, the EQ design, the lyrics parser and the cover decoder, run from RAM | [overlays](firmware/DESIGN.md#overlays) |
+| Overlays | 13 overlays run from RAM: update, EQ, lyrics, cover, USB, power, setup, browse, library, order, save, boot and the USB chooser | [overlays](firmware/DESIGN.md#overlays) |
 | Interface assets | Fonts, icons and masks in an asset blob in module 61 | [`firmware/crates/ui-assets`](firmware/crates/ui-assets) |
 | Packer and gates | `pack.py`, `flash_gate.py`, `ram_map.py`, `overlay_link.py` | [`firmware/tools`](firmware/tools) |
 | Build inputs | The stock V137 image and the reverse-engineering notes the code cites | [`firmware/ref`](firmware/ref) |
@@ -128,9 +128,9 @@ All rows run in emulation. No row has run on a player.
 | --- | --- |
 | Image pin | `./build.sh --check` rebuilds the image and fails unless its hash equals [PINS.txt](firmware/PINS.txt) |
 | Flash gate | The image keeps every module outside 0, 39, 61 and 71 to 80 equal to stock ([flash_gate.py](firmware/tools/flash_gate.py)) |
-| RAM map | Each core 0 RAM region keeps its 1 KiB reserve, with 13,472 bytes free ([ram_map.py](firmware/tools/ram_map.py)) |
+| RAM map | Each core 0 RAM region keeps its 1 KiB reserve, with 7,800 bytes free ([ram_map.py](firmware/tools/ram_map.py)) |
 | Host tests | 344 tests pass in `cargo test`, with `cargo fmt --check` and `clippy -D warnings` clean |
-| Emulation suites | 20 of 21 scripts in [firmware/tests](firmware/tests) pass; `test_flash_gate.py` fails 2 of 45 cases, as it does on `dev` (its overlay list predates 4 overlays, and one asset-blob case is not refused) |
+| Emulation suites | all scripts in [firmware/tests](firmware/tests) pass except one case in `test_flash_gate.py` (1 of 46), as on `dev`: one asset-blob case is not refused |
 | Stock oracle | 42 recorded stock routines replayed against the Rust drivers ([fixtures](firmware/crates/hal/tests/stock)) |
 | Fuzzing | 6 targets: covers, file systems, lyrics, paths, probe and tags ([fuzz](firmware/fuzz/fuzz_targets)) |
 

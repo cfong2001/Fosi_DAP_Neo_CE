@@ -325,9 +325,9 @@ def check_battery(raw):
 
 
 def check_update_overlay(board, raw):
-    """At boot the update path runs as an overlay: the window holds it,
-    byte for byte as module 39 stores it, unless the card was indexed at
-    boot, when the build's overlay took the window after it."""
+    """At boot the update path runs as an overlay, and others follow it (the
+    boot overlay, the card's, the screens'): the window holds one of
+    them, byte for byte as module 39 stores it."""
     sys.path.insert(0, str(FIRMWARE / 'tools'))
     from rknano_image import Image
     import overlays
@@ -342,10 +342,8 @@ def check_update_overlay(board, raw):
         if bytes(board.uc.mem_read(OVERLAY_WINDOW[0], size)) == raw[start + offset:start + offset + size]:
             held = name
     assert 'update' in sizes, 'the image has no update overlay'
-    built = library_how(board)[1] in (2, 3)
-    assert held == 'update' or (held == 'build' and built), \
-        f'the window holds {held}, not the update overlay'
-    return sizes['update']
+    assert held in sizes, 'the window holds no overlay of the directory'
+    return held, sizes[held]
 
 
 def boot_times(board):
@@ -447,8 +445,8 @@ def main():
     idle_laps(board, 3)
     check_core1_held(board)
     print(f'eMMC: the package and its core-1 programs found in {reads} block reads; core 1 held in reset')
-    size = check_update_overlay(board, raw)
-    print(f'overlays: the update path ran as an overlay; the window holds its {size} bytes as module 39 has them')
+    held, size = check_update_overlay(board, raw)
+    print(f'overlays: the window holds the {held} overlay, its {size} bytes as module 39 has them')
     check_inputs(board)
     print('inputs: wheel steps redraw the volume every second edge, a bounce draws nothing; idle passes draw nothing')
     entries, commands, blocks, laps = check_storage(board)

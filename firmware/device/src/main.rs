@@ -424,9 +424,14 @@ fn run(mut bus: Board) -> ! {
     }
     guard::start(bus, &panel);
     let decoders = store.status().map_or(0, |n| n as u32);
-    let view = make_view(&store);
+    let Some(view) = BOOT.call(|t| (t.view)(&store)) else {
+        halt()
+    };
+    view.start_lists();
     view.start_clock(clocks.pclk_hz);
-    make_player(bus, store, source, dac);
+    if BOOT.call(|t| (t.player)(bus, store, source, dac)).is_none() {
+        halt()
+    }
     KEYBOARD.put_with(|| Keyboard::new(bus, wheel, jack));
     // SAFETY: the engine has not run yet.
     let player = unsafe { PLAYER.get() };
@@ -435,7 +440,7 @@ fn run(mut bus: Board) -> ! {
     player.defer_designs();
     // The engine finishes the DAC's power-up (`Output::service`).
     READY.store(true, Ordering::Release);
-    neo_rt::engine(|| library::get_mut().mount());
+    neo_rt::engine(library::mount);
     start_card(view);
     let report = REPORT.put_with(|| Report {
         magic: *b"NEOPLAY1",
@@ -499,7 +504,7 @@ fn run(mut bus: Board) -> ! {
         if let Some(inserted) = changed {
             (failed, ended, arriving) = (0, 0, None);
             with_player(Play::stop);
-            neo_rt::engine(|| library::get_mut().follow_card(inserted));
+            neo_rt::engine(|| library::follow_card(inserted));
             view.card_changed();
             if inserted {
                 start_card(view);
@@ -516,9 +521,9 @@ fn run(mut bus: Board) -> ! {
             && slices < BUILD_SLICES
         {
             slices += 1;
-            match neo_rt::engine(|| library::get_mut().step()) {
+            match neo_rt::engine(library::step) {
                 library::Up::Ready => {
-                    arriving = Some(neo_rt::engine(|| library::get_mut().arrange()));
+                    arriving = Some(neo_rt::engine(library::arrange));
                 }
                 library::Up::Dropped => (arriving, _) = (None, view.card_changed()),
                 library::Up::Busy => {}
@@ -699,6 +704,18 @@ fn tick_settings(now: u32) {
     }
 }
 
+/// The "boot" overlay's entry points: the interface and the player, built
+/// once at boot in their statics.
+struct Boot {
+    view: fn(&Store) -> &'static mut View,
+    player: fn(Board, Store, Source, Rising),
+}
+
+crate::overlay! {
+    /// What boot builds once, after the overlays open: about 3 KB.
+    static BOOT: Boot = "boot", Boot { view: make_view, player: make_player };
+}
+
 #[inline(never)]
 fn make_view(store: &Store) -> &'static mut View {
     let package = store.package();
@@ -734,7 +751,7 @@ fn start_card(view: &mut View) {
         player.set_replay_gain(settings.rg);
         player.set_repeat(settings.repeat);
         player.sink_mut().set_look(&settings.look);
-        if library::get_mut().resume() {
+        if library::resume() {
             start_at(player, 0, settings.last_frame);
         }
     });

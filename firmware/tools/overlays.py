@@ -10,7 +10,8 @@ bytes stay stock. `check_packed` is the same rule, read back, for
 tools/flash_gate.py (rule 6).
 
 The blob is a 32-byte header, a directory of 28-byte entries, then each
-overlay's bytes, 4-aligned:
+overlay's bytes, 4-aligned. Format version 2 differs from version 1 only
+in the directory's size: it lists up to 24 overlays, not 8:
 
     header  magic NEOOVL01, version, blob length, CRC-32 of the blob with
             this field zero, count, window address, CRC-32 of module 0's
@@ -34,11 +35,11 @@ import zlib
 
 MODULE = 39
 MAGIC = b'NEOOVL01'
-VERSION = 1
+VERSION = 2
 HEADER = 32
 ENTRY = 28
 NAME = 16
-MAX = 8
+MAX = 24
 CRC_AT = 16
 WINDOW = 0x0307A000
 WINDOW_END = 0x0307E53C
