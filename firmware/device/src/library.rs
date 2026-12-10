@@ -31,6 +31,7 @@ use core::fmt::Write;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use neo_cover::cache::{Identity, REGION_BYTES};
 use neo_fs::{File, Volume};
 use neo_hal::card::{self, Detect, Drive, SdCard};
 use neo_hal::mmc::Source;
@@ -1057,6 +1058,8 @@ impl Library {
         };
         self.index = Index::new(arena);
         let builder = Builder::new(vol, &counts, &mut self.index);
+        // The cover cache's room follows the heap, in a file on the card.
+        let builder = builder.with_cache(if on_card { REGION_BYTES } else { 0 });
         // Nothing reads a new index file until it is committed and opened.
         let store = if on_card {
             Store::None
@@ -1074,16 +1077,34 @@ impl Library {
         // The streams were staged with Store::None set; write them out.
         let staged = &mut self.staged;
         let flushed = (0..3).all(|s| staged.flush(s)) && !staged.failed;
-        let (Some(file), Some(vol)) = (staged.file.take(), volume()) else {
+        let (Some(mut file), Some(vol)) = (staged.file.take(), volume()) else {
             return false;
         };
         let size = file.allocated(vol);
-        let size = (0..3)
+        let mut size = (0..3)
             .map(|s| staged.stage[s].0 * 512)
             .max()
             .unwrap_or(0)
             .min(size);
-        if !flushed || vol.commit(file, size).is_err() {
+        if !flushed {
+            return false;
+        }
+        if let Some((at, len)) = self.index.cache() {
+            // Reserve the cover cache's region by writing its last sector:
+            // the clusters before it are taken but not written, which a
+            // checked slot does not need. A card with no room for it gives
+            // the clusters back and keeps an index without a cache.
+            if vol.write_at(&mut file, at + len - 512, &[0; 512]).is_ok() {
+                size = at + len;
+            } else {
+                self.index.drop_cache();
+                if vol.truncate(&mut file, size).is_err() {
+                    let _ = vol.discard(file);
+                    return false;
+                }
+            }
+        }
+        if vol.commit(file, size).is_err() {
             return false;
         }
         match open_root(INDEX) {
@@ -1419,6 +1440,55 @@ impl Library {
             cover: self.tags.cover.take().map(|c| c.location),
             lyrics: self.tags.lyrics.take(),
         })
+    }
+
+    /// Whose cover the track at `position` has, for the cover cache: its
+    /// entry's location and the key of its directory records, which any
+    /// change of the file changes. `None` for a track with no entry (the
+    /// resumed one) or when the index file has no cache region.
+    pub fn cover_identity(&self, position: usize) -> Option<Identity> {
+        if idx().store != Store::File || self.index.cache().is_none() {
+            return None;
+        }
+        let e = self.index.entry(&mut IdxCard, position)?;
+        Some(Identity([
+            e.location[0],
+            e.location[1],
+            e.location[2],
+            e.key,
+        ]))
+    }
+
+    /// Sectors of the cover cache's region from `sector`: `buf`'s length,
+    /// a multiple of 512, in one read when the file's clusters follow each
+    /// other.
+    pub fn cover_read(&mut self, sector: usize, buf: &mut [u8]) -> bool {
+        let Some((at, len)) = self.index.cache() else {
+            return false;
+        };
+        let from = sector as u64 * 512;
+        buf.len().is_multiple_of(512)
+            && from + buf.len() as u64 <= len
+            && IdxCard.read(at + from, buf)
+    }
+
+    /// Writes one sector of the cover cache's region in place: no FAT or
+    /// directory sector changes, so the volume is as sound after it as
+    /// before, and a cut leaves the sector old or new.
+    #[cfg(not(feature = "read-only"))]
+    pub fn cover_write(&mut self, sector: usize, block: &[u8; 512]) -> bool {
+        let (Some((at, len)), Some(vol)) = (self.index.cache(), volume()) else {
+            return false;
+        };
+        let from = sector as u64 * 512;
+        let s = idx();
+        if s.store != Store::File || from + 512 > len {
+            return false;
+        }
+        // SAFETY: Store::File means `file` was written.
+        let file = unsafe { s.file.assume_init_mut() };
+        file.seek(at + from);
+        vol.rewrite(file, block).is_ok()
     }
 
     /// The size of the file at library position `position`.

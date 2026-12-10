@@ -19,7 +19,12 @@
 //! - the track table: per library position, its entry's heap offset;
 //! - the heap: per track its location (first cluster, size), codec,
 //!   numbers, ReplayGain, file name, title, album and artist; per folder
-//!   and playlist its name (and a playlist's location).
+//!   and playlist its name (and a playlist's location);
+//! - after the heap, when the build reserved it ([`Builder::with_cache`]),
+//!   the cover cache's region, at the byte offset and of the length the
+//!   header gives ([`Index::cache`]). The index does not read or write it:
+//!   the device keeps decoded covers there (`neo_cover::cache`), in place,
+//!   never changing the file's clusters or its size.
 //!
 //! [`Census`] walks the directories alone (names, sizes, first clusters)
 //! for the fingerprint and the counts that size the regions. A card whose
@@ -59,9 +64,10 @@ pub const HEADER: usize = 32;
 const IMAGE_AT: u64 = 512;
 const MAGIC: u32 = u32::from_le_bytes(*b"NIX2");
 /// 3 since unit 4j: the fingerprint hashes raw directory records, and a
-/// track's entry says where its records are and what they hash to. An
-/// index of another version is rebuilt.
-const VERSION: u32 = 3;
+/// track's entry says where its records are and what they hash to. 4 since
+/// the cover cache: header words 14 and 15 say where its region is and how
+/// long. An index of another version is rebuilt.
+const VERSION: u32 = 4;
 /// A track entry's fixed part on the heap, before its four strings.
 const TRACK_HEAD: usize = 56;
 /// A playlist entry's: its location and its name's length.
@@ -184,6 +190,9 @@ struct Head {
     cap: [usize; 3],
     table: u64,
     heap: u64,
+    /// Where the cover cache's region starts in the file (a multiple of
+    /// 512) and its length; 0, 0 for none.
+    cache: [u64; 2],
 }
 
 impl Head {
@@ -217,8 +226,8 @@ impl Head {
             self.cap[2] as u32,
             self.table as u32,
             self.heap as u32,
-            0,
-            0,
+            self.cache[0] as u32,
+            self.cache[1] as u32,
         ]
     }
 }
@@ -449,6 +458,17 @@ impl<'a> Index<'a> {
     pub fn lend(&mut self) -> &mut [u16] {
         self.clear();
         self.a
+    }
+
+    /// The cover cache's region in the index file: its byte offset and
+    /// length, when this index has one that lies in the file.
+    pub fn cache(&self) -> Option<(u64, u64)> {
+        (self.h.cache[1] > 0).then_some((self.h.cache[0], self.h.cache[1]))
+    }
+
+    /// The file could not take the region: the index has none.
+    pub fn drop_cache(&mut self) {
+        self.h.cache = [0, 0];
     }
 
     /// Where the track table starts in the index file: the header and the
@@ -909,6 +929,16 @@ impl<'a> Index<'a> {
             cap: [w(9) as usize, w(10) as usize, w(11) as usize],
             table: u64::from(w(12)),
             heap: u64::from(w(13)),
+            // Kept only when the whole region lies in the file, past the
+            // heap's start, on a sector: else the file has no cache.
+            cache: if w(14).is_multiple_of(512)
+                && u64::from(w(14)) >= u64::from(w(13))
+                && u64::from(w(14)) + u64::from(w(15)) <= size
+            {
+                [u64::from(w(14)), u64::from(w(15))]
+            } else {
+                [0, 0]
+            },
         };
         let b = h.built;
         let fits = h.fixed() <= self.a.len()
@@ -1338,6 +1368,8 @@ pub struct Builder {
     album_count: usize,
     last_album: Option<u16>,
     top: usize,
+    /// Bytes of cover cache to reserve after the heap.
+    cache: u64,
 }
 
 impl Builder {
@@ -1383,7 +1415,16 @@ impl Builder {
             album_count: 0,
             last_album: None,
             top: len,
+            cache: 0,
         }
+    }
+
+    /// Reserves `bytes` after the heap for the cover cache: the header
+    /// says where, and the caller makes the file that long
+    /// ([`Index::cache`]). Call before the first step.
+    pub fn with_cache(mut self, bytes: u64) -> Self {
+        self.cache = bytes;
+        self
     }
 
     /// Writes `parts` as one heap entry: its offset in the heap.
@@ -1812,6 +1853,10 @@ impl Builder {
 
     /// Writes the header and the RAM image.
     fn finish(&mut self, index: &mut Index, out: &mut dyn Out) -> Step {
+        let at = align(index.h.heap + self.heap);
+        if self.cache > 0 && at + self.cache <= u64::from(u32::MAX) {
+            index.h.cache = [at, self.cache];
+        }
         let h = index.h;
         let mut head = [0u8; 512];
         for (chunk, w) in head.chunks_exact_mut(4).zip(h.words()) {
