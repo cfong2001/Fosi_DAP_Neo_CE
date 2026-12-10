@@ -44,6 +44,8 @@
 
 #![no_std]
 
+pub mod cache;
+
 /// Where the compressed bytes come from, and when a slice ends.
 pub trait Host {
     /// Reads up to `buf.len()` bytes; 0 at the end or on an error.

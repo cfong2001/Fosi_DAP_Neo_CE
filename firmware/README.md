@@ -6,7 +6,7 @@ This workspace builds the Rust firmware for the Fosi Audio DAP Neo and packs it 
 
 The workspace replaces module 0 of the stock V137 package, the system core's resident code, and keeps every other stock byte except the decoders, the overlays and the asset blob. It holds 20 host-testable crates, the `device` binary for core 0, ten decoder programs for core 1, and the Python tools that pack and gate the image. The design is in [DESIGN.md](DESIGN.md).
 
-Current image: `out/neo.img`, 13,631,492 bytes, SHA-256 `29484ec23a10bbb0af4e680682d5000229026c2b77c464bfc0ed00626d563bf6`, pinned in [PINS.txt](PINS.txt). A clean build gives the same bytes.
+Current image: `out/neo.img`, 13,631,492 bytes, SHA-256 `4159702f43c65992b7258f873354fba0d5eaa01e14df096b609ee518e3c716f0`, pinned in [PINS.txt](PINS.txt). A clean build gives the same bytes.
 
 > **Not a release.** This image has not run on a player. Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release. Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM.
 
@@ -26,7 +26,7 @@ Current image: `out/neo.img`, 13,631,492 bytes, SHA-256 `29484ec23a10bbb0af4e680
 | Area | Behaviour |
 | --- | --- |
 | Interface | Home, Music, Playlists, Settings and Now Playing in the Soft focus look, drawn in strips and sent to the panel as the rectangles that changed. The goldens in [`crates/ui-sim`](crates/ui-sim/goldens) show every screen. |
-| Covers | The cover is read from the tags and decoded once per track, in slices while the frames go on. Baseline and progressive JPEG show; PNG and Ogg covers show the no-art tile. |
+| Covers | The cover is read from the tags and decoded once per track, in slices while the frames go on. Baseline and progressive JPEG show; PNG and Ogg covers show the no-art tile. A cover that took 300 ms or more to decode is kept at its drawn size in a 12-slot cache inside `/NEOCE.IDX`, and a later select reads it back in about 22 ms (1400 x 1400) instead of decoding it again. |
 | Lyrics | A `.lrc` file beside the track, else the tags (ID3v2 `USLT` or `SYLT`, FLAC `LYRICS` or `UNSYNCEDLYRICS`, MP4 `©lyr`), replace the cover when lyrics are on. The line playing sits in the middle and each new line scrolls in over 300 ms. Limits: 64 KiB of text, 512 lines, 255 bytes a line. |
 | Library | Natural order, so `Disc 2` comes before `Disc 10`. RAM keeps 2 bytes a track. A changed card rebuilds its index in slices while the interface runs. |
 | Settings file | `/NEOCE.CFG` holds volume, EQ gains and presets, ReplayGain, scope, shuffle, repeat, `jack-pause`, the last track and frame, a queue of up to 32 tracks, backgrounds, lyrics, DAC filter, brightness and the screen-off, power-off and Bluetooth auto-off times. The format is in [`crates/playback/src/settings.rs`](crates/playback/src/settings.rs). The image writes it 3 s after a change and before it switches off. |
@@ -57,7 +57,7 @@ Current image: `out/neo.img`, 13,631,492 bytes, SHA-256 `29484ec23a10bbb0af4e680
 | Limit | Detail |
 | --- | --- |
 | Index rebuild | A changed card takes about 18 s for 20,000 tracks, and the lists stay empty until it ends ([test_library.py](tests/test_library.py)) |
-| Large covers | A 1200 x 1200 JPEG takes about 2.5 s to reach the screen |
+| Large covers | A 1400 x 1400 JPEG takes about 2.5 s to reach the screen the first time. Later selects read the [cover cache](DESIGN.md#the-cover-cache) in about 22 ms. The cache holds 12 covers, is emptied when the index rebuilds, and does not serve focus mode |
 | Rates | 352.8 and 384 kHz files do not play, and odd rates such as 37.8 kHz stay silent while the screen shows the rate |
 | Hardware timing | Bluetooth and the clock chip work only in emulation, so the module's real timing and the chip's drift are not measured |
 | Presets | At most 8 of your own; an edit with all 8 taken changes the card's curve |
@@ -69,6 +69,7 @@ Current image: `out/neo.img`, 13,631,492 bytes, SHA-256 `29484ec23a10bbb0af4e680
 - The internal firmware area is written only by the stock installer.
 - SD writes go only to `/NEOCE.CFG` and `/NEOCE.IDX`, in the card's root.
 - A file is created or grown through fresh clusters and swapped in by one directory sector, so a power cut leaves a volume fsck accepts, at worst with lost clusters ([DESIGN.md](DESIGN.md#card-writes)).
+- The cover cache lives inside `/NEOCE.IDX` and is rewritten in place, one 512-byte sector at a time, between audio slices. Each entry carries a CRC-32, so a torn entry is a miss and is never drawn ([DESIGN.md](DESIGN.md#the-cover-cache)).
 - `build.sh` names the image `out/neo.img` on purpose. Do not rename it to `DP3_Vnnn.IMG` or `RKNANOFW.IMG`, because the stock updater installs files with those names.
 
 ## Verification
@@ -84,6 +85,7 @@ Current image: `out/neo.img`, 13,631,492 bytes, SHA-256 `29484ec23a10bbb0af4e680
 | [overlay_link.py](tools/overlay_link.py) | Module 0 enters an overlay only through its table, and no overlay or interrupt handler reaches the overlay loader | `./build.sh` |
 | [test_update.py](tests/test_update.py) | Stock's boot detection and module 8 install an update file and write none of the RAM this image took | `python3 tests/test_update.py` |
 | [test_settings_write.py](tests/test_settings_write.py) | `/NEOCE.IDX` and `/NEOCE.CFG` are created and grown, fsck.fat accepts the card after every block, and the `read-only` build writes nothing | `python3 tests/test_settings_write.py` |
+| [test_cover_cache.py](tests/test_cover_cache.py) | A cached cover reaches the screen in under 30 M instructions, draws the same pixels as the decode, and a corrupt, replaced, evicted or old-format entry is a miss. The card passes fsck.fat, only `/NEOCE.IDX` and `/NEOCE.CFG` change, and nothing underruns | `python3 tests/test_cover_cache.py` |
 | [test_latency.py](tests/test_latency.py) | Both cores at 205.7 and 480 MHz: a volume step reaches the DAC within 1 ms, a pause is silent 6 to 8 ms after OK comes up, a skip plays 11 ms after the hold counts, no underrun | `python3 tests/test_latency.py` |
 | [`crates/playback/tests`](crates/playback/tests) | The DSP stays within 6 LSB RMS of an f64 model at 24 bits over 28 bands, and the library behaves over every `crates/fs` fixture volume | `cargo test` |
 
@@ -145,7 +147,7 @@ A connected Bluetooth link holds the DAC in reset, so the DAC line shows "Held f
 | `core1` | The decoder programs ([ABI.md](core1/ABI.md), [PORTING.md](core1/PORTING.md)) |
 | `device` | The module 0 binary and its linker script `neo.ld` |
 | `tools` | `pack.py` packs the device ELF and ten core-1 programs into a DP3 image; `core1_programs.py` and `overlays.py` place modules 71 to 80 and 39; `build-device.sh` and `overlay_link.py` link module 0 twice and check the overlays; `ram_map.py`, `flash_gate.py`; `gen_font.py`, `gen_ui_assets.py`, `gen_sort_fixture.py`, `ui_review_sheet.py` and `readme_screens.py` write generated sources and figures |
-| `tests` | The emulated player (`machine.py`) and the 21 `test_*.py` suites; `stock_*.py` record stock's routines |
+| `tests` | The emulated player (`machine.py`) and the 22 `test_*.py` suites; `stock_*.py` record stock's routines |
 | `fuzz` | 6 fuzz targets |
 | `ref` | Inputs: the stock V137 image, the two old CE images the asset generator reads, the Rockusb recovery review, the reverse-engineering notes the code cites, and the font files |
 | `PINS.txt` | The image hash a build must reproduce |
@@ -174,6 +176,7 @@ make -C core1 vectors
 python3 tests/test_play.py
 python3 tests/test_latency.py
 python3 tests/test_settings_write.py
+python3 tests/test_cover_cache.py
 python3 tests/test_library.py
 python3 tests/test_ui.py
 python3 tests/test_eq.py

@@ -401,6 +401,30 @@ impl<D: BlockWrite> Volume<D> {
         self.release(&file, freed)
     }
 
+    /// Gives back the clusters of `file` past its first `keep` bytes (one
+    /// cluster at least stays). Nothing points at the chain before
+    /// [`Volume::commit`], so a power cut leaves lost clusters at worst.
+    pub fn truncate(&mut self, file: &mut NewFile, keep: u64) -> Result<(), Error<D::Error>> {
+        let want = u32::try_from(keep.div_ceil(1 << self.g.cluster_shift))
+            .unwrap_or(u32::MAX)
+            .max(1);
+        if file.first == 0 || want >= file.clusters {
+            return Ok(());
+        }
+        let tail = self.chain_at(file, want - 1)?;
+        let next = self.fat_get(tail)?;
+        // The new end first: the rest is then in no chain, and goes free.
+        self.fat_set(tail, self.eoc())?;
+        self.fat_flush()?;
+        let freed = self.free_chain(next)?;
+        self.fat_flush()?;
+        file.last = tail;
+        file.clusters = want;
+        file.taken = file.taken.saturating_sub(freed);
+        file.at = Walk::default();
+        Ok(())
+    }
+
     /// Gives back `file`'s clusters: the old file stays as it was.
     pub fn discard(&mut self, file: NewFile) -> Result<(), Error<D::Error>> {
         let freed = if file.first != 0 {

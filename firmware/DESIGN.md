@@ -309,7 +309,7 @@ At boot `overlay::open` reads the directory from the package the image booted fr
 - `build` (unit 4j): a slice of the library's build (`neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it), 5,208 bytes. The thread runs it for each build slice, only while the library is built: after a card change, or when the census disagrees with the index file. Since unit 4p it also holds the settings writer (`Settings::write`), which runs only when the settings change. The census, the index loading and the checked open stay in module 0. A track start that loads the EQ design or the lyrics meanwhile displaces it, and the next slice loads it again (about 0.6 ms, from the loading cost below).
 - `power` (unit 4p): a change of clock profile (`device/src/power.rs` `change`, `clock::apply` and the retiming under it), 1,356 bytes. The thread runs it only when the profile changes, inside the engine lock, as the build overlay runs inside it too.
 - `setup` (unit 5b): the Bluetooth link (`neo_bt::Bt`'s step and commands, through `device/src/bt.rs`), the clock chip's read and write (`neo_hal::rtc`) and the Bluetooth, device scan and Clock screens (`neo_ui::screens::setup_screens`), 7,533 bytes. The thread runs it about once a second while Bluetooth is on, at once when the module sent bytes or playback started or stopped, on a Bluetooth or clock command, on each frame of those screens, and once at boot to read the clock. Nothing of it runs while Bluetooth is off.
-- `cover` (unit 4o): the JPEG decoder (`neo_cover::Decoder::step` and all under it: the Huffman and marker reading, the 8, 4, 2 and 1-point IDCTs, the progressive scans, the box filter), 7,996 bytes. The thread runs it a slice a pass while a cover decodes; its state lives in module 0 (`DECODER`, 1,932 bytes of `.bss`), so the window can hold another overlay between slices and the next slice loads it again.
+- `cover` (unit 4o): the JPEG decoder (`neo_cover::Decoder::step` and all under it: the Huffman and marker reading, the 8, 4, 2 and 1-point IDCTs, the progressive scans, the box filter), 8,164 bytes. The thread runs it a slice a pass while a cover decodes; its state lives in module 0 (`DECODER`, 1,932 bytes of `.bss`), so the window can hold another overlay between slices and the next slice loads it again. Since the cover cache it also holds the cache's lookup, its reads back from the card and its writes (`neo_cover::cache`, `View::load_cached`, `View::store_step`), 10,720 bytes in all.
 
 Module 0 went from 165,296 to 147,632 bytes of code, 23,396 left: the overlays took 18,424 bytes out of the graph link's 166,056, and the loader with its two callers costs 760.
 The directory takes 416 bytes of `.bss`; HIGH_RAM is unchanged.
@@ -352,6 +352,44 @@ Progressive files decode within COVER's 72,200 bytes, with no other RAM:
 So every progressive cover from Pillow or libjpeg's defaults shows; one written with a component-by-component DC scan above about 1,240 px (4:2:0) shows the tile. There is no PNG decoder: a PNG cover shows the tile, as before.
 
 The decoded cover stays in COVER for the playing track: leaving and coming back to Now Playing draws it again without a decode. A new track, a card change or focus mode's larger box decodes again.
+
+### The cover cache
+
+Entropy decoding cannot be skipped, so a large cover is decoded once and kept. The next select of that track reads the decoded cover back from `/NEOCE.IDX`. On the emulated player a 1400 x 1400 baseline JPEG costs 512 M thread instructions to decode (2.5 s at 205.7 MHz) and 4.4 M to read back (22 ms).
+
+**What is kept.** The cover as Now Playing draws it: scaled and contrasted for the normal 144 x 144 box (`gfx::fit_cover`), as RGB565 in the order the screen takes it, with the theater frame colour sampled from the picture as decoded. A hit shows the same pixels and the same ground as a decode, which `tests/test_cover_cache.py` compares on the panel. Only the normal box is cached. Focus mode's 190 px box would need 72,200 bytes an entry, so with focus on every cover decodes as before. A cover is stored only if its decode took at least 300 ms (`STORE_MIN_MS`), since a small one decodes about as fast as the card gives it back and is not worth the 41 KB of card writes. A 300 x 300 cover reaches the screen in about 230 ms and is not stored; a 500 x 500 one takes about 600 ms and is.
+
+**The key.** A track's identity: the three location words and the records key of its index entry (`Index::entry`, `Entry::key`). The key hashes the long name, the 8.3 record, the first cluster, the size and the times, so a cover that is replaced, a file that is rewritten or one that moves misses. The resumed track at power-on has no index entry while the library builds, so it is not cached.
+
+**The layout.** The index file holds the cache after its heap, as a region of 973 sectors (498,176 bytes). Header words 14 and 15 give its byte offset and length. The loader believes them only if the whole region lies inside the file, so a file that is too short for it has no cache.
+
+```text
+sector 0               the directory
+sector 1 + 81 * s      slot s, 12 slots, 81 sectors (41,472 bytes, 144 x 144 x 2) each
+
+directory (one sector)
+  0    "NCV1"
+  4    the box the pixels were made for, width << 16 | height
+  8    12, the slots
+  12   the sequence number the next store takes
+  32   12 entries of 32 bytes: identity (4 words), CRC-32 of the pixels,
+       sequence number (0 is empty), w, h, flags, frame colour
+  508  CRC-32 of bytes 0 to 507
+```
+
+**The size budget.** The card pays 498,176 bytes, fixed, whatever the cache holds. RAM pays 112 bytes of `.bss` in `VIEW` and a 512-byte buffer on the stack while a sector moves. Module 0's code grew by 1,616 bytes and the cover overlay by 2,556, of the window's 17,724. The pixels move through COVER, which the decoder already owns. `crates/cover/src/cache.rs` is the layout and `neo_playback::library::Builder::with_cache` reserves the room.
+
+**Eviction.** A ring. A store takes the slot of the same identity, else an empty slot, else the oldest. A hit does not move an entry, and 12 covers fill it: a 13th evicts the first. A playlist of more than 12 large covers played in order therefore misses each time. Each file is its own identity, so tracks of one album with the same picture each take a slot.
+
+**Writing.** `View::store_step` runs after the cover shows, one sector a pass, in its own engine lock, only in a pass that draws no frame and does no slice, as the settings file is written. A track change ends it. The slot's pixels go first, then the directory sector. Every write is `Volume::rewrite` in place, so no FAT or directory sector changes and the volume stays as sound as before. The audio keeps its 20 ms of staging as for a settings write, and `tests/test_cover_cache.py` and `tests/test_cover.py` count no underrun.
+
+**Reading.** `View::load_cached` reads 8 sectors (one CMD18) per engine lock, a slice at a time like the decoder, and adds up the CRC-32 as it goes. Only a cover whose CRC matches is shown. A slot that fails it, or a card that does not answer, falls back to the decode, which stores over the same slot.
+
+**Power cuts.** A cut in the pixels leaves the slot's old entry in the directory over half-new pixels, and the CRC fails, so the read is a miss. A cut after the pixels leaves the same. The directory is one sector, written last, so it is the old one or the new one. Like the index writes, this assumes the card writes a 512-byte block whole or not at all. A damaged directory (its CRC, magic, box or slot count) reads as empty, and an entry that cannot be right (a size over the box, no pixels) as an empty slot.
+
+**Building the index.** `Library::commit` reserves the region by writing the file's last sector. The clusters in between belong to the file and are not written, which a checked slot does not need. Whatever those clusters held before, a directory that fails its CRC is empty, and an entry that passes it is correct for its identity. A card with no room for 973 more sectors gives the clusters back (`Volume::truncate`) and keeps an index without a cache. A rebuild writes a new file with an empty cache, so a change of the card's folders drops every cached cover. Version 4 of the index file (header words 14 and 15) rebuilds a version 3 file.
+
+**Checked by.** `crates/cover/tests/cache.rs` (the directory, eviction, damage), `crates/playback/tests/library.rs` (the region in the header, old versions), `crates/fs/tests/write.rs` (`truncate`) and `tests/test_cover_cache.py` on the emulated player: first and repeat views with identical pixels and ground, a resumed cover, three kinds of corruption, a replaced cover, a full cache, an old index and a card with no room.
 
 ## The guard
 
@@ -399,14 +437,14 @@ Used and free in bytes, from `out/neo.img.ram-map.txt` for the pinned image.
 | Region | Range | Size | Used | Free | Reserve | What |
 | --- | --- | --- | --- | --- | --- | --- |
 | STACK | `0x03000000` to `0x03004000` | 16,384 | 16,384 | | | the thread stack, fixed by the boot contract |
-| RAM | `0x03004000` to `0x03050000` | 311,296 | 300,984 | 10,312 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,560, RING 8,292, WINDOW_RAM 8,076, VIEW 6,896, LIBRARY 6,576, HANDLER_STACK 6,144, the rest under 6 KB each |
-| CODE | `0x03050000` to `0x03077000` | 159,744 | 155,192 | 4,552 | 1,024 | module 0's code room, which module 1 loads |
+| RAM | `0x03004000` to `0x03050000` | 311,296 | 301,120 | 10,176 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,560, RING 8,292, WINDOW_RAM 8,076, VIEW 7,008, LIBRARY 6,576, HANDLER_STACK 6,144, the rest under 6 KB each |
+| CODE | `0x03050000` to `0x03077000` | 159,744 | 156,808 | 2,936 | 1,024 | module 0's code room, which module 1 loads |
 | TAIL_RAM | `0x03077000` to `0x0307A000` | 12,288 | 10,252 | 2,036 | 1,024 | the lyrics' line table, the read-ahead, the FAT cache and the guard's 12-byte note |
 | OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 16,240 | 1,484 | | one overlay at a time; the EQ is the largest |
 | MODULE8 | `0x0307E53C` to `0x0307E95C` | 1,056 | 1,056 | | | stock module 8 and two context words, only while it installs |
 | HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 132,840 | 1,124 | 1,024 | COVER 72,200, the asset BLOB 41,216, WORK 19,424 |
 
-Free RAM is 13,472 bytes: 10,312 in RAM, 2,036 in TAIL_RAM and 1,124 in HIGH_RAM.
+Free RAM is 13,336 bytes: 10,176 in RAM, 2,036 in TAIL_RAM and 1,124 in HIGH_RAM.
 The handlers' stack (MSP) is painted at boot; its peak is 3,868 of 6,144 bytes in `tests/test_latency.py`, which requires 1,024 left.
 
 ### Where the reclaimed RAM came from
@@ -440,13 +478,14 @@ Keep a DMA buffer in SYSRAM0 (`.bss`): SYSRAM1, where TAIL_RAM and HIGH_RAM are,
 
 The image writes the microSD card by default: two files in its root, `/NEOCE.CFG` (the settings) and `/NEOCE.IDX` (the library index).
 It writes nothing else on the card, and it writes the internal eMMC only through `card::FirmwareArea`, the installer's path.
+The cover cache lives inside `/NEOCE.IDX` ("The cover cache" under Covers), so it adds no file.
 `neo_fs::BlockWrite` exists only for a microSD drive; a drive over the eMMC refuses it (`crates/hal/src/card.rs`).
 The `read-only` feature compiles every card write out: the settings are only read, and an index that is not on the card is built in RAM, as before this unit.
 `tests/test_settings_write.py` checks the read-only image's symbols for the writer and boots it without a single block written.
 
 The writer (`crates/fs/src/write.rs`) works on FAT16 and FAT32.
 It never changes a file's clusters in place: a new version of a root file goes to a fresh chain, and one directory sector swaps it in.
-A settings file that is already large enough is the exception: its sectors are rewritten in place, which changes no FAT or directory sector.
+A settings file that is already large enough is the exception: its sectors are rewritten in place, which changes no FAT or directory sector. The cover cache's sectors inside the index file are the other: rewritten in place, one at a time, with a CRC-32 that makes a torn write a miss.
 exFAT cards are only read, but for that in-place rewrite; their index lives in RAM.
 
 ### Write order
@@ -483,7 +522,7 @@ A track is its library position: folders by path, then files by name, both in na
 So a track costs 2 bytes of RAM and 2 more per place in the play order, whatever its names and tags; the device's 160 KiB arena holds about 36,000 tracks.
 Tracks, folders and playlists are counted in 16 bits, so a card holds at most 65,534 of each.
 
-Names, tags and where each file is live in `/NEOCE.IDX`: a header with its version (3), the card's fingerprint, the RAM image, a table of each position's entry, and a heap of entries.
+Names, tags and where each file is live in `/NEOCE.IDX`: a header with its version (4), the card's fingerprint, the RAM image, a table of each position's entry, a heap of entries, and the cover cache's region.
 A track's entry holds its first cluster, size, codec, disc and track number, ReplayGain, file name, title, album and artist, and where its directory records are: its folder's first cluster, the record's position in the folder, and a key over its records.
 The player opens a track from its entry, with no directory walk.
 The interface reads names through a cache of four sectors of the file, inside the engine lock, only when the visible rows or the playing track change; a frame draws from RAM (`device/src/view.rs`, `Window`).
@@ -491,7 +530,7 @@ The interface reads names through a cache of four sectors of the file, inside th
 At power-on and at card insertion, the settings' last track starts at once, found by its path, at the frame last heard.
 Meanwhile the library comes up in slices, each inside the engine lock, at most six slices or 8 ms of each main-loop pass:
 
-1. If `/NEOCE.IDX` has a sound header (magic, version 3, a table and heap inside the file), its RAM image loads at once, before any census: the library is usable as soon as the volume mounts.
+1. If `/NEOCE.IDX` has a sound header (magic, version 4, a table and heap inside the file), its RAM image loads at once, before any census: the library is usable as soon as the volume mounts.
 2. A census then walks the directories in the background, 96 raw records a slice. It hashes every record's 32 bytes as they are on the card, with the access date masked, but for the two files the image writes; it also counts folders, files and playlists. A FAT record holds the short name, attributes, first cluster, size and modified time, and each long-name record its part of the name, so any rename, copy, deletion or rewrite changes the hash. Decoding no names makes it cheaper than unit 4a's census of decoded entries.
 3. If the census agrees with the loaded index's fingerprint, nothing more happens. If it disagrees, or no index loaded, a build walks the card depth first. In each folder it counts the entries, inspects each file (probe and tags) and writes its entry to the heap, sorts the files by name, gives the tracks the next positions, then lists, sorts and walks the subfolders. Each folder's names sit in scratch past the RAM image only while it is sorted; a folder too large for whole names is sorted on the first units that fit, at least 8. The build's step runs as the overlay `build` ("Overlays").
 
@@ -510,7 +549,7 @@ Unit 4l moved the reads that play and show a track to multiple-block reads too, 
 - **Covers.** The JPEG decoder takes its input 4 KiB at a time (`neo_cover`'s `INPUT`), and `Picture` ends each read on a sector boundary, so a cover is one CMD18 per eight sectors.
 - **Deep staging.** While the library comes up, the player offers the output all of STAGED, not 20 ms (`Player::stage_deep`). The build's last slice, which flushes the index file, finds free clusters and writes the FAT, held the engine lock 25 ms on the timed card, so the output ran dry once at a re-index.
 
-An index of an older version fails the header check and is rebuilt: version 3 added the record words, so a version 2 file is never read with the new layout.
+An index of an older version fails the header check and is rebuilt: version 3 added the record words, so a version 2 file is never read with the new layout, and version 4 added the cover cache's place (header words 14 and 15), so a version 3 file is rebuilt.
 
 Then the play order is arranged as the settings say, the shuffle made again from its saved seed and first track, and the player renumbers the resumed track into it (`Player::requeue`): the sound goes on without a break, and what follows comes from the new order.
 

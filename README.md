@@ -52,7 +52,7 @@ The firmware replaces module 0 of the stock V137 update package, the code that r
 
 Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in 20 Rust crates. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
 
-The image is `firmware/out/neo.img`, 13,631,492 bytes, with SHA-256 `29484ec23a10bbb0af4e680682d5000229026c2b77c464bfc0ed00626d563bf6`. A clean build reproduces it byte for byte.
+The image is `firmware/out/neo.img`, 13,631,492 bytes, with SHA-256 `4159702f43c65992b7258f873354fba0d5eaa01e14df096b609ee518e3c716f0`. A clean build reproduces it byte for byte.
 
 ## The Rust port
 
