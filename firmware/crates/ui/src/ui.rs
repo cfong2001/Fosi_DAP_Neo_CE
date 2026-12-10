@@ -1134,7 +1134,7 @@ pub fn list_len(screen: Screen, state: &AppState) -> usize {
         Screen::BtScan => state.bt.found.len(),
         Screen::Clock => CLOCK_ROWS.len(),
         // The code, then a line a check.
-        Screen::SelfCheck => 1 + CHECKS.len(),
+        Screen::SelfCheck => 1 + CHECKS.len() + usize::from(state.check.usb_audio.is_some()),
         Screen::NowPlaying | Screen::TrackInfo => 0,
     }
 }

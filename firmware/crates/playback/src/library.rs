@@ -269,7 +269,11 @@ pub fn entry_key<D: BlockDevice>(volume: &mut Volume<D>, dir: &Dir, pos: u64) ->
     let mut left = 0usize;
     for _ in 0..64 {
         let r = volume.next_record(&mut cursor).ok()??;
-        let live = if exfat { r[0] & 0x80 != 0 } else { r[0] != 0xE5 };
+        let live = if exfat {
+            r[0] & 0x80 != 0
+        } else {
+            r[0] != 0xE5
+        };
         if !live || (exfat && left == 0 && r[0] != 0x85) {
             if left > 0 {
                 return None;
@@ -278,7 +282,11 @@ pub fn entry_key<D: BlockDevice>(volume: &mut Volume<D>, dir: &Dir, pos: u64) ->
         }
         mix_record(&mut hash, &r, exfat);
         let last = if exfat {
-            left = if left == 0 { usize::from(r[1]) } else { left - 1 };
+            left = if left == 0 {
+                usize::from(r[1])
+            } else {
+                left - 1
+            };
             left == 0
         } else {
             r[11] & 0x3F != 0x0F
@@ -872,12 +880,7 @@ impl<'a> Index<'a> {
     /// fingerprint is `fingerprint` (any, for `None`: the caller checks
     /// the card later). On `None` the index is empty.
     #[inline(never)]
-    pub fn restore(
-        &mut self,
-        card: &mut dyn Card,
-        want: Option<u64>,
-        size: u64,
-    ) -> Option<Built> {
+    pub fn restore(&mut self, card: &mut dyn Card, want: Option<u64>, size: u64) -> Option<Built> {
         self.clear();
         let mut b = [0u8; 4 * 16];
         if !card.read(0, &mut b) {

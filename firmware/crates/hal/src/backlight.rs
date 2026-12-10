@@ -252,7 +252,10 @@ mod tests {
         for low in LOW_PERCENT {
             let ours = low_time(period, position_for_low(low));
             let stock = low * period / 100;
-            assert!(ours <= stock && stock - ours <= period / 400, "{low}: {ours} {stock}");
+            assert!(
+                ours <= stock && stock - ours <= period / 400,
+                "{low}: {ours} {stock}"
+            );
         }
         assert_eq!(low_time(period, DARK), period);
         assert_eq!(low_time(period, FULL), 0);
@@ -285,7 +288,10 @@ mod tests {
         assert_eq!(light.at(1000 + FADE_MS / 2), to / 2);
         assert_eq!(light.at(1000 + FADE_MS), to);
         let text = bus.text();
-        assert!(text.lines().all(|l| l.starts_with("w 0x400f0008")), "{text}");
+        assert!(
+            text.lines().all(|l| l.starts_with("w 0x400f0008")),
+            "{text}"
+        );
         assert!(text.lines().count() >= FADE_MS as usize - 1);
         // Aiming again at the same target restarts nothing.
         light.aim(to, 2000);

@@ -91,9 +91,11 @@ impl Fake {
     /// byte is read, and the live one from its OPEN.
     fn streams(&self) -> usize {
         let unread = self.ring.iter().filter(|s| !s.2.is_empty()).count();
-        let live = self
-            .live
-            .is_some_and(|(tag, ..)| self.ring.back().is_none_or(|s| s.0 != tag || s.2.is_empty()));
+        let live = self.live.is_some_and(|(tag, ..)| {
+            self.ring
+                .back()
+                .is_none_or(|s| s.0 != tag || s.2.is_empty())
+        });
         unread + usize::from(live)
     }
 }

@@ -45,13 +45,13 @@ use core::cell::UnsafeCell;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use neo_hal::backlight::{self, Backlight};
 use neo_hal::clock;
 use neo_hal::core1::Core1;
 use neo_hal::jack::{self, Jack};
 use neo_hal::keys;
 use neo_hal::mmc::Source;
 use neo_hal::panel::{self, Panel, Timing};
-use neo_hal::backlight::{self, Backlight};
 use neo_hal::{adc, board as pins, nvic};
 use neo_hal_regs::mmio::{self, Highram};
 use neo_hal_regs::{Bus, nvic as nvic_regs, scb, syst};
@@ -136,9 +136,31 @@ static VECTOR_TABLE: VectorTable = VectorTable {
     pend_sv: keys,
     sys_tick,
     irq: [
-        fault, fault, fault, fault, fault, fault, dmac, fault, fault, engine,
-        fault, fault, fault, fault, fault, fault, fault, fault, fault, fault,
-        fault, fault, fault, fault, guard::timeout,
+        fault,
+        fault,
+        fault,
+        fault,
+        fault,
+        fault,
+        dmac,
+        fault,
+        fault,
+        engine,
+        fault,
+        fault,
+        fault,
+        fault,
+        fault,
+        fault,
+        fault,
+        fault,
+        fault,
+        fault,
+        fault,
+        fault,
+        fault,
+        fault,
+        guard::timeout,
     ],
 };
 

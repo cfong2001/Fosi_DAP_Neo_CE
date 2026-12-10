@@ -8,3 +8,9 @@ press ok                    # Self-check: the simulator's results
 shot self_check
 wheel 8
 shot self_check_end
+# After a USB DAC session the buffer's counters follow the checks.
+usbaudio 3 1
+press ok                    # runs the check again
+shot self_check_usb_audio
+wheel 8
+shot self_check_usb_audio_end

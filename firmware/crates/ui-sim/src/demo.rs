@@ -237,6 +237,8 @@ pub struct Sim {
     /// The Self-check screen's results, and the code a run gives them.
     pub check: SelfCheck,
     pub check_code: [u16; 5],
+    /// What a DAC session counted, for the self-check's last line.
+    pub check_usb_audio: Option<neo_ui::state::UsbAudio>,
     pub bt_device: Option<&'static str>,
     pub bt_found: Vec<&'static str>,
     pub bt_scanning: bool,
@@ -491,6 +493,7 @@ impl Sim {
             bluetooth: false,
             bt_link: BtLink::Idle,
             check: SelfCheck::default(),
+            check_usb_audio: None,
             // A healthy player: every check passed, 3,912 mV, Bluetooth's
             // banner 12 bytes, the DAC's power register 0x81, no USB cable,
             // headphones in.
@@ -728,7 +731,10 @@ impl Sim {
                 self.clock = Some((c.hour, c.minute));
             }
             Command::SetClock24(on) => s.clock_24h = on,
-            Command::SelfCheck => self.check = SelfCheck::from_code(self.check_code),
+            Command::SelfCheck => {
+                self.check = SelfCheck::from_code(self.check_code);
+                self.check.usb_audio = self.check_usb_audio;
+            }
         }
         self.refresh();
     }

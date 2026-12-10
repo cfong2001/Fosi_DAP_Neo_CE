@@ -85,12 +85,18 @@ fn a_boosted_full_scale_sine_stays_under_full_scale() {
         let got = samples(&out, bits);
         // Full scale is -full - 1; the dither may reach +full at most.
         let peak = got.iter().map(|v| v.abs()).max().unwrap();
-        assert!(peak <= full, "{rate} Hz {bits}-bit: a sample reached full scale ({peak})");
+        assert!(
+            peak <= full,
+            "{rate} Hz {bits}-bit: a sample reached full scale ({peak})"
+        );
         assert_eq!(lim.clamped, 0, "{rate} Hz: the final saturation acted");
         // The limiter, not a clip: about -12 dB of gain, and the tone
         // comes out near the ceiling once the gain has settled.
         let db = 20.0 * (f64::from(lim.lowest) / f64::from(LIM_ONE)).log10();
-        assert!((-12.2..-11.8).contains(&db), "{rate} Hz: lowest gain {db:.2} dB");
+        assert!(
+            (-12.2..-11.8).contains(&db),
+            "{rate} Hz: lowest gain {db:.2} dB"
+        );
         let settled = &got[got.len() / 2..];
         let top = *settled.iter().max().unwrap();
         assert!(top > full * 99 / 100, "{rate} Hz: settled peak {top}");
@@ -125,10 +131,21 @@ fn the_gain_recovers_and_the_quiet_part_passes_as_the_chain_gives_it() {
     let loud = (rate / 5) as usize;
     // Back at unity within 400 ms of the loud part's end, and for good.
     let back = gains[loud..].iter().position(|&g| g == LIM_ONE).unwrap() + loud;
-    assert!(back - loud < rate as usize, "unity {} ms after", (back - loud) * 1000 / rate as usize);
+    assert!(
+        back - loud < rate as usize,
+        "unity {} ms after",
+        (back - loud) * 1000 / rate as usize
+    );
     // Within 0.1 dB much sooner.
-    let near = gains[loud..].iter().position(|&g| g > LIM_ONE / 1000 * 988).unwrap();
-    assert!(near < rate as usize / 5, "within 0.1 dB {} ms after", near * 1000 / rate as usize);
+    let near = gains[loud..]
+        .iter()
+        .position(|&g| g > LIM_ONE / 1000 * 988)
+        .unwrap();
+    assert!(
+        near < rate as usize / 5,
+        "within 0.1 dB {} ms after",
+        near * 1000 / rate as usize
+    );
     assert!(gains[back..].iter().all(|&g| g == LIM_ONE));
     // From then on each sample is the chain's, dithered: within one LSB.
     let look = lim.look() as usize;
@@ -210,7 +227,10 @@ fn errors(bits: u8, x: i32, n: usize) -> Vec<f64> {
 fn moments(e: &[f64]) -> (f64, f64) {
     let n = e.len() as f64;
     let mean = e.iter().sum::<f64>() / n;
-    (mean, e.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / n)
+    (
+        mean,
+        e.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / n,
+    )
 }
 
 #[test]
@@ -223,9 +243,14 @@ fn the_dither_is_tpdf_of_one_lsb() {
         let e = errors(16, 1000 * 256 + frac, 200_000);
         let (mean, var) = moments(&e);
         assert!(mean.abs() < 0.005, "fraction {frac}/256: mean {mean}");
-        assert!((var - 0.25).abs() < 0.005, "fraction {frac}/256: variance {var}");
+        assert!(
+            (var - 0.25).abs() < 0.005,
+            "fraction {frac}/256: variance {var}"
+        );
         assert!(e.iter().all(|v| v.abs() <= 1.5));
-        eprintln!("16-bit, fraction {frac}/256: error mean {mean:+.4} LSB, variance {var:.4} LSB^2");
+        eprintln!(
+            "16-bit, fraction {frac}/256: error mean {mean:+.4} LSB, variance {var:.4} LSB^2"
+        );
     }
     // 24-bit output of an integer: -1, 0 or +1, an eighth of the time
     // each way (P(d >= 1/2) for the sum of two uniforms).
@@ -233,9 +258,14 @@ fn the_dither_is_tpdf_of_one_lsb() {
     let up = e.iter().filter(|&&v| v == 1.0).count() as f64 / e.len() as f64;
     let down = e.iter().filter(|&&v| v == -1.0).count() as f64 / e.len() as f64;
     assert!(e.iter().all(|v| v.abs() <= 1.0));
-    assert!((up - 0.125).abs() < 0.005 && (down - 0.125).abs() < 0.005, "{up} {down}");
+    assert!(
+        (up - 0.125).abs() < 0.005 && (down - 0.125).abs() < 0.005,
+        "{up} {down}"
+    );
     let (mean, var) = moments(&e);
-    eprintln!("24-bit, integer: +1 {up:.4}, -1 {down:.4}, mean {mean:+.4}, variance {var:.4} LSB^2");
+    eprintln!(
+        "24-bit, integer: +1 {up:.4}, -1 {down:.4}, mean {mean:+.4}, variance {var:.4} LSB^2"
+    );
     // Left and right take independent values: their errors do not correlate.
     let pairs: Vec<(f64, f64)> = e.chunks_exact(2).map(|p| (p[0], p[1])).collect();
     let n = pairs.len() as f64;
