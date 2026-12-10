@@ -265,6 +265,34 @@ fn rewrites_in_place() {
     assert_eq!(got, want);
 }
 
+/// A file reserved by writing only its last sector gets its clusters
+/// without writing their data; cut back, it commits at its true size, holds
+/// the clusters a plain write of the same data holds, and the volume stays
+/// sound.
+#[test]
+fn reserves_a_tail_and_gives_it_back() {
+    for name in ["fat16_mbr", "fat32_mbr", "fat32_gpt"] {
+        let data = content(9, 6);
+        let mut plain = Volume::mount(volume(name)).unwrap();
+        put(&mut plain, &data).unwrap();
+        let plain = plain.into_device();
+        let start = Volume::mount(plain.clone()).unwrap().start_block();
+        let g = geo(&plain, start);
+        let want = g.free(&plain, 0);
+
+        let mut vol = Volume::mount(volume(name)).unwrap();
+        let mut file = vol.create(NAME).unwrap();
+        vol.write_at(&mut file, 0, &data).unwrap();
+        vol.write_at(&mut file, 600 * 512, &[0u8; 512]).unwrap();
+        vol.truncate(&mut file, data.len() as u64).unwrap();
+        vol.commit(file, data.len() as u64).unwrap();
+        let dev = vol.into_device();
+        assert_eq!(read(&dev).as_deref(), Some(&data[..]), "{name}");
+        check(&dev).unwrap_or_else(|e| panic!("{name} after the cut back: {e}"));
+        assert_eq!(g.free(&dev, 0), want, "{name}: the tail went back");
+    }
+}
+
 #[test]
 fn grows_a_full_root() {
     let mut vol = Volume::mount(volume("fat32_mbr")).unwrap();

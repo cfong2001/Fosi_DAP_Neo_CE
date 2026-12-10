@@ -250,6 +250,8 @@
 0x60080024   USB.GRXFSIZ               -            31:0   RX FIFO depth in words; stock keeps the reset value
 0x60080028   USB.GNPTXFSIZ             -            31:0   the shared transmit FIFO; stock keeps the reset value
 0x6008002C   USB.GNPTXSTS              -            31:0   the shared transmit FIFO's free words 15:0 and request queue space 23:16; stock checks both before a packet (0x0307d45e)
+0x6008004C   USB.GHWCFG3               -            31:0   the core's build options: bits 31:16 the data FIFO RAM's depth in words; inferred from the DesignWare databook, not from stock, which never reads it
+0x60080104   USB.DIEPTXF1              -            31:0   periodic transmit FIFO 1: start address 15:0 and depth 31:16, in words; the DesignWare layout, not in stock's recording; the audio class's feedback endpoint uses it
 0x60080800   USB.DCFG                  -            31:0   speed 1:0 (0 high, 1 full), address 10:4
 0x60080804   USB.DCTL                  -            31:0   bit 1 soft disconnect, bit 8 clear global IN NAK
 0x60080808   USB.DSTS                  -            31:0   enumerated speed 2:1 (0 high, 1 or 3 full), frame number 21:8
@@ -263,6 +265,7 @@
 0x60080920   USB.DIEPCTL1              -            31:0
 0x60080928   USB.DIEPINT1              -            31:0
 0x60080930   USB.DIEPTSIZ1             -            31:0
+0x60080938   USB.DTXFSTS1              -            31:0   IN endpoint 1's transmit FIFO: free words 15:0; the DesignWare layout, not in stock's recording
 0x60080940   USB.DIEPCTL2              -            31:0
 0x60080948   USB.DIEPINT2              -            31:0
 0x60080950   USB.DIEPTSIZ2             -            31:0

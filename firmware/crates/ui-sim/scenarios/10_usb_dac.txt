@@ -1,0 +1,24 @@
+# The USB DAC: the mode chooser when a computer is found, the DAC screen
+# idle and live at both rates and depths, with the computer's mute and the
+# EQ, on a charging battery, and on the light menus.
+play 0
+usb choose disk 3
+shot usb_choose_disk
+usb choose dac 2
+shot usb_choose_dac
+usb dac waiting
+shot usb_dac_waiting
+usb dac idle 50
+shot usb_dac_idle
+usb dac live 44100 16 62 0
+shot usb_dac_live_44k
+usb dac live 48000 24 62 -12 eq
+shot usb_dac_live_48k
+usb dac live 48000 24 62 -12 muted
+shot usb_dac_muted
+battery 40 charging
+shot usb_dac_charging
+battery 80
+menu light
+shot usb_dac_light
+usb off

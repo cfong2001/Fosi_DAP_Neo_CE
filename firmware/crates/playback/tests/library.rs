@@ -157,9 +157,19 @@ fn build<'a>(
     arena: &'a mut [u16],
     budget: usize,
 ) -> (Index<'a>, Mem, library::Built) {
+    build_with_cache(volume, arena, budget, 0)
+}
+
+/// [`build`], reserving `cache` bytes after the heap.
+fn build_with_cache<'a>(
+    volume: &mut Volume<Sparse>,
+    arena: &'a mut [u16],
+    budget: usize,
+    cache: u64,
+) -> (Index<'a>, Mem, library::Built) {
     let census = census(volume);
     let mut index = Index::new(arena);
-    let mut builder = Builder::new(volume, &census.counts(), &mut index);
+    let mut builder = Builder::new(volume, &census.counts(), &mut index).with_cache(cache);
     let mut file = Mem::default();
     let mut tags = Tags::default();
     loop {
@@ -386,7 +396,10 @@ fn an_index_file_restores_when_the_folders_are_unchanged() {
     let mut other = vec![0u16; index.words_used() + 100];
     let mut restored = Index::new(&mut other);
     let size = card.0.len() as u64;
-    assert_eq!(restored.restore(&mut card, Some(fingerprint), size), Some(built));
+    assert_eq!(
+        restored.restore(&mut card, Some(fingerprint), size),
+        Some(built)
+    );
     let want = audio_files(text_);
     for (n, (p, ..)) in want.iter().enumerate() {
         let t = Item::Track(n);
@@ -394,11 +407,18 @@ fn an_index_file_restores_when_the_folders_are_unchanged() {
         assert_eq!(restored.find(&mut card, p), Some(t));
         assert_eq!(restored.entry(&mut card, n), index.entry(&mut card, n));
         assert!(restored.open(&mut card, &volume, t).is_some());
-        assert!(restored.open_checked(&mut card, &mut volume, n).is_some(), "{p}");
+        assert!(
+            restored.open_checked(&mut card, &mut volume, n).is_some(),
+            "{p}"
+        );
     }
     // Another card's fingerprint, or no room, loads nothing; with none
     // asked for, a sound file loads whatever card it was built from.
-    assert!(restored.restore(&mut card, Some(fingerprint ^ 1), size).is_none());
+    assert!(
+        restored
+            .restore(&mut card, Some(fingerprint ^ 1), size)
+            .is_none()
+    );
     assert_eq!(restored.tracks(), 0);
     assert_eq!(restored.restore(&mut card, None, size), Some(built));
     let mut tiny = vec![0u16; 10];
@@ -410,12 +430,62 @@ fn an_index_file_restores_when_the_folders_are_unchanged() {
     // A file cut short before its heap, or of another version, loads
     // nothing: an old index is rebuilt, never misread.
     assert!(restored.restore(&mut card, None, 600).is_none());
-    let mut old = card.clone();
-    old.0[4..8].copy_from_slice(&2u32.to_le_bytes());
-    assert!(restored.restore(&mut old, None, size).is_none());
+    for version in [2u32, 3] {
+        let mut old = card.clone();
+        old.0[4..8].copy_from_slice(&version.to_le_bytes());
+        assert!(
+            restored.restore(&mut old, None, size).is_none(),
+            "version {version}"
+        );
+    }
     // A file changed in size changes the fingerprint.
     let (_, other_image, _) = VOLUMES[3];
     assert_ne!(census(&mut mount(other_image)).fingerprint(), fingerprint);
+}
+
+/// The cover cache's region: reserved after the heap on request, found
+/// again by a restore, dropped when the file is too short for it, and
+/// never part of an index built without one.
+#[test]
+fn the_cover_cache_region_follows_the_heap_and_is_checked() {
+    const REGION: u64 = 973 * 512;
+    let (_, image, _) = VOLUMES[2];
+    let mut volume = mount(image);
+    let mut arena = vec![0u16; 64 * 1024];
+    let (index, card, built) = build_with_cache(&mut volume, &mut arena, 16, REGION);
+    let (at, len) = index.cache().expect("reserved");
+    assert_eq!((at % 512, len), (0, REGION));
+    let heap_end = card.0.len() as u64;
+    assert!(
+        at >= heap_end && at - heap_end < 512,
+        "{at} after a heap of {heap_end}"
+    );
+    let file = at + len;
+    let mut card = card;
+    // Only the room is reserved: the build wrote none of the region.
+    assert_eq!(card.0.len() as u64, heap_end);
+    let mut other = vec![0u16; index.words_used() + 100];
+    let mut restored = Index::new(&mut other);
+    assert_eq!(restored.restore(&mut card, None, file), Some(built));
+    assert_eq!(restored.cache(), Some((at, len)));
+    // A file too short for the region loads, without a cache.
+    assert_eq!(restored.restore(&mut card, None, file - 512), Some(built));
+    assert_eq!(restored.cache(), None);
+    // The index can give the region up, as when the card had no room.
+    assert_eq!(restored.restore(&mut card, None, file), Some(built));
+    restored.drop_cache();
+    assert_eq!(restored.cache(), None);
+    // A region that starts inside the index's own parts is not believed.
+    let mut bad = card.clone();
+    bad.0[56..60].copy_from_slice(&512u32.to_le_bytes());
+    assert_eq!(restored.restore(&mut bad, None, file), Some(built));
+    assert_eq!(restored.cache(), None);
+    // Without a reservation there is none.
+    let mut arena = vec![0u16; 64 * 1024];
+    let (plain, mut card, _) = build(&mut volume, &mut arena, 16);
+    assert_eq!(plain.cache(), None);
+    assert!(restored.restore(&mut card, None, 1 << 20).is_some());
+    assert_eq!(restored.cache(), None);
 }
 
 #[test]

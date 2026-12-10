@@ -73,6 +73,10 @@ impl Setup {
 
 /// A class: what a configuration holds beyond endpoint 0.
 pub trait Function {
+    /// True for a function that wants [`Function::frame`]: the device
+    /// then reads the frame number on every poll.
+    const FRAMES: bool = false;
+
     /// A descriptor for GET_DESCRIPTOR: the device's, a configuration
     /// (index 0) at `speed`, the device qualifier, the other-speed
     /// configuration, or a string. `None` stalls the request.
@@ -109,6 +113,13 @@ pub trait Function {
 
     /// The host cleared endpoint `address`'s halt.
     fn halt_cleared<B: Bus>(&mut self, usb: &mut Usb<B>, address: u8);
+
+    /// A new frame began, number `frame`, seen from the first poll
+    /// after it. Only while configured. An isochronous function arms
+    /// its endpoints for the frame here; the default does nothing.
+    fn frame<B: Bus>(&mut self, usb: &mut Usb<B>, frame: u16) {
+        let _ = (usb, frame);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +161,7 @@ pub struct Device<B> {
     config: u8,
     state: State,
     resets: u32,
+    frame: u16,
 }
 
 impl<B: Bus> Device<B> {
@@ -163,6 +175,7 @@ impl<B: Bus> Device<B> {
             config: 0,
             state: State::Attached,
             resets: 0,
+            frame: 0,
         }
     }
 
@@ -210,6 +223,13 @@ impl<B: Bus> Device<B> {
         for n in 1..ENDPOINTS {
             if self.usb.tx[n].busy {
                 self.usb.fill(n, f.in_data(n));
+            }
+        }
+        if F::FRAMES && self.state == State::Configured {
+            let frame = self.usb.frame();
+            if frame != self.frame {
+                self.frame = frame;
+                f.frame(&mut self.usb, frame);
             }
         }
     }

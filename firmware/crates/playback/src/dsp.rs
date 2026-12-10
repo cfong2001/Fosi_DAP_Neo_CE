@@ -726,7 +726,11 @@ impl Limiter {
             return None;
         }
         let a = self.out(y[0], format.bits);
-        let b = if stereo { self.out(y[1], format.bits) } else { 0 };
+        let b = if stereo {
+            self.out(y[1], format.bits)
+        } else {
+            0
+        };
         Some([a, b])
     }
 
