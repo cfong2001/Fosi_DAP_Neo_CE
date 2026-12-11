@@ -254,7 +254,7 @@ impl Bits {
         let mut n = 0u32;
         loop {
             n = n.wrapping_add(1);
-            if pause && n % 512 == 0 && !io.host.more() {
+            if pause && n.is_multiple_of(512) && !io.host.more() {
                 return Ok(0);
             }
             if self.byte(io)? != 0xFF {

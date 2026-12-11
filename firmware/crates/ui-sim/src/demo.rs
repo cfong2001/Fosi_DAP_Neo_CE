@@ -5,10 +5,9 @@
 use neo_eq::presets::{self, Bank, Choice};
 use neo_eq::response;
 use neo_ui::state::{
-    AppState, Battery, BtAutoOff, BtLink, BtView, Check, Command, Cover, DacFilter, Entry,
-    EntryKind, EqEdit, EqView, Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying,
-    PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings, Verdict,
-    sort_entries,
+    AppState, Battery, BtAutoOff, BtLink, BtView, Command, Cover, DacFilter, Entry, EntryKind,
+    EqEdit, EqView, Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying, PlayMode,
+    Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings, sort_entries,
 };
 use neo_ui::ui::EqShown;
 

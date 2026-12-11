@@ -6,7 +6,7 @@ This workspace builds the Rust firmware for the Fosi Audio DAP Neo and packs it 
 
 The workspace replaces module 0 of the stock V137 package, the system core's resident code, and keeps every other stock byte except the decoders, the overlays and the asset blob. It holds 20 host-testable crates, the `device` binary for core 0, ten decoder programs for core 1, and the Python tools that pack and gate the image. The design is in [DESIGN.md](DESIGN.md).
 
-Current image: `out/neo.img`, 13,631,492 bytes, SHA-256 `894592f1b527634109b3f1fb08ccebecae6ee515ccc304bcc67caf958ca2c2e6`, pinned in [PINS.txt](PINS.txt). A clean build gives the same bytes.
+Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `894592f1b527634109b3f1fb08ccebecae6ee515ccc304bcc67caf958ca2c2e6`, pinned in [PINS.txt](PINS.txt). `build.sh` writes it to `out/neo.img`, and a clean build gives the same bytes.
 
 > **Not a release.** This image has not run on a player. Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release. Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM.
 
@@ -26,7 +26,7 @@ Current image: `out/neo.img`, 13,631,492 bytes, SHA-256 `894592f1b527634109b3f1f
 | Area | Behaviour |
 | --- | --- |
 | Interface | Home, Music, Playlists, Settings and Now Playing in the Soft focus look, drawn in strips and sent to the panel as the rectangles that changed. The goldens in [`crates/ui-sim`](crates/ui-sim/goldens) show every screen. |
-| Covers | The cover is read from the tags and decoded once per track, in slices while the frames go on. Baseline and progressive JPEG show; PNG and Ogg covers show the no-art tile. |
+| Covers | The cover is read from the tags and decoded once per track, in slices while the frames go on. A cover that took 300 ms or more to decode is kept in `/NEOCE.IDX`, up to 12 of them, and shows in about 22 ms the next time. Baseline and progressive JPEG show; PNG and Ogg covers show the no-art tile. |
 | Lyrics | A `.lrc` file beside the track, else the tags (ID3v2 `USLT` or `SYLT`, FLAC `LYRICS` or `UNSYNCEDLYRICS`, MP4 `©lyr`), replace the cover when lyrics are on. The line playing sits in the middle and each new line scrolls in over 300 ms. Limits: 64 KiB of text, 512 lines, 255 bytes a line. |
 | Library | Natural order, so `Disc 2` comes before `Disc 10`. RAM keeps 2 bytes a track. A changed card rebuilds its index in slices while the interface runs. |
 | Settings file | `/NEOCE.CFG` holds volume, EQ gains and presets, ReplayGain, scope, shuffle, repeat, `jack-pause`, the last track and frame, a queue of up to 32 tracks, backgrounds, lyrics, DAC filter, brightness and the screen-off, power-off and Bluetooth auto-off times. The format is in [`crates/playback/src/settings.rs`](crates/playback/src/settings.rs). The image writes it 3 s after a change and before it switches off. |
@@ -36,7 +36,7 @@ Current image: `out/neo.img`, 13,631,492 bytes, SHA-256 `894592f1b527634109b3f1f
 | Power | The screen darkens after the Power Profile's idle time. A 2 s hold of Power mutes, powers the DAC down, holds core 1 in reset and switches off on release. At 3.35 V or less for 10 s off USB it saves its place and switches off. |
 | Bluetooth | Settings, Bluetooth scans, pairs and connects. The player reconnects to the saved headphones, their keys pause and skip, and the wired output is silent while they are linked. It switches off after 5 minutes without a link. |
 | Clock | The clock chip sets the status bar's time at boot. Settings, Clock sets the date, the time and 12 or 24-hour time. |
-| USB | A cable shows the card to a computer as a USB disk. Playback returns when the cable comes out, the computer ejects the card or the power key is held. A charger only charges. |
+| USB | A cable to a computer asks for USB disk or USB DAC, as "USB DAC" below describes. As a disk, the player shows the card to the computer. Playback returns when the cable comes out, the computer ejects the card or the power key is held. A charger only charges. |
 | Self-check | Settings, Self-check reads the card, the clock chip, the DAC, the Bluetooth module, the battery, USB power, the headphone jack and the last restart's note. |
 
 ## Differences from stock
@@ -103,9 +103,9 @@ Limits: the controller runs at full speed in DAC mode. The high-speed descriptor
 
 1. Prove recovery first, following [ref/FLASH_REVIEW.md](ref/FLASH_REVIEW.md), "Establish recovery before first flash".
    Take the two-pass full Rockusb backup with `ref/tools/backup_stock.py`, and have a stock or CE recovery image ready.
-2. Build the image with `./build.sh --check` and confirm its SHA-256 matches `PINS.txt`.
+2. Use `release/neo.img`, or build it with `./build.sh --check`. Run `sha256sum -c release/neo.img.sha256` and confirm the hash matches `PINS.txt`.
 3. Put a few audio files on a FAT32 or exFAT microSD card, some in folders: one per format you want to hear, at 44.1 or 48 kHz to start with, plus a text file and an `.m3u`. To try the EQ, add a `NEOCE.CFG` starting with `neo-settings 1`, then for example `eq on` and `eq-gains` with 31 values.
-4. Flash `out/neo.img` with the qualified Rockusb procedure in the same document, "Repeating the qualified Rockusb procedure".
+4. Flash `release/neo.img` with the qualified Rockusb procedure in the same document, "Repeating the qualified Rockusb procedure".
    Write both slots, read back every byte and compare.
    Do not use the stock updater: the image is named `neo.img` so the updater cannot pick it up.
 5. Unplug USB, put the card in, start with the physical reset button, then the power key. Turn the volume down first: the wheel lowers it.
@@ -126,7 +126,9 @@ Limits: the controller runs at full speed in DAC mode. The high-speed descriptor
    - Does the battery figure look right, and does it show charging on USB?
    - Does Bluetooth find, pair with and play to your headphones, and do their keys pause and skip? Does the wired output come back when you switch Bluetooth off?
    - Does the clock keep the time you set across a power off, and how far is it off after a day?
-   - On a computer, does the card appear as a disk, copy files both ways, and pass a disk check after an eject? Does a charger leave the player playing?
+   - On a computer, does the player ask for USB disk or USB DAC? As a disk, does the card appear, copy files both ways, and pass a disk check after an eject? Does a charger leave the player playing?
+   - As a USB DAC, does the computer list the player as a sound card? Does it play at 44.1 and 48 kHz, 16 and 24 bit, with no clicks or drift over 10 minutes? Do the player's volume keys work, and does pulling the cable return to normal playback?
+   - Open a track with a large cover, about 1000 px or more, and note how long it takes to show. Open another track, then the first one again: does the cover now show at once, with the same colours and frame? After a power cycle, is it still fast, and does the card still pass a disk check?
 8. Restore a release with the same Rockusb procedure and check that it boots.
 
 If the screen stays dark or the player turns off as soon as you let go of the power key, go straight to step 8.
@@ -157,9 +159,10 @@ A connected Bluetooth link holds the DAC in reset, so the DAC line shows "Held f
 | `core1` | The decoder programs ([ABI.md](core1/ABI.md), [PORTING.md](core1/PORTING.md)) |
 | `device` | The module 0 binary and its linker script `neo.ld` |
 | `tools` | `pack.py` packs the device ELF and ten core-1 programs into a DP3 image; `core1_programs.py` and `overlays.py` place modules 71 to 80 and 39; `build-device.sh` and `overlay_link.py` link module 0 twice and check the overlays; `ram_map.py`, `flash_gate.py`; `gen_font.py`, `gen_ui_assets.py`, `gen_sort_fixture.py`, `ui_review_sheet.py` and `readme_screens.py` write generated sources and figures |
-| `tests` | The emulated player (`machine.py`) and the 21 `test_*.py` suites; `stock_*.py` record stock's routines |
+| `tests` | The emulated player (`machine.py`) and the 25 `test_*.py` suites; `stock_*.py` record stock's routines |
 | `fuzz` | 6 fuzz targets |
 | `ref` | Inputs: the stock V137 image, the two old CE images the asset generator reads, the Rockusb recovery review, the reverse-engineering notes the code cites, and the font files |
+| `release` | The current image, `neo.img`, and its `sha256sum` file |
 | `PINS.txt` | The image hash a build must reproduce |
 
 The fixture generators in `crates/eq/tools`, `crates/playlist/tools` and `crates/theater/tools` read the earlier binary-patch tree, which is no longer in the repository. It is at commit `a790264` on `dev`. The committed fixtures stay valid without it.
@@ -179,7 +182,7 @@ cargo test -p neo-hal --no-default-features
 ./build.sh --check
 python3 tools/gen_sort_fixture.py --check
 python3 tests/test_pack.py
-python3 -m pytest -q tests/test_flash_gate.py tests/test_overlay_link.py tests/test_ram_map.py
+python3 -m pytest -q tests/test_flash_gate.py tests/test_overlay_link.py tests/test_ram_map.py tests/test_release_image.py
 python3 tests/stock_oracle.py --check
 python3 tests/test_boot.py
 make -C core1 vectors
@@ -192,7 +195,7 @@ python3 tests/test_eq.py
 cargo run -p neo-ui-sim -- --check
 ```
 
-`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` in the same commit as any change to the image.
+`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree.
 
 ## Documentation
 

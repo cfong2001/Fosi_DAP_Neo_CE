@@ -246,8 +246,10 @@ fn the_usb_mode_defaults_to_the_disk_and_ignores_what_it_cannot_read() {
     );
     // Written as plain words in the file.
     let mut out = [0u8; 1024];
-    let mut s = Settings::default();
-    s.usb_mode = UsbMode::Dac;
+    let s = Settings {
+        usb_mode: UsbMode::Dac,
+        ..Settings::default()
+    };
     let len = s.write(&mut out).unwrap();
     let text = core::str::from_utf8(&out[..len]).unwrap();
     assert!(text.contains("\nusb-mode dac\nusb-eq off\n"));

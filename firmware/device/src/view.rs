@@ -2118,7 +2118,7 @@ fn flush(
         core::slice::from_raw_parts_mut(free.as_mut_ptr().cast::<u16>(), free.len() * 2)
     };
     // Two strips of an even number of pixels, each a row at least.
-    let strip = free.len() / 2 & !1;
+    let strip = (free.len() / 2) & !1;
     let mut strips = free.split_at_mut(strip);
     for &r in damage.rects() {
         // Even columns and widths: two pixels a DMA word, word-aligned.

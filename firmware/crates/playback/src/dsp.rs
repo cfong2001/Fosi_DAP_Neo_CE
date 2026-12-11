@@ -635,7 +635,7 @@ impl Limiter {
         self.look = look;
         self.release = match rate {
             ..=48_000 => 11,
-            ..=96_000 => 12,
+            48_001..=96_000 => 12,
             _ => 13,
         };
     }
@@ -779,7 +779,6 @@ impl Limiter {
             self.flush(format, &mut put);
             // The bypass: the bytes as they are, the input history following.
             dsp.follow(pcm, format);
-            drop(put);
             out(pcm);
             return;
         }

@@ -532,7 +532,7 @@ fn the_feedback_endpoint_sends_a_value_every_refresh() {
     let value = u32::from_le_bytes(bytes.clone().try_into().unwrap());
     assert_eq!(
         value,
-        feedback::nominal(48_000, Speed::High) + (288 * 64 >> 3)
+        feedback::nominal(48_000, Speed::High) + ((288 * 64) >> 3)
     );
     // 101 is odd: the odd-frame bit (29) went into DIEPCTL1.
     let ctl = usb
