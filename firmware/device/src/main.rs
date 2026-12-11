@@ -369,7 +369,7 @@ extern "C" fn engine() {
 extern "C" fn sys_tick() {
     let ms = board::tick();
     if READY.load(Ordering::Acquire)
-        && (ms % power::DOZE_KEYS_MS == 0 || !power::DOZING.load(Ordering::Relaxed))
+        && (ms.is_multiple_of(power::DOZE_KEYS_MS) || !power::DOZING.load(Ordering::Relaxed))
     {
         // SAFETY: READY is set after `Board::take`.
         nvic::pend_sv(&mut unsafe { Board::shared() });

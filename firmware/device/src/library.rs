@@ -278,7 +278,7 @@ impl Card for IdxCard {
         if s.store != Store::File {
             return false;
         }
-        if at % 512 == 0 && buf.len() >= 512 {
+        if at.is_multiple_of(512) && buf.len() >= 512 {
             // The RAM image: straight from the file, its run of clusters
             // in one multiple-block read.
             // SAFETY: Store::File means `file` was written.

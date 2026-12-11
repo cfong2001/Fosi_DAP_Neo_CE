@@ -41,7 +41,7 @@ const fn bcd(value: u8) -> u8 {
 }
 
 const fn to_bcd(value: u8) -> u8 {
-    (value / 10) << 4 | value % 10
+    ((value / 10) << 4) | (value % 10)
 }
 
 /// Registers 2 to 8 to a time, with stock's masks.

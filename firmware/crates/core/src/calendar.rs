@@ -56,7 +56,7 @@ impl DateTime {
 }
 
 const fn leap(year: u16) -> bool {
-    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
 
 const fn year_days(year: u16) -> u32 {

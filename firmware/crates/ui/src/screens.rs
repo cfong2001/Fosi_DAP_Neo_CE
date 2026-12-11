@@ -2374,7 +2374,7 @@ pub struct DacView {
 /// `hz` as kHz with up to one decimal: 44.1 kHz, 48 kHz.
 fn khz(hz: u32) -> Buf {
     let tenths = (hz + 50) / 100;
-    if tenths % 10 == 0 {
+    if tenths.is_multiple_of(10) {
         Buf::format(format_args!("{} kHz", tenths / 10))
     } else {
         Buf::format(format_args!("{}.{} kHz", tenths / 10, tenths % 10))
