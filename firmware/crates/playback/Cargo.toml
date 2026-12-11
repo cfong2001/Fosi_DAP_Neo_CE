@@ -1,0 +1,25 @@
+[package]
+name = "neo-playback"
+description = "The playback engine: a queue over core 1, the output sink and time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+neo-link = { path = "../link" }
+neo-eq = { path = "../eq" }
+neo-fs = { path = "../fs" }
+neo-tags = { path = "../tags" }
+neo-core = { path = "../core" }
+neo-playlist = { path = "../playlist" }
+
+[features]
+# The player never designs an EQ itself, as if `Player::defer_designs` had
+# been called, and has no reference to `dsp::Design::new` (the device runs
+# it in an overlay, device/src/main.rs).
+deferred-designs = []
+
+[dev-dependencies]
+neo-core1-emu = { path = "../core1-emu" }

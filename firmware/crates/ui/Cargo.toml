@@ -1,0 +1,15 @@
+[package]
+name = "neo-ui"
+description = "The interface: widgets, input, screens and the drawing they share, over an RGB565 framebuffer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+neo-core = { path = "../core" }
+neo-eq = { path = "../eq" }
+neo-playlist = { path = "../playlist" }
+neo-theater = { path = "../theater" }
+neo-ui-assets = { path = "../ui-assets" }

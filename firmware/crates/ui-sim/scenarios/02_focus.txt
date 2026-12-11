@@ -1,0 +1,15 @@
+# Focus mode: five idle seconds hide the controls and enlarge the cover;
+# the first press only wakes.
+focus on
+play 0
+press ok
+wait 4970                   # 4990 ms after the release, which ends 20 ms before
+shot focus_4990_visible
+wait 10
+shot focus_hidden
+press play                  # wakes only: still playing
+shot focus_woken
+wait 5000
+play 3
+wait 10
+shot focus_noart

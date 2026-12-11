@@ -1,0 +1,212 @@
+# Neo firmware in Rust
+
+This workspace builds the Rust firmware for the Fosi Audio DAP Neo and packs it into a stock-compatible update image.
+
+## Abstract
+
+The workspace replaces module 0 of the stock V137 package, the system core's resident code, and keeps every other stock byte except the decoders, the overlays and the asset blob. It holds 20 host-testable crates, the `device` binary for core 0, ten decoder programs for core 1, and the Python tools that pack and gate the image. The design is in [DESIGN.md](DESIGN.md).
+
+Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `894592f1b527634109b3f1fb08ccebecae6ee515ccc304bcc67caf958ca2c2e6`, pinned in [PINS.txt](PINS.txt). `build.sh` writes it to `out/neo.img`, and a clean build gives the same bytes.
+
+> **Not a release.** This image has not run on a player. Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release. Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM.
+
+## Highlights
+
+- **Boots like stock.** Module 0 holds the power rail on GPIO2.6, sets the clocks to 205.7 MHz and 480 MHz with stock's register sequence, and brings up the panel and backlight.
+- **Plays ten formats.** FLAC, WAV, ALAC, APE, DSD, MP3, AAC and HE-AAC, Ogg Vorbis, Opus and WMA play at seven DAC rates from 32 to 192 kHz.
+- **Indexes the whole card.** Every folder, every playable file by content, and every `.m3u` or `.m3u8` enter a library of up to 65,534 tracks, with about 36,000 in the 160 KiB arena.
+- **Resumes at power-on.** The last track starts at the frame last heard, found by its path while the library comes up.
+- **Applies a 31-band EQ.** 16 built-in curves, up to 8 of your own and ReplayGain run in fixed point on core 1, with 36 dB of headroom and a 2 ms look-ahead limiter.
+- **Writes two files.** `/NEOCE.CFG` and `/NEOCE.IDX` are the only card writes, on FAT16 and FAT32, and a build with `--features read-only` writes none.
+- **Resets itself on a hang.** The watchdog runs at stock's 10.44 s and the main loop feeds it only while the engine runs and core 1 answers.
+- **Reproduces.** The image hash is the same across target directories and checkout paths.
+
+## What the image does
+
+| Area | Behaviour |
+| --- | --- |
+| Interface | Home, Music, Playlists, Settings and Now Playing in the Soft focus look, drawn in strips and sent to the panel as the rectangles that changed. The goldens in [`crates/ui-sim`](crates/ui-sim/goldens) show every screen. |
+| Covers | The cover is read from the tags and decoded once per track, in slices while the frames go on. A cover that took 300 ms or more to decode is kept in `/NEOCE.IDX`, up to 12 of them, and shows in about 22 ms the next time. Baseline and progressive JPEG show; PNG and Ogg covers show the no-art tile. |
+| Lyrics | A `.lrc` file beside the track, else the tags (ID3v2 `USLT` or `SYLT`, FLAC `LYRICS` or `UNSYNCEDLYRICS`, MP4 `©lyr`), replace the cover when lyrics are on. The line playing sits in the middle and each new line scrolls in over 300 ms. Limits: 64 KiB of text, 512 lines, 255 bytes a line. |
+| Library | Natural order, so `Disc 2` comes before `Disc 10`. RAM keeps 2 bytes a track. A changed card rebuilds its index in slices while the interface runs. |
+| Settings file | `/NEOCE.CFG` holds volume, EQ gains and presets, ReplayGain, scope, shuffle, repeat, `jack-pause`, the last track and frame, a queue of up to 32 tracks, backgrounds, lyrics, DAC filter, brightness and the screen-off, power-off and Bluetooth auto-off times. The format is in [`crates/playback/src/settings.rs`](crates/playback/src/settings.rs). The image writes it 3 s after a change and before it switches off. |
+| Equalizer | Settings, Equalizer lists Off, 16 built-in curves, your presets, "Card EQ" and "Edit current" under a graph of the realised curve. The row plays once the wheel has rested 100 ms, crossfaded in. The editor offers Tone (5 bands) or all 31 Bands, moves 0.5 dB a detent, and sets the preamp. |
+| Output | The limiter and the dither sit after the EQ on core 1. With the EQ, ReplayGain and preamp off, the output is the decoded PCM bit for bit. |
+| Keys | The wheel moves lists and sets the volume. OK opens, pauses and resumes; OK held goes back. Vol+ and Vol- step the volume, and held for 0.7 s they skip. A Power tap locks, and held 0.7 s it switches Bluetooth. OK held is a shift: with the wheel it jumps by initial, with Vol+ it plays next, with Vol- it queues, with Power it flips lyrics and cover. [`crates/ui/src/input.rs`](crates/ui/src/input.rs) holds the map. |
+| Power | The screen darkens after the Power Profile's idle time. A 2 s hold of Power mutes, powers the DAC down, holds core 1 in reset and switches off on release. At 3.35 V or less for 10 s off USB it saves its place and switches off. |
+| Bluetooth | Settings, Bluetooth scans, pairs and connects. The player reconnects to the saved headphones, their keys pause and skip, and the wired output is silent while they are linked. It switches off after 5 minutes without a link. |
+| Clock | The clock chip sets the status bar's time at boot. Settings, Clock sets the date, the time and 12 or 24-hour time. |
+| USB | A cable to a computer asks for USB disk or USB DAC, as "USB DAC" below describes. As a disk, the player shows the card to the computer. Playback returns when the cable comes out, the computer ejects the card or the power key is held. A charger only charges. |
+| Self-check | Settings, Self-check reads the card, the clock chip, the DAC, the Bluetooth module, the battery, USB power, the headphone jack and the last restart's note. |
+
+## Differences from stock
+
+| Stock | This image |
+| --- | --- |
+| Sets up I2C0 again before every DAC transfer and moves the bytes from an interrupt | Sets the bus up once and polls ([`crates/hal/src/i2c.rs`](crates/hal/src/i2c.rs)) |
+| Moves one DMA block per interrupt and reprograms the next | Loops over a closed chain of two descriptors and refills the half that just played ([`dma_irq.rs`](crates/hal/src/dma_irq.rs)) |
+| Runs the player from a scheduler | Runs four contexts: the DMAC interrupt, the engine on the mailbox line, SysTick for the keys, and the thread for the interface ([`crates/rt`](crates/rt)) |
+| Powers the DAC up when a track starts | Powers it up at boot, muted, so no start waits 80 ms |
+| Kicks the watchdog before DAC start and while it waits for core 1 | Feeds it from the main loop, only while the engine runs and core 1 answers |
+| Passes decoders a parameter page and a ready word | Passes the ABI v2 control blocks ([`core1/ABI.md`](core1/ABI.md)) |
+| Learns its firmware slot from module 1 | Finds the slot that holds its own module 0 ([`package.rs`](crates/hal/src/package.rs)) |
+| Reads its SARADC in an interrupt | Polls it once a millisecond ([`adc.rs`](crates/hal/src/adc.rs)) |
+
+## Known limits
+
+| Limit | Detail |
+| --- | --- |
+| Index rebuild | A changed card takes about 18 s for 20,000 tracks, and the lists stay empty until it ends ([test_library.py](tests/test_library.py)) |
+| Large covers | A 1200 x 1200 JPEG takes about 2.5 s to reach the screen |
+| Rates | 352.8 and 384 kHz files do not play, and odd rates such as 37.8 kHz stay silent while the screen shows the rate |
+| Hardware timing | Bluetooth and the clock chip work only in emulation, so the module's real timing and the chip's drift are not measured |
+| Presets | At most 8 of your own; an edit with all 8 taken changes the card's curve |
+| Power | Clock profiles stop at stock's 96 MHz floor, and battery current has not been measured on a player |
+| Rate changes | A skip to a track at another rate drains the output first, which leaves a short silence |
+
+## USB DAC
+
+With the cable in a computer, the player asks whether to be a USB disk or a USB DAC. The wheel or a volume key moves the choice, OK takes it, and five seconds without a key takes the one shown. The choice is kept as `usb-mode` in `/NEOCE.CFG`. In DAC mode the player is a USB sound card (UAC1, 16 and 24 bit, stereo, 44.1 and 48 kHz) and plays through its own DAC and headphone output.
+
+- The audio endpoint is isochronous with an asynchronous feedback endpoint. The audio PLL runs from the 24 MHz crystal, not from the USB clock, so the player can steer the host: the feedback value follows how full the ring is.
+- The host's volume and mute work through a feature unit. The player's volume keys and wheel set the analog volume, and both apply.
+- OK on the DAC screen turns the equalizer on or off for the USB stream. It is off by default and kept as `usb-eq`.
+- A mute, a stop or an underrun fades out and fills with silence, so it does not click. The self-check screen shows the underrun and overrun counts.
+- The screen follows the usual screen timeout. The DAC screen shows the rate, the bit depth, live or idle, the volume, and the battery.
+
+Limits: the controller runs at full speed in DAC mode. The high-speed descriptors and feedback format are written and tested on the host only. The isochronous register sequences, the periodic transmit FIFO and the frame parity bits come from the DesignWare layout, not from stock, and nothing has run on a real player yet. The equalizer's cost on core 0 is not measured.
+
+## Safety rules
+
+- The internal firmware area is written only by the stock installer.
+- SD writes go only to `/NEOCE.CFG` and `/NEOCE.IDX`, in the card's root.
+- A file is created or grown through fresh clusters and swapped in by one directory sector, so a power cut leaves a volume fsck accepts, at worst with lost clusters ([DESIGN.md](DESIGN.md#card-writes)).
+- `build.sh` names the image `out/neo.img` on purpose. Do not rename it to `DP3_Vnnn.IMG` or `RKNANOFW.IMG`, because the stock updater installs files with those names.
+
+## Verification
+
+| Check | What it proves | Run |
+| --- | --- | --- |
+| [test_play.py](tests/test_play.py) | Every I2S word equals the reference PCM: 81,506 words in 2.8 s of emulated time, no underruns, FLAC to AAC gapless across a decoder reload | `python3 tests/test_play.py` |
+| [test_boot.py](tests/test_boot.py) | The boot contract, stock's panel init bytes, a full screen, the decoders found on the eMMC, core 1 held in reset, the card listed and removed, the wheel, the long press | `python3 tests/test_boot.py` |
+| [test_ui.py](tests/test_ui.py) | The panel memory equals the simulator golden at each step of a walk through every screen | `python3 tests/test_ui.py` |
+| [stock_oracle.py](tests/stock_oracle.py) | 42 routines of stock V137 recorded under Unicorn; the Rust drivers replay each one in [`crates/hal/tests`](crates/hal/tests) | `python3 tests/stock_oracle.py --check` |
+| [flash_gate.py](tools/flash_gate.py) | Outside modules 0, 39, 61 and 71 to 80 the image is stock; each of modules 71 to 80 holds a valid decoder image | `./build.sh` |
+| [ram_map.py](tools/ram_map.py) | Each region of core 0's RAM keeps its 1 KiB reserve and no record of the boot chain or update path loads RAM this image took | `./build.sh` |
+| [overlay_link.py](tools/overlay_link.py) | Module 0 enters an overlay only through its table, and no overlay or interrupt handler reaches the overlay loader | `./build.sh` |
+| [test_update.py](tests/test_update.py) | Stock's boot detection and module 8 install an update file and write none of the RAM this image took | `python3 tests/test_update.py` |
+| [test_settings_write.py](tests/test_settings_write.py) | `/NEOCE.IDX` and `/NEOCE.CFG` are created and grown, fsck.fat accepts the card after every block, and the `read-only` build writes nothing | `python3 tests/test_settings_write.py` |
+| [test_latency.py](tests/test_latency.py) | Both cores at 205.7 and 480 MHz: a volume step reaches the DAC within 1 ms, a pause is silent 6 to 8 ms after OK comes up, a skip plays 11 ms after the hold counts, no underrun | `python3 tests/test_latency.py` |
+| [`crates/playback/tests`](crates/playback/tests) | The DSP stays within 6 LSB RMS of an f64 model at 24 bits over 28 bands, and the library behaves over every `crates/fs` fixture volume | `cargo test` |
+
+## Testing it on a player
+
+1. Prove recovery first, following [ref/FLASH_REVIEW.md](ref/FLASH_REVIEW.md), "Establish recovery before first flash".
+   Take the two-pass full Rockusb backup with `ref/tools/backup_stock.py`, and have a stock or CE recovery image ready.
+2. Use `release/neo.img`, or build it with `./build.sh --check`. Run `sha256sum -c release/neo.img.sha256` and confirm the hash matches `PINS.txt`.
+3. Put a few audio files on a FAT32 or exFAT microSD card, some in folders: one per format you want to hear, at 44.1 or 48 kHz to start with, plus a text file and an `.m3u`. To try the EQ, add a `NEOCE.CFG` starting with `neo-settings 1`, then for example `eq on` and `eq-gains` with 31 values.
+4. Flash `release/neo.img` with the qualified Rockusb procedure in the same document, "Repeating the qualified Rockusb procedure".
+   Write both slots, read back every byte and compare.
+   Do not use the stock updater: the image is named `neo.img` so the updater cannot pick it up.
+5. Unplug USB, put the card in, start with the physical reset button, then the power key. Turn the volume down first: the wheel lowers it.
+6. Open Settings, Self-check, the last row. It checks the hardware in about 2 s and shows each result, with a code of five groups of hex digits on the top row. OK runs it again. Write the code down with the image hash; see "Reading the self-check code" below.
+7. Record what you see and hear, with the image hash:
+   - Does the player stay on after you release the power key?
+   - Does Home show? Under Music, is every folder and track there, in natural order? Do Cyrillic and CJK names draw? Does a JPEG cover show on Now Playing, with the ground in its colour?
+   - Which file plays first, and does each format sound clean, at the right speed and pitch, with no clicks or dropouts?
+   - Is there a gap between two files of one format? Between formats?
+   - Which way of turning raises the volume on Now Playing? Does OK pause and resume there, and holding OK go back? Does holding Vol+ skip forward and Vol- back?
+   - Do turning the wheel, opening screens or a new cover ever cause a click or dropout?
+   - Does a 2-second hold of the power key stop the sound, darken the screen, and turn the player off on release?
+   - Does the screen match the simulator's goldens in `crates/ui-sim/goldens/`: the rounded cards, Home's tiles, the cover shadow, the wave line? Are the edges smooth, with no stray pixels or tearing?
+   - Under Settings, Equalizer: does the graph follow the wheel, and does each preset sound as its name says? With the EQ on, at 96 kHz, is there any dropout?
+   - Do a `.lrc` file's lyrics scroll in time on Now Playing (OK held with Power)? Does the queue (OK held with the wheel on Now Playing) add, play and remove tracks?
+   - Switch off and on: does it resume the same track at the same place, with the same volume, EQ and queue? Is `/NEOCE.CFG` on the card readable afterwards, and does a PC's disk check find no errors?
+   - Does a progressive JPEG cover show?
+   - Does the battery figure look right, and does it show charging on USB?
+   - Does Bluetooth find, pair with and play to your headphones, and do their keys pause and skip? Does the wired output come back when you switch Bluetooth off?
+   - Does the clock keep the time you set across a power off, and how far is it off after a day?
+   - On a computer, does the player ask for USB disk or USB DAC? As a disk, does the card appear, copy files both ways, and pass a disk check after an eject? Does a charger leave the player playing?
+   - As a USB DAC, does the computer list the player as a sound card? Does it play at 44.1 and 48 kHz, 16 and 24 bit, with no clicks or drift over 10 minutes? Do the player's volume keys work, and does pulling the cable return to normal playback?
+   - Open a track with a large cover, about 1000 px or more, and note how long it takes to show. Open another track, then the first one again: does the cover now show at once, with the same colours and frame? After a power cycle, is it still fast, and does the card still pass a disk check?
+8. Restore a release with the same Rockusb procedure and check that it boots.
+
+If the screen stays dark or the player turns off as soon as you let go of the power key, go straight to step 8.
+
+## Reading the self-check code
+
+The code is `AAAA BBBB CCCC DDDD EEEE` in hex. `SelfCheck::from_code` in `crates/ui/src/state.rs` turns it back into the screen's lines.
+
+- `AAAA` holds 2 bits a line, the first line in the top bits, in this order: microSD card, clock chip, DAC, Bluetooth module, battery, USB power, headphones, last restart. 0 is not measured, 1 pass, 2 fail. For USB power and the headphones, 3 is present and 2 absent.
+- `BBBB` is the battery in millivolts. 0 means the gauge has no plausible reading yet.
+- `CCCC`: the first digit is the clock chip's bits: 1 it replied, 2 its time is valid, 4 it counted. 7 is a pass. The second digit is the Bluetooth banner's byte count, at most 14, or F when Bluetooth was already on and linked. The last two digits are the DAC's power register as read back over I2C.
+- `DDDD EEEE` is the note the last restart left: the kind in the first digit (1 stuck, 2 engine, 3 core 1, 4 fault, 5 panic), the context in the next two, and the program counter's low 5 digits, under 0x0300_0000. All zeros means no restart was noted since power-on.
+
+A connected Bluetooth link holds the DAC in reset, so the DAC line shows "Held for Bluetooth" then, and its 2 bits read 3. With Bluetooth off, the check powers the module, waits up to 5 s for its banner and powers it off again.
+
+
+## Layout
+
+| Path | Holds |
+| --- | --- |
+| `crates/core` | Pure logic with no hardware access, tested on the host, including the library's natural sort |
+| `crates/hal-regs` | The register map generated from `registers.txt`, the only `unsafe` MMIO code, and the recording fake bus for host tests |
+| `crates/hal` | Core 0 drivers: GPIO, clocks, power hold, panel, backlight, keys and wheel, SARADC ladder, jack detect, I2C0, the CS43198 DAC, I2S1, DMA channel 5, the SD and eMMC hosts, core 1's port, and the firmware package reader |
+| `crates/fs`, `link`, `playback`, `tags`, `playlist`, `eq`, `theater`, `cover`, `lyrics`, `bt`, `usb`, `update` | One host-testable crate per domain: file systems, core 0's half of the core-1 ABI, the player, tag readers, M3U import, EQ design, theater colours, JPEG covers, the LRC and SYLT parser, the Bluetooth link, USB disk mode, the stock update path |
+| `crates/ui`, `ui-assets`, `ui-sim` | The interface, its generated fonts and icon masks, and the host simulator that writes the goldens |
+| `crates/rt` | Interrupt priorities, the engine lock and the queues between contexts |
+| `crates/core1-emu` | Host tests that run the built core-1 programs under Unicorn |
+| `core1` | The decoder programs ([ABI.md](core1/ABI.md), [PORTING.md](core1/PORTING.md)) |
+| `device` | The module 0 binary and its linker script `neo.ld` |
+| `tools` | `pack.py` packs the device ELF and ten core-1 programs into a DP3 image; `core1_programs.py` and `overlays.py` place modules 71 to 80 and 39; `build-device.sh` and `overlay_link.py` link module 0 twice and check the overlays; `ram_map.py`, `flash_gate.py`; `gen_font.py`, `gen_ui_assets.py`, `gen_sort_fixture.py`, `ui_review_sheet.py` and `readme_screens.py` write generated sources and figures |
+| `tests` | The emulated player (`machine.py`) and the 25 `test_*.py` suites; `stock_*.py` record stock's routines |
+| `fuzz` | 6 fuzz targets |
+| `ref` | Inputs: the stock V137 image, the two old CE images the asset generator reads, the Rockusb recovery review, the reverse-engineering notes the code cites, and the font files |
+| `release` | The current image, `neo.img`, and its `sha256sum` file |
+| `PINS.txt` | The image hash a build must reproduce |
+
+The fixture generators in `crates/eq/tools`, `crates/playlist/tools` and `crates/theater/tools` read the earlier binary-patch tree, which is no longer in the repository. It is at commit `a790264` on `dev`. The committed fixtures stay valid without it.
+
+## Build and test
+
+The toolchain is pinned in `rust-toolchain.toml`, and rustup installs it. The core-1 programs need `arm-none-eabi-gcc` 13.2.1 with newlib, as Ubuntu 24.04 ships it. The Python tests need `unicorn` 2.1.4 and `capstone` 5.0.7. `test_play.py` also needs the core-1 test vectors, which need ffmpeg.
+
+```sh
+cd firmware
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo clippy --release -p neo-device --target thumbv7m-none-eabi -- -D warnings
+cargo clippy --release -p neo-device --target thumbv7m-none-eabi --features read-only -- -D warnings
+cargo test
+cargo test -p neo-hal --no-default-features
+./build.sh --check
+python3 tools/gen_sort_fixture.py --check
+python3 tests/test_pack.py
+python3 -m pytest -q tests/test_flash_gate.py tests/test_overlay_link.py tests/test_ram_map.py tests/test_release_image.py
+python3 tests/stock_oracle.py --check
+python3 tests/test_boot.py
+make -C core1 vectors
+python3 tests/test_play.py
+python3 tests/test_latency.py
+python3 tests/test_settings_write.py
+python3 tests/test_library.py
+python3 tests/test_ui.py
+python3 tests/test_eq.py
+cargo run -p neo-ui-sim -- --check
+```
+
+`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree.
+
+## Documentation
+
+| To | Read |
+| --- | --- |
+| Understand the boot contract, clocks, power and RAM | [DESIGN.md](DESIGN.md) |
+| Add a decoder | [core1/PORTING.md](core1/PORTING.md), [core1/ABI.md](core1/ABI.md) |
+| Check a hardware fact the code cites | [ref/analysis](ref/analysis) |
+| Recover a unit with Rockusb | [ref/FLASH_REVIEW.md](ref/FLASH_REVIEW.md) |
+| Read the pinned toolchain and image hash | [rust-toolchain.toml](rust-toolchain.toml), [PINS.txt](PINS.txt) |
+
+## License
+
+GPL-3.0-or-later, like the rest of this repository.

@@ -1,0 +1,1179 @@
+//! The interface's own state: the screen stack, list cursors, focus mode,
+//! the lock, the title scroll clock and the Bluetooth indicator. Inputs go
+//! in, [`Command`]s come out; nothing here touches the framebuffer.
+
+use crate::input::{Button, Gestures, Input, Raw, Speed, list_steps};
+use crate::state::{
+    AppState, BtAutoOff, CHECKS, ClockSet, Command, DacFilter, EntryKind, EqEdit, Initial,
+    PlayMode, PowerProfile, QUEUE,
+};
+
+/// Idle time after which focus mode hides the player's controls.
+pub const FOCUS_HIDE_MS: u32 = 5_000;
+/// Pause before a long title starts to scroll, and again at its end.
+pub const DWELL_MS: u32 = 1_500;
+/// Title scroll speed.
+pub const SCROLL_PX_PER_S: u32 = 30;
+/// How long the Bluetooth toast stays up after the long press.
+pub const TOAST_MS: u32 = 1_500;
+/// Power held this long before the Bluetooth indicator shows.
+pub const HOLD_HINT_MS: u32 = 150;
+/// Lyrics: the distance between two lines, and how long the lines take
+/// to scroll one line on when the next starts.
+pub const LYRIC_PITCH: i16 = 24;
+pub const LYRIC_SCROLL_MS: u32 = 300;
+/// The wheel at rest this long on the preset list plays the preset under
+/// the cursor. Core 1 lets a new curve settle unheard for 120 ms
+/// (`neo_playback::AUDITION_WARM_MS`) before it crossfades in, so it is
+/// heard about 250 ms after the wheel stops.
+pub const AUDITION_REST_MS: u32 = 100;
+/// The editor's step per detent, tenths of a dB, and per detent of a
+/// fast turn ([`Speed::Fast`], [`Gestures::wheel_speed`]).
+pub const EQ_STEP: i16 = 5;
+pub const EQ_FAST_STEP: i16 = 10;
+/// The equalizer editor's rows.
+pub const EQ_ROWS: [EqRow; 5] = [
+    EqRow::Tone,
+    EqRow::Bands,
+    EqRow::Preamp,
+    EqRow::Flat,
+    EqRow::Delete,
+];
+
+/// Pixels a title `overflow` px wider than its box has scrolled after
+/// `elapsed_ms`: a dwell at the start, a steady scroll to the end, a dwell
+/// there, then back to the start.
+pub fn scroll_offset(overflow: i16, elapsed_ms: u32) -> i16 {
+    if overflow <= 0 {
+        return 0;
+    }
+    let overflow = overflow as u32;
+    let travel = overflow * 1000 / SCROLL_PX_PER_S;
+    let t = elapsed_ms % (DWELL_MS + travel + DWELL_MS);
+    let px = t.saturating_sub(DWELL_MS) * SCROLL_PX_PER_S / 1000;
+    px.min(overflow) as i16
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Screen {
+    Home,
+    Browse,
+    Playlists,
+    Settings,
+    Eq,
+    DacFilter,
+    Power,
+    /// Balance's 25 steps, from Settings.
+    Balance,
+    /// The equalizer editor, from the preset list's last row.
+    EqEdit,
+    NowPlaying,
+    TrackInfo,
+    /// The tracks queued to play next, from Now Playing.
+    Queue,
+    /// Bluetooth's switch, device, pairing and auto-off, from Settings.
+    Bluetooth,
+    /// The devices a scan finds, from Bluetooth.
+    BtScan,
+    /// The date, the time and their format, from Settings.
+    Clock,
+    /// The hardware checks and their code, from Settings.
+    SelfCheck,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HomeItem {
+    NowPlaying,
+    Music,
+    Playlists,
+    Queue,
+    Equalizer,
+    Settings,
+}
+
+/// Home's rows: the library's four, then, under Sound, the equalizer and
+/// Settings ([`HOME_SOUND`]).
+pub const HOME: [HomeItem; 6] = [
+    HomeItem::NowPlaying,
+    HomeItem::Music,
+    HomeItem::Playlists,
+    HomeItem::Queue,
+    HomeItem::Equalizer,
+    HomeItem::Settings,
+];
+
+/// The first of Home's rows in its Sound group.
+pub const HOME_SOUND: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsItem {
+    Eq,
+    DacFilter,
+    Power,
+    Bluetooth,
+    Clock,
+    Menu,
+    Player,
+    Focus,
+    PlayMode,
+    Gain,
+    Balance,
+    SelfCheck,
+}
+
+pub const SETTINGS: [SettingsItem; 12] = [
+    SettingsItem::Eq,
+    SettingsItem::DacFilter,
+    SettingsItem::Power,
+    SettingsItem::Bluetooth,
+    SettingsItem::Clock,
+    SettingsItem::Menu,
+    SettingsItem::Player,
+    SettingsItem::Focus,
+    SettingsItem::PlayMode,
+    SettingsItem::Gain,
+    SettingsItem::Balance,
+    SettingsItem::SelfCheck,
+];
+
+/// The Bluetooth screen's rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BtRow {
+    Power,
+    /// The saved device and its link; OK connects to it.
+    Device,
+    Pair,
+    Forget,
+    AutoOff,
+}
+
+pub const BT_ROWS: [BtRow; 5] = [
+    BtRow::Power,
+    BtRow::Device,
+    BtRow::Pair,
+    BtRow::Forget,
+    BtRow::AutoOff,
+];
+
+/// The Clock screen's rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ClockRow {
+    Date,
+    Time,
+    Format,
+}
+
+pub const CLOCK_ROWS: [ClockRow; 3] = [ClockRow::Date, ClockRow::Time, ClockRow::Format];
+
+/// The time a clock that was never set shows on the Clock screen: the
+/// clock chip's own default (`neo_hal::rtc::DEFAULT`).
+pub const CLOCK_DEFAULT: ClockSet = ClockSet {
+    year: 2026,
+    month: 6,
+    day: 26,
+    hour: 12,
+    minute: 0,
+};
+
+/// The Clock screen's edit of the date (fields 0 to 2: year, month,
+/// day) or the time (3 and 4: hour, minute): the wheel sets the field,
+/// OK goes to the next and, after the last, sets the clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ClockEdit {
+    pub set: ClockSet,
+    pub field: u8,
+    last: u8,
+}
+
+impl ClockEdit {
+    fn turn(&mut self, steps: i8) {
+        let s = &mut self.set;
+        let d = i32::from(steps);
+        let wrap =
+            |v: u8, lo: i32, hi: i32| ((i32::from(v) + d - lo).rem_euclid(hi - lo + 1) + lo) as u8;
+        match self.field {
+            0 => s.year = (i32::from(s.year) + d).clamp(2000, 2099) as u16,
+            1 => s.month = wrap(s.month, 1, 12),
+            2 => {
+                s.day = wrap(
+                    s.day,
+                    1,
+                    i32::from(neo_core::calendar::month_days(s.year, s.month)),
+                )
+            }
+            3 => s.hour = wrap(s.hour, 0, 23),
+            _ => s.minute = wrap(s.minute, 0, 59),
+        }
+        s.day = s.day.min(neo_core::calendar::month_days(s.year, s.month));
+    }
+}
+
+/// Balance's steps, left louder first.
+pub const BALANCE_STEPS: usize = 25;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EqRow {
+    Tone,
+    Bands,
+    Preamp,
+    Flat,
+    /// Only for the listener's own presets.
+    Delete,
+}
+
+/// What the editor's wheel moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EqMode {
+    /// The rows.
+    #[default]
+    Rows,
+    /// The five tone controls.
+    Tone,
+    /// The 31 bands.
+    Bands,
+}
+
+/// The EQ screens' own state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct EqUi {
+    pub mode: EqMode,
+    /// The tone control or band the wheel stands on.
+    pub tone: u8,
+    pub band: u8,
+    /// OK took hold of it, or of the preamp row: the wheel sets its value.
+    pub grabbed: bool,
+    /// Delete was pressed once and waits for a second press.
+    pub armed: bool,
+    /// The EQ is off for now, to compare (OK held with Power).
+    pub compare: bool,
+    /// When the wheel last moved the preset list's cursor, until the row
+    /// under it plays.
+    rest: Option<u32>,
+    /// The row playing on the preset list.
+    heard: u16,
+}
+
+/// What the EQ graph shows (the firmware computes its curve).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EqShown {
+    /// The preset list's row.
+    Row(usize),
+    /// What plays.
+    Current,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Level {
+    pub screen: Screen,
+    pub cursor: u16,
+    /// First visible row.
+    pub top: u16,
+}
+
+impl Level {
+    const fn new(screen: Screen) -> Self {
+        Self {
+            screen,
+            cursor: 0,
+            top: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Toast {
+    /// Bluetooth switched on (true) or off.
+    Bluetooth(bool),
+    /// A track was queued, or the queue was full.
+    Queue(Queued),
+    /// Now Playing shows the lyrics (true) or the cover.
+    Lyrics(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Queued {
+    /// "Play next": at the queue's head.
+    Next,
+    /// "Add to queue": at its tail.
+    Added,
+    /// The queue holds [`QUEUE`] tracks already.
+    Full,
+}
+
+const DEPTH: usize = 8;
+
+#[derive(Clone, Debug)]
+pub struct Ui {
+    stack: [Level; DEPTH],
+    depth: usize,
+    /// Browse cursors of the folders above the one shown.
+    folder_cursors: [u16; DEPTH],
+    gestures: Gestures,
+    last_input: u32,
+    hidden: bool,
+    locked: bool,
+    scroll_since: u32,
+    track: Option<u32>,
+    toast: Option<(Toast, u32)>,
+    /// The initial the jump by letter landed on, shown while OK is held.
+    letter: Option<Initial>,
+    lyric: LyricClock,
+    eq: EqUi,
+    /// The Clock screen's edit, while one is under way.
+    clock: Option<ClockEdit>,
+    /// What takes the lists' inputs and the jump by letter: [`Ui::lists_input`],
+    /// or the device's way to it (its "browse" overlay).
+    lists: ListsPart,
+}
+
+/// What takes the inputs of the lists (browsing, Settings, the queue and
+/// the pickers) and the jump by letter.
+pub type ListsPart = fn(&mut Ui, Input, u32, &AppState) -> Option<Command>;
+
+/// Which lyric line Now Playing shows, and when it took over from the
+/// line before, for the scroll between them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LyricClock {
+    track: Option<u32>,
+    /// The line, -1 before the first.
+    line: i32,
+    from: i32,
+    since: u32,
+}
+
+pub(crate) fn next_mode(mode: PlayMode) -> PlayMode {
+    match mode {
+        PlayMode::Once => PlayMode::All,
+        PlayMode::All => PlayMode::One,
+        PlayMode::One => PlayMode::Shuffle,
+        PlayMode::Shuffle => PlayMode::Once,
+    }
+}
+
+fn next_auto_off(v: BtAutoOff) -> BtAutoOff {
+    match v {
+        BtAutoOff::Min5 => BtAutoOff::Min10,
+        BtAutoOff::Min10 => BtAutoOff::Never,
+        BtAutoOff::Never => BtAutoOff::Min5,
+    }
+}
+
+/// The command `input` gives with the interface neither locked nor hidden
+/// by focus mode, where it is the same on every screen, or on Now Playing
+/// (`now_playing`): the keys' handler acts on it before the interface has
+/// seen the input, so the sound changes at once.
+pub fn audible(input: Input, now_playing: bool) -> Option<Command> {
+    match input {
+        Input::Long(Button::VolUp) => Some(Command::Next),
+        Input::Long(Button::VolDown) => Some(Command::Prev),
+        Input::Press(Button::VolUp) => Some(Command::Volume(1)),
+        Input::Press(Button::VolDown) => Some(Command::Volume(-1)),
+        Input::Wheel(steps) if now_playing => Some(Command::Volume(steps)),
+        Input::Press(Button::Ok) if now_playing => Some(Command::TogglePause),
+        _ => None,
+    }
+}
+
+impl Ui {
+    pub fn new(now: u32) -> Self {
+        Self::with_lists(now, Self::lists_input)
+    }
+
+    /// A [`Ui`] whose lists' inputs go to `lists`, which is
+    /// [`Ui::lists_input`] or calls it: the device keeps that code in an
+    /// overlay.
+    pub fn with_lists(now: u32, lists: ListsPart) -> Self {
+        Self {
+            stack: [Level::new(Screen::Home); DEPTH],
+            depth: 1,
+            folder_cursors: [0; DEPTH],
+            gestures: Gestures::default(),
+            last_input: now,
+            hidden: false,
+            locked: false,
+            scroll_since: now,
+            track: None,
+            toast: None,
+            letter: None,
+            lyric: LyricClock::default(),
+            // The bands start on 1 kHz.
+            eq: EqUi {
+                band: 17,
+                ..EqUi::default()
+            },
+            clock: None,
+            lists,
+        }
+    }
+
+    /// Hands the lists' inputs to `lists` from now on.
+    pub fn set_lists(&mut self, lists: ListsPart) {
+        self.lists = lists;
+    }
+
+    /// The input of a list, or the jump by letter, which the lists take.
+    pub fn lists_input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
+        match input {
+            Input::Letter(steps) => self.jump(steps, state, now),
+            _ => self.list_input(input, now, state),
+        }
+    }
+
+    /// The EQ screens' state.
+    pub fn eq(&self) -> &EqUi {
+        &self.eq
+    }
+
+    /// What the EQ graph shows, on the EQ screens.
+    pub fn eq_shown(&self) -> Option<EqShown> {
+        match self.screen() {
+            Screen::Eq => Some(EqShown::Row(usize::from(self.level().cursor))),
+            Screen::EqEdit => Some(EqShown::Current),
+            _ => None,
+        }
+    }
+
+    /// The screen's code is in one of the device's overlays: the EQ
+    /// screens' and the other lists Settings opens in "eq", the
+    /// [`Ui::setup`] screens in theirs and the [`Ui::browse`] screens in
+    /// "browse". Only Now playing is not.
+    pub fn overlaid(&self) -> bool {
+        self.screen() != Screen::NowPlaying
+    }
+
+    /// The library's lists, Settings, the queue and Track info, whose code
+    /// is in the device's "browse" overlay.
+    pub fn browse(&self) -> bool {
+        matches!(
+            self.screen(),
+            Screen::Home
+                | Screen::Browse
+                | Screen::Playlists
+                | Screen::Settings
+                | Screen::Queue
+                | Screen::TrackInfo
+        )
+    }
+
+    /// The Bluetooth and Clock screens, whose code is in the device's
+    /// "setup" overlay.
+    pub fn setup(&self) -> bool {
+        matches!(
+            self.screen(),
+            Screen::Bluetooth | Screen::BtScan | Screen::Clock | Screen::SelfCheck
+        )
+    }
+
+    /// The Clock screen's edit, while one is under way.
+    pub fn clock_edit(&self) -> Option<ClockEdit> {
+        self.clock
+    }
+
+    /// The editor's rows: Delete only for the listener's own presets.
+    pub fn eq_rows(state: &AppState) -> usize {
+        EQ_ROWS.len() - usize::from(!state.eq.custom)
+    }
+
+    /// Where the lyrics stand at `now`: the line playing (-1 before the
+    /// first) and how far, in pixels, the lines still sit below (or
+    /// above, when negative) their places as they scroll there. The
+    /// scroll covers at most one line and slows as it ends. Until a tick
+    /// has followed `track`, the lines stand still at `current`.
+    pub fn lyric_scroll(&self, now: u32, track: u32, current: Option<usize>) -> (i32, i16) {
+        let l = &self.lyric;
+        if l.track != Some(track) {
+            return (current.map_or(-1, |c| c as i32), 0);
+        }
+        let t = now.wrapping_sub(l.since);
+        if l.from == l.line || t >= LYRIC_SCROLL_MS {
+            return (l.line, 0);
+        }
+        let left = i64::from(LYRIC_SCROLL_MS - t);
+        let total = i64::from(LYRIC_SCROLL_MS);
+        let px = i64::from(LYRIC_PITCH) * left * left / (total * total);
+        let px = if l.line > l.from { px } else { -px };
+        (l.line, px as i16)
+    }
+
+    /// Milliseconds since the lyric line playing took over: the clock of
+    /// its own scroll when it is too wide.
+    pub fn lyric_elapsed(&self, now: u32) -> u32 {
+        now.wrapping_sub(self.lyric.since)
+    }
+
+    pub fn level(&self) -> &Level {
+        &self.stack[self.depth - 1]
+    }
+
+    pub fn screen(&self) -> Screen {
+        self.level().screen
+    }
+
+    /// The screens from the bottom of the stack up.
+    pub fn stack(&self) -> &[Level] {
+        &self.stack[..self.depth]
+    }
+
+    /// Focus mode has hidden the player's controls.
+    pub fn focus_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// When focus mode (`focus`, the setting) will hide the controls if
+    /// no input comes first, or `None` if it is not counting.
+    pub fn hides_at(&self, focus: bool) -> Option<u32> {
+        (focus && self.screen() == Screen::NowPlaying && !self.hidden && !self.locked)
+            .then(|| self.last_input.wrapping_add(FOCUS_HIDE_MS))
+    }
+
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// Milliseconds since the scrolling text last restarted.
+    pub fn scroll_elapsed(&self, now: u32) -> u32 {
+        now.wrapping_sub(self.scroll_since)
+    }
+
+    pub fn toast(&self, now: u32) -> Option<Toast> {
+        self.toast
+            .filter(|&(_, until)| now.wrapping_sub(until) as i32 <= 0)
+            .map(|(t, _)| t)
+    }
+
+    /// How far Power has been held toward its long press (0..=1000), once
+    /// it has been held long enough to mean it.
+    pub fn power_hold(&self, now: u32) -> Option<u16> {
+        match self.gestures.holding(now) {
+            Some((Button::Power, held)) if held >= HOLD_HINT_MS => Some(
+                (held.min(crate::input::LONG_PRESS_MS) * 1000 / crate::input::LONG_PRESS_MS) as u16,
+            ),
+            _ => None,
+        }
+    }
+
+    /// The initial the jump by letter landed on, while OK is still held.
+    pub fn letter(&self) -> Option<Initial> {
+        self.letter.filter(|_| self.gestures.chord())
+    }
+
+    pub fn raw(&mut self, raw: Raw, now: u32, state: &AppState) -> Option<Command> {
+        if raw == Raw::Up(Button::Ok) {
+            self.letter = None;
+        }
+        let input = self.gestures.raw(raw, now)?;
+        self.input(input, now, state)
+    }
+
+    /// Call every frame: long presses, focus mode's idle hide, the scroll
+    /// clock's restart on a new track.
+    pub fn tick(&mut self, now: u32, state: &AppState) -> Option<Command> {
+        self.follow_lyrics(now, state);
+        let track = state.playing.map(|p| p.track);
+        if track != self.track {
+            self.track = track;
+            if self.screen() == Screen::NowPlaying {
+                self.scroll_since = now;
+            }
+        }
+        if self.screen() == Screen::NowPlaying
+            && state.settings.focus
+            && !self.hidden
+            && !self.locked
+            && now.wrapping_sub(self.last_input) >= FOCUS_HIDE_MS
+        {
+            self.hidden = true;
+            self.scroll_since = now;
+        }
+        if let Some(cmd) = self.audition(now) {
+            return Some(cmd);
+        }
+        let input = self.gestures.tick(now)?;
+        self.input(input, now, state)
+    }
+
+    /// The preset under the cursor, once the wheel has rested on it.
+    fn audition(&mut self, now: u32) -> Option<Command> {
+        let at = self.eq.rest?;
+        if self.screen() != Screen::Eq {
+            self.eq.rest = None;
+            return None;
+        }
+        if now.wrapping_sub(at) < AUDITION_REST_MS {
+            return None;
+        }
+        self.eq.rest = None;
+        let row = self.level().cursor;
+        if row == self.eq.heard {
+            return None;
+        }
+        self.eq.heard = row;
+        Some(Command::AuditionEq(usize::from(row)))
+    }
+
+    /// Notes a new lyric line, so the lines scroll to it; a new track's
+    /// lyrics start where they are, with no scroll.
+    fn follow_lyrics(&mut self, now: u32, state: &AppState) {
+        let Some((track, lyrics)) = state.playing.and_then(|p| Some((p.track, p.lyrics?))) else {
+            self.lyric.track = None;
+            return;
+        };
+        let line = lyrics.current.map_or(-1, |c| c as i32);
+        let l = &mut self.lyric;
+        if l.track != Some(track) {
+            *l = LyricClock {
+                track: Some(track),
+                line,
+                from: line,
+                since: now,
+            };
+        } else if l.line != line {
+            (l.from, l.line, l.since) = (l.line, line, now);
+        }
+    }
+
+    pub fn input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
+        match input {
+            Input::Press(Button::Power) => {
+                self.locked = !self.locked;
+                self.last_input = now;
+                return None;
+            }
+            Input::Long(Button::Power) => {
+                self.toast = Some((Toast::Bluetooth(!state.bluetooth), now + TOAST_MS));
+                return Some(Command::ToggleBluetooth);
+            }
+            _ if self.locked => return None,
+            _ => {}
+        }
+        self.last_input = now;
+        if self.hidden {
+            // The first press after focus mode hid the controls only wakes.
+            self.hidden = false;
+            self.scroll_since = now;
+            return None;
+        }
+        match input {
+            Input::Long(Button::Back) => {
+                self.depth = 1;
+                self.scroll_since = now;
+                return None;
+            }
+            Input::Press(Button::Play) => return Some(Command::TogglePause),
+            Input::Press(Button::Next) => return Some(Command::Next),
+            Input::Press(Button::Prev) => return Some(Command::Prev),
+            Input::Long(Button::Next) => return Some(Command::Seek(10)),
+            Input::Long(Button::Prev) => return Some(Command::Seek(-10)),
+            // The Neo's hold-to-skip, as NeoPod has it.
+            Input::Long(Button::VolUp) => return Some(Command::Next),
+            Input::Long(Button::VolDown) => return Some(Command::Prev),
+            Input::Press(Button::VolUp) => return Some(Command::Volume(1)),
+            Input::Press(Button::VolDown) => return Some(Command::Volume(-1)),
+            // OK held and Power in the editor: hear the EQ off, to compare.
+            Input::WithOk(Button::Power) if self.screen() == Screen::EqEdit => {
+                self.eq.compare = !self.eq.compare;
+                return Some(Command::CompareEq(self.eq.compare));
+            }
+            // OK held and Power on Now Playing: the lyrics or the cover.
+            Input::WithOk(Button::Power) => {
+                if self.screen() != Screen::NowPlaying {
+                    return None;
+                }
+                let on = !state.settings.lyrics;
+                self.toast = Some((Toast::Lyrics(on), now + TOAST_MS));
+                return Some(Command::SetLyrics(on));
+            }
+            Input::WithOk(button) => return self.enqueue(button == Button::VolUp, state, now),
+            Input::Letter(_) if self.screen() == Screen::NowPlaying => {
+                self.push(Screen::Queue, now);
+                return None;
+            }
+            Input::Letter(_) => return (self.lists)(self, input, now, state),
+            _ => {}
+        }
+        match self.screen() {
+            Screen::NowPlaying => match input {
+                Input::Wheel(steps) => Some(Command::Volume(steps)),
+                Input::Press(Button::Ok) => Some(Command::TogglePause),
+                Input::Press(Button::Back) | Input::Long(Button::Ok) => {
+                    self.pop(now);
+                    None
+                }
+                _ => None,
+            },
+            Screen::EqEdit if self.eq.mode != EqMode::Rows || self.eq.grabbed => {
+                self.eq_input(input, state)
+            }
+            Screen::Clock if self.clock.is_some() => self.clock_input(input),
+            Screen::TrackInfo => {
+                if matches!(
+                    input,
+                    Input::Press(Button::Ok | Button::Back) | Input::Long(Button::Ok)
+                ) {
+                    self.pop(now);
+                }
+                None
+            }
+            _ => (self.lists)(self, input, now, state),
+        }
+    }
+
+    /// The editor's wheel and OK while a mode or a grab holds them.
+    fn eq_input(&mut self, input: Input, state: &AppState) -> Option<Command> {
+        let fast = self.gestures.wheel_speed() == Speed::Fast;
+        let e = &mut self.eq;
+        match input {
+            Input::Wheel(steps) if e.grabbed => {
+                let step = if fast { EQ_FAST_STEP } else { EQ_STEP };
+                let delta = i16::from(steps) * step;
+                Some(Command::EditEq(match e.mode {
+                    EqMode::Tone => EqEdit::Tone(e.tone, delta),
+                    EqMode::Bands => EqEdit::Band(e.band, delta),
+                    EqMode::Rows => {
+                        // The preamp: fixed in half dBs up to 0, then Auto.
+                        let from = if state.eq.preamp_auto {
+                            if steps > 0 {
+                                return None;
+                            }
+                            // A step below the automatic value, on the half dB.
+                            state.eq.preamp / EQ_STEP * EQ_STEP
+                        } else {
+                            state.eq.preamp
+                        };
+                        let to = from + i16::from(steps) * EQ_STEP;
+                        EqEdit::Preamp((to <= 0).then_some(to.max(-240)))
+                    }
+                }))
+            }
+            Input::Wheel(steps) => {
+                let (at, len) = match e.mode {
+                    EqMode::Tone => (&mut e.tone, 5),
+                    _ => (&mut e.band, 31),
+                };
+                *at = (i16::from(*at) + i16::from(steps)).clamp(0, len - 1) as u8;
+                None
+            }
+            Input::Press(Button::Ok) => {
+                e.grabbed = !e.grabbed;
+                None
+            }
+            Input::Press(Button::Back) | Input::Long(Button::Ok) => {
+                if e.grabbed && e.mode != EqMode::Rows {
+                    e.grabbed = false;
+                } else {
+                    (e.grabbed, e.mode) = (false, EqMode::Rows);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// The wheel sets the field, OK goes to the next and sets the clock
+    /// after the last, Back leaves the clock as it was.
+    fn clock_input(&mut self, input: Input) -> Option<Command> {
+        let e = self.clock.as_mut()?;
+        match input {
+            Input::Wheel(steps) => e.turn(steps),
+            Input::Press(Button::Ok) if e.field < e.last => e.field += 1,
+            Input::Press(Button::Ok) => {
+                let set = e.set;
+                self.clock = None;
+                return Some(Command::SetClock(set));
+            }
+            Input::Press(Button::Back) | Input::Long(Button::Ok) => self.clock = None,
+            _ => {}
+        }
+        None
+    }
+
+    fn list_input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
+        let screen = self.screen();
+        match input {
+            Input::Wheel(steps) => {
+                let len = list_len(screen, state);
+                let speed = self.gestures.wheel_speed();
+                let rows = list_steps(steps, speed, len, usize::from(visible_rows(screen)));
+                self.move_cursor(rows, len, now);
+                if screen == Screen::Eq {
+                    self.eq.rest = Some(now);
+                }
+                self.eq.armed = false;
+                None
+            }
+            Input::Press(Button::Back) if screen == Screen::BtScan => {
+                self.pop(now);
+                Some(Command::BtScan(false))
+            }
+            Input::Press(Button::Back) if screen == Screen::Eq => {
+                self.pop(now);
+                Some(Command::RestoreEq)
+            }
+            Input::Press(Button::Back) if screen == Screen::EqEdit => {
+                // The list, on what plays: an edit may have made it a
+                // new row.
+                self.pop(now);
+                let row = state.eq.committed;
+                self.set_cursor(row as u16, list_len(Screen::Eq, state), now);
+                (self.eq.heard, self.eq.rest) = (row as u16, None);
+                let compare = core::mem::take(&mut self.eq.compare);
+                compare.then_some(Command::CompareEq(false))
+            }
+            Input::Press(Button::Back) => {
+                if screen == Screen::Browse && state.library.depth > 0 {
+                    let depth = usize::from(state.library.depth);
+                    let cursor = self.folder_cursors[(depth - 1).min(DEPTH - 1)];
+                    self.set_cursor(
+                        cursor,
+                        list_len(screen, state).max(usize::from(cursor) + 1),
+                        now,
+                    );
+                    return Some(Command::ParentFolder);
+                }
+                self.pop(now);
+                None
+            }
+            Input::Press(Button::Ok) => self.activate(state, now),
+            // On Home's Now Playing row, holding OK opens the track's info.
+            Input::Long(Button::Ok)
+                if screen == Screen::Home
+                    && HOME[usize::from(self.level().cursor)] == HomeItem::NowPlaying =>
+            {
+                if state.playing.is_some() {
+                    self.push(Screen::TrackInfo, now);
+                }
+                None
+            }
+            // The Neo has no Back key: holding OK goes back.
+            Input::Long(Button::Ok) => self.list_input(Input::Press(Button::Back), now, state),
+            _ => None,
+        }
+    }
+
+    /// The EQ's preset list, on the row that plays.
+    fn open_eq(&mut self, state: &AppState, now: u32) {
+        self.push(Screen::Eq, now);
+        let row = state.eq.committed;
+        self.set_cursor(row as u16, list_len(Screen::Eq, state), now);
+        self.eq.heard = row as u16;
+        self.eq.rest = None;
+    }
+
+    fn activate(&mut self, state: &AppState, now: u32) -> Option<Command> {
+        let cursor = usize::from(self.level().cursor);
+        let s = &state.settings;
+        match self.screen() {
+            Screen::Home => match HOME[cursor] {
+                HomeItem::NowPlaying => {
+                    if state.playing.is_some() {
+                        self.push(Screen::NowPlaying, now);
+                    }
+                    None
+                }
+                HomeItem::Music => {
+                    self.push(Screen::Browse, now);
+                    Some(Command::BrowseRoot)
+                }
+                HomeItem::Playlists => {
+                    self.push(Screen::Playlists, now);
+                    None
+                }
+                HomeItem::Queue => {
+                    self.push(Screen::Queue, now);
+                    None
+                }
+                HomeItem::Equalizer => {
+                    self.open_eq(state, now);
+                    None
+                }
+                HomeItem::Settings => {
+                    self.push(Screen::Settings, now);
+                    None
+                }
+            },
+            Screen::Browse => {
+                let entry = state.library.entry(cursor)?;
+                if entry.kind == EntryKind::Track {
+                    self.push(Screen::NowPlaying, now);
+                } else {
+                    let depth = usize::from(state.library.depth).min(DEPTH - 1);
+                    self.folder_cursors[depth] = cursor as u16;
+                    self.set_cursor(0, 1, now);
+                }
+                Some(Command::OpenEntry(cursor))
+            }
+            Screen::Playlists => {
+                state.playlists.get(cursor)?;
+                self.push(Screen::Browse, now);
+                Some(Command::OpenPlaylist(cursor))
+            }
+            Screen::Settings => match SETTINGS[cursor] {
+                SettingsItem::Eq => {
+                    self.open_eq(state, now);
+                    None
+                }
+                SettingsItem::DacFilter => {
+                    self.push(Screen::DacFilter, now);
+                    let i = DacFilter::ALL
+                        .iter()
+                        .position(|&f| f == s.dac_filter)
+                        .unwrap_or(0);
+                    self.set_cursor(i as u16, DacFilter::ALL.len(), now);
+                    None
+                }
+                SettingsItem::Power => {
+                    self.push(Screen::Power, now);
+                    let i = PowerProfile::matching(s.power)
+                        .and_then(|p| PowerProfile::ALL.iter().position(|&q| q == p))
+                        .unwrap_or(0);
+                    self.set_cursor(i as u16, PowerProfile::ALL.len(), now);
+                    None
+                }
+                SettingsItem::Bluetooth => {
+                    self.push(Screen::Bluetooth, now);
+                    None
+                }
+                SettingsItem::Clock => {
+                    self.push(Screen::Clock, now);
+                    None
+                }
+                SettingsItem::Menu => Some(Command::SetMenu(s.menu.next())),
+                SettingsItem::Player => Some(Command::SetPlayer(s.player.next())),
+                SettingsItem::Focus => Some(Command::SetFocus(!s.focus)),
+                SettingsItem::PlayMode => Some(Command::SetPlayMode(next_mode(s.play_mode))),
+                SettingsItem::Gain => Some(Command::SetGain(!s.gain_high)),
+                SettingsItem::Balance => {
+                    self.push(Screen::Balance, now);
+                    self.set_cursor((s.balance + 12) as u16, BALANCE_STEPS, now);
+                    None
+                }
+                SettingsItem::SelfCheck => {
+                    self.push(Screen::SelfCheck, now);
+                    Some(Command::SelfCheck)
+                }
+            },
+            Screen::SelfCheck => Some(Command::SelfCheck),
+            Screen::Eq if cursor == state.eq.edit_row() => {
+                self.push(Screen::EqEdit, now);
+                self.eq = EqUi {
+                    band: self.eq.band,
+                    tone: self.eq.tone,
+                    ..EqUi::default()
+                };
+                Some(Command::RestoreEq)
+            }
+            Screen::Eq => {
+                self.pop(now);
+                Some(Command::SetEq(cursor))
+            }
+            Screen::EqEdit => match EQ_ROWS[cursor.min(EQ_ROWS.len() - 1)] {
+                EqRow::Tone => {
+                    self.eq.mode = EqMode::Tone;
+                    None
+                }
+                EqRow::Bands => {
+                    self.eq.mode = EqMode::Bands;
+                    None
+                }
+                EqRow::Preamp => {
+                    self.eq.grabbed = true;
+                    None
+                }
+                EqRow::Flat => Some(Command::EditEq(EqEdit::Flat)),
+                EqRow::Delete if !self.eq.armed => {
+                    self.eq.armed = true;
+                    None
+                }
+                EqRow::Delete => {
+                    self.eq.armed = false;
+                    self.pop(now);
+                    self.set_cursor(0, list_len(Screen::Eq, state), now);
+                    self.eq.heard = 0;
+                    Some(Command::EditEq(EqEdit::Delete))
+                }
+            },
+            Screen::Bluetooth => {
+                let on = state.bluetooth;
+                let saved = state.bt.device.is_some();
+                match BT_ROWS[cursor] {
+                    BtRow::Power => {
+                        self.toast = Some((Toast::Bluetooth(!on), now + TOAST_MS));
+                        Some(Command::ToggleBluetooth)
+                    }
+                    BtRow::Device => (on && saved).then_some(Command::BtReconnect),
+                    BtRow::Pair if on => {
+                        self.push(Screen::BtScan, now);
+                        Some(Command::BtScan(true))
+                    }
+                    BtRow::Pair => None,
+                    BtRow::Forget => saved.then_some(Command::BtForget),
+                    BtRow::AutoOff => Some(Command::SetBtAutoOff(next_auto_off(s.bt_auto_off))),
+                }
+            }
+            Screen::BtScan if cursor < state.bt.found.len() => {
+                self.pop(now);
+                Some(Command::BtPair(cursor))
+            }
+            Screen::BtScan => (!state.bt.scanning).then_some(Command::BtScan(true)),
+            Screen::Clock => {
+                let (first, last) = match CLOCK_ROWS[cursor] {
+                    ClockRow::Date => (0, 2),
+                    ClockRow::Time => (3, 4),
+                    ClockRow::Format => return Some(Command::SetClock24(!s.clock_24h)),
+                };
+                let mut set = CLOCK_DEFAULT;
+                if let (Some((year, month, day)), Some((hour, minute))) = (state.date, state.clock)
+                {
+                    set = ClockSet {
+                        year,
+                        month,
+                        day,
+                        hour,
+                        minute,
+                    };
+                }
+                self.clock = Some(ClockEdit {
+                    set,
+                    field: first,
+                    last,
+                });
+                None
+            }
+            Screen::DacFilter => Some(Command::SetDacFilter(DacFilter::ALL[cursor])),
+            Screen::Power => Some(Command::SetPower(PowerProfile::ALL[cursor])),
+            Screen::Balance => Some(Command::SetBalance(cursor as i8 - 12)),
+            Screen::Queue => {
+                let len = state.queue.len;
+                if cursor >= len {
+                    return None;
+                }
+                if cursor + 1 == len && cursor > 0 {
+                    self.set_cursor(cursor as u16 - 1, len - 1, now);
+                }
+                Some(Command::Unqueue(cursor))
+            }
+            Screen::NowPlaying | Screen::TrackInfo => None,
+        }
+    }
+
+    /// "Play next" (`next`) or "Add to queue": the track row at the
+    /// cursor, or on Now Playing the track playing.
+    fn enqueue(&mut self, next: bool, state: &AppState, now: u32) -> Option<Command> {
+        let entry = match self.screen() {
+            Screen::Browse => {
+                let cursor = usize::from(self.level().cursor);
+                let e = state.library.entry(cursor)?;
+                (e.kind == EntryKind::Track).then_some(Some(cursor))?
+            }
+            Screen::NowPlaying => state.playing.map(|_| None)?,
+            _ => return None,
+        };
+        let shown = match (state.queue.len >= QUEUE, next) {
+            (true, _) => Queued::Full,
+            (false, true) => Queued::Next,
+            (false, false) => Queued::Added,
+        };
+        self.toast = Some((Toast::Queue(shown), now + TOAST_MS));
+        (shown != Queued::Full).then_some(Command::Enqueue { entry, next })
+    }
+
+    /// The jump by letter, `steps` initials on from the cursor: the row it
+    /// lands on goes to the top of the list.
+    fn jump(&mut self, steps: i8, state: &AppState, now: u32) -> Option<Command> {
+        let screen = self.screen();
+        let len = list_len(screen, state);
+        let cursor = usize::from(self.level().cursor);
+        let (row, initial) = match screen {
+            _ if len == 0 => return None,
+            Screen::Browse => {
+                let library = &state.library;
+                let split = library.split?;
+                crate::jump::sorted(len, split, cursor, steps, &mut |i| library.initial(i))
+            }
+            Screen::Playlists => crate::jump::any(len, cursor, steps, &mut |i| {
+                Initial::of_utf8(state.playlists[i].name)
+            }),
+            _ => return None,
+        };
+        self.letter = Some(initial);
+        let rows = visible_rows(screen);
+        self.set_cursor(row as u16, len, now);
+        let level = &mut self.stack[self.depth - 1];
+        level.top = level
+            .cursor
+            .min(len.saturating_sub(usize::from(rows)) as u16);
+        None
+    }
+
+    fn push(&mut self, screen: Screen, now: u32) {
+        if self.depth < DEPTH {
+            self.depth += 1;
+        }
+        self.stack[self.depth - 1] = Level::new(screen);
+        self.clock = None;
+        self.scroll_since = now;
+        self.last_input = now;
+        self.hidden = false;
+    }
+
+    fn pop(&mut self, now: u32) {
+        if self.depth > 1 {
+            self.depth -= 1;
+        }
+        self.clock = None;
+        self.scroll_since = now;
+        self.hidden = false;
+    }
+
+    fn move_cursor(&mut self, steps: i32, len: usize, now: u32) {
+        if len == 0 {
+            return;
+        }
+        let cursor = (i32::from(self.level().cursor) + steps).clamp(0, len as i32 - 1) as u16;
+        self.set_cursor(cursor, len, now);
+    }
+
+    fn set_cursor(&mut self, cursor: u16, len: usize, now: u32) {
+        let rows = visible_rows(self.screen());
+        let level = &mut self.stack[self.depth - 1];
+        let cursor = cursor.min(len.saturating_sub(1) as u16);
+        if cursor != level.cursor {
+            self.scroll_since = now;
+        }
+        level.cursor = cursor;
+        if cursor < level.top {
+            level.top = cursor;
+        } else if cursor >= level.top + rows {
+            level.top = cursor + 1 - rows;
+        }
+    }
+}
+
+/// Rows a list screen shows at once.
+pub fn visible_rows(screen: Screen) -> u16 {
+    match screen {
+        Screen::Eq | Screen::EqEdit => 4,
+        _ => 7,
+    }
+}
+
+pub fn list_len(screen: Screen, state: &AppState) -> usize {
+    match screen {
+        Screen::Home => HOME.len(),
+        Screen::Browse => state.library.len,
+        Screen::Playlists => state.playlists.len(),
+        Screen::Settings => SETTINGS.len(),
+        Screen::Eq => state.eq.edit_row() + 1,
+        Screen::EqEdit => Ui::eq_rows(state),
+        Screen::DacFilter => DacFilter::ALL.len(),
+        Screen::Power => PowerProfile::ALL.len(),
+        Screen::Balance => BALANCE_STEPS,
+        Screen::Queue => state.queue.len,
+        Screen::Bluetooth => BT_ROWS.len(),
+        Screen::BtScan => state.bt.found.len(),
+        Screen::Clock => CLOCK_ROWS.len(),
+        // The code, then a line a check.
+        Screen::SelfCheck => 1 + CHECKS.len() + usize::from(state.check.usb_audio.is_some()),
+        Screen::NowPlaying | Screen::TrackInfo => 0,
+    }
+}

@@ -1,0 +1,36 @@
+# libmad, the fixed-point MPEG audio decoder (Layers I, II and III), as
+# maintained by the Tenacity project after Underbit's 0.15.1b. Release 0.16.5
+# is 0.15.1b with Debian's and Fedora's patches applied, a CMake build and
+# no change to the decoding algorithms.
+#
+# upstream/ holds these files of the pinned commit: COPYING, COPYRIGHT,
+# CREDITS, CHANGES, README.md, include/mad.h.in and all of src/. The build,
+# packaging and example files are left out. codec.mk compiles bit.c,
+# frame.c, huffman.c, layer12.c, layer3.c, stream.c, synth.c and timer.c,
+# and generates mad.h from include/mad.h.in the way CMake does.
+#
+# Security fixes. Each known libmad CVE and where the pinned source fixes it:
+#   CVE-2017-8372  mad_layer_III assertion failure on an oversized main data
+#                  length. Fixed upstream by Debian's md_size.diff, commit
+#                  080f6fc935bee92fdc3bfba97a785e00cd55e918.
+#   CVE-2017-8373  mad_layer_III heap overflow of the main data buffer. Same
+#                  fix as CVE-2017-8372 (one bug, two CVEs).
+#   CVE-2017-8374  mad_bit_skip heap over-read past the end of the stream
+#                  buffer. Fixed upstream by Debian's length-check.patch,
+#                  commit 84b39fa71dc8780148efc25552863e9f5725e94a, which
+#                  bounds every mad_bit_read in the header, Layer I/II and
+#                  Layer III parsers.
+#   CVE-2017-11552 and CVE-2018-7263 name mad_decoder_run in decoder.c. The
+#                  bug is in mpg321's use of the library (Debian #870406);
+#                  decoder.c is not built here.
+# The patches below are this port's own: 0001 lets the glue give Layer III
+# static buffers (core 1 has no heap); 0002 replaces two left shifts of
+# negative samples, undefined in C, with multiplications.
+name: libmad
+url: https://codeberg.org/tenacityteam/libmad.git
+commit: 75b988215cd8f3ad194d1b398c37abcf9d7c2a1e
+sha256: 2b41faafcdbdc88ce5f94e773e796869f1f297428eba2146f61c39bb8573f19d
+version: 0.16.5
+licence: GPL-2.0-or-later
+licence_file: COPYING
+patches: patches/0001-layer3-caller-buffers.patch patches/0002-layer12-no-negative-shift.patch

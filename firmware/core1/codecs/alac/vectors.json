@@ -1,0 +1,46 @@
+{
+  "about": "ALAC vectors for harness/gen_vectors.py and scenarios for harness/check.py. Each base vector is an aevalsrc signal encoded by ffmpeg's alac encoder (4096-frame packets, 16 or 24 bits) into MP4, moov at the end unless faststart; its reference is ffmpeg's own s16le or s24le decode, and the decode must match it exactly. ffmpeg's ALAC has no priming and its edit list rounds the duration up, so the stream length is the media's. Noise and full-scale squares make the encoder fall back to uncompressed (escape) packets; 24-bit audio uses the shifted-off low byte. Edits (codecs/mp4demux/mp4edit.py) rewrite a base's boxes and keep or cut its reference: elst_trim plays frames [start, start + count) through an edit list in the sample-rate movie timescale. Cookie edits change one ALACSpecificConfig field. The I/O error vector's frame count depends on ffmpeg's packet sizes; gen_vectors checks it and names the right value if ffmpeg moves it.",
+  "base": [
+    {"name": "alac_sine_44k1_s16_2ch", "expr": "0.5*sin(2*PI*997*t)|0.5*sin(2*PI*1499*t)", "rate": 44100, "frames": 44100, "codec": "alac", "sample_fmt": "s16p", "format": "m4a", "bits": 16},
+    {"name": "alac_noise_96k_s24_2ch", "expr": "2*random(0)-1|2*random(1)-1", "rate": 96000, "frames": 24000, "codec": "alac", "sample_fmt": "s32p", "format": "m4a", "bits": 24},
+    {"name": "alac_mix_96k_s24_2ch", "expr": "0.3*sin(2*PI*220*t)+0.2*sin(2*PI*3300*t)+0.01*(2*random(4)-1)|0.3*sin(2*PI*330*t)+0.2*sin(2*PI*5100*t)", "rate": 96000, "frames": 24000, "codec": "alac", "sample_fmt": "s32p", "format": "m4a", "bits": 24},
+    {"name": "alac_sweep_192k_s24_2ch", "expr": "0.8*sin(2*PI*(20*t+(79980*2)*t*t))|0.6*sin(2*PI*(20*t+(79980*2)*t*t))", "rate": 192000, "frames": 48000, "codec": "alac", "sample_fmt": "s32p", "format": "m4a", "bits": 24},
+    {"name": "alac_odd_48k_s16_1ch", "expr": "0.7*sin(2*PI*440*t)", "rate": 48000, "frames": 12345, "codec": "alac", "sample_fmt": "s16p", "format": "m4a", "bits": 16},
+    {"name": "alac_silence_44k1_s16_1ch", "expr": "0", "rate": 44100, "frames": 22050, "codec": "alac", "sample_fmt": "s16p", "format": "m4a", "bits": 16},
+    {"name": "alac_sine_88k2_s24_1ch", "expr": "0.5*sin(2*PI*1000*t)", "rate": 88200, "frames": 8820, "codec": "alac", "sample_fmt": "s32p", "format": "m4a", "bits": 24},
+    {"name": "alac_one_frame_44k1_s16_2ch", "expr": "0.25|-0.25", "rate": 44100, "frames": 1, "codec": "alac", "sample_fmt": "s16p", "format": "m4a", "bits": 16},
+    {"name": "alac_square_44k1_s24_2ch", "expr": "if(mod(n,2),1,-1)|if(mod(n,2),-1,1)", "rate": 44100, "frames": 4410, "codec": "alac", "sample_fmt": "s32p", "format": "m4a", "bits": 24},
+    {"name": "alac_sine_8k_s16_1ch", "expr": "0.9*sin(2*PI*300*t)", "rate": 8000, "frames": 8000, "codec": "alac", "sample_fmt": "s16p", "format": "m4a", "bits": 16},
+    {"name": "alac_sine_48k_s24_2ch", "expr": "0.5*sin(2*PI*997*t)|0.5*sin(2*PI*1499*t)", "rate": 48000, "frames": 12000, "codec": "alac", "sample_fmt": "s32p", "format": "m4a", "bits": 24, "faststart": true}
+  ],
+  "edits": [
+    {"name": "alac_truncated", "base": "alac_sine_48k_s24_2ch", "edit": "truncated", "format": "m4a"},
+    {"name": "alac_co64_runs", "base": "alac_sine_44k1_s16_2ch", "edit": "co64_runs", "format": "m4a"},
+    {"name": "alac_elst_trim", "base": "alac_sine_44k1_s16_2ch", "edit": "elst_trim", "format": "m4a", "start": 1000, "count": 20000},
+    {"name": "alac_covr_faststart", "base": "alac_mix_96k_s24_2ch", "edit": "smpb_covr_faststart", "format": "m4a", "covr": 1000000}
+  ],
+  "invalid": [
+    {"name": "alac_bad_3ch", "format": "m4a", "open": "UNSUPPORTED", "expr": "0.1|0.2|0.3", "rate": 44100, "frames": 4410, "codec": "alac", "sample_fmt": "s16p", "ffmpeg_args": ["-ac", "3"]},
+    {"name": "alac_bad_aac_track", "format": "m4a", "open": "UNSUPPORTED", "expr": "0.1|0.2", "rate": 44100, "frames": 4410, "codec": "aac"},
+    {"name": "alac_bad_frame_length", "format": "m4a", "open": "UNSUPPORTED", "base": "alac_sine_44k1_s16_2ch", "edit": "cookie", "field": "frame_length", "value": 8192},
+    {"name": "alac_bad_depth", "format": "m4a", "open": "UNSUPPORTED", "base": "alac_sine_44k1_s16_2ch", "edit": "cookie", "field": "bit_depth", "value": 20},
+    {"name": "alac_bad_channels", "format": "m4a", "open": "FORMAT", "base": "alac_sine_44k1_s16_2ch", "edit": "cookie", "field": "channels", "value": 0},
+    {"name": "alac_bad_short_cookie", "format": "m4a", "open": "FORMAT", "base": "alac_sine_44k1_s16_2ch", "edit": "short_cookie"},
+    {"name": "alac_bad_no_moov", "format": "m4a", "open": "FORMAT", "base": "alac_sine_44k1_s16_2ch", "edit": "no_moov"},
+    {"name": "alac_bad_stsc", "format": "m4a", "open": "FORMAT", "base": "alac_odd_48k_s16_1ch", "edit": "stsc_zero"}
+  ],
+  "seeks": [
+    {"vector": "alac_sine_44k1_s16_2ch", "at": 1000, "to": 30000},
+    {"vector": "alac_noise_96k_s24_2ch", "at": 20000, "to": 100},
+    {"vector": "alac_sweep_192k_s24_2ch", "at": 47999, "to": 47998},
+    {"vector": "alac_odd_48k_s16_1ch", "at": 12000, "to": 0},
+    {"vector": "alac_co64_runs", "at": 5000, "to": 40000},
+    {"vector": "alac_elst_trim", "at": 100, "to": 19999}
+  ],
+  "gapless": [
+    {"name": "alac_gapless_chain", "vectors": ["alac_sine_44k1_s16_2ch", "alac_elst_trim", "alac_one_frame_44k1_s16_2ch", "alac_bad_aac_track", "alac_odd_48k_s16_1ch", "alac_noise_96k_s24_2ch"]}
+  ],
+  "io_errors": [
+    {"name": "alac_io_error", "vector": "alac_sine_44k1_s16_2ch", "at": 40000, "frames": 20480}
+  ]
+}

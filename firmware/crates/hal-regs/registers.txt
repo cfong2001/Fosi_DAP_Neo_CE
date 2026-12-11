@@ -1,0 +1,311 @@
+# Register map of the Fosi DAP Neo system core (RKNanoD), one row per
+# register or field. build.rs turns it into Rust constants, and the Python
+# emulation tests read the same file to name and allow MMIO addresses.
+#
+# Columns: address, BLOCK.REGISTER, field, bits. A register row has field "-"
+# and bits 31:0. NAME[n] is an array of n registers 4 bytes apart. A field row
+# repeats its register's address. Everything after the fourth column is a note.
+#
+# Sources: RKNanoD TRM rev 1.0 and the SDK headers for names and layout
+# (reference only, ref/analysis/rknanod_trm.md), and stock DP3_V137 module 0 for
+# how each register is used (addresses are stock routines).
+#
+# address    register                  field        bits   note
+0x50010000   GRF.GPIO0_IOMUX[4]        -            31:0   2 bits per pin, write-enable in the high half; stock 0x030526f8
+0x50010010   GRF.GPIO0_PULL[4]         -            31:0   1 bit per pin, write-enable in the high half; stock 0x03060fdc
+0x50010020   GRF.GPIO1_IOMUX[4]        -            31:0
+0x50010030   GRF.GPIO1_PULL[4]         -            31:0
+0x50010040   GRF.GPIO2_IOMUX[4]        -            31:0
+0x50010050   GRF.GPIO2_PULL[4]         -            31:0
+0x50010080   GRF.USBPHY_CON[12]        -            31:0   the USB PHY's settings, write-enable in the high half; stock writes CON0..CON3 after power-up (0x0305298e) and CON6 bit 2 (0x03052950); bits not traced
+0x500100B0   GRF.UOC_CON[3]            -            31:0   the USB OTG core's PHY control, write-enable in the high half; stock writes CON1 and CON2 around power-up and down (0x03052950); bits not traced
+0x500100BC   GRF.IOMUX_CON             -            31:0   pin groups, write-enable in the high half: I2C0 bits 1:0 (0x030527d2), I2S1 bit 13 (0x03052934)
+0x500100C4   GRF.INTER_CON0            -            31:0   write-enable in the high half; stock board init clears bit 0 (0x030529de); bits 6, 12 and 13 give the system SRAMs and 14 and 15 HIGHRAM one more response cycle (TRM 12.3.1; stock 0x030529a4)
+0x500100CC   GRF.SARADC_CON            -            31:0   stock ADC init and stop write bit 0 with its write-enable (0x03052a0e); meaning not traced
+0x500100E8   GRF.STATUS                -            31:0   read only
+0x500100E8   GRF.STATUS                USB_POWER    1      USB power present; stock's charging test 0x030535bc
+
+0x40160000   GPIO0.DR                  -            31:0   output level; stock 0x030560d2
+0x40160004   GPIO0.DDR                 -            31:0   1 = output; stock 0x03056098
+0x40160050   GPIO0.EXT_PORT            -            31:0   pad level; stock 0x030560f2
+0x40170000   GPIO1.DR                  -            31:0
+0x40170004   GPIO1.DDR                 -            31:0
+0x40170050   GPIO1.EXT_PORT            -            31:0
+0x50030000   GPIO2.DR                  -            31:0
+0x50030004   GPIO2.DDR                 -            31:0
+0x50030050   GPIO2.EXT_PORT            -            31:0
+
+0x40180000   CRU.PLL_CON0              -            31:0   the system PLL, write-enable in the high half (TRM 3.7); stock's PLL switch 0x03051bb4
+0x40180000   CRU.PLL_CON0              FBDIV        11:0
+0x40180000   CRU.PLL_CON0              POSTDIV1     14:12
+0x40180004   CRU.PLL_CON1              -            31:0   write-enable in the high half
+0x40180004   CRU.PLL_CON1              REFDIV       5:0
+0x40180004   CRU.PLL_CON1              POSTDIV2     8:6
+0x40180004   CRU.PLL_CON1              LOCK         10     read only
+0x40180004   CRU.PLL_CON1              INTEGER      12     1 = integer mode, FRAC unused
+0x40180004   CRU.PLL_CON1              POWER_DOWN   14
+0x40180004   CRU.PLL_CON1              RESET_MODE   15     stock sets it before the power-down that resets the PLL
+0x40180008   CRU.PLL_CON2              -            31:0   no write-enable
+0x40180008   CRU.PLL_CON2              FRAC         23:0
+0x40180008   CRU.PLL_CON2              POWER_DOWNS  27:24  output power-down bits; stock writes bit 27 alone while it reprograms the PLL, then keeps them and clears FRAC
+0x40180010   CRU.MODE                  -            31:0
+0x40180010   CRU.MODE                  ON_PLL       0      0 = both cores on the crystal
+0x40180010   CRU.MODE                  CRYSTAL_DIV  13:8
+0x40180014   CRU.CLKSEL0               -            31:0   core dividers, write-enable in the high half; each clock is its source / (field + 1)
+0x40180014   CRU.CLKSEL0               SYSTEM_DIV   2:0    system core (hclk) from the PLL
+0x40180014   CRU.CLKSEL0               SYSTEM_STCLK_DIV 6:4 its SysTick reference clock, from hclk
+0x40180014   CRU.CLKSEL0               CALC_STCLK_DIV 10:8 the calculation core's SysTick reference clock, from its core clock
+0x40180014   CRU.CLKSEL0               CALC_DIV     14:12  calculation core from the PLL
+0x40180018   CRU.CLKSEL1               -            31:0
+0x40180018   CRU.CLKSEL1               PCLK_SHIFT   9:8    pclk = hclk >> field
+0x40180020   CRU.CLKSEL3               -            31:0   I2S1 clock, write-enable in the high half; stock 0x03052078, 0x0305204c
+0x40180080   CRU.CLKGATE[10]           -            31:0   1 = clock off, write-enable in the high half; stock 0x030525ac
+0x40180030   CRU.CLKSEL7               -            31:0   SD and eMMC card clock: divider - 1 in bits 4:0 (SD) or 12:8 (eMMC), source bit 7 or 15 (1 = 24 MHz crystal); stock 0x0305e922
+0x401800C0   CRU.SOFTRST[4]            -            31:0   1 = held in reset, write-enable in the high half; stock 0x0305261c
+0x40180038   CRU.CLKSEL9               -            31:0   UART clocks, write-enable in the high half; stock's UART1 open writes 0x00C00040 then 0x003F0000 (0x03053242)
+
+0x40030000   I2S1.TXCR                 -            31:0   transmit format: 0x000F 16-bit packed pairs, 0x401F 32-bit words; stock 0x03050aa4
+0x40030004   I2S1.RXCR                 -            31:0
+0x40030008   I2S1.CKR                  -            31:0
+0x40030008   I2S1.CKR                  TSD          7:0    bit clocks per transmit frame - 1
+0x40030008   I2S1.CKR                  RSD          15:8
+0x40030008   I2S1.CKR                  MDIV         23:16  MCLK / BCLK - 1
+0x4003000C   I2S1.FIFOLR               -            31:0
+0x40030010   I2S1.DMACR                -            31:0   stock 0x0305094e sets 0x110: TX DMA on, watermark 16
+0x40030014   I2S1.INTCR                -            31:0
+0x40030018   I2S1.INTSR                -            31:0
+0x4003001C   I2S1.XFER                 -            31:0   bit 0 starts transmit
+0x40030020   I2S1.CLR                  -            31:0   bit 0 clears the FIFOs; reads 0 when done
+0x40030024   I2S1.TXDR                 -            31:0   transmit FIFO, the DMA destination (mod33 0x0308a8e4)
+
+0x40040000   I2C0.CON                  -            31:0   the DAC's control bus (ref/analysis/dac_audio_path.md)
+0x40040004   I2C0.CLKDIV               -            31:0   SCL = PCLK / (8 x (CLKDIVL + 1 + CLKDIVH + 1))
+0x40040008   I2C0.MRXADDR              -            31:0
+0x4004000C   I2C0.MRXRADDR             -            31:0
+0x40040010   I2C0.MTXCNT               -            31:0   writing the byte count starts a transmit
+0x40040014   I2C0.MRXCNT               -            31:0   writing the byte count starts a receive
+0x40040018   I2C0.IEN                  -            31:0
+0x4004001C   I2C0.IPD                  -            31:0   pending events, write 1 to clear
+0x40040100   I2C0.TXDATA[8]            -            31:0   bytes little-endian, the first is the address byte
+0x40040200   I2C0.RXDATA[8]            -            31:0
+
+0x400B0000   UART1.RBR                 -            31:0   the Bluetooth module's UART (ref/analysis/bluetooth.md): receive buffer, transmit holding register on write, divisor latch low while LCR bit 7 is set; stock 0x0305134c
+0x400B0004   UART1.IER                 -            31:0   interrupt enable, divisor latch high while LCR bit 7 is set
+0x400B0008   UART1.IIR                 -            31:0   interrupt identity on read (4 = received data), FIFO control on write
+0x400B000C   UART1.LCR                 -            31:0   3 = 8 data bits, no parity, 1 stop bit; bit 7 opens the divisor latch
+0x400B0010   UART1.MCR                 -            31:0
+0x400B0014   UART1.LSR                 -            31:0   bit 0 data ready, bit 1 overrun, bit 5 THR empty
+0x400B007C   UART1.USR                 -            31:0   bit 1 transmit FIFO not full, bit 3 receive FIFO not empty; stock 0x03056418, 0x030563b0
+0x400B0084   UART1.RFL                 -            31:0   bytes in the receive FIFO
+0x400B0088   UART1.SRR                 -            31:0   7 resets the UART and both FIFOs, 6 the FIFOs
+0x400B0098   UART1.SFE                 -            31:0   1 = FIFOs on
+0x400B009C   UART1.SRT                 -            31:0   receive trigger level
+0x400B00A0   UART1.STET                -            31:0   transmit empty trigger level
+0x400B00A8   UART1.DMASA               -            31:0
+
+0x40090200   ACODEC.PLLCFG[6]          -            31:0   the audio PLL that makes MCLK; stock 0x03050aa4, SDK rockcodec.h names
+
+0x40120000   WDT.CR                    -            31:0   enable bit 0, interrupt-first mode bit 1, reset pulse length 4:2; stock 0x030612a4
+0x40120004   WDT.TORR                  -            31:0   timeout 2^(16 + n) pclk cycles; stock 0x030612a4, module 21 0x0307d442
+0x4012000C   WDT.CRR                   -            31:0   0x76 restarts the count and clears the interrupt (stock 0x030611e0); the guard feeds it from the main loop (device/src/guard.rs)
+
+0x400F0000   PWM0.CNT                  -            31:0   channel 0 drives the backlight on GPIO2.4; stock 0x03061144
+0x400F0004   PWM0.PERIOD               -            31:0
+0x400F0008   PWM0.DUTY                 -            31:0   low time: a smaller duty is a brighter backlight
+0x400F000C   PWM0.CTRL                 -            31:0
+0x400F000C   PWM0.CTRL                 ENABLE       0
+0x400F000C   PWM0.CTRL                 MODE         2:1    1 = continuous
+0x400F000C   PWM0.CTRL                 SCALE        23:16
+
+# The VOP, the MCU-interface panel controller (TRM chapter 15; stock helpers
+# 0x0306d108..0x0306d2fc, ref/analysis/vop_display.md).
+0x60070000   VOP.CON                   -            31:0   stock 0x0306d124 (whole word) and 0x0306d2a0 (split)
+0x60070000   VOP.CON                   SPLIT        2:1    bus writes per DATA word: 0 one byte, 1 two, 3 four
+0x60070000   VOP.CON                   BYPASS       11     1: CMD and DATA go straight to the bus, no FIFO
+0x60070008   VOP.TIMING                -            31:0   stock 0x0306d108, from the core clock by 0x03053e50
+0x60070008   VOP.TIMING                RWCS         4:0    clocks from WR rising to CS rising; 0 counts as 1
+0x60070008   VOP.TIMING                RWPW         10:5   WR low width in clocks; 0 counts as 1
+0x60070008   VOP.TIMING                CSRW         15:12  clocks from CS falling to WR falling; 0 counts as 1
+0x60070024   VOP.STATUS                -            31:0
+0x60070024   VOP.STATUS                WORKING      0      1 while a bus cycle or the FIFO is in progress
+0x60070028   VOP.CMD                   -            31:0   stock panel command write (0x0306d2ec)
+0x6007002C   VOP.DATA                  -            31:0   stock panel data write (0x0306d2da); the DMA destination
+
+# The SARADC (stock driver 0x0305fd2c..0x0305ff2e, ref/analysis/ui_controls.md 1.1).
+0x400D0000   SARADC.DATA               -            31:0   the last conversion, 10 bits; stock ISR 0x0305fe92
+0x400D0008   SARADC.CTRL               -            31:0
+0x400D0008   SARADC.CTRL               CHANNEL      2:0
+0x400D0008   SARADC.CTRL               POWER        3
+0x400D0008   SARADC.CTRL               START        4
+0x400D0008   SARADC.CTRL               DONE         6      conversion done; stock's ISR clears it
+
+# The mailbox between the cores (ref/analysis/core1_loader_protocol.md section 4;
+# core1/ABI.md, Mailbox). Unit 0 of stock's driver (0x0306cf28..0x0306d110),
+# channel 0 only: A2B is core 0 to core 1, B2A core 1 to core 0. The sender
+# writes CMD then DAT; the receiver writes 1 << channel to STATUS to clear it.
+0x40110000   MBOX.A2B_INTEN            -            31:0   stock sets and clears bits (0x0306cf68, 0x0306cf28)
+0x40110004   MBOX.A2B_STATUS           -            31:0   stock 0x0306cf80
+0x40110008   MBOX.A2B_CMD0             -            31:0   stock send 0x0306d0d8
+0x4011000C   MBOX.A2B_DAT0             -            31:0   stock send 0x0306d0ac
+0x40110028   MBOX.B2A_INTEN            -            31:0   stock 0x0306cf3e, 0x0306cf54
+0x4011002C   MBOX.B2A_STATUS           -            31:0   stock ack 0x0306cf90
+0x40110030   MBOX.B2A_CMD0             -            31:0   stock receive 0x0306cfa0
+0x40110034   MBOX.B2A_DAT0             -            31:0   stock receive 0x0306cfcc
+
+# Synopsys DesignWare MMC host controllers: SDMMC is drive 0, the card slot;
+# EMMC is drive 1, the internal storage (ref/analysis/storage_stack.md). Both
+# have the same map; mmc.rs addresses EMMC through the SDMMC offsets.
+0x60020000   SDMMC.CTRL                -            31:0   bits 2:0 reset controller, FIFO, DMA (self-clearing); bit 4 interrupt enable; stock 0x0305f8d0
+0x60020004   SDMMC.PWREN               -            31:0   card power; stock 0x0305e318
+0x60020008   SDMMC.CLKDIV              -            31:0   card clock = source / (2 x CLKDIV), 0 = source; stock 0x0305e21c
+0x6002000C   SDMMC.CLKSRC              -            31:0
+0x60020010   SDMMC.CLKENA              -            31:0   bit 0 clock on, bit 16 low-power stop
+0x60020014   SDMMC.TMOUT               -            31:0
+0x60020018   SDMMC.CTYPE               -            31:0   bus width: 1 = 4-bit, 0x10000 = 8-bit; stock 0x0305f88c
+0x6002001C   SDMMC.BLKSIZ              -            31:0
+0x60020020   SDMMC.BYTCNT              -            31:0
+0x60020024   SDMMC.INTMASK             -            31:0
+0x60020028   SDMMC.CMDARG              -            31:0
+0x6002002C   SDMMC.CMD                 -            31:0   start bit 31; stock command descriptors are this register (0x0305e390)
+0x60020030   SDMMC.RESP[4]             -            31:0   RESP3 holds bits 127:96 of a long response
+0x60020040   SDMMC.MINTSTS             -            31:0
+0x60020044   SDMMC.RINTSTS             -            31:0   raw interrupt status, write 1 to clear
+0x60020048   SDMMC.STATUS              -            31:0   bit 2 FIFO empty, bit 9 data busy, bits 29:17 FIFO count
+0x6002004C   SDMMC.FIFOTH              -            31:0
+0x60020050   SDMMC.CDETECT             -            31:0
+0x60020064   SDMMC.DEBNCE              -            31:0
+0x60020200   SDMMC.FIFO                -            31:0   data FIFO, 32 words
+
+0x60030000   EMMC.CTRL                 -            31:0
+0x60030004   EMMC.PWREN                -            31:0
+0x60030008   EMMC.CLKDIV               -            31:0
+0x6003000C   EMMC.CLKSRC               -            31:0
+0x60030010   EMMC.CLKENA               -            31:0
+0x60030014   EMMC.TMOUT                -            31:0
+0x60030018   EMMC.CTYPE                -            31:0
+0x6003001C   EMMC.BLKSIZ               -            31:0
+0x60030020   EMMC.BYTCNT               -            31:0
+0x60030024   EMMC.INTMASK              -            31:0
+0x60030028   EMMC.CMDARG               -            31:0
+0x6003002C   EMMC.CMD                  -            31:0
+0x60030030   EMMC.RESP[4]              -            31:0
+0x60030040   EMMC.MINTSTS              -            31:0
+0x60030044   EMMC.RINTSTS              -            31:0
+0x60030048   EMMC.STATUS               -            31:0
+0x6003004C   EMMC.FIFOTH               -            31:0
+0x60030050   EMMC.CDETECT              -            31:0
+0x60030064   EMMC.DEBNCE               -            31:0
+0x60030200   EMMC.FIFO                 -            31:0
+
+0x60000000   DMAC.SAR0                 -            31:0   DW AHB DMAC channel 0, the VOP feed (stock DmaGetChannel 0x0305ff48 picks it first)
+0x60000004   DMAC.SAR0_HI              -            31:0
+0x60000008   DMAC.DAR0                 -            31:0
+0x6000000C   DMAC.DAR0_HI              -            31:0
+0x60000010   DMAC.LLP0                 -            31:0
+0x60000014   DMAC.LLP0_HI              -            31:0
+0x60000018   DMAC.CTL0                 -            31:0
+0x6000001C   DMAC.CTL0_HI              -            31:0   block size in transfers
+0x60000040   DMAC.CFG0                 -            31:0
+0x60000044   DMAC.CFG0_HI              -            31:0
+0x600001B8   DMAC.SAR5                 -            31:0   DW AHB DMAC channel 5, the I2S feed (mod33 0x0308a8f6 -> 0x0305ff74)
+0x600001BC   DMAC.SAR5_HI              -            31:0
+0x600001C0   DMAC.DAR5                 -            31:0
+0x600001C4   DMAC.DAR5_HI              -            31:0
+0x600001C8   DMAC.LLP5                 -            31:0   next descriptor address; 0 ends the chain
+0x600001CC   DMAC.LLP5_HI              -            31:0
+0x600001D0   DMAC.CTL5                 -            31:0
+0x600001D4   DMAC.CTL5_HI              -            31:0   block size in transfers
+0x600001F8   DMAC.CFG5                 -            31:0
+0x600001F8   DMAC.CFG5                 SUSPEND      8
+0x600001F8   DMAC.CFG5                 FIFO_EMPTY   9
+0x600001FC   DMAC.CFG5_HI              -            31:0
+0x600002F0   DMAC.STATUS_BLOCK         -            31:0   a block of a channel's chain completed, unmasked
+0x60000310   DMAC.MASK_TFR             -            31:0
+0x60000314   DMAC.MASK_TFR_HI          -            31:0
+0x60000318   DMAC.MASK_BLOCK           -            31:0   bit n + 8 write-enables bit n, as MASK_TFR
+0x6000031C   DMAC.MASK_BLOCK_HI        -            31:0
+0x60000338   DMAC.CLEAR_TFR            -            31:0
+0x6000033C   DMAC.CLEAR_TFR_HI         -            31:0
+0x60000340   DMAC.CLEAR_BLOCK          -            31:0
+0x60000344   DMAC.CLEAR_BLOCK_HI       -            31:0
+0x60000398   DMAC.DMA_CFG              -            31:0
+0x6000039C   DMAC.DMA_CFG_HI           -            31:0
+0x600003A0   DMAC.CH_EN                -            31:0   bit n enables channel n, bit n + 8 write-enables it
+0x600003A4   DMAC.CH_EN_HI             -            31:0
+
+# The USB 2.0 OTG controller, a Synopsys DesignWare HS OTG core used as a
+# device (ref/analysis/usb_msc.md, "The controller"). Stock module 0 brings it
+# up (0x030669d8) and down (0x03066a4e); module 10, stock's device core,
+# drives it with one shared transmit FIFO and the reset FIFO sizes. Names
+# and bits are the DesignWare core's (the SDK's USBReg.h, reference only).
+0x60080000   USB.GOTGCTL               -            31:0
+0x60080004   USB.GOTGINT               -            31:0   write 1 to clear; stock clears it all at core init (0x03067ed6)
+0x60080008   USB.GAHBCFG               -            31:0   bit 0 global interrupt mask, bit 7 transmit FIFO empty level
+0x6008000C   USB.GUSBCFG               -            31:0
+0x60080010   USB.GRSTCTL               -            31:0   bit 0 core soft reset, bit 3 IN token queue flush, bit 4 RX FIFO flush, bit 5 TX FIFO flush with the FIFO number in 10:6 (0x10 all), bit 31 AHB idle; the reset and flush bits clear when done
+0x60080014   USB.GINTSTS               -            31:0   write 1 to clear: bit 4 RX FIFO level, 10 early suspend, 11 suspend, 12 bus reset, 13 enumeration done, 18 IN endpoints, 19 OUT endpoints
+0x60080018   USB.GINTMSK               -            31:0   stock 0xC00C3C10 (0x03067ed8)
+0x6008001C   USB.GRXSTSR               -            31:0
+0x60080020   USB.GRXSTSP               -            31:0   pops the RX FIFO's status: endpoint 3:0, bytes 14:4, data PID 16:15, packet status 20:17 (2 OUT data, 3 OUT done, 4 setup done, 6 setup data)
+0x60080024   USB.GRXFSIZ               -            31:0   RX FIFO depth in words; stock keeps the reset value
+0x60080028   USB.GNPTXFSIZ             -            31:0   the shared transmit FIFO; stock keeps the reset value
+0x6008002C   USB.GNPTXSTS              -            31:0   the shared transmit FIFO's free words 15:0 and request queue space 23:16; stock checks both before a packet (0x0307d45e)
+0x6008004C   USB.GHWCFG3               -            31:0   the core's build options: bits 31:16 the data FIFO RAM's depth in words; inferred from the DesignWare databook, not from stock, which never reads it
+0x60080104   USB.DIEPTXF1              -            31:0   periodic transmit FIFO 1: start address 15:0 and depth 31:16, in words; the DesignWare layout, not in stock's recording; the audio class's feedback endpoint uses it
+0x60080800   USB.DCFG                  -            31:0   speed 1:0 (0 high, 1 full), address 10:4
+0x60080804   USB.DCTL                  -            31:0   bit 1 soft disconnect, bit 8 clear global IN NAK
+0x60080808   USB.DSTS                  -            31:0   enumerated speed 2:1 (0 high, 1 or 3 full), frame number 21:8
+0x60080810   USB.DIEPMSK               -            31:0
+0x60080814   USB.DOEPMSK               -            31:0
+0x60080818   USB.DAINT                 -            31:0   IN endpoint n at bit n, OUT endpoint n at bit 16 + n
+0x6008081C   USB.DAINTMSK              -            31:0
+0x60080900   USB.DIEPCTL0              -            31:0   bit 31 enable, 30 disable, 27 set NAK, 26 clear NAK, 21 stall, 15 active, 19:18 type, 10:0 packet size (EP0: 1:0, 0 = 64 bytes)
+0x60080908   USB.DIEPINT0              -            31:0   write 1 to clear: bit 0 transfer complete
+0x60080910   USB.DIEPTSIZ0             -            31:0   packet count from bit 19, bytes 18:0
+0x60080920   USB.DIEPCTL1              -            31:0
+0x60080928   USB.DIEPINT1              -            31:0
+0x60080930   USB.DIEPTSIZ1             -            31:0
+0x60080938   USB.DTXFSTS1              -            31:0   IN endpoint 1's transmit FIFO: free words 15:0; the DesignWare layout, not in stock's recording
+0x60080940   USB.DIEPCTL2              -            31:0
+0x60080948   USB.DIEPINT2              -            31:0
+0x60080950   USB.DIEPTSIZ2             -            31:0
+0x60080960   USB.DIEPCTL3              -            31:0
+0x60080968   USB.DIEPINT3              -            31:0
+0x60080970   USB.DIEPTSIZ3             -            31:0
+0x60080B00   USB.DOEPCTL0              -            31:0   as DIEPCTL0
+0x60080B08   USB.DOEPINT0              -            31:0   write 1 to clear: bit 0 transfer complete, bit 3 setup done
+0x60080B10   USB.DOEPTSIZ0             -            31:0   EP0: setup packets 30:29, packet count bit 19, bytes 6:0; stock 0x20080040 (0x0307dc78)
+0x60080B20   USB.DOEPCTL1              -            31:0
+0x60080B28   USB.DOEPINT1              -            31:0
+0x60080B30   USB.DOEPTSIZ1             -            31:0
+0x60080B40   USB.DOEPCTL2              -            31:0   module 11's isochronous audio endpoint (0x0307e66e)
+0x60080B48   USB.DOEPINT2              -            31:0
+0x60080B50   USB.DOEPTSIZ2             -            31:0
+0x60080B60   USB.DOEPCTL3              -            31:0
+0x60080B68   USB.DOEPINT3              -            31:0
+0x60080B70   USB.DOEPTSIZ3             -            31:0
+0x60080E00   USB.PCGCCTL               -            31:0   PHY clock gating; stock writes 0xF, waits 10 ms, writes 0 (0x03067e26)
+0x60081000   USB.FIFO0                 -            31:0   endpoint 0's FIFO: a read pops the RX FIFO, a write pushes into EP0's transmit FIFO; each endpoint's FIFO is 4 KiB above the last
+0x60082000   USB.FIFO1                 -            31:0
+0x60083000   USB.FIFO2                 -            31:0
+0x60084000   USB.FIFO3                 -            31:0
+
+0xE000E010   SYST.CSR                  -            31:0
+0xE000E010   SYST.CSR                  ENABLE       0
+0xE000E010   SYST.CSR                  TICKINT      1
+0xE000E010   SYST.CSR                  CLKSOURCE    2
+0xE000E010   SYST.CSR                  COUNTFLAG    16
+0xE000E014   SYST.RVR                  -            31:0
+0xE000E018   SYST.CVR                  -            31:0
+0xE000E100   NVIC.ISER[8]              -            31:0   set-enable, a bit per line; stock 0x03056c88
+0xE000E180   NVIC.ICER[8]              -            31:0
+0xE000E200   NVIC.ISPR[8]              -            31:0   set-pending: software raises a line
+0xE000E280   NVIC.ICPR[8]              -            31:0
+0xE000E400   NVIC.IPR[11]              -            31:0   a priority byte per line, read-modify-written as words; stock module 1 0x0307dad8
+0xE000ED04   SCB.ICSR                  -            31:0
+0xE000ED04   SCB.ICSR                  PENDSTCLR    25
+0xE000ED04   SCB.ICSR                  PENDSVSET    28     PendSV from software: the keys' context (device/src/main.rs)
+0xE000ED08   SCB.VTOR                  -            31:0
+0xE000ED0C   SCB.AIRCR                 -            31:0
+0xE000ED18   SCB.SHPR[3]               -            31:0   system handler priorities, vectors 4..15, a byte each
+0xE000ED24   SCB.SHCSR                 -            31:0

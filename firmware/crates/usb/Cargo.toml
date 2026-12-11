@@ -1,0 +1,15 @@
+[package]
+name = "neo-usb"
+description = "USB device support for the Fosi DAP Neo: the DesignWare OTG core as a device, and a Bulk-Only Transport SCSI target"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+neo-hal = { path = "../hal", default-features = false }
+neo-hal-regs = { path = "../hal-regs" }
+
+[dev-dependencies]
+neo-hal-regs = { path = "../hal-regs", features = ["fake"] }

@@ -1,0 +1,11 @@
+--- a/libfaad/fixed.h
++++ b/libfaad/fixed.h
+@@ -156,7 +156,7 @@
+ }
+ #endif
+ 
+-#elif defined(__GNUC__) && defined (__arm__)
++#elif defined(__GNUC__) && defined (__arm__) && !defined(FAAD_PORTABLE_MUL)
+ 
+ /* taken from MAD */
+ static INLINE real_t arm_mul(real_t x, real_t y, unsigned int SCALEBITS)

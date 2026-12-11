@@ -1,0 +1,28 @@
+# Stock DP3_V137 bt_supervisor, recorded by firmware/tests/stock_oracle.py.
+# Lossless clocks: system core 205714285 Hz, pclk 51428571 Hz; brightness setting 2. Do not edit.
+set 0x40160000 0x80000001  GPIO0.DR
+set 0x40170000 0x80000001  GPIO1.DR
+set 0x50030000 0x80000001  GPIO2.DR
+set 0x40160004 0x80000001  GPIO0.DDR
+set 0x40170004 0x80000001  GPIO1.DDR
+set 0x50030004 0x80000001  GPIO2.DDR
+case flag 0x1c3 (stream on)
+tx 4359301e00 'CY0..'
+flag 0x1a6
+flag 0x1a7
+case flag 0x1c2 (stream off)
+tx 4359300000 'CY0..'
+case no link for 30,000 ticks (auto-off)
+tick +29999
+saveinfo+0x2d4 1
+tick +30001
+pin mux 2.7 0
+pin dir 2.7 1
+pin level 2.7 0
+pin mux 2.17 0
+pin dir 2.17 1
+pin level 2.17 0
+pin mux 2.16 0
+pin dir 2.16 1
+pin level 2.16 0
+saveinfo+0x2d4 0

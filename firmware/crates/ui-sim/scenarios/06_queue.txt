@@ -1,0 +1,41 @@
+# The jump by letter and the play queue. OK held is a shift: with the
+# wheel it jumps by initial, with Vol+ it plays a track next, with Vol- it
+# adds one to the queue. (The demo's root tracks all play Untitled.wav.)
+play 0
+wheel 1
+press ok                    # Music
+down ok
+wheel 4                     # Kind of Blue, Café, Dvořák, then Naïve
+shot letter_overlay
+up ok
+shot letter_landed          # the row at the top, the letter gone
+down ok
+wheel -2                    # back to C
+up ok
+shot letter_back
+wheel 1                     # Dvořák
+down ok
+press volup                 # play next
+up ok
+shot queue_play_next
+wheel 1                     # Naïve Melody
+down ok
+press voldown               # add to queue
+up ok
+wait 2500
+hold ok 800                 # Home
+wheel -1
+press ok                    # Now Playing
+down ok
+press voldown               # the track playing, added too
+wheel 1                     # the queue view
+up ok
+wait 2500
+shot queue_view
+wheel 1
+press ok                    # remove the second
+shot queue_removed
+press ok
+press ok
+shot queue_empty
+hold ok 800                 # Now Playing

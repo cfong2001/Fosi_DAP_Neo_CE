@@ -1,0 +1,37 @@
+[package]
+name = "neo-device"
+description = "Module 0 image for the Fosi DAP Neo system core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "neo-device"
+test = false
+bench = false
+
+[dependencies]
+neo-bt = { path = "../crates/bt" }
+neo-cover = { path = "../crates/cover" }
+neo-eq = { path = "../crates/eq" }
+neo-fs = { path = "../crates/fs" }
+neo-hal = { path = "../crates/hal" }
+neo-hal-regs = { path = "../crates/hal-regs" }
+neo-link = { path = "../crates/link" }
+neo-lyrics = { path = "../crates/lyrics" }
+neo-playback = { path = "../crates/playback", features = ["deferred-designs"] }
+neo-playlist = { path = "../crates/playlist" }
+neo-rt = { path = "../crates/rt" }
+neo-tags = { path = "../crates/tags" }
+neo-ui = { path = "../crates/ui" }
+neo-update = { path = "../crates/update" }
+neo-usb = { path = "../crates/usb" }
+
+[features]
+# Compiles every card write out: the settings and the index file are only
+# read, and an index that is not on the card lives in RAM.
+read-only = []
+# The panel bus at the ST7789V's datasheet limit (crates/hal fast-panel).
+fast-panel = ["neo-hal/fast-panel"]

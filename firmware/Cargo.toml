@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "device"]
+# New host crates go in crates/ and need no edit here. The device crate only builds for thumbv7m-none-eabi (see build.sh), so plain
+# `cargo test` and `cargo clippy` cover the host-testable crates.
+default-members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97"
+license = "GPL-3.0-or-later"
+publish = false
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = "z"
+debug = false
+
+# The interface's drawing at "s": its per-pixel helpers (cover contrast,
+# blending) inline, which cuts a full-screen frame by a tenth for 4 KB of
+# module 0 (tests/test_frame.py). Generic drawing code instantiated in
+# neo-device stays at "z".
+[profile.release.package.neo-ui]
+opt-level = "s"
+
+# Per-crate levels found by a coordinate descent over every crate's level
+# and the compiler flags in build.sh, scored on module 0's code size with
+# test_frame's longest frame held. Under fat LTO a crate's level sets its
+# functions' size attributes, so a faster level can still give smaller code.
+[profile.release.package.neo-eq]
+opt-level = "s"
+
+[profile.release.package.neo-hal]
+opt-level = "s"
+
+[profile.release.package.neo-link]
+opt-level = "s"
+
+[profile.release.package.neo-theater]
+opt-level = 2
+
+[profile.release.package.neo-update]
+opt-level = 2

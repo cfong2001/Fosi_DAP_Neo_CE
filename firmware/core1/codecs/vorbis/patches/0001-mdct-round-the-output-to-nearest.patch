@@ -1,0 +1,51 @@
+--- a/mdct.c
++++ b/mdct.c
+@@ -403,6 +403,12 @@
+     right[i]=in[i<<1];
+ }
+ 
++/* Q24 to s16, rounded to nearest: floor(x/512) plus bit 8 of x, which is
++   floor((x+256)/512) without the overflow of the addition. */
++static inline ogg_int32_t ROUND9(ogg_int32_t x){
++  return (x>>9)+((x>>8)&1);
++}
++
+ void mdct_unroll_lap(int n0,int n1,
+ 		     int lW,int W,
+ 		     DATA_TYPE *in,
+@@ -434,7 +440,7 @@
+     start -= off;
+     end   -= n;
+     while(r>post){
+-      *out = CLIP_TO_15((*--r)>>9);
++      *out = CLIP_TO_15(ROUND9(*--r));
+       out+=step;
+     }
+   }
+@@ -451,7 +457,7 @@
+   end   -= n;
+   while(r>post){
+     l-=2;
+-    *out = CLIP_TO_15((MULT31(*--r,*--wR) + MULT31(*l,*wL++))>>9);
++    *out = CLIP_TO_15(ROUND9(MULT31(*--r,*--wR) + MULT31(*l,*wL++)));
+     out+=step;
+   }
+ 
+@@ -465,7 +471,7 @@
+   wR    -= off;
+   wL    += off;
+   while(r<post){
+-    *out = CLIP_TO_15((MULT31(*r++,*--wR) - MULT31(*l,*wL++))>>9);
++    *out = CLIP_TO_15(ROUND9(MULT31(*r++,*--wR) - MULT31(*l,*wL++)));
+     out+=step;
+     l+=2;
+   }
+@@ -477,7 +483,7 @@
+     post   = l+n*2;
+     l     += off*2;
+     while(l<post){
+-      *out = CLIP_TO_15((-*l)>>9);
++      *out = CLIP_TO_15(ROUND9(-*l));
+       out+=step;
+       l+=2;
+     }
