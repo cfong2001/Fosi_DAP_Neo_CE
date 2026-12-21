@@ -330,30 +330,29 @@ impl Bits {
         Ok(())
     }
 
-    /// At least `min` (up to 16) bits held: the whole bytes the buffer
-    /// has up to 24 bits, stopping at a 0xFF, which `need` takes apart.
+    /// At least `min` (up to 16) bits held, with fewer than `min` held
+    /// now: two bytes straight from the buffer, unless one is 0xFF or it
+    /// runs out, which `need` takes apart.
     #[inline(always)]
     fn fill<H: Host>(&mut self, io: &mut Io<'_, H>, min: u32) -> Result<(), Error> {
-        if self.marker == 0 {
-            while self.count <= 24 && self.at < self.len {
-                let b = io.buf[usize::from(self.at)];
-                if b == 0xFF {
-                    break;
-                }
-                self.at += 1;
-                self.bits = self.bits << 8 | u32::from(b);
-                self.count += 8;
+        let at = usize::from(self.at);
+        if self.marker == 0 && at + 2 <= usize::from(self.len) {
+            let (a, b) = (io.buf[at], io.buf[at + 1]);
+            if a != 0xFF && b != 0xFF {
+                self.at += 2;
+                self.bits = self.bits << 16 | u32::from(a) << 8 | u32::from(b);
+                self.count += 16;
+                return Ok(());
             }
         }
-        if self.count < min {
-            self.need(io, min)?;
-        }
-        Ok(())
+        self.need(io, min)
     }
 
     #[inline(always)]
     fn decode<H: Host>(&mut self, io: &mut Io<'_, H>, h: &Huffman) -> Result<u8, Error> {
-        self.fill(io, 16)?;
+        if self.count < 16 {
+            self.fill(io, 16)?;
+        }
         let peek = self.bits >> (self.count - 16) & 0xFFFF;
         let mut len = usize::from(h.hint[(peek >> (16 - HINT_BITS)) as usize]);
         while len < 17 && peek >= u32::from(h.limit[len]) {
@@ -1148,42 +1147,93 @@ impl Decoder {
             coef[0] = dequant(pred << s.al, q[0]);
         } else {
             coef[0] = dequant(pred, q[0]);
-            let ac = &self.huffman[usize::from(comp.ac)];
-            let last = usize::from(self.last);
-            let mut i = 1;
-            while i < 64 {
-                let rs = self.bits.decode(io, ac)?;
-                let (run, size) = (usize::from(rs >> 4), u32::from(rs & 15));
-                if size == 0 {
-                    if run != 15 {
-                        break;
-                    }
-                    i += 16;
-                    continue;
-                }
-                i += run;
-                if i > 63 {
-                    return Err(Error::Corrupt);
-                }
-                if i > last {
-                    // Past the lowest k x k: only its length counts.
-                    self.bits.skip_bits(io, size)?;
-                } else {
-                    let v = extend(self.bits.bits(io, size)?, size);
-                    let z = ZIGZAG[i];
-                    if kept(z, k) {
-                        // |v| < 2^15 and q < 2^16: the product fits.
-                        coef[usize::from(z)] =
-                            (v * i32::from(q[usize::from(z)])).clamp(-8191, 8191);
-                    }
-                }
-                i += 1;
-            }
+            self.ac(io, &comp, &mut coef)?;
         }
         // Planes hold one MCU row: rows of blocks of it.
         let at = (comp.plane + (by % u32::from(comp.v)) * k * comp.stride + bx * k) as usize;
         let plane = planes.get_mut(at..).ok_or(Error::Corrupt)?;
         idct(&mut coef, k, plane, comp.stride as usize);
+        Ok(())
+    }
+
+    /// A block's AC coefficients (F.2.2.2), the lowest `k` x `k` of them
+    /// dequantized into `coef`. The bit reader lives in locals here, which
+    /// the loop keeps in registers; `need` gets it back through `self`.
+    fn ac<H: Host>(
+        &mut self,
+        io: &mut Io<'_, H>,
+        comp: &Component,
+        coef: &mut [i32; 64],
+    ) -> Result<(), Error> {
+        let (k, last) = (self.k, usize::from(self.last));
+        let h = &self.huffman[usize::from(comp.ac)];
+        let q = &self.quant[usize::from(comp.quant)];
+        let r = &mut self.bits;
+        let (mut bits, mut count, mut at, mut len) = (r.bits, r.count, r.at, r.len);
+        // At least `$n` (up to 16) bits held, as `Bits::fill`.
+        macro_rules! hold {
+            ($n:expr) => {
+                if count < $n {
+                    let a = usize::from(at);
+                    if r.marker == 0
+                        && a + 2 <= usize::from(len)
+                        && io.buf[a] != 0xFF
+                        && io.buf[a + 1] != 0xFF
+                    {
+                        bits = bits << 16 | u32::from(io.buf[a]) << 8 | u32::from(io.buf[a + 1]);
+                        at += 2;
+                        count += 16;
+                    } else {
+                        (r.bits, r.count, r.at) = (bits, count, at);
+                        r.need(io, $n)?;
+                        (bits, count, at, len) = (r.bits, r.count, r.at, r.len);
+                    }
+                }
+            };
+        }
+        let mut i = 1;
+        while i < 64 {
+            hold!(16);
+            let peek = bits >> (count - 16) & 0xFFFF;
+            let mut l = usize::from(h.hint[(peek >> (16 - HINT_BITS)) as usize]);
+            while l < 17 && peek >= u32::from(h.limit[l]) {
+                l += 1;
+            }
+            if l == 17 {
+                return Err(Error::Corrupt);
+            }
+            count -= l as u32;
+            let at_value = ((peek >> (16 - l)) + u32::from(h.delta[l])) as u16 as usize;
+            if at_value >= VALUES {
+                return Err(Error::Corrupt);
+            }
+            let rs = h.values[at_value];
+            let (run, size) = (usize::from(rs >> 4), u32::from(rs & 15));
+            if size == 0 {
+                if run != 15 {
+                    break;
+                }
+                i += 16;
+                continue;
+            }
+            i += run;
+            if i > 63 {
+                return Err(Error::Corrupt);
+            }
+            hold!(size);
+            count -= size;
+            // Past the lowest k x k only a coefficient's length counts.
+            if i <= last {
+                let z = ZIGZAG[i];
+                if kept(z, k) {
+                    let v = extend(bits >> count & ((1 << size) - 1), size);
+                    // |v| < 2^15 and q < 2^16: the product fits.
+                    coef[usize::from(z)] = (v * i32::from(q[usize::from(z)])).clamp(-8191, 8191);
+                }
+            }
+            i += 1;
+        }
+        (r.bits, r.count, r.at) = (bits, count, at);
         Ok(())
     }
 
