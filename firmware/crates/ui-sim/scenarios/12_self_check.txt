@@ -2,7 +2,7 @@
 # code, and the last lines scrolled into view.
 wheel 5
 press ok                    # Settings
-wheel 11
+wheel 14
 shot settings_self_check_row
 press ok                    # Self-check: the simulator's results
 shot self_check

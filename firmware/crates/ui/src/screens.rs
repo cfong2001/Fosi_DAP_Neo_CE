@@ -6,10 +6,10 @@
 use neo_ui_assets as icons;
 
 use crate::gfx::{HEIGHT, Rect, WIDTH};
-use crate::scene::{Align, Buf, Label, Overflow, Paint, Scene, dim};
+use crate::scene::{Align, Buf, KNOB, Label, Overflow, Paint, Scene, WAVE_PERIOD, dim};
 use crate::state::{
     AppState, BtAutoOff, BtLink, CHECKS, Check, DacFilter, EntryKind, Folder, Ground, Initial,
-    Lyrics, NowPlaying, PlayMode, PowerProfile, SelfCheck, Verdict,
+    Lyrics, NowPlaying, PlayMode, PowerProfile, SelfCheck, VOLUME_MAX, Verdict,
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
@@ -22,6 +22,10 @@ use crate::ui::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub bg: u16,
+    /// The player's ground runs from `top` to `foot`; both are `bg` on a
+    /// plain one.
+    pub top: u16,
+    pub foot: u16,
     pub fg: u16,
     pub dim: u16,
     /// Grouped cards on the ground.
@@ -37,6 +41,36 @@ pub struct Palette {
     pub contrast: u16,
     /// Tiles that must read against the ground, such as the EQ bands'.
     pub panel: u16,
+}
+
+impl Palette {
+    /// `a` moved `alpha` of 255 of the way to `b`, colour by colour.
+    pub fn between(a: &Palette, b: &Palette, alpha: u8) -> Palette {
+        let at = |a: u16, b: u16| dim(a, b, alpha);
+        Palette {
+            bg: at(a.bg, b.bg),
+            top: at(a.top, b.top),
+            foot: at(a.foot, b.foot),
+            fg: at(a.fg, b.fg),
+            dim: at(a.dim, b.dim),
+            surf: at(a.surf, b.surf),
+            accent: at(a.accent, b.accent),
+            on_accent: at(a.on_accent, b.on_accent),
+            sel: at(a.sel, b.sel),
+            on_sel: at(a.on_sel, b.on_sel),
+            line: at(a.line, b.line),
+            contrast: at(a.contrast, b.contrast),
+            panel: at(a.panel, b.panel),
+        }
+    }
+
+    /// The player's ground.
+    fn ground(&self) -> Paint<'static> {
+        Paint::Ground {
+            top: self.top,
+            bottom: self.foot,
+        }
+    }
 }
 
 /// `0xRRGGBB` to RGB565, truncating.
@@ -60,6 +94,8 @@ const fn mix(a: u32, b: u32, n: u32) -> u32 {
 /// Soft focus on a dark ground: blue-grey, a pale blue accent.
 pub const DARK: Palette = Palette {
     bg: rgb(0x0e1015),
+    top: rgb(0x0e1015),
+    foot: rgb(0x0e1015),
     fg: rgb(0xe6e7ee),
     dim: rgb(0x9ca1b0),
     surf: rgb(0x1c1f27),
@@ -75,6 +111,8 @@ pub const DARK: Palette = Palette {
 /// Soft focus on a light ground: white cards, a deep blue accent.
 pub const LIGHT: Palette = Palette {
     bg: rgb(0xf4f5fa),
+    top: rgb(0xf4f5fa),
+    foot: rgb(0xf4f5fa),
     fg: rgb(0x16181d),
     dim: rgb(0x5d6170),
     surf: rgb(0xffffff),
@@ -123,6 +161,17 @@ pub fn theater(avg: [u8; 3]) -> Palette {
     let ink = if dark { 0xffffff } else { 0x000000 };
     Palette {
         bg: rgb(ground),
+        // Away from the ink, so nothing on it loses contrast.
+        top: rgb(if dark {
+            ground
+        } else {
+            mix(ground, 0xffffff, 96)
+        }),
+        foot: rgb(if dark {
+            mix(ground, 0x000000, 150)
+        } else {
+            ground
+        }),
         fg: rgb(ink),
         dim: rgb(mix(ground, ink, 204)),
         surf: rgb(mix(ground, ink, if dark { 36 } else { 26 })),
@@ -243,7 +292,16 @@ fn status_icons(scene: &mut Scene, state: &AppState, y: i16, ink: u16, ground: u
                 percent: battery.percent,
                 charging: battery.charging,
                 ink,
-                ground,
+            },
+        );
+    }
+    if state.sleep_min.is_some() {
+        x -= 20;
+        scene.push(
+            Rect::new(x, y + 1, 16, 18),
+            Paint::Icon {
+                icon: icons::SLEEP,
+                color: ink,
             },
         );
     }
@@ -386,6 +444,9 @@ struct ListCtx<'f> {
     first: u16,
     cursor: u16,
     scroll_ms: u32,
+    /// How far the selection is from its row, and the rows from their
+    /// places ([`Ui::glide`]).
+    glide: (i16, i16),
     fonts: &'f Fonts<'f>,
     /// Row height: [`ROW`] under the large header, [`BAR_ROW`] under the
     /// compact one.
@@ -408,7 +469,10 @@ fn initial(label: &str) -> Option<char> {
     })
 }
 
-fn list<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, row: impl Fn(usize) -> Row<'a>) {
+/// Rows of a list. The row source is a `dyn`, so there is one copy of this
+/// for all the lists: on the device it sits in module 0, not in each
+/// overlay.
+fn list<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, row: &dyn Fn(usize) -> Row<'a>) {
     let h = ctx.row;
     let area = Rect::new(0, ctx.top_y, WIDTH, h * ctx.rows as i16);
     scene.push(area, Paint::Fill(p.bg));
@@ -430,13 +494,20 @@ fn list<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, row: impl Fn(usiz
             },
         );
     }
-    for slot in 0..shown as u16 {
-        let i = usize::from(ctx.first + slot);
-        let y = ctx.top_y + h * slot as i16;
-        let selected = i == usize::from(ctx.cursor);
-        let ground = if selected { p.sel } else { base };
-        let ink = if selected { p.on_sel } else { p.fg };
-        if selected {
+    // The rows on the move, with the one that leaves or comes at an edge,
+    // stay inside the list. The selection glides under them, and a row
+    // takes its colours while it is over most of that row.
+    let (pill, moved) = ctx.glide;
+    let first = i32::from(ctx.first);
+    let from = -i16::from(moved > 0 && first > 0);
+    let to = shown + i16::from(moved < 0 && ctx.first as usize + (shown as usize) < ctx.len);
+    let place = |i: i32| ctx.top_y + h * (i - first) as i16 + moved;
+    let pill_y = (first..first + i32::from(shown))
+        .contains(&i32::from(ctx.cursor))
+        .then(|| place(ctx.cursor.into()) + pill);
+    let lit = |y: i16| pill_y.is_some_and(|at| (at - y).abs() < h / 2);
+    let shift = |scene: &mut Scene<'a>| {
+        if let Some(y) = pill_y {
             scene.push(
                 Rect::new(inset + 3, y + 2, WIDTH - 2 * inset - 6, h - 4),
                 Paint::RoundRect {
@@ -445,132 +516,144 @@ fn list<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, row: impl Fn(usiz
                 },
             );
         }
-        let r = row(i);
-        let mut left = inset + PAD;
-        match r.badge {
-            Some(Badge::Tile(icon, color)) => {
-                let tile = Rect::new(left - 2, y + (h - 22) / 2, 22, 22);
-                scene.push(tile, Paint::RoundRect { color, radius: 6 });
-                scene.push(
-                    tile,
-                    Paint::Icon {
-                        icon,
-                        color: 0xFFFF,
-                    },
-                );
-                left += 30;
+        for slot in from..to {
+            let i = (first + i32::from(slot)) as usize;
+            let y = place(i as i32);
+            let selected = lit(y);
+            let ground = if selected { p.sel } else { base };
+            let ink = if selected { p.on_sel } else { p.fg };
+            let r = row(i);
+            let mut left = inset + PAD;
+            match r.badge {
+                Some(Badge::Tile(icon, color)) => {
+                    let tile = Rect::new(left - 2, y + (h - 22) / 2, 22, 22);
+                    scene.push(tile, Paint::RoundRect { color, radius: 6 });
+                    scene.push(
+                        tile,
+                        Paint::Icon {
+                            icon,
+                            color: 0xFFFF,
+                        },
+                    );
+                    left += 30;
+                }
+                Some(Badge::Letter(c)) => {
+                    let disc = Rect::new(left - 2, y + (h - 24) / 2, 24, 24);
+                    let (fill, on) = if selected {
+                        (p.accent, p.on_accent)
+                    } else {
+                        (p.panel, p.fg)
+                    };
+                    scene.push(
+                        disc,
+                        Paint::RoundRect {
+                            color: fill,
+                            radius: 12,
+                        },
+                    );
+                    text(
+                        scene,
+                        Rect::new(disc.x, disc.y + 5, disc.w, 15),
+                        Label::Buf(Buf::format(format_args!("{c}"))),
+                        Face::Small,
+                        on,
+                        Align::Center,
+                        Overflow::Clip,
+                    );
+                    left += 32;
+                }
+                None => {}
             }
-            Some(Badge::Letter(c)) => {
-                let disc = Rect::new(left - 2, y + (h - 24) / 2, 24, 24);
-                let (fill, on) = if selected {
-                    (p.accent, p.on_accent)
-                } else {
-                    (p.panel, p.fg)
-                };
+            // A hairline between card rows, from the label to the card's
+            // edge, but not against the selected row.
+            let next_selected = lit(y + h);
+            if ctx.card && slot + 1 < to && !selected && !next_selected {
                 scene.push(
-                    disc,
-                    Paint::RoundRect {
-                        color: fill,
-                        radius: 12,
+                    Rect::new(left, y + h - 1, WIDTH - inset - left, 1),
+                    Paint::Fill(p.line),
+                );
+            }
+            let mut right = WIDTH - inset - PAD;
+            let mid = y + (h - 20) / 2;
+            if let Some(on) = r.radio {
+                right -= 18;
+                scene.push(
+                    Rect::new(right, mid + 1, 17, 17),
+                    Paint::Radio {
+                        on,
+                        color: ink,
+                        ground,
                     },
                 );
+            }
+            if r.chevron {
+                right -= 8;
+                scene.push(
+                    Rect::new(right, mid + 4, 6, 12),
+                    Paint::Icon {
+                        icon: icons::CHEVRON,
+                        color: dim(ground, ink, 160),
+                    },
+                );
+            }
+            if let Some(value) = r.value {
+                // The value gives way to the label, down to 40 px.
+                let room = right - left - ctx.fonts.measure(Face::Body, r.label.as_str()) - 12;
+                let w = ctx
+                    .fonts
+                    .measure(Face::Small, value.as_str())
+                    .min(96)
+                    .min(room.max(40));
+                right -= w + 6;
                 text(
                     scene,
-                    Rect::new(disc.x, disc.y + 5, disc.w, 15),
-                    Label::Buf(Buf::format(format_args!("{c}"))),
+                    Rect::new(right, mid + 3, w, 15),
+                    value,
                     Face::Small,
-                    on,
-                    Align::Center,
-                    Overflow::Clip,
+                    dim(ground, ink, 190),
+                    Align::Right,
+                    Overflow::Ellipsis,
                 );
-                left += 32;
             }
-            None => {}
-        }
-        // A hairline between card rows, from the label to the card's
-        // edge, but not against the selected row.
-        let next_selected = i + 1 == usize::from(ctx.cursor);
-        if ctx.card && slot as i16 + 1 < shown && !selected && !next_selected {
-            scene.push(
-                Rect::new(left, y + h - 1, WIDTH - inset - left, 1),
-                Paint::Fill(p.line),
-            );
-        }
-        let mut right = WIDTH - inset - PAD;
-        let mid = y + (h - 20) / 2;
-        if let Some(on) = r.radio {
-            right -= 18;
-            scene.push(
-                Rect::new(right, mid + 1, 17, 17),
-                Paint::Radio {
-                    on,
-                    color: ink,
-                    ground,
-                },
-            );
-        }
-        if r.chevron {
-            right -= 8;
-            scene.push(
-                Rect::new(right, mid + 4, 6, 12),
-                Paint::Icon {
-                    icon: icons::CHEVRON,
-                    color: dim(ground, ink, 160),
-                },
-            );
-        }
-        if let Some(value) = r.value {
-            // The value gives way to the label, down to 40 px.
-            let room = right - left - ctx.fonts.measure(Face::Body, r.label.as_str()) - 12;
-            let w = ctx
-                .fonts
-                .measure(Face::Small, value.as_str())
-                .min(96)
-                .min(room.max(40));
-            right -= w + 6;
-            text(
-                scene,
-                Rect::new(right, mid + 3, w, 15),
-                value,
-                Face::Small,
-                dim(ground, ink, 190),
-                Align::Right,
-                Overflow::Ellipsis,
-            );
-        }
-        let width = right - left - 6;
-        let overflow = if selected {
-            let over = ctx.fonts.measure(Face::Body, r.label.as_str()) - width;
-            Overflow::Scroll(scroll_offset(over, ctx.scroll_ms))
-        } else {
-            Overflow::Ellipsis
-        };
-        let label_y = if r.sub.is_some() { y + 1 } else { mid };
-        text(
-            scene,
-            Rect::new(left, label_y, width, 20),
-            r.label,
-            Face::Body,
-            ink,
-            Align::Left,
-            overflow,
-        );
-        if let Some(sub) = r.sub {
-            let color = if selected {
-                dim(ground, ink, 220)
+            let width = right - left - 6;
+            let overflow = if i == usize::from(ctx.cursor) {
+                let over = ctx.fonts.measure(Face::Body, r.label.as_str()) - width;
+                Overflow::Scroll(scroll_offset(over, ctx.scroll_ms))
             } else {
-                p.dim
+                Overflow::Ellipsis
             };
+            let label_y = if r.sub.is_some() { y + 1 } else { mid };
             text(
                 scene,
-                Rect::new(left, y + 19, width, 15),
-                sub,
-                Face::Small,
-                color,
+                Rect::new(left, label_y, width, 20),
+                r.label,
+                Face::Body,
+                ink,
                 Align::Left,
-                Overflow::Ellipsis,
+                overflow,
             );
+            if let Some(sub) = r.sub {
+                let color = if selected {
+                    dim(ground, ink, 220)
+                } else {
+                    p.dim
+                };
+                text(
+                    scene,
+                    Rect::new(left, y + 19, width, 15),
+                    sub,
+                    Face::Small,
+                    color,
+                    Align::Left,
+                    Overflow::Ellipsis,
+                );
+            }
         }
+    };
+    if moved == 0 {
+        shift(scene);
+    } else {
+        scene.within(area, shift);
     }
     let rows = ctx.rows as usize;
     if ctx.len > rows {
@@ -636,11 +719,12 @@ fn home<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, ctx: &ListCtx, p: &Pale
             .filter(|&c| c < len)
             .map_or(u16::MAX, |c| c as u16),
         scroll_ms: ctx.scroll_ms,
+        glide: ctx.glide,
         fonts: ctx.fonts,
         row: ROW,
         card: true,
     };
-    list(scene, &part(HEADER, HOME_SOUND, 0), p, row);
+    list(scene, &part(HEADER, HOME_SOUND, 0), p, &row);
     let label_y = HEADER + ROW * HOME_SOUND as i16;
     scene.push(Rect::new(0, label_y, WIDTH, LABEL_H), Paint::Fill(p.bg));
     text(
@@ -654,7 +738,7 @@ fn home<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, ctx: &ListCtx, p: &Pale
     );
     let sound = HOME.len() - HOME_SOUND;
     let top = label_y + LABEL_H;
-    list(scene, &part(top, sound, HOME_SOUND), p, |i| {
+    list(scene, &part(top, sound, HOME_SOUND), p, &|i| {
         row(i + HOME_SOUND)
     });
     let end = top + ROW * sound as i16;
@@ -762,7 +846,7 @@ pub fn browse_screens<'a>(
     fonts: &Fonts,
 ) {
     match ui.screen() {
-        Screen::TrackInfo => track_info(scene, state, &player_palette(state)),
+        Screen::TrackInfo => track_info(scene, state, &ui.look(now, state)),
         screen => lists(scene, ui, state, screen, now, &menu_palette(state), fonts),
     }
 }
@@ -785,8 +869,14 @@ pub fn build_with<'a>(
 ) {
     scene.clear();
     let menu = menu_palette(state);
-    let player_p = player_palette(state);
+    let player_p = ui.look(now, state);
     let on_player = ui.locked() || matches!(ui.screen(), Screen::NowPlaying | Screen::TrackInfo);
+    if let Some((window, shift)) = ui.page(now) {
+        // The page under everything, so no gap shows the page before.
+        scene.page(window, shift);
+        let ground = if on_player { player_p.bg } else { menu.bg };
+        scene.push(Rect::SCREEN, Paint::Fill(ground));
+    }
     if ui.locked() {
         lock(scene, state, &player_p);
     } else {
@@ -798,6 +888,7 @@ pub fn build_with<'a>(
             _ => other(scene, ui, state, now, fonts),
         }
     }
+    scene.settle();
     overlay(
         scene,
         ui,
@@ -853,6 +944,7 @@ fn lists<'a>(
         first: level.top,
         cursor: level.cursor,
         scroll_ms: ui.scroll_elapsed(now),
+        glide: ui.glide(now, ROW),
         fonts,
         row: ROW,
         card: !matches!(screen, Screen::Browse),
@@ -879,7 +971,7 @@ fn lists<'a>(
                 rows(scene, &ctx, p, &state.queue);
             }
         }
-        Screen::Playlists => list(scene, &ctx, p, |i| {
+        Screen::Playlists => list(scene, &ctx, p, &|i| {
             let pl = state.playlists[i];
             let mut r = Row::new(Label::Str(pl.name));
             r.sub = Some(Label::Buf(if pl.stats.missing > 0 {
@@ -893,7 +985,7 @@ fn lists<'a>(
             r.chevron = true;
             r
         }),
-        Screen::Settings => list(scene, &ctx, p, |i| {
+        Screen::Settings => list(scene, &ctx, p, &|i| {
             let item = SETTINGS[i];
             let (label, value) = match item {
                 SettingsItem::Eq => (
@@ -905,6 +997,13 @@ fn lists<'a>(
                     "Power Profile",
                     Label::Str(PowerProfile::matching(s.power).map_or("Custom", |p| p.name())),
                 ),
+                SettingsItem::Sleep => (
+                    "Sleep timer",
+                    match state.sleep_min {
+                        Some(m) => Label::Buf(Buf::format(format_args!("{m} min"))),
+                        None => Label::Str("Off"),
+                    },
+                ),
                 SettingsItem::Bluetooth => ("Bluetooth", bt_summary(state)),
                 SettingsItem::Clock => (
                     "Clock",
@@ -913,6 +1012,8 @@ fn lists<'a>(
                 SettingsItem::Menu => ("Menu background", Label::Str(s.menu.name())),
                 SettingsItem::Player => ("Player background", Label::Str(s.player.name())),
                 SettingsItem::Focus => ("Focus mode", on_off(s.focus)),
+                SettingsItem::Visualizer => ("Visualizer", on_off(s.visualizer)),
+                SettingsItem::Motion => ("Animations", on_off(s.motion)),
                 SettingsItem::PlayMode => ("Play mode", Label::Str(mode_name(s.play_mode))),
                 SettingsItem::Gain => (
                     "Output gain",
@@ -1006,6 +1107,7 @@ pub fn setup_screens<'a>(
         first: level.top,
         cursor: level.cursor,
         scroll_ms: ui.scroll_elapsed(now),
+        glide: ui.glide(now, BAR_ROW),
         fonts,
         row: BAR_ROW,
         card: false,
@@ -1024,7 +1126,7 @@ pub fn setup_screens<'a>(
         );
     };
     match screen {
-        Screen::Bluetooth => list(scene, &ctx, p, |i| match BT_ROWS[i] {
+        Screen::Bluetooth => list(scene, &ctx, p, &|i| match BT_ROWS[i] {
             BtRow::Power => {
                 let mut r = Row::new(Label::Str("Bluetooth"));
                 r.value = Some(on_off(state.bluetooth));
@@ -1059,7 +1161,7 @@ pub fn setup_screens<'a>(
             }
         }),
         Screen::BtScan if bt.found.is_empty() => {
-            list(scene, &ctx, p, |_| Row::new(Label::Str("")));
+            list(scene, &ctx, p, &|_| Row::new(Label::Str("")));
             let (msg, more) = if bt.scanning {
                 ("Searching…", "Put the headphones in pairing mode")
             } else {
@@ -1068,14 +1170,14 @@ pub fn setup_screens<'a>(
             hint(scene, p, msg, Some(more));
         }
         Screen::BtScan => {
-            list(scene, &ctx, p, |i| Row::new(Label::Str(bt.found[i])));
+            list(scene, &ctx, p, &|i| Row::new(Label::Str(bt.found[i])));
             if bt.scanning && ctx.len < usize::from(ctx.rows) {
                 note(scene, ctx.len as i16, "Searching…");
             }
         }
         Screen::SelfCheck => {
             let c = &state.check;
-            list(scene, &ctx, p, |i| match i.checked_sub(1) {
+            list(scene, &ctx, p, &|i| match i.checked_sub(1) {
                 None => {
                     let mut r = Row::new(Label::Str("Code"));
                     let [a, b, d, e, f] = c.code();
@@ -1099,7 +1201,7 @@ pub fn setup_screens<'a>(
             let date = shown.map(|c| (c.year, c.month, c.day)).or(state.date);
             let time = shown.map(|c| (c.hour, c.minute)).or(state.clock);
             let field = edit.map(|e| usize::from(e.field));
-            list(scene, &ctx, p, |i| {
+            list(scene, &ctx, p, &|i| {
                 let (label, value) = match CLOCK_ROWS[i] {
                     ClockRow::Date => (
                         "Date",
@@ -1259,6 +1361,7 @@ pub fn eq_screens<'a>(
         first: level.top,
         cursor: level.cursor,
         scroll_ms: ui.scroll_elapsed(now),
+        glide: ui.glide(now, BAR_ROW),
         fonts,
         row: BAR_ROW,
         card: false,
@@ -1278,7 +1381,7 @@ pub fn eq_screens<'a>(
         _ => "",
     };
     eq_graph(scene, state, p, Label::Str(left), None, row != 0);
-    list(scene, &ctx, p, |i| {
+    list(scene, &ctx, p, &|i| {
         let mut r = Row::new(Label::Str(e.row_name(i)));
         if i == e.edit_row() {
             r.chevron = true;
@@ -1308,13 +1411,14 @@ fn settings_lists<'a>(
         first: level.top,
         cursor: level.cursor,
         scroll_ms: ui.scroll_elapsed(now),
+        glide: ui.glide(now, BAR_ROW),
         fonts,
         row: BAR_ROW,
         card: false,
     };
     let s = state.settings;
     match screen {
-        Screen::DacFilter => list(scene, &ctx, p, |i| {
+        Screen::DacFilter => list(scene, &ctx, p, &|i| {
             let f = DacFilter::ALL[i];
             let mut r = Row::new(Label::Str(f.name()));
             r.sub = Some(Label::Str(f.note()));
@@ -1322,7 +1426,7 @@ fn settings_lists<'a>(
             r
         }),
         Screen::Power => {
-            list(scene, &ctx, p, |i| {
+            list(scene, &ctx, p, &|i| {
                 let prof = PowerProfile::ALL[i];
                 let mut r = Row::new(Label::Str(prof.name()));
                 r.sub = Some(Label::Buf(power_note(prof)));
@@ -1346,7 +1450,7 @@ fn settings_lists<'a>(
                 );
             }
         }
-        _ => list(scene, &ctx, p, |i| {
+        _ => list(scene, &ctx, p, &|i| {
             let b = i as i8 - 12;
             let mut r = Row::new(balance_name(b));
             r.radio = Some(b == s.balance);
@@ -1494,7 +1598,7 @@ fn eq_edit<'a>(
     match u.mode {
         EqMode::Rows => {
             ctx.top_y = top;
-            list(scene, ctx, p, |i| {
+            list(scene, ctx, p, &|i| {
                 let row = EQ_ROWS[i];
                 let mut r = Row::new(Label::Str(match row {
                     EqRow::Tone => "Tone",
@@ -1653,7 +1757,7 @@ fn eq_hint<'a>(scene: &mut Scene<'a>, p: &Palette, hint: &'a str) {
 
 /// A list of folder entries, by label; off a card, each with its initial.
 fn rows<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, folder: &Folder<'a>) {
-    list(scene, ctx, p, |i| match folder.entry(i) {
+    list(scene, ctx, p, &|i| match folder.entry(i) {
         Some(e) => {
             let mut r = Row::new(Label::Str(e.label()));
             r.chevron = e.kind != EntryKind::Track;
@@ -1726,7 +1830,7 @@ fn player<'a>(
     let ground = p.bg;
     let ink = p.fg;
     let hidden = ui.focus_hidden();
-    scene.push(Rect::SCREEN, Paint::Fill(ground));
+    scene.push(Rect::SCREEN, p.ground());
     if !hidden {
         let mode = match state.settings.play_mode {
             PlayMode::Once => icons::REPEAT,
@@ -1783,20 +1887,19 @@ fn player<'a>(
         Align::Center,
         scroll,
     );
-    let artist = np
-        .artist
-        .filter(|a| !a.is_empty())
-        .unwrap_or("Unknown artist");
     text(
         scene,
         Rect::new(12, artist_y, box_w, 15),
-        Label::Str(artist),
+        Label::Str(np.artist_name()),
         Face::Small,
         dim(ground, ink, 200),
         Align::Center,
         Overflow::Ellipsis,
     );
     if hidden {
+        if state.settings.visualizer {
+            scene.push(SPECTRUM, spectrum(state, ink));
+        }
         return;
     }
     text(
@@ -1817,16 +1920,20 @@ fn player<'a>(
         Align::Right,
         Overflow::Clip,
     );
-    let fraction = if np.duration_ms == 0 {
-        0
+    // The played part is a wave, which moves on with the sound and lies
+    // down in a pause; the rest is a quiet line.
+    let swell = ui.swell(now);
+    let phase = if state.settings.motion {
+        (np.elapsed_ms / WAVE_MS_PER_PX % WAVE_PERIOD as u32) as u8
     } else {
-        (u64::from(np.elapsed_ms.min(np.duration_ms)) * 1000 / u64::from(np.duration_ms)) as u16
+        0
     };
-    // The played part is a wave, the rest a quiet line.
     scene.push(
-        Rect::new(20, 254, 200, i16::from(icons::WAVE.height)),
+        Rect::new(20 - KNOB, 252, 200 + 2 * KNOB, 12),
         Paint::Wave {
-            fraction,
+            fraction: np.fraction(),
+            phase: if swell == 0 { 0 } else { phase },
+            swell,
             played: ink,
             unplayed: dim(ground, ink, 80),
         },
@@ -1853,6 +1960,18 @@ fn player<'a>(
     for (i, (x, icon)) in TRANSPORT_X.into_iter().zip(glyphs).enumerate() {
         let color = if i == 2 { p.on_accent } else { ink };
         scene.push(Rect::new(x - 16, 275, 32, 32), Paint::Icon { icon, color });
+    }
+}
+
+/// The spectrum's place under focus mode's art and the lock screen's text.
+const SPECTRUM: Rect = Rect::new(12, 268, 216, 44);
+/// The wave moves this slowly.
+const WAVE_MS_PER_PX: u32 = 50;
+
+fn spectrum(state: &AppState, ink: u16) -> Paint<'static> {
+    Paint::Spectrum {
+        levels: state.spectrum,
+        color: ink,
     }
 }
 
@@ -2036,100 +2155,121 @@ fn track_info<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, p: &Palette) {
     }
 }
 
+/// The lock screen: the time of day and the date, what plays and how far
+/// it is, and the spectrum.
 fn lock<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, p: &Palette) {
-    let ground = p.bg;
-    scene.push(Rect::SCREEN, Paint::Fill(ground));
-    if let Some(c) = clock(state) {
+    let soft = dim(p.bg, p.fg, 180);
+    let line = |scene: &mut Scene<'a>, y: i16, label: Label<'a>, face: Face, color: u16| {
         text(
             scene,
-            Rect::new(80, 10, 80, 15),
-            Label::Buf(c),
-            Face::Small,
-            p.fg,
+            Rect::new(16, y, WIDTH - 32, face.line_height()),
+            label,
+            face,
+            color,
             Align::Center,
-            Overflow::Clip,
+            Overflow::Ellipsis,
         );
-    }
-    status_icons(scene, state, 8, p.fg, ground);
+    };
+    scene.push(Rect::SCREEN, p.ground());
+    status_icons(scene, state, 8, p.fg, p.bg);
     scene.push(
-        Rect::new(104, 44, 32, 40),
-        Paint::Lock {
-            color: p.accent,
-            ground,
+        Rect::new(12, 8, 18, 20),
+        Paint::Icon {
+            icon: icons::HOLD,
+            color: p.fg,
         },
     );
-    match state.playing {
-        Some(np) => {
-            text(
+    let clock = clock(state);
+    if let Some(c) = clock {
+        line(scene, 56, Label::Buf(c), Face::Large, p.fg);
+        if let Some((year, month, day)) = state.date {
+            line(
                 scene,
-                Rect::new(0, 100, WIDTH, 41),
-                Label::Buf(time(np.elapsed_ms)),
-                Face::Large,
-                p.fg,
-                Align::Center,
-                Overflow::Clip,
-            );
-            let total = Buf::format(format_args!("of {}", time(np.duration_ms).as_str()));
-            text(
-                scene,
-                Rect::new(0, 146, WIDTH, 20),
-                Label::Buf(total),
+                102,
+                Label::Buf(long_date(year, month, day)),
                 Face::Body,
-                dim(ground, p.fg, 180),
-                Align::Center,
-                Overflow::Clip,
+                soft,
             );
-            text(
-                scene,
-                Rect::new(16, 196, WIDTH - 32, 20),
-                Label::Str(np.label()),
-                Face::Body,
-                p.fg,
-                Align::Center,
-                Overflow::Ellipsis,
-            );
-            let artist = np
-                .artist
-                .filter(|a| !a.is_empty())
-                .unwrap_or("Unknown artist");
-            text(
-                scene,
-                Rect::new(16, 218, WIDTH - 32, 15),
-                Label::Str(artist),
-                Face::Small,
-                dim(ground, p.fg, 200),
-                Align::Center,
-                Overflow::Ellipsis,
-            );
-        }
-        None => {
-            if let Some(c) = clock(state) {
-                text(
-                    scene,
-                    Rect::new(0, 110, WIDTH, 41),
-                    Label::Buf(c),
-                    Face::Large,
-                    p.fg,
-                    Align::Center,
-                    Overflow::Clip,
-                );
-            }
         }
     }
-    text(
-        scene,
-        Rect::new(0, 292, WIDTH, 15),
-        Label::Str("Locked · press Power to unlock"),
-        Face::Small,
-        dim(ground, p.fg, 150),
-        Align::Center,
-        Overflow::Clip,
+    let Some(np) = state.playing else {
+        line(scene, 292, Label::Str(UNLOCK), Face::Small, soft);
+        return;
+    };
+    let passed = Buf::format(format_args!(
+        "{} / {}",
+        time(np.elapsed_ms).as_str(),
+        time(np.duration_ms).as_str()
+    ));
+    if clock.is_none() {
+        line(
+            scene,
+            70,
+            Label::Buf(time(np.elapsed_ms)),
+            Face::Large,
+            p.fg,
+        );
+    }
+    line(scene, 158, Label::Str(np.label()), Face::Body, p.fg);
+    line(scene, 180, Label::Str(np.artist_name()), Face::Small, soft);
+    scene.push(
+        Rect::new(40, 208, 160, 4),
+        Paint::Meter {
+            fraction: np.fraction(),
+            fill: p.fg,
+            track: dim(p.bg, p.fg, 70),
+        },
     );
+    line(scene, 218, Label::Buf(passed), Face::Small, soft);
+    line(
+        scene,
+        242,
+        Label::Str(UNLOCK),
+        Face::Small,
+        dim(p.bg, p.fg, 130),
+    );
+    if state.settings.visualizer {
+        scene.push(SPECTRUM, spectrum(state, p.fg));
+    }
+}
+
+const UNLOCK: &str = "Press Power to unlock";
+
+/// "Friday, 4 December".
+fn long_date(year: u16, month: u8, day: u8) -> Buf {
+    const DAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let weekday = DAYS[usize::from(neo_core::calendar::weekday(year, month, day))];
+    let month = MONTHS[usize::from(month.clamp(1, 12)) - 1];
+    Buf::format(format_args!("{weekday}, {day} {month}"))
 }
 
 /// The Bluetooth hold indicator and toast, over any screen.
 fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) {
-    let pill = Rect::new(40, 46, 160, 40);
+    // A toast drops in from over the screen.
+    let pill = Rect::new(40, 46 - ui.toast_drop(now, 90), 160, 40);
+    let still = Rect::new(40, 46, 160, 40);
     if let Some(initial) = ui.letter() {
         let label = initial_label(initial);
         // A letter or two digits in a square-ish tile; "10000+" across.
@@ -2154,14 +2294,14 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
         );
     } else if let Some(progress) = ui.power_hold(now) {
         scene.push(
-            pill,
+            still,
             Paint::RoundRect {
                 color: p.panel,
                 radius: 20,
             },
         );
         scene.push(
-            Rect::new(pill.x + 12, pill.y + 10, 12, 20),
+            Rect::new(still.x + 12, still.y + 10, 12, 20),
             Paint::Icon {
                 icon: icons::BLUETOOTH,
                 color: p.fg,
@@ -2174,7 +2314,7 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
         };
         text(
             scene,
-            Rect::new(pill.x + 32, pill.y + 6, 120, 15),
+            Rect::new(still.x + 32, still.y + 6, 120, 15),
             Label::Str(label),
             Face::Small,
             p.fg,
@@ -2182,9 +2322,43 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
             Overflow::Clip,
         );
         scene.push(
-            Rect::new(pill.x + 32, pill.y + 25, 112, 5),
+            Rect::new(still.x + 32, still.y + 25, 112, 5),
             Paint::Meter {
                 fraction: progress,
+                fill: p.accent,
+                track: dim(p.panel, p.fg, 60),
+            },
+        );
+    } else if let Some(Toast::Volume) = ui.toast(now) {
+        scene.push(
+            pill,
+            Paint::RoundRect {
+                color: p.panel,
+                radius: 20,
+            },
+        );
+        text(
+            scene,
+            Rect::new(pill.x + 20, pill.y + 6, 80, 15),
+            Label::Str("Volume"),
+            Face::Small,
+            p.fg,
+            Align::Left,
+            Overflow::Clip,
+        );
+        text(
+            scene,
+            Rect::new(pill.right() - 60, pill.y + 6, 40, 15),
+            Label::Buf(Buf::format(format_args!("{}", state.volume))),
+            Face::Small,
+            p.fg,
+            Align::Right,
+            Overflow::Clip,
+        );
+        scene.push(
+            Rect::new(pill.x + 20, pill.y + 25, pill.w - 40, 5),
+            Paint::Meter {
+                fraction: (u32::from(state.volume) * 1000 / u32::from(VOLUME_MAX)) as u16,
                 fill: p.accent,
                 track: dim(p.panel, p.fg, 60),
             },

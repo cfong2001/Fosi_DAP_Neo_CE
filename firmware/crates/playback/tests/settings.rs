@@ -32,6 +32,8 @@ fn every_setting_reads_back_and_the_file_keeps_its_length() {
     s.order_seed = 0xDEAD_BEEF;
     s.order_first = Path::new("/Music/First.flac");
     s.look.lyrics = true;
+    s.look.motion = false;
+    s.look.visualizer = false;
     s.look.menu = 1;
     s.look.player = 0;
     s.look.focus = false;
@@ -87,6 +89,9 @@ fn unknown_or_bad_lines_keep_defaults() {
     assert_eq!(s.last_frame, 0);
     assert!(!s.look.lyrics, "lyrics are off by default");
     assert!(Settings::parse(b"neo-settings 1\nlyrics on\n").look.lyrics);
+    assert!(s.look.motion && s.look.visualizer, "both on by default");
+    let still = Settings::parse(b"neo-settings 1\nmotion off\nvisualizer off\n").look;
+    assert!(!still.motion && !still.visualizer);
     assert_eq!(
         (s.look.menu, s.look.player),
         (0, 2),

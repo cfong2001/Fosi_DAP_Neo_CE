@@ -1,0 +1,53 @@
+# What moves: pages, the lists' selection and rows, the player's colours,
+# the progress wave, the toasts and the spectrum, each part way.
+motion on
+shot motion_home
+wheel 1
+wait 20
+shot motion_pill_glides
+wait 200
+press ok
+wait 30
+shot motion_page_in
+wait 300
+shot motion_page_settled
+wheel 6
+wait 200
+wheel 1
+wait 10
+shot motion_rows_scroll
+wait 300
+hold ok 720
+shot motion_page_back
+wait 300
+# Into Now Playing: the colours melt from one cover to the next, and the
+# wave rises.
+play 1
+wheel -1
+press ok
+wait 800
+shot motion_first
+play 0
+wait 220
+shot motion_melt
+wait 500
+elapsed-ms 72400
+shot motion_wave
+press volup
+shot motion_toast_drops
+wait 250
+shot motion_volume
+wait 1500
+press ok
+wait 200
+shot motion_wave_sinks
+wait 400
+press ok
+spectrum 180 214 190 150 160 172 140 120 131 142 118 96 104 90 84 92 70 62 58 48 40 30 22 12
+wait 5200
+shot motion_spectrum
+press power
+wait 60
+shot motion_lock_drops
+wait 400
+shot motion_lock

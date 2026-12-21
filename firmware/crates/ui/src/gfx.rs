@@ -92,6 +92,14 @@ pub trait Framebuffer {
     fn fill_span(&mut self, y: i16, x0: usize, x1: usize, color: u16) {
         self.row_mut(y)[x0..x1].fill(color);
     }
+
+    /// Columns `x0..x1` of row `y` in four colours repeating, `four[x % 4]`
+    /// at column `x`.
+    fn fill_pattern(&mut self, y: i16, x0: usize, x1: usize, four: [u16; 4]) {
+        for (x, p) in (x0..x1).zip(&mut self.row_mut(y)[x0..x1]) {
+            *p = four[x & 3];
+        }
+    }
 }
 
 /// A band of rows starting at screen row `top`, over a caller's buffer of
@@ -129,6 +137,11 @@ pub fn blend(bg: u16, fg: u16, alpha: u8) -> u16 {
     }
 }
 
+/// `p` scaled to `k` 32nds, the three channels at once.
+fn shade(p: &mut u16, k: u32) {
+    *p = together((apart(*p) * k) >> 5);
+}
+
 /// 8-bit channels to RGB565.
 pub const fn rgb(r: u8, g: u8, b: u8) -> u16 {
     ((r as u16 >> 3) << 11) | ((g as u16 >> 2) << 5) | (b as u16 >> 3)
@@ -136,13 +149,32 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u16 {
 
 /// CE's cover contrast (`patches/player_ui/artwork.c`): each RGB565
 /// component scaled by 1.20 about its midpoint, saturating.
+#[inline(always)]
 pub fn contrast(word: u16) -> u16 {
-    let gain = |v: u16, top: i32| {
-        (120 * i32::from(v) - 10 * top + 50)
-            .div_euclid(100)
-            .clamp(0, top) as u16
-    };
-    gain(word >> 11, 31) << 11 | gain((word >> 5) & 63, 63) << 5 | gain(word & 31, 31)
+    let word = usize::from(word);
+    let (r, g, b) = (GAIN5[word >> 11], GAIN6[(word >> 5) & 63], GAIN5[word & 31]);
+    u16::from(r) << 11 | u16::from(g) << 5 | u16::from(b)
+}
+
+static GAIN5: [u8; 32] = gain();
+static GAIN6: [u8; 64] = gain();
+
+/// [`contrast`] of every value of a component that runs to `N` - 1.
+const fn gain<const N: usize>() -> [u8; N] {
+    let (mut table, mut v) = ([0; N], 0);
+    let top = N as i32 - 1;
+    while v < N {
+        let out = (120 * v as i32 - 10 * top + 50).div_euclid(100);
+        table[v] = if out < 0 {
+            0
+        } else if out > top {
+            top as u8
+        } else {
+            out as u8
+        };
+        v += 1;
+    }
+    table
 }
 
 /// Where an image of `w` x `h` lands scaled into `rect`: aspect kept,
@@ -224,6 +256,9 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
 
     pub fn fill(&mut self, rect: Rect, color: u16) {
         let r = rect.intersect(&self.clip);
+        if r.is_empty() {
+            return;
+        }
         for y in r.y..r.bottom() {
             self.fb
                 .fill_span(y, r.x as usize, r.right() as usize, color);
@@ -245,6 +280,43 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
 
     pub fn put(&mut self, x: i16, y: i16, color: u16) {
         self.blend_pixel(x, y, color, 255);
+    }
+
+    /// `color` over the rectangle at `alpha`.
+    pub fn tint(&mut self, rect: Rect, color: u16, alpha: u8) {
+        let r = rect.intersect(&self.clip);
+        if r.is_empty() {
+            return;
+        }
+        for y in r.y..r.bottom() {
+            for p in &mut self.fb.row_mut(y)[r.x as usize..r.right() as usize] {
+                *p = blend(*p, color, alpha);
+            }
+        }
+    }
+
+    /// A ground from `top` to `bottom` down the rectangle, ordered dither
+    /// on a 4 x 4 cell hiding RGB565's steps. Equal ends give a flat fill.
+    pub fn gradient(&mut self, rect: Rect, top: u16, bottom: u16) {
+        if top == bottom {
+            return self.fill(rect, top);
+        }
+        const CELL: [[i32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+        let r = rect.intersect(&self.clip);
+        let span = i32::from(rect.h - 1).max(1);
+        let split = |c: u16| [c >> 11, c >> 5 & 63, c & 31].map(i32::from);
+        let (a, b) = (split(top), split(bottom));
+        for y in r.y..r.bottom() {
+            let d = i32::from(y - rect.y);
+            // The row's colour in 16ths of a step, then a pixel per threshold.
+            let [red, green, blue] =
+                core::array::from_fn(|i| a[i] * 16 + (b[i] - a[i]) * 16 * d / span);
+            let line = CELL[(y & 3) as usize];
+            let four = line
+                .map(|t| ((red + t) >> 4 << 11 | (green + t) >> 4 << 5 | (blue + t) >> 4) as u16);
+            self.fb
+                .fill_pattern(y, r.x as usize, r.right() as usize, four);
+        }
     }
 
     /// A filled rectangle with antialiased corners of `radius` px.
@@ -316,6 +388,18 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
         }
     }
 
+    /// The round top half of a bar at `alpha`.
+    pub fn cap(&mut self, bar: Rect, color: u16, alpha: u8) {
+        let r = i32::from(bar.w) * 8;
+        let (cx, cy) = (i32::from(bar.x) * 16 + r, i32::from(bar.y) * 16 + r);
+        for y in bar.y..bar.y + bar.w / 2 {
+            for x in bar.x..bar.right() {
+                let a = u32::from(disc_alpha(x, y, cx, cy, r)) * u32::from(alpha) / 255;
+                self.blend_pixel(x, y, color, a as u8);
+            }
+        }
+    }
+
     /// A filled disc; centre and radius in 1/16 px.
     pub fn disc(&mut self, cx: i32, cy: i32, r: i32, color: u16) {
         let x0 = ((cx - r) / 16 - 1) as i16;
@@ -357,24 +441,13 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
         }
     }
 
-    /// The soft shadow under a cover drawn at `image`, over `ground`, and
-    /// `ground` across the rest of `bounds`: the box dropped `SHADOW_DROP`
-    /// px and blurred `SHADOW` px past its edges, from the baked `corner`
-    /// mask (mirrored to all four corners) and `edge` profile
-    /// (`neo_ui_assets::SHADOW_CORNER`, `SHADOW_EDGE`), in `color` at
-    /// `strength` (255 full). The cover drawn over it hides the inside,
-    /// which is left as it is.
-    #[allow(clippy::too_many_arguments)]
-    pub fn shadow(
-        &mut self,
-        bounds: Rect,
-        image: Rect,
-        corner: &[u8],
-        edge: &[u8],
-        color: u16,
-        strength: u8,
-        ground: u16,
-    ) {
+    /// The soft shadow under a cover drawn at `image`, darkening what is
+    /// already there: the box dropped `SHADOW_DROP` px and blurred `SHADOW`
+    /// px past its edges, from the baked `corner` mask (mirrored to all four
+    /// corners) and `edge` profile (`neo_ui_assets::SHADOW_CORNER`,
+    /// `SHADOW_EDGE`), black at `strength` (255 full). The cover drawn over
+    /// it hides the inside, which is left as it is.
+    pub fn shadow(&mut self, image: Rect, corner: &[u8], edge: &[u8], strength: u8) {
         use neo_ui_assets::{SHADOW, SHADOW_DROP, SHADOW_RADIUS};
         let (s, r) = (i16::from(SHADOW), i16::from(SHADOW_RADIUS));
         let stride = ((s + r) as usize).div_ceil(2);
@@ -389,10 +462,10 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
                 15
             }
         };
-        // Every pixel lands on `ground`: 16 colours, one per coverage.
-        let mut lut = [ground; 16];
-        for (cov, c) in lut.iter_mut().enumerate().skip(1) {
-            *c = blend(ground, color, (cov as u32 * u32::from(strength) / 15) as u8);
+        // What is left of a pixel, in 32nds, one step per coverage.
+        let mut lut = [32u32; 16];
+        for (cov, k) in lut.iter_mut().enumerate() {
+            *k -= (cov as u32 * u32::from(strength) * 32 + 15 * 127) / (15 * 255);
         }
         let b = Rect::new(image.x, image.y + i16::from(SHADOW_DROP), image.w, image.h);
         // Distance into the shadow from its outer edge, in a corner or edge
@@ -408,31 +481,18 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
         };
         let inside = image.inset(r, r);
         let full = Rect::new(b.x - s, b.y - s, b.w + 2 * s, b.h + 2 * s);
-        // `bounds` outside the shadow: ground.
-        let clip = bounds.intersect(&self.clip);
-        for y in clip.y..clip.bottom() {
-            if y < full.y || y >= full.bottom() {
-                self.fill(Rect::new(clip.x, y, clip.w, 1), ground);
-            } else {
-                self.fill(Rect::new(clip.x, y, (full.x - clip.x).max(0), 1), ground);
-                let right = full.right().max(clip.x);
-                self.fill(
-                    Rect::new(right, y, (clip.right() - right).max(0), 1),
-                    ground,
-                );
-            }
-        }
         let area = full.intersect(&self.clip);
+        if area.is_empty() {
+            return;
+        }
         let (l, rt) = (b.x + r, b.right() - r);
         for y in area.y..area.bottom() {
             let zy = zone(y, b.y, b.bottom());
             let mid = lut[zy.map_or(15, edge_level)];
             // The cover hides the shadow's middle: only the spans beside it.
             let (gap0, gap1) = if y >= inside.y && y < inside.bottom() {
-                (
-                    inside.x.max(area.x),
-                    inside.right().min(area.right()).max(inside.x.max(area.x)),
-                )
+                let gap0 = inside.x.clamp(area.x, area.right());
+                (gap0, inside.right().clamp(gap0, area.right()))
             } else {
                 (area.right(), area.right())
             };
@@ -443,14 +503,16 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
             };
             for (x0, x1) in [(area.x, gap0), (gap1, area.right())] {
                 for x in x0..x1.min(l) {
-                    row[x as usize] = lut[cov(x - (b.x - s))];
+                    shade(&mut row[x as usize], lut[cov(x - (b.x - s))]);
                 }
                 let (m0, m1) = (x0.max(l), x1.min(rt));
                 if m0 < m1 {
-                    row[m0 as usize..m1 as usize].fill(mid);
+                    for p in &mut row[m0 as usize..m1 as usize] {
+                        shade(p, mid);
+                    }
                 }
                 for x in x0.max(rt)..x1 {
-                    row[x as usize] = lut[cov(b.right() + s - 1 - x)];
+                    shade(&mut row[x as usize], lut[cov(b.right() + s - 1 - x)]);
                 }
             }
         }
@@ -479,7 +541,7 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
             self.fill(rect, ground);
             return;
         }
-        let fitted = cover.fitted == Some(rect);
+        let fitted = fits(cover, rect);
         let image = cover_image(rect, cover);
         if !over {
             self.fill(rect, ground);
@@ -496,6 +558,9 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
             }
         };
         let r = image.intersect(&self.clip);
+        if r.is_empty() {
+            return;
+        }
         let (iw, ih) = (image.w as u16, image.h as u16);
         let pixel = |dx: u16, dy: u16| {
             if fitted {
@@ -512,16 +577,17 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
                 Some(_) => (image.x + radius, image.right() - radius),
                 None => (image.x, image.right()),
             };
-            let (m0, m1) = (left.max(r.x), right.min(r.right()).max(left.max(r.x)));
+            let m0 = left.clamp(r.x, r.right());
+            let m1 = right.clamp(m0, r.right());
             let row = self.fb.row_mut(y);
             if fitted {
                 let at = usize::from(dy) * usize::from(w);
                 let (s0, s1) = (at + (m0 - image.x) as usize, at + (m1 - image.x) as usize);
                 row[m0 as usize..m1 as usize].copy_from_slice(&cover.pixels[s0..s1]);
             } else {
-                for x in m0..m1 {
-                    row[x as usize] = pixel((x - image.x) as u16, dy);
-                }
+                let out = &mut row[m0 as usize..m1 as usize];
+                let from = (m0 - image.x) as u16;
+                scale_row(cover.pixels, (w, h), (iw, ih), dy, from, out);
             }
             // The corners, blended into what is under them.
             if let Some(cy) = cy {
@@ -538,9 +604,14 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
     }
 }
 
+/// `cover` was scaled for a box of `rect`'s size, wherever it is now.
+fn fits(cover: &Cover, rect: Rect) -> bool {
+    cover.fitted.is_some_and(|f| (f.w, f.h) == (rect.w, rect.h))
+}
+
 /// Where [`Canvas::cover`] puts `cover` in `rect`.
 pub fn cover_image(rect: Rect, cover: &Cover) -> Rect {
-    if cover.fitted == Some(rect) {
+    if fits(cover, rect) {
         centred(rect, cover.width, cover.height)
     } else {
         fit(rect, cover.width, cover.height)
@@ -573,14 +644,90 @@ fn footprint(pixels: &[u16], sw: u16, sh: u16, dw: u16, dh: u16, dx: u16, dy: u1
     contrast(avg[0] << 11 | avg[1] << 5 | avg[2])
 }
 
+/// [`footprint`] of the pixels of row `dy` from `from` on, into `out`. A
+/// frame that shows a cover larger or smaller than its box does this for
+/// every pixel, so the footprints of up to 2 x 2 pixels (a decoded cover is
+/// less than twice its box) are summed with the components side by side in
+/// a word, and nothing divides.
+fn scale_row(
+    pixels: &[u16],
+    (sw, sh): (u16, u16),
+    (dw, dh): (u16, u16),
+    dy: u16,
+    from: u16,
+    out: &mut [u16],
+) {
+    let (w, step, per) = (usize::from(sw), u32::from(sw), u32::from(dw));
+    let y0 = u32::from(dy) * u32::from(sh) / u32::from(dh);
+    let y1 = (u32::from(dy + 1) * u32::from(sh) / u32::from(dh)).max(y0 + 1);
+    let above = &pixels[y0 as usize * w..][..w];
+    let below = &pixels[(y1 - 1) as usize * w..][..w];
+    let at = u32::from(from) * step;
+    let (mut x, mut rest) = ((at / per) as usize, at % per);
+    if y1 - y0 > 2 || step > 2 * per {
+        for (dx, out) in (from..).zip(out) {
+            *out = footprint(pixels, sw, sh, dw, dh, dx, dy);
+        }
+        return;
+    }
+    // Source columns a pixel is wide, 0 when it repeats the last one.
+    let mut next = || {
+        let x0 = x;
+        rest += step;
+        while rest >= per {
+            rest -= per;
+            x += 1;
+        }
+        (x0, x - x0)
+    };
+    // A half in each component, for the rounding.
+    const HALF: u32 = 0x0020_0801;
+    if y1 - y0 == 1 {
+        for out in out {
+            let (x, wide) = next();
+            *out = contrast(if wide == 2 {
+                together((apart(above[x]) + apart(above[x + 1]) + HALF) >> 1)
+            } else {
+                above[x]
+            });
+        }
+    } else {
+        for out in out {
+            let (x, wide) = next();
+            let sum = apart(above[x]) + apart(below[x]);
+            *out = contrast(together(if wide == 2 {
+                (sum + apart(above[x + 1]) + apart(below[x + 1]) + 2 * HALF) >> 2
+            } else {
+                (sum + HALF) >> 1
+            }));
+        }
+    }
+}
+
+/// The components of a pixel apart in a word, with room to add 32 of them,
+/// and back.
+const APART: u32 = 0x07E0_F81F;
+
+#[inline(always)]
+fn apart(p: u16) -> u32 {
+    (u32::from(p) | u32::from(p) << 16) & APART
+}
+
+#[inline(always)]
+fn together(wide: u32) -> u16 {
+    let wide = wide & APART;
+    (wide | wide >> 16) as u16
+}
+
 /// Scales a `width` x `height` cover in `pixels` to fit `rect`, with CE's
 /// contrast, in place, row-major from the start: the pixels
 /// [`Canvas::cover`] draws for `rect`, made once instead of every frame.
 /// Returns the new size, or `None` (the pixels left alone) when `pixels`
 /// cannot hold the fit, or the fit grows one side and shrinks the other.
-/// Shrinking, each pixel's footprint lies at or after its own index in
-/// the source, so no pixel is overwritten before the last pixel that
-/// reads it. Growing, the pass runs backwards for the same reason.
+/// `rect` is no wider than the panel. Shrinking, each row's footprints lie
+/// at or after its own place in the source, so none is overwritten before
+/// the last row that reads it. Growing, the pass runs backwards for the
+/// same reason.
 pub fn fit_cover(pixels: &mut [u16], width: u16, height: u16, rect: Rect) -> Option<(u16, u16)> {
     fit_cover_rows(pixels, width, height, rect, 0..u16::MAX)
 }
@@ -607,16 +754,16 @@ pub fn fit_cover_rows(
     if grows && pixels.len() < usize::from(dw) * usize::from(dh) {
         return None;
     }
+    let mut line = [0; Rect::SCREEN.w as usize];
     for r in rows.start..rows.end.min(dh) {
-        // Growing, rows run from the bottom and pixels from the right:
-        // each output pixel reads one source pixel at or before its own
-        // index, and every pixel written already lies after it.
+        // Growing, rows run from the bottom: each reads one source row at
+        // or before its own place, and every row written already lies
+        // after it.
         let dy = if grows { dh - 1 - r } else { r };
-        for i in 0..dw {
-            let dx = if grows { dw - 1 - i } else { i };
-            let p = footprint(pixels, width, height, dw, dh, dx, dy);
-            pixels[usize::from(dy) * usize::from(dw) + usize::from(dx)] = p;
-        }
+        let line = &mut line[..usize::from(dw)];
+        scale_row(pixels, (width, height), (dw, dh), dy, 0, line);
+        let at = usize::from(dy) * line.len();
+        pixels[at..at + line.len()].copy_from_slice(line);
     }
     Some((dw, dh))
 }
@@ -672,5 +819,56 @@ impl Damage {
 
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::vec::Vec;
+
+    /// Every size a cover is decoded to and both boxes it shows in, from
+    /// any column on.
+    #[test]
+    fn a_scaled_row_is_each_pixels_footprint() {
+        let mut seed = 0x2F6E_2B1Du32;
+        let pixels: Vec<u16> = (0..300 * 300)
+            .map(|_| {
+                seed = seed.wrapping_mul(0x0019_660D).wrapping_add(0x3C6E_F35F);
+                (seed >> 16) as u16
+            })
+            .collect();
+        let sizes = [
+            (190, 190),
+            (95, 95),
+            (150, 100),
+            (144, 190),
+            (300, 290),
+            (1, 190),
+            (190, 1),
+        ];
+        for (sw, sh) in sizes {
+            for side in [144, 190] {
+                let image = fit(Rect::new(0, 0, side, side), sw, sh);
+                let (dw, dh) = (image.w as u16, image.h as u16);
+                for dy in 0..dh {
+                    let from = dy % dw;
+                    let mut out = std::vec![0; usize::from(dw - from)];
+                    scale_row(&pixels, (sw, sh), (dw, dh), dy, from, &mut out);
+                    for (dx, &got) in (from..).zip(&out) {
+                        let want = footprint(&pixels, sw, sh, dw, dh, dx, dy);
+                        assert_eq!(got, want, "{sw} x {sh} in {side}: ({dx}, {dy})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn contrast_is_a_fifth_more_about_the_middle() {
+        assert_eq!(contrast(0), 0);
+        assert_eq!(contrast(0xFFFF), 0xFFFF);
+        assert_eq!((contrast(20 << 5) >> 5, contrast(20)), (18, 21));
     }
 }

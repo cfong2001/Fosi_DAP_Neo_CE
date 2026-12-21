@@ -63,6 +63,26 @@ pub struct AppState<'a> {
     pub playlists: &'a [Playlist<'a>],
     /// The Self-check screen's results.
     pub check: SelfCheck,
+    /// The volume, 0 to [`VOLUME_MAX`].
+    pub volume: u8,
+    /// Minutes until the sleep timer switches off, while it runs.
+    pub sleep_min: Option<u16>,
+    /// The bars of the sound playing (`neo_core::spectrum::Levels`), when
+    /// [`crate::Ui::hears`] asked for them.
+    pub spectrum: [u8; neo_core::spectrum::BANDS],
+}
+
+/// The volume's top step.
+pub const VOLUME_MAX: u8 = 120;
+
+/// The sleep timer's choices in minutes, after Off.
+pub const SLEEP_MIN: [u16; 5] = [15, 30, 45, 60, 90];
+
+/// The choice after a timer with `left` minutes to go: the next longer
+/// one, then off (0).
+pub fn next_sleep(left: Option<u16>) -> u16 {
+    let left = left.unwrap_or(0);
+    SLEEP_MIN.into_iter().find(|&m| m > left).unwrap_or(0)
 }
 
 /// The Bluetooth link as its screens show it (`neo_bt::Link`).
@@ -461,6 +481,8 @@ pub struct NowPlaying<'a> {
     pub duration_ms: u32,
     pub playing: bool,
     pub cover: Option<Cover<'a>>,
+    /// The track has a cover that is not ready yet.
+    pub cover_pending: bool,
     /// The track's lyrics, when it has them and they were read.
     pub lyrics: Option<Lyrics<'a>>,
 }
@@ -505,6 +527,18 @@ impl<'a> Lyrics<'a> {
 impl<'a> NowPlaying<'a> {
     pub fn label(&self) -> &'a str {
         label(self.title, self.file_name)
+    }
+
+    pub fn artist_name(&self) -> &'a str {
+        self.artist
+            .filter(|a| !a.is_empty())
+            .unwrap_or("Unknown artist")
+    }
+
+    /// How far through the track, 0..=1000.
+    pub fn fraction(&self) -> u16 {
+        let (at, of) = (u64::from(self.elapsed_ms), u64::from(self.duration_ms));
+        (at.min(of) * 1000).checked_div(of).unwrap_or(0) as u16
     }
 }
 
@@ -633,6 +667,10 @@ pub struct Settings {
     pub balance: i8,
     /// The clock in 24-hour time; else with AM and PM.
     pub clock_24h: bool,
+    /// Pages slide, lists glide and colours melt; else they change at once.
+    pub motion: bool,
+    /// Focus mode and the lock screen show the sound's spectrum.
+    pub visualizer: bool,
 }
 
 /// Points on the EQ graph (`neo_eq::response::GRAPH`): 61 about a sixth
@@ -748,6 +786,10 @@ pub enum Command {
     SetPlayer(Ground),
     SetFocus(bool),
     SetLyrics(bool),
+    SetMotion(bool),
+    SetVisualizer(bool),
+    /// Switch off after this many minutes, or never with 0.
+    SetSleep(u16),
     SetPlayMode(PlayMode),
     SetBtAutoOff(BtAutoOff),
     ToggleBluetooth,
@@ -763,11 +805,10 @@ pub enum Command {
     SetClock24(bool),
     /// Run the self-check again.
     SelfCheck,
-    /// Queue `library.entries[i]`, or the track playing when `None`: at
-    /// the queue's head when `next` ("Play next"), else at its tail ("Add
-    /// to queue").
+    /// Queue `library.entries[entry]`, a track: at the queue's head when
+    /// `next` ("Play next"), else at its tail ("Add to queue").
     Enqueue {
-        entry: Option<usize>,
+        entry: usize,
         next: bool,
     },
     /// Take `queue.entries[i]` out of the queue.

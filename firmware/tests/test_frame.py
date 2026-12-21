@@ -56,7 +56,7 @@ FRAME_60 = 1000 / 60
 WINDOW_BYTES = 11               # 2A and 2B with four bytes each, then 2C
 # Typical dirty rectangles (crates/ui screens.rs), widened to even columns as
 # the device sends them: Now Playing's title and progress bar, a list row.
-TITLE, BAR, ROW = (12, 190, 216, 20), (12, 252, 216, 18), (4, 43, 232, 34)
+TITLE, BAR, ROW = (12, 190, 216, 20), (14, 252, 212, 12), (4, 43, 232, 34)
 LYRICS = (8, 34, 224, 150)          # crates/ui screens.rs LYRICS
 # Ember's lyrics here: a line every 250 ms of its one second, every other
 # one too wide, then the second time round (the track repeats).

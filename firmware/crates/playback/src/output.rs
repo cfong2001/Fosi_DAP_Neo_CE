@@ -201,6 +201,32 @@ impl<const N: usize> Staging<N> {
         self.tail.store(head, Ordering::Release);
     }
 
+    /// Any reader: word `i` of the `n` around the next to be taken, half of
+    /// them (or what is queued) still to come and the rest taken already,
+    /// for a picture of the sound. The past stays until the producer comes
+    /// round, so `n` is at most half of `N`; a word it replaces meanwhile
+    /// reads as the old one or the new.
+    pub fn around(&self, n: usize) -> impl Fn(usize) -> u32 + '_ {
+        debug_assert!(n <= N / 2);
+        let ahead = self.len().min(n / 2) & !1;
+        let from = self
+            .tail
+            .load(Ordering::Acquire)
+            .wrapping_add(ahead as u32)
+            .wrapping_sub(n as u32);
+        move |i| {
+            let at = from.wrapping_add(i as u32) & Self::MASK;
+            // SAFETY: inside the buffer, and a word is read whole.
+            unsafe {
+                self.words
+                    .get()
+                    .cast::<u32>()
+                    .add(at as usize)
+                    .read_volatile()
+            }
+        }
+    }
+
     fn word(&self, at: u32) -> u32 {
         // SAFETY: the consumer reads only released words.
         unsafe {
@@ -388,6 +414,29 @@ mod tests {
         assert_eq!(scale(0x7FFF_FF00, Width::Word24, UNIT / 2), 0x3FFF_FF00);
         assert_eq!(scale(0x8000_0000, Width::Word24, 0), 0);
         assert_eq!(scale(0x1234_5600, Width::Word24, UNIT), 0x1234_5600);
+    }
+
+    #[test]
+    fn around_reads_the_sound_on_both_sides_of_the_consumer() {
+        let s: Staging<64> = Staging::new();
+        let read = |n| {
+            let word = s.around(n);
+            (0..n).map(word).collect::<Vec<u32>>()
+        };
+        let mut feed = Feed::new(Width::Packed16, 48_000, &s);
+        let mut out = [0; 40];
+        let words: Vec<u32> = (1..=40).collect();
+        push(&s, &words);
+        assert_eq!(feed.fill(&mut out, &s, true).words, 40);
+        let words: Vec<u32> = (41..=60).collect();
+        push(&s, &words);
+        // Taken up to 40: half before it, half still to come.
+        assert_eq!(read(16), (33..=48).collect::<Vec<u32>>());
+        // Fewer queued than half: the window ends at the last of them.
+        assert_eq!(feed.fill(&mut out[..18], &s, true).words, 18);
+        assert_eq!(read(16), (45..=60).collect::<Vec<u32>>());
+        // It is a look: the queue still plays what is left.
+        assert_eq!(s.len(), 2);
     }
 
     #[test]

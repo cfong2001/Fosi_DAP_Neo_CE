@@ -4,10 +4,11 @@
 
 use neo_eq::presets::{self, Bank, Choice};
 use neo_eq::response;
+use neo_ui::scene::BARS;
 use neo_ui::state::{
     AppState, Battery, BtAutoOff, BtLink, BtView, Command, Cover, DacFilter, Entry, EntryKind,
     EqEdit, EqView, Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying, PlayMode,
-    Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings, sort_entries,
+    Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings, VOLUME_MAX, sort_entries,
 };
 use neo_ui::ui::EqShown;
 
@@ -238,6 +239,9 @@ pub struct Sim {
     pub check_code: [u16; 5],
     /// What a DAC session counted, for the self-check's last line.
     pub check_usb_audio: Option<neo_ui::state::UsbAudio>,
+    pub volume: u8,
+    pub sleep: Option<u16>,
+    pub spectrum: [u8; BARS],
     pub bt_device: Option<&'static str>,
     pub bt_found: Vec<&'static str>,
     pub bt_scanning: bool,
@@ -512,6 +516,8 @@ impl Sim {
                 gain_high: false,
                 balance: 0,
                 clock_24h: true,
+                motion: false,
+                visualizer: true,
             },
             tracks,
             covers: crate::covers::all()
@@ -533,6 +539,9 @@ impl Sim {
             base: 0,
             entries: Vec::new(),
             queued: Vec::new(),
+            volume: 50,
+            sleep: None,
+            spectrum: [0; BARS],
         };
         for f in &mut sim.folders {
             sort_items(&mut f.items);
@@ -581,6 +590,7 @@ impl Sim {
                 duration_ms: t.duration_ms,
                 playing: !self.paused,
                 cover: t.cover.filter(|_| !self.no_art).map(|c| self.covers[c]),
+                cover_pending: false,
                 lyrics: t
                     .lyrics
                     .map(|k| self.lyrics[k].view(self.elapsed_ms, t.duration_ms)),
@@ -613,6 +623,9 @@ impl Sim {
             eq: self.eq.view(),
             playlists: &self.playlists,
             check: self.check,
+            volume: self.volume,
+            sleep_min: self.sleep,
+            spectrum: self.spectrum,
         }
     }
 
@@ -667,14 +680,11 @@ impl Sim {
             }
             Command::Enqueue { entry, next } => {
                 let folder = &self.folders[*self.path.last().unwrap()];
-                let track = match entry {
-                    Some(i) => folder
-                        .items
-                        .get(i)
-                        .filter(|it| it.kind == EntryKind::Track)
-                        .map(|it| it.target),
-                    None => self.playing,
-                };
+                let track = folder
+                    .items
+                    .get(entry)
+                    .filter(|it| it.kind == EntryKind::Track)
+                    .map(|it| it.target);
                 if let Some(t) = track.filter(|_| self.queue.len() < QUEUE) {
                     self.queue
                         .insert(if next { 0 } else { self.queue.len() }, t);
@@ -688,7 +698,10 @@ impl Sim {
             Command::Seek(s) => {
                 self.elapsed_ms = (self.elapsed_ms as i64 + i64::from(s) * 1000).max(0) as u32
             }
-            Command::Volume(_) => {}
+            Command::Volume(n) => {
+                self.volume = self.volume.saturating_add_signed(n).min(VOLUME_MAX);
+            }
+            Command::SetSleep(m) => self.sleep = (m > 0).then_some(m),
             Command::SetEq(row) => self.eq.set_row(row),
             Command::EditEq(e) => self.eq.edit(e),
             // Sound only: nothing the screens show.
@@ -699,6 +712,8 @@ impl Sim {
             Command::SetPlayer(g) => s.player = g,
             Command::SetFocus(on) => s.focus = on,
             Command::SetLyrics(on) => s.lyrics = on,
+            Command::SetMotion(on) => s.motion = on,
+            Command::SetVisualizer(on) => s.visualizer = on,
             Command::SetGain(high) => s.gain_high = high,
             Command::SetBalance(b) => s.balance = b,
             Command::SetPlayMode(m) => s.play_mode = m,
