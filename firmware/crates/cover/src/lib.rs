@@ -320,16 +320,6 @@ impl Bits {
         Ok(self.bits >> self.count & ((1 << n) - 1))
     }
 
-    /// Passes over `n` (up to 16) bits of entropy data.
-    #[inline(always)]
-    fn skip_bits<H: Host>(&mut self, io: &mut Io<'_, H>, n: u32) -> Result<(), Error> {
-        if self.count < n {
-            self.fill(io, n)?;
-        }
-        self.count -= n;
-        Ok(())
-    }
-
     /// At least `min` (up to 16) bits held, with fewer than `min` held
     /// now: two bytes straight from the buffer, unless one is 0xFF or it
     /// runs out, which `need` takes apart.
@@ -371,6 +361,7 @@ impl Bits {
 }
 
 /// A coefficient's value from its category and extra bits (F.2.2.1).
+#[inline(always)]
 fn extend(v: u32, size: u32) -> i32 {
     if size == 0 {
         0
@@ -1338,32 +1329,57 @@ impl Decoder {
         let all = self.comps;
         let comps = &all[..usize::from(self.ncomp)];
         let (hmax, vmax) = (self.hmax, self.vmax);
+        let (sw, dw) = (self.sw, self.dw);
         for py in part.start..rows {
             let oy = self.y * self.dh / self.sh;
             if oy != self.row {
                 self.emit(sums, out);
                 (self.row, self.first) = (oy, self.y);
             }
-            let at = |c: &Component, x: u32| {
-                let cy = py * u32::from(c.v) / vmax;
-                let cx = x * u32::from(c.h) / hmax;
-                i32::from(planes[(c.plane + cy * c.stride + cx) as usize])
+            // A component's plane row for this pixel row, and whether its
+            // columns are half as many as the widest's.
+            let line = |c: &Component| {
+                let cy = if u32::from(c.v) < vmax { py / 2 } else { py };
+                let from = (c.plane + cy * c.stride) as usize;
+                (
+                    &planes[from..from + c.stride as usize],
+                    u32::from(u32::from(c.h) < hmax),
+                )
             };
-            for x in 0..self.sw {
-                let y = at(&comps[0], x);
-                let rgb = if comps.len() == 1 {
-                    [y, y, y]
-                } else {
-                    let (cb, cr) = (at(&comps[1], x) - 128, at(&comps[2], x) - 128);
-                    // JFIF's conversion in 16-bit fixed point, rounded.
-                    let red = y + ((91_881 * cr + 32_768) >> 16);
-                    let green = y - ((22_554 * cb + 46_802 * cr - 32_768) >> 16);
-                    let blue = y + ((116_130 * cb + 32_768) >> 16);
-                    [red, green, blue].map(|v| v.clamp(0, 255))
+            let (luma, _) = line(&comps[0]);
+            let chroma = (comps.len() > 1).then(|| (line(&comps[1]), line(&comps[2])));
+            // The pixels of one output column are summed before they are
+            // added to it: `rem` tracks x * dw % sw as `x` goes up.
+            let (mut ox, mut rem) = (0, 0);
+            let mut sum = [0u32; 3];
+            for x in 0..sw as usize {
+                let y = i32::from(luma[x]);
+                let rgb = match chroma {
+                    None => [y, y, y],
+                    Some(((cb, sb), (cr, sr))) => {
+                        let (cb, cr) = (i32::from(cb[x >> sb]) - 128, i32::from(cr[x >> sr]) - 128);
+                        // JFIF's conversion in 16-bit fixed point, rounded.
+                        let red = y + ((91_881 * cr + 32_768) >> 16);
+                        let green = y - ((22_554 * cb + 46_802 * cr - 32_768) >> 16);
+                        let blue = y + ((116_130 * cb + 32_768) >> 16);
+                        [red, green, blue].map(|v| v.clamp(0, 255))
+                    }
                 };
-                let s = &mut sums[(x * self.dw / self.sw * 3) as usize..][..3];
-                for (s, v) in s.iter_mut().zip(rgb) {
+                for (s, v) in sum.iter_mut().zip(rgb) {
                     *s += v as u32;
+                }
+                rem += dw;
+                if rem >= sw {
+                    rem -= sw;
+                    for (t, s) in sums[ox * 3..][..3].iter_mut().zip(&mut sum) {
+                        *t += core::mem::take(s);
+                    }
+                    ox += 1;
+                }
+            }
+            if sum != [0; 3] {
+                for (t, s) in sums[ox * 3..][..3].iter_mut().zip(sum) {
+                    *t += s;
                 }
             }
             self.y += 1;
