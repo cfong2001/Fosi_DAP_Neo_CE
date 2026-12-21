@@ -105,20 +105,28 @@ pub const WORK: usize = PLANES_AT + PLANES / 4;
 /// (16 runs x 10 sizes, ZRL, EOB and 14 EOB runs).
 const VALUES: usize = 176;
 
+/// Bits of a code's start that pick `Huffman::hint`.
+const HINT_BITS: u32 = 6;
+
 #[derive(Clone, Copy)]
 struct Huffman {
-    /// Codes of each length 1..=16: the first code, and where its values
-    /// start in `values`; `max` is one past the last code (0: none).
-    first: [u16; 17],
-    max: [u32; 17],
-    index: [u8; 17],
+    /// For each length 1..=16, one past its last code, left-aligned in 16
+    /// bits: the length of the code at the head of 16 bits is the first
+    /// `l` whose limit is above them. Never decreases with `l`.
+    limit: [u16; 17],
+    /// A length's value index less its first code, wrapping: a code of
+    /// that length plus this is its place in `values`.
+    delta: [u16; 17],
+    /// The shortest length a code can have, from its first `HINT_BITS`
+    /// bits (17: none), where the search for the length starts.
+    hint: [u8; 1 << HINT_BITS],
     values: [u8; VALUES],
 }
 
 const NO_TABLE: Huffman = Huffman {
-    first: [0; 17],
-    max: [0; 17],
-    index: [0; 17],
+    limit: [0; 17],
+    delta: [0; 17],
+    hint: [17; 1 << HINT_BITS],
     values: [0; VALUES],
 };
 
@@ -312,18 +320,41 @@ impl Bits {
         Ok(self.bits >> self.count & ((1 << n) - 1))
     }
 
-    fn decode<H: Host>(&mut self, io: &mut Io<'_, H>, h: &Huffman) -> Result<u8, Error> {
-        self.need(io, 16)?;
-        let peek = self.bits >> (self.count - 16) & 0xFFFF;
-        for len in 1..17 {
-            let code = peek >> (16 - len);
-            if code < h.max[len] {
-                self.count -= len as u32;
-                let i = usize::from(h.index[len]) + (code - u32::from(h.first[len])) as usize;
-                return h.values.get(i).copied().ok_or(Error::Corrupt);
+    /// At least 16 bits held: the whole bytes the buffer has up to 24
+    /// bits, stopping at a 0xFF, which `need` takes apart.
+    #[inline(always)]
+    fn fill<H: Host>(&mut self, io: &mut Io<'_, H>) -> Result<(), Error> {
+        if self.marker.is_none() {
+            while self.count <= 24 && self.at < self.len {
+                let b = io.buf[usize::from(self.at)];
+                if b == 0xFF {
+                    break;
+                }
+                self.at += 1;
+                self.bits = self.bits << 8 | u32::from(b);
+                self.count += 8;
             }
         }
-        Err(Error::Corrupt)
+        if self.count < 16 {
+            self.need(io, 16)?;
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn decode<H: Host>(&mut self, io: &mut Io<'_, H>, h: &Huffman) -> Result<u8, Error> {
+        self.fill(io)?;
+        let peek = self.bits >> (self.count - 16) & 0xFFFF;
+        let mut len = usize::from(h.hint[(peek >> (16 - HINT_BITS)) as usize]);
+        while len < 17 && peek >= u32::from(h.limit[len]) {
+            len += 1;
+        }
+        if len == 17 {
+            return Err(Error::Corrupt);
+        }
+        self.count -= len as u32;
+        let i = ((peek >> (16 - len)) as u16).wrapping_add(h.delta[len]);
+        h.values.get(usize::from(i)).copied().ok_or(Error::Corrupt)
     }
 }
 
@@ -800,14 +831,20 @@ impl Decoder {
                     for v in &mut table.values[..total] {
                         *v = r.byte(io)?;
                     }
-                    let (mut code, mut index) = (0u32, 0usize);
+                    let (mut code, mut index) = (0u32, 0u16);
                     for (l, &n) in counts.iter().enumerate().skip(1) {
-                        table.first[l] = code as u16;
-                        table.index[l] = index as u8;
+                        table.delta[l] = index.wrapping_sub(code as u16);
                         code += u32::from(n);
-                        index += usize::from(n);
-                        table.max[l] = if n > 0 { code } else { 0 };
+                        index += u16::from(n);
+                        table.limit[l] = (code << (16 - l)).min(0xFFFF) as u16;
                         code <<= 1;
+                    }
+                    let mut l = 1;
+                    for (b, h) in table.hint.iter_mut().enumerate() {
+                        while l < 17 && usize::from(table.limit[l]) <= b << (16 - HINT_BITS) {
+                            l += 1;
+                        }
+                        *h = l as u8;
                     }
                     len = len.saturating_sub(17 + total);
                 }
