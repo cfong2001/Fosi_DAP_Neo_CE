@@ -205,7 +205,8 @@ struct Bits {
     /// `count` bits, the next ones the highest.
     bits: u32,
     count: u32,
-    marker: Option<u8>,
+    /// The marker code the entropy data stopped at; 0: none.
+    marker: u8,
     /// Zero bytes fed since the entropy data stopped at a marker.
     fill: u32,
 }
@@ -256,8 +257,8 @@ impl Bits {
     /// 512 bytes and returns 0 when the slice is over: a skipped scan's
     /// entropy data can run to many slices. Called again, it goes on.
     fn marker_or_pause<H: Host>(&mut self, io: &mut Io<'_, H>, pause: bool) -> Result<u8, Error> {
-        if let Some(m) = self.marker.take() {
-            return Ok(m);
+        if self.marker != 0 {
+            return Ok(core::mem::take(&mut self.marker));
         }
         let mut n = 0u32;
         loop {
@@ -286,17 +287,17 @@ impl Bits {
     fn need<H: Host>(&mut self, io: &mut Io<'_, H>, n: u32) -> Result<(), Error> {
         while self.count < n {
             let mut b = 0;
-            if self.marker.is_none() {
+            if self.marker == 0 {
                 b = self.byte(io)?;
                 if b == 0xFF {
                     let next = self.byte(io)?;
                     if next != 0 {
-                        self.marker = Some(next);
+                        self.marker = next;
                         b = 0;
                     }
                 }
             }
-            if self.marker.is_some() {
+            if self.marker != 0 {
                 self.fill += 1;
                 if self.fill > FILL_LIMIT {
                     return Err(Error::Corrupt);
@@ -309,22 +310,31 @@ impl Bits {
     }
 
     fn bits<H: Host>(&mut self, io: &mut Io<'_, H>, n: u32) -> Result<u32, Error> {
-        if n == 0 {
-            return Ok(0);
-        }
         if n > 16 {
             return Err(Error::Corrupt);
         }
-        self.need(io, n)?;
+        if self.count < n {
+            self.fill(io, n)?;
+        }
         self.count -= n;
         Ok(self.bits >> self.count & ((1 << n) - 1))
     }
 
-    /// At least 16 bits held: the whole bytes the buffer has up to 24
-    /// bits, stopping at a 0xFF, which `need` takes apart.
+    /// Passes over `n` (up to 16) bits of entropy data.
     #[inline(always)]
-    fn fill<H: Host>(&mut self, io: &mut Io<'_, H>) -> Result<(), Error> {
-        if self.marker.is_none() {
+    fn skip_bits<H: Host>(&mut self, io: &mut Io<'_, H>, n: u32) -> Result<(), Error> {
+        if self.count < n {
+            self.fill(io, n)?;
+        }
+        self.count -= n;
+        Ok(())
+    }
+
+    /// At least `min` (up to 16) bits held: the whole bytes the buffer
+    /// has up to 24 bits, stopping at a 0xFF, which `need` takes apart.
+    #[inline(always)]
+    fn fill<H: Host>(&mut self, io: &mut Io<'_, H>, min: u32) -> Result<(), Error> {
+        if self.marker == 0 {
             while self.count <= 24 && self.at < self.len {
                 let b = io.buf[usize::from(self.at)];
                 if b == 0xFF {
@@ -335,15 +345,15 @@ impl Bits {
                 self.count += 8;
             }
         }
-        if self.count < 16 {
-            self.need(io, 16)?;
+        if self.count < min {
+            self.need(io, min)?;
         }
         Ok(())
     }
 
     #[inline(always)]
     fn decode<H: Host>(&mut self, io: &mut Io<'_, H>, h: &Huffman) -> Result<u8, Error> {
-        self.fill(io)?;
+        self.fill(io, 16)?;
         let peek = self.bits >> (self.count - 16) & 0xFFFF;
         let mut len = usize::from(h.hint[(peek >> (16 - HINT_BITS)) as usize]);
         while len < 17 && peek >= u32::from(h.limit[len]) {
@@ -353,8 +363,11 @@ impl Bits {
             return Err(Error::Corrupt);
         }
         self.count -= len as u32;
-        let i = ((peek >> (16 - len)) as u16).wrapping_add(h.delta[len]);
-        h.values.get(usize::from(i)).copied().ok_or(Error::Corrupt)
+        let i = ((peek >> (16 - len)) + u32::from(h.delta[len])) as u16 as usize;
+        if i >= VALUES {
+            return Err(Error::Corrupt);
+        }
+        Ok(h.values[i])
     }
 }
 
@@ -549,6 +562,8 @@ pub struct Decoder {
     mcus_y: u32,
     /// Samples a block gives a side: 8, 4, 2 or 1.
     k: u32,
+    /// The last zigzag index inside the lowest k x k.
+    last: u8,
     /// The reduced picture, and the output.
     sw: u32,
     sh: u32,
@@ -585,7 +600,7 @@ impl Decoder {
                 len: 0,
                 bits: 0,
                 count: 0,
-                marker: None,
+                marker: 0,
                 fill: 0,
             },
             huffman: [NO_TABLE; 4],
@@ -605,6 +620,7 @@ impl Decoder {
             mcus_x: 0,
             mcus_y: 0,
             k: 8,
+            last: 63,
             sw: 0,
             sh: 0,
             dw: 0,
@@ -629,7 +645,7 @@ impl Decoder {
             len: 0,
             bits: 0,
             count: 0,
-            marker: None,
+            marker: 0,
             fill: 0,
         };
         self.comps = [NO_COMPONENT; 3];
@@ -1052,6 +1068,7 @@ impl Decoder {
         self.row_store = in_row;
         self.store = (out_len as u32).saturating_sub(in_row * mcus_y);
         (self.mode, self.k, self.planes) = (mode, k, at);
+        self.last = ZIGZAG.iter().rposition(|&z| kept(z, k)).unwrap_or(0) as u8;
         (self.hmax, self.vmax, self.mcus_x, self.mcus_y) = (hmax, vmax, mcus_x, mcus_y);
         (self.sw, self.sh, self.dw, self.dh) = (sw, sh, dw, dh);
         Ok(())
@@ -1132,6 +1149,7 @@ impl Decoder {
         } else {
             coef[0] = dequant(pred, q[0]);
             let ac = &self.huffman[usize::from(comp.ac)];
+            let last = usize::from(self.last);
             let mut i = 1;
             while i < 64 {
                 let rs = self.bits.decode(io, ac)?;
@@ -1147,10 +1165,17 @@ impl Decoder {
                 if i > 63 {
                     return Err(Error::Corrupt);
                 }
-                let v = extend(self.bits.bits(io, size)?, size);
-                let z = ZIGZAG[i];
-                if kept(z, k) {
-                    coef[usize::from(z)] = dequant(v, q[usize::from(z)]);
+                if i > last {
+                    // Past the lowest k x k: only its length counts.
+                    self.bits.skip_bits(io, size)?;
+                } else {
+                    let v = extend(self.bits.bits(io, size)?, size);
+                    let z = ZIGZAG[i];
+                    if kept(z, k) {
+                        // |v| < 2^15 and q < 2^16: the product fits.
+                        coef[usize::from(z)] =
+                            (v * i32::from(q[usize::from(z)])).clamp(-8191, 8191);
+                    }
                 }
                 i += 1;
             }
