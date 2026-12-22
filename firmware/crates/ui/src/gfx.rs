@@ -138,6 +138,7 @@ pub fn blend(bg: u16, fg: u16, alpha: u8) -> u16 {
 }
 
 /// `p` scaled to `k` 32nds, the three channels at once.
+#[inline(always)]
 fn shade(p: &mut u16, k: u32) {
     *p = together((apart(*p) * k) >> 5);
 }
@@ -229,6 +230,8 @@ fn disc_alpha(x: i16, y: i16, cx: i32, cy: i32, r: i32) -> u8 {
 pub struct Canvas<'a, F: Framebuffer + ?Sized> {
     fb: &'a mut F,
     clip: Rect,
+    /// A page on its way in, which comes to rest a moment later.
+    pub moving: bool,
 }
 
 impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
@@ -237,6 +240,7 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
         let band = Rect::new(0, rows.start, WIDTH, rows.end - rows.start);
         Self {
             clip: clip.intersect(&band).intersect(&Rect::SCREEN),
+            moving: false,
             fb,
         }
     }
@@ -535,6 +539,8 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
     /// (a shadow) and the padding is left as it is.
     /// Downscaling averages each output pixel's source footprint. A cover
     /// [`fit_cover`] made for `rect` already is that, and is copied.
+    /// While the page is [`Canvas::moving`], one that is not is drawn from
+    /// its nearest pixels, for a fraction of the work.
     pub fn cover(&mut self, rect: Rect, cover: &Cover, radius: i16, ground: u16, over: bool) {
         let (w, h) = (cover.width, cover.height);
         if w == 0 || h == 0 || cover.pixels.len() < usize::from(w) * usize::from(h) {
@@ -587,7 +593,11 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
             } else {
                 let out = &mut row[m0 as usize..m1 as usize];
                 let from = (m0 - image.x) as u16;
-                scale_row(cover.pixels, (w, h), (iw, ih), dy, from, out);
+                if self.moving {
+                    nearest_row(cover.pixels, (w, h), (iw, ih), dy, from, out);
+                } else {
+                    scale_row(cover.pixels, (w, h), (iw, ih), dy, from, out);
+                }
             }
             // The corners, blended into what is under them.
             if let Some(cy) = cy {
@@ -701,6 +711,28 @@ fn scale_row(
                 (sum + HALF) >> 1
             }));
         }
+    }
+}
+
+/// Row `dy` from `from` on as [`scale_row`] places it, each pixel the one
+/// source pixel at its middle.
+fn nearest_row(
+    pixels: &[u16],
+    (sw, sh): (u16, u16),
+    (dw, dh): (u16, u16),
+    dy: u16,
+    from: u16,
+    out: &mut [u16],
+) {
+    let middle =
+        |d: u16, s: u16, of: u16| (2 * u32::from(d) + 1) * u32::from(s) / (2 * u32::from(of));
+    let row = &pixels[middle(dy, sh, dh) as usize * usize::from(sw)..][..usize::from(sw)];
+    // Source columns in 16-bit fixed point.
+    let step = (u32::from(sw) << 16) / u32::from(dw);
+    let mut x = u32::from(from) * step + step / 2;
+    for out in out {
+        *out = contrast(row[(x >> 16) as usize]);
+        x += step;
     }
 }
 
@@ -859,6 +891,35 @@ mod tests {
                     for (dx, &got) in (from..).zip(&out) {
                         let want = footprint(&pixels, sw, sh, dw, dh, dx, dy);
                         assert_eq!(got, want, "{sw} x {sh} in {side}: ({dx}, {dy})");
+                    }
+                }
+            }
+        }
+    }
+
+    /// On a picture that changes slowly the nearest pixel is within a step
+    /// of the average, so a moving cover sits where the settled one does.
+    #[test]
+    fn a_moving_row_is_the_scaled_row_within_a_step() {
+        for (sw, sh) in [(190, 190), (190, 107), (95, 95)] {
+            let pixels: Vec<u16> = (0..sh)
+                .flat_map(|y| (0..sw).map(move |x| (x / 8) << 11 | (y / 4) << 5 | (x / 8)))
+                .collect();
+            let image = fit(Rect::new(0, 0, 144, 144), sw, sh);
+            let (dw, dh) = (image.w as u16, image.h as u16);
+            for dy in 0..dh {
+                let from = dy % dw;
+                let mut out = [
+                    std::vec![0; usize::from(dw - from)],
+                    std::vec![0; usize::from(dw - from)],
+                ];
+                let [a, b] = &mut out;
+                scale_row(&pixels, (sw, sh), (dw, dh), dy, from, a);
+                nearest_row(&pixels, (sw, sh), (dw, dh), dy, from, b);
+                for (&a, &b) in a.iter().zip(b.iter()) {
+                    for (shift, mask) in [(11, 31), (5, 63), (0, 31)] {
+                        let (a, b) = (a >> shift & mask, b >> shift & mask);
+                        assert!(a.abs_diff(b) <= 2, "{sw} x {sh}, row {dy}: {a} and {b}");
                     }
                 }
             }

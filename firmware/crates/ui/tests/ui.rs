@@ -212,6 +212,7 @@ fn pages_lists_and_colours_move_and_come_to_rest() {
     assert_eq!((window.right(), window.x), (240, shift.0));
     assert!((1..120).contains(&shift.0), "{shift:?}");
     assert_eq!(ui.page(2_000 + SLIDE_MS), None);
+    assert!(ui.arriving(2_000 + SLIDE_MS) && !ui.arriving(2_000 + SLIDE_MS + 16));
     press(&mut ui, Button::Back, 3_000, &s);
     assert!(ui.page(3_000).unwrap().1.0 < -150);
     // The lock drops from the top.

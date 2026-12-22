@@ -52,7 +52,7 @@ The firmware replaces module 0 of the stock V137 update package, the code that r
 
 Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in 20 Rust crates. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
 
-The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `88e6798417d4e2c90f432a2519afd99b8e920c66b56639e6890a62557e8ba9e8`. A clean build reproduces it byte for byte.
+The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `6ee2bc322852f6a892c22ab6f606903c5e62c3dd7f8277917432e3e2390526e8`. A clean build reproduces it byte for byte.
 
 ## The Rust port
 
@@ -116,7 +116,7 @@ All rows run in emulation. No row has run on a player.
 | --- | --- | --- |
 | Playback on both cores | Every word the DMA takes from the I2S ring equals the reference PCM: 81,506 words, no underruns, FLAC joined to AAC without a gap | [test_play.py](firmware/tests/test_play.py) |
 | Key latency | A volume step reaches the DAC within 1 ms; a pause is silent 6 to 8 ms after OK comes up; a skip plays its first sample 11 ms after the hold counts | [test_latency.py](firmware/tests/test_latency.py) |
-| Library | A 20,000-track card rebuilds its index in about 18 s while the keys and the screen go on | [test_library.py](firmware/tests/test_library.py) |
+| Library | A 20,000-track card rebuilds its index in about 51 s while the keys and the screen go on | [test_library.py](firmware/tests/test_library.py) |
 | Card writes | `fsck.fat` accepts the card after every block written | [test_settings_write.py](firmware/tests/test_settings_write.py) |
 | Update path | Stock's own module 8 installs an update file and writes both slots | [test_update.py](firmware/tests/test_update.py) |
 | Interface | Every screen on the emulated panel equals the simulator's golden, pixel for pixel | [test_ui.py](firmware/tests/test_ui.py), [goldens](firmware/crates/ui-sim/goldens) |

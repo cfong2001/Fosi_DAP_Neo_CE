@@ -321,6 +321,9 @@ pub struct Scene<'a> {
     clip: Rect,
     /// Nodes pushed now move by this.
     shift: (i16, i16),
+    /// The page is on its way in: covers are drawn quickly
+    /// ([`Canvas::moving`]) and once more when this ends.
+    pub moving: bool,
 }
 
 impl Default for Scene<'_> {
@@ -331,6 +334,7 @@ impl Default for Scene<'_> {
             window: Rect::SCREEN,
             clip: Rect::SCREEN,
             shift: (0, 0),
+            moving: false,
         }
     }
 }
@@ -339,6 +343,7 @@ impl<'a> Scene<'a> {
     pub fn clear(&mut self) {
         self.len = 0;
         self.page(Rect::SCREEN, (0, 0));
+        self.moving = false;
     }
 
     /// Draws only inside `window` from here on, every node moved by `shift`.
@@ -456,7 +461,9 @@ impl Retained {
         let mut next = [(Rect::default(), 0); NODES];
         let mut n = 0;
         for node in scene.nodes() {
-            let now = (node.shown, node_hash(node));
+            let quick = scene.moving
+                && matches!(node.paint, Paint::Cover { cover, .. } if cover.fitted.is_none());
+            let now = (node.shown, node_hash(node) ^ u64::from(quick));
             match (0..self.len).find(|&i| !matched[i] && self.last[i] == now) {
                 Some(i) => matched[i] = true,
                 None => damage.add(node.shown),
@@ -479,6 +486,7 @@ impl Retained {
 pub fn render<F: Framebuffer + ?Sized>(scene: &Scene, damage: &Damage, fb: &mut F, fonts: &Fonts) {
     for &area in damage.rects() {
         let mut canvas = Canvas::new(fb, area);
+        canvas.moving = scene.moving;
         if canvas.clip().is_empty() {
             continue;
         }

@@ -871,6 +871,7 @@ pub fn build_with<'a>(
     let menu = menu_palette(state);
     let player_p = ui.look(now, state);
     let on_player = ui.locked() || matches!(ui.screen(), Screen::NowPlaying | Screen::TrackInfo);
+    scene.moving = ui.arriving(now);
     if let Some((window, shift)) = ui.page(now) {
         // The page under everything, so no gap shows the page before.
         scene.page(window, shift);

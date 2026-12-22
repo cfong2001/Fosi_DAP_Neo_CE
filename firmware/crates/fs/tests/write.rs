@@ -283,6 +283,14 @@ fn reserves_a_tail_and_gives_it_back() {
         let mut vol = Volume::mount(volume(name)).unwrap();
         let mut file = vol.create(NAME).unwrap();
         vol.write_at(&mut file, 0, &data).unwrap();
+        // The tail comes a few clusters a step, as the library takes it.
+        let mut steps = 1;
+        while !vol.grow(&mut file, 601 * 512, 64).unwrap() {
+            steps += 1;
+        }
+        assert!(file.allocated(&vol) >= 601 * 512, "{name}");
+        let clusters = file.allocated(&vol) / vol.cluster_size();
+        assert_eq!(steps, clusters.div_ceil(64), "{name}: at most 64 a step");
         vol.write_at(&mut file, 600 * 512, &[0u8; 512]).unwrap();
         vol.truncate(&mut file, data.len() as u64).unwrap();
         vol.commit(file, data.len() as u64).unwrap();

@@ -59,9 +59,6 @@ class Walk:
         while not any(w for w, _ in self.board.played):
             self.dev.lap()
         self.dev.laps(300)
-        # The first index of a card is made during the boot and holds the
-        # card past a 96 kHz stream's ring (README.md, "Known limits").
-        self.boot_underruns = self.report()[2]
 
     def report(self):
         return test_play.report(self.board)
@@ -98,7 +95,8 @@ class Walk:
         self.dev.laps(40)
 
     def end(self):
-        under = self.report()[2] - self.boot_underruns
+        # From the boot on, through the making of the card's first index.
+        under = self.report()[2]
         assert under == 0, f'{under} underruns'
 
 

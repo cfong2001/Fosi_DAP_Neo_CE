@@ -6,7 +6,7 @@ This workspace builds the Rust firmware for the Fosi Audio DAP Neo and packs it 
 
 The workspace replaces module 0 of the stock V137 package, the system core's resident code, and keeps every other stock byte except the decoders, the overlays and the asset blob. It holds 20 host-testable crates, the `device` binary for core 0, ten decoder programs for core 1, and the Python tools that pack and gate the image. The design is in [DESIGN.md](DESIGN.md).
 
-Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `88e6798417d4e2c90f432a2519afd99b8e920c66b56639e6890a62557e8ba9e8`, pinned in [PINS.txt](PINS.txt). `build.sh` writes it to `out/neo.img`, and a clean build gives the same bytes.
+Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `6ee2bc322852f6a892c22ab6f606903c5e62c3dd7f8277917432e3e2390526e8`, pinned in [PINS.txt](PINS.txt). `build.sh` writes it to `out/neo.img`, and a clean build gives the same bytes.
 
 > **Not a release.** This image has not run on a player. Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release. Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM.
 
@@ -57,12 +57,11 @@ Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `
 
 | Limit | Detail |
 | --- | --- |
-| Index rebuild | A changed card takes about 18 s for 20,000 tracks, and the lists stay empty until it ends ([test_library.py](tests/test_library.py)) |
+| Index rebuild | A changed card takes about 51 s for 20,000 tracks, and the lists stay empty until it ends ([test_library.py](tests/test_library.py)) |
 | Large covers | A 1200 x 1200 JPEG takes about 1 s to reach the screen |
 | Rates | 352.8 and 384 kHz files do not play, and odd rates such as 37.8 kHz stay silent while the screen shows the rate |
 | Hardware timing | Bluetooth and the clock chip work only in emulation, so the module's real timing and the chip's drift are not measured |
 | Presets | At most 8 of your own; an edit with all 8 taken changes the card's curve |
-| First start with a card | Creating `/NEOCE.IDX` holds the card for about 130 ms, which leaves about 66 ms of silence in a 96 kHz, 24-bit track that resumes at that moment. It happens once a card |
 | Power | Clock profiles stop at stock's 96 MHz floor, and battery current has not been measured on a player |
 | Rate changes | A skip to a track at another rate drains the output first, which leaves a short silence |
 

@@ -304,6 +304,9 @@ pub enum Toast {
 /// row, the player's colours to melt into the next cover's and a toast to
 /// drop in.
 pub const SLIDE_MS: u32 = 220;
+/// Then the frame at rest is drawn as quickly as those before it, and the
+/// next one draws the cover finely: a frame and a half.
+const SETTLE_MS: u32 = 24;
 pub const GLIDE_MS: u32 = 130;
 pub const MELT_MS: u32 = 450;
 pub const DROP_MS: u32 = 160;
@@ -655,6 +658,12 @@ impl Ui {
         };
         let page = Rect::new(shift.0, shift.1, WIDTH, HEIGHT);
         Some((page.intersect(&Rect::SCREEN), shift))
+    }
+
+    /// A page slides in, or came to rest in the last frame.
+    pub fn arriving(&self, now: u32) -> bool {
+        let slide = self.slide.filter(|_| self.motion);
+        slide.is_some_and(|(_, since)| moved(now, since) < SLIDE_MS + SETTLE_MS)
     }
 
     /// How far, in px of rows `row` high, a list's selection is from its

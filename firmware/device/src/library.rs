@@ -681,6 +681,12 @@ impl Queue for Tracks {
 /// What brings the library up. It lives in the library's static, one
 /// job at a time, so its size is the largest job's either way.
 #[allow(clippy::large_enum_variant)]
+/// Clusters a step takes for the cover cache. Each step holds the card for
+/// at most two sectors of each FAT, which an output ring outlasts at any
+/// rate; all of them at once are 1,000 clusters on a card of small ones.
+#[cfg(not(feature = "read-only"))]
+const RESERVE_STEP: u32 = 64;
+
 enum Job {
     Idle,
     /// No index file to load: counting the card for a build.
@@ -692,6 +698,9 @@ enum Job {
     /// ([`Library::sync_queue`]).
     Stale(Counts),
     Build(Counts, Builder),
+    /// Built: the file takes the cover cache's clusters, a few a step,
+    /// then becomes the card's index.
+    Save(Counts, library::Built),
 }
 
 /// The index file being written: a stage of one sector per stream.
@@ -1135,11 +1144,7 @@ impl Library {
                         if let Store::Ram(_) = idx().store {
                             return self.up(built, 3);
                         }
-                        if self.commit() {
-                            return self.up(built, 2);
-                        }
-                        self.abandon();
-                        self.begin(counts, false);
+                        self.job = Job::Save(counts, built);
                     }
                     Step::Failed if matches!(idx().store, Store::Ram(_)) => {
                         self.index.clear();
@@ -1151,8 +1156,37 @@ impl Library {
                     }
                 }
             }
+            Job::Save(counts, built) => {
+                let (counts, built) = (*counts, *built);
+                if self.reserve() {
+                    return Up::Busy;
+                }
+                if self.commit() {
+                    return self.up(built, 2);
+                }
+                self.abandon();
+                self.begin(counts, false);
+            }
         }
         Up::Busy
+    }
+
+    /// Takes the next clusters of the cover cache's region for the new
+    /// index file. Whether there are more to take: a card without room
+    /// ends it, and [`Library::commit`] then drops the cache.
+    #[cfg(not(feature = "read-only"))]
+    fn reserve(&mut self) -> bool {
+        match (self.index.cache(), self.staged.file.as_mut(), volume()) {
+            (Some((at, len)), Some(file), Some(vol)) => {
+                matches!(vol.grow(file, at + len, RESERVE_STEP), Ok(false))
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg(feature = "read-only")]
+    fn reserve(&mut self) -> bool {
+        false
     }
 
     /// Starts a build: into a new `/NEOCE.IDX` when `file` and the card
@@ -1216,11 +1250,10 @@ impl Library {
             return false;
         }
         if let Some((at, len)) = self.index.cache() {
-            // Reserve the cover cache's region by writing its last sector:
-            // the clusters before it are taken but not written, which a
-            // checked slot does not need. A card with no room for it gives
-            // the clusters back and keeps an index without a cache.
-            if vol.write_at(&mut file, at + len - 512, &[0; 512]).is_ok() {
+            // [`Library::reserve`] took the cache's clusters, whose contents
+            // a checked slot does not trust. A card with no room for them
+            // gives back what it had and keeps an index without a cache.
+            if file.allocated(vol) >= at + len {
                 size = at + len;
             } else {
                 self.index.drop_cache();
