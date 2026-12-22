@@ -38,7 +38,6 @@ playlist Road trip.m3u | Road trip | 3 2 1
 play 0
 elapsed 0
 bt starting Headphones
-wait 500
 shot btdev_home
 wait 6000
 bt connected

@@ -112,6 +112,8 @@ press ok
 wait 2500
 shot btdev_self_check
 '''.replace('shot ', f'wait {test_ui.SETTLE_MS}\nshot ')
+# Home, where nothing moves, is compared at once (test_ui.py STEPS).
+STEPS = STEPS.replace(f'wait {test_ui.SETTLE_MS}\n', '', 1)
 
 
 class FakeModule:

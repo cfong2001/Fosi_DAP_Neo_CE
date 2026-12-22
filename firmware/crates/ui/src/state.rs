@@ -535,9 +535,11 @@ impl<'a> NowPlaying<'a> {
             .unwrap_or("Unknown artist")
     }
 
-    /// How far through the track, 0..=1000.
+    /// How far through the track, 0..=1000, by the second the clock beside
+    /// it shows.
     pub fn fraction(&self) -> u16 {
-        let (at, of) = (u64::from(self.elapsed_ms), u64::from(self.duration_ms));
+        let at = u64::from(self.elapsed_ms / 1000 * 1000);
+        let of = u64::from(self.duration_ms);
         (at.min(of) * 1000).checked_div(of).unwrap_or(0) as u16
     }
 }
