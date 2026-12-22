@@ -9,7 +9,10 @@ every relocation, so the two give the call graph between input sections.
 
 `plan` reads that graph. An overlay gets every function and constant that
 its table reaches and nothing in module 0 reaches without passing through
-an overlay table; what two overlays reach stays in module 0. It writes the
+an overlay table; what two overlays reach stays in module 0. An overlay too
+large for the window leaves one function, with all it reaches, in module 0.
+That happens to the read-only build, where the code that writes is gone and
+no second overlay reaches some of what the library shares. It writes the
 overlays.ld that neo.ld includes in the final link: one OVERLAY section per
 table, at the window, listing those input sections by name.
 
@@ -36,6 +39,10 @@ from collections import deque
 from pathlib import Path
 
 WINDOW = 0x0307A000
+# Its length (device/neo.ld), and what a plan that has to make room leaves
+# free, for the padding between functions that the plan cannot see.
+WINDOW_BYTES = 0x453C
+SPARE = 256
 # Module 0 code room in the final link: the stock code length 0x29C14 less
 # the top that device/neo.ld gives to TAIL_RAM.
 CODE_ROOM = 0x27000
@@ -271,6 +278,9 @@ def plan(graph):
             for b in names[i + 1:]:
                 shared |= owned[a] & owned[b]
         if not shared:
+            shared = {i for name in names
+                      if (i := spill(graph, owned[name], tables[name], resident | is_table))}
+        if not shared:
             break
         roots |= shared
     result = {}
@@ -279,6 +289,23 @@ def plan(graph):
         nodes.sort(key=lambda n: n.vma)
         result[name] = [graph.node_of[table].name] + [n.name for n in nodes]
     return result
+
+
+def spill(graph, owned, table, outside):
+    """What an overlay larger than the window leaves in module 0: the
+    function that frees enough with the fewest bytes, or None if it fits."""
+    size = sum(graph.node_of[i].size for i in owned)
+    if size <= WINDOW_BYTES:
+        return None
+    best = None
+    for i in owned - {table}:
+        freed = sum(graph.node_of[j].size
+                    for j in graph.reach([i], lambda j: j in outside))
+        if freed >= size - WINDOW_BYTES + SPARE and (best is None or freed < best[0]):
+            best = freed, i
+    if best is None:
+        raise Refused(f'{graph.node_of[table].name} takes {size} bytes, over {WINDOW_BYTES}')
+    return best[1]
 
 
 def linker_script(overlays):

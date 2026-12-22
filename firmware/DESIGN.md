@@ -334,6 +334,9 @@ Two overlays that both reach a function leave it in module 0, and so does everyt
 Three rules came out of that: an entry point is a function nothing else calls (`Library::step`, not a wrapper around the build's own `step`); the code a driver calls goes into the driver's overlay (so `Library::step` and the builder share one); and a view or a library function that calls an overlay cannot itself be inside one (`Watch::session` calls the EQ's overlay, so it stays).
 `tools/overlay_link.py check` refuses any build that breaks them.
 
+An overlay larger than the window leaves one function, with all that function reaches, in module 0: the one that frees enough with the fewest bytes.
+Only the `read-only` test build needs it. Without the code that writes, no second overlay reaches some of what the library's overlay calls, so that overlay grows past the window.
+
 Module 0's used CODE went from 155,192 bytes on dev to 130,732, with the USB DAC and the cover cache both in.
 Each of the two features alone leaves less than the other needs: the USB DAC leaves about 2,300 bytes of the room and the cover cache 2,936, so both together would have left about 680, under the 1,024 reserve.
 Now 29,012 bytes of the room are free.
