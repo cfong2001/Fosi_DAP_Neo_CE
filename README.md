@@ -41,6 +41,10 @@ Sources: [stock's decoder loader](firmware/ref/analysis/core1_loader_protocol.md
 
 The panels are the simulator's goldens at 2x. The emulated panel draws each one pixel for pixel ([test_ui.py](firmware/tests/test_ui.py)). [Every screen](firmware/crates/ui-sim/goldens)
 
+![Six looping panels: pages sliding and lists gliding, the player's colours melting between covers, focus mode with its spectrum, the lock screen dropping in, seeking with OK held, and the sleep timer](firmware/crates/ui-sim/review/motion.webp)
+
+The simulator runs the firmware's own interface code for these clips, at 50 frames a second. The player draws up to 60. The simulator plays no sound, so the spectrum's levels here are made up. On the player they come from the music.
+
 These photos show the Neo running the earlier binary-patch build:
 
 <img width="400" alt="The DAP Neo running the earlier CE build, front" src="https://github.com/user-attachments/assets/ace329eb-5f2d-4ff1-ab70-3687fd7c0e25" />
