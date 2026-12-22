@@ -553,6 +553,7 @@ impl<const N: usize, const L: usize> Texts<N, L> {
     /// only), a playlist's without its extension when `bare`.
     fn fill(&mut self, item: Item, bare: bool) {
         let library = library::get();
+        self.lens = [0; N];
         for i in 0..N {
             let mut n = library.text(item, i, &mut self.bytes[i]).len();
             if let (Item::Playlist(_), 0, true) = (item, i, bare) {
