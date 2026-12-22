@@ -29,7 +29,7 @@ The RKNanoD has two Cortex-M3 cores ([platform_architecture.md](ref/analysis/pla
 
 ## Crates
 
-- `crates/core` holds logic that touches no hardware. It is `no_std`, and every module builds and tests on the host. Today it holds the natural sort.
+- `crates/core` holds logic that touches no hardware. It is `no_std`, and every module builds and tests on the host. Today it holds the natural sort and the album grid's cover format.
 - `crates/fs` reads FAT12, FAT16, FAT32 and exFAT, and writes root files on FAT16 and FAT32 in the order "Card writes" gives.
 - Other host-testable crates sit beside it under `crates/`, one per domain (for example the FAT reader, tags, playlists, EQ). The workspace picks up every directory in `crates/` without an edit to `Cargo.toml`.
 - `crates/hal-regs` holds the register map, generated from one table (`registers.txt`), and the only `unsafe` MMIO code. It also provides a recording fake bus for host tests.
@@ -318,7 +318,7 @@ Sizes are bytes in the pinned image, from the build's check.
 - `setup`, 8,425: the Bluetooth link (`neo_bt::Bt`'s step and commands, through `device/src/bt.rs`), the clock chip's read and write (`neo_hal::rtc`) and the Bluetooth, device scan, Clock and Self-check screens (`neo_ui::screens::setup_screens`). The thread runs it about once a second while Bluetooth is on, at once when the module sent bytes or playback started or stopped, on a Bluetooth or clock command, on each frame of those screens, and once at boot to read the clock. Nothing of it runs while Bluetooth is off.
 - `library`, 17,680: what a card's coming up runs (`device/src/library.rs`): opening and listing the card (`mount`, `follow_card`), the settings parser (`Settings::read`), the resumed track (`resume`), the census and the index's build a slice at a time (`step`, with `neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it) and the hand-over to a rebuild (`give_way`). A build's last part, taking the index file's room and swapping it in, is `order`'s. The thread runs it at boot, when a card goes in and for each build slice. A build whose overlay does not load fails, and the library comes up empty. A track start or a frame that loads another overlay meanwhile displaces it, and the next slice loads it again (about 2 ms).
 - `order`, 11,835: what makes the play order (`Library::arrange`, `play_folder`, `play_playlist`, `reorder`, `playlist_stats`, `Index::find`, `set_scope`, the shuffle and the playlists' import, `Index::import` with the M3U reading under it). It also holds the lists that fill themselves (`open_list`, `play_list`, `change_mark`, `count_favourites`). The thread runs it once when a library is up, when the listener chooses a folder, a playlist, a list or the shuffle, when a mark changes and when a track counts as played. An import whose overlay does not load fails as a missing playlist does.
-- `finish`, 5,248: the end of an index's build (`Library::save_index`): the regions' clusters, the marks and the grid's covers of the index it replaces, the catalog, and the file's commit. It runs once after a card's files changed.
+- `finish`, 5,284: the end of an index's build (`Library::save_index`): the regions' clusters, the marks and the grid's covers of the index it replaces, the catalog, and the file's commit. It runs once after a card's files changed.
 - `save`, 3,108: the settings' writer (`Settings::write`), which runs once a save.
 - `lyrics`, 3,946: finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`). The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
 - `power`, 1,356: a change of clock profile (`device/src/power.rs` `change`, `clock::apply` and the retiming under it). The thread runs it only when the profile changes, inside the engine lock.
@@ -338,9 +338,7 @@ Three rules came out of that: an entry point is a function nothing else calls (`
 An overlay larger than the window leaves one function, with all that function reaches, in module 0: the one that frees enough with the fewest bytes.
 Only the `read-only` test build needs it. Without the code that writes, no second overlay reaches some of what the library's overlay calls, so that overlay grows past the window.
 
-Module 0's used CODE went from 155,192 bytes on dev to 130,732, with the USB DAC and the cover cache both in.
-Each of the two features alone leaves less than the other needs: the USB DAC leaves about 2,300 bytes of the room and the cover cache 2,936, so both together would have left about 680, under the 1,024 reserve.
-Now 29,012 bytes of the room are free.
+Module 0's used CODE is 150,884 bytes, and 8,860 bytes of the room are free.
 The directory takes 1,184 bytes of `.bss`, 768 more than the 8-entry directory did; HIGH_RAM is unchanged.
 Loading costs about 22.7 core-0 instructions a byte from the eMMC, CRC included (emulation, core 0 at an assumed 200 MHz, the card model never busy): the library overlay, the largest that module 0 runs from the thread, loads in about 2 ms, the browse overlay in about 1.5 ms and the boot overlay in 0.3 ms.
 
@@ -448,7 +446,7 @@ directory (one sector)
 A list of albums shows as their covers, nine at a time in three rows of 72 px squares, with the name and the artist of the one selected below.
 An album without a cover the firmware can show has its initial instead.
 
-**The pixels.** A small cover is 2,592 bytes, 4 bits a pixel (`crates/core/src/tile.rs`): blocks of 4 x 4 pixels, each two RGB565 colours and for each pixel one of them or of the two between. A frame reads them straight from that form (`Canvas::tile`).
+**The pixels.** A small cover is 2,592 bytes, 4 bits a pixel (`crates/core/src/tile.rs`): blocks of 4 x 4 pixels, each two RGB565 colours and for each pixel one of them or of the two between. A frame reads them straight from that form (`Canvas::tile`). The four colours of a row of blocks are mixed once for its four rows of pixels. In `tests/test_motion.py` the longest frame of the grid's scroll takes 10.4 ms; mixing them for each row took 17.3 ms, over the 16.67 ms limit.
 
 **In RAM.** Twelve take the first 36,864 bytes of COVER, those on screen and the row the last move went toward. The player's cover gives COVER up as the grid opens, and comes back from the cover cache or a decode when it closes. A decode for the grid has the 35,336 bytes left, and its frames and slices are the same as the player's.
 
@@ -504,20 +502,20 @@ Used and free in bytes, from `out/neo.img.ram-map.txt` for the pinned image.
 | Region | Range | Size | Used | Free | Reserve | What |
 | --- | --- | --- | --- | --- | --- | --- |
 | STACK | `0x03000000` to `0x03004000` | 16,384 | 16,384 | | | the thread stack, fixed by the boot contract |
-| RAM | `0x03004000` to `0x03050000` | 311,296 | 306,656 | 4,640 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,560, RING 8,292, WINDOW_RAM 8,076, VIEW 7,032, LIBRARY 6,600, HANDLER_STACK 6,144, the rest under 6 KB each |
-| CODE | `0x03050000` to `0x03077000` | 159,744 | 130,732 | 29,012 | 1,024 | module 0's code room, which module 1 loads |
+| RAM | `0x03004000` to `0x03050000` | 311,296 | 309,080 | 2,216 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,560, RING 8,316, WINDOW_RAM 8,080, VIEW 7,456, LIBRARY 6,696, SCENE 6,364, HANDLER_STACK 6,144, the rest under 6 KB each |
+| CODE | `0x03050000` to `0x03077000` | 159,744 | 150,884 | 8,860 | 1,024 | module 0's code room, which module 1 loads |
 | TAIL_RAM | `0x03077000` to `0x0307A000` | 12,288 | 10,252 | 2,036 | 1,024 | the lyrics' line table, the read-ahead, the FAT cache and the guard's 12-byte note |
-| OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 17,504 | 220 | | one overlay at a time; the library's is the largest |
+| OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 17,680 | 44 | | one overlay at a time; the library's is the largest |
 | MODULE8 | `0x0307E53C` to `0x0307E95C` | 1,056 | 1,056 | | | stock module 8 and two context words, only while it installs |
-| HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 132,840 | 1,124 | 1,024 | COVER 72,200, the asset BLOB 41,216, WORK 19,424 |
+| HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 130,536 | 3,428 | 1,024 | COVER 72,200, the asset BLOB 38,912, WORK 19,424 |
 
-Free RAM is 7,800 bytes: 4,640 in RAM, 2,036 in TAIL_RAM and 1,124 in HIGH_RAM.
+Free RAM is 7,680 bytes: 2,216 in RAM, 2,036 in TAIL_RAM and 3,428 in HIGH_RAM.
 The handlers' stack (MSP) is painted at boot; its peak is 3,868 of 6,144 bytes in `tests/test_latency.py`, which requires 1,024 left.
 
 ### Where the reclaimed RAM came from
 
 - **SYSRAM0's last 16 KiB**, `0x0304C000` to `0x03050000`: 16,384 bytes. SYSRAM0 ends at `0x0304FFFF` (the TRM's Table 12-1), and stock's own playback overlays keep their `.bss` there (modules 36 and 40, up to `0x0304FE34`). No record of the boot chain (modules 1, 2, 4) or the update path (module 8) loads into it.
-- **The top of the code room**, `0x03077000` to `0x0307A000`: 12,288 bytes, 11,284 of them below the stock code length. Module 1 copies only the code record's length, so the rest of the room is RAM nothing loads. Stock module 0 kept a 520-byte buffer of its file code just past its code (`0x03079C14`); this firmware replaces that code. Module 0's code room becomes 159,744 bytes (7,372 left); code past it goes to an overlay ("Overlays").
+- **The top of the code room**, `0x03077000` to `0x0307A000`: 12,288 bytes, 11,284 of them below the stock code length. Module 1 copies only the code record's length, so the rest of the room is RAM nothing loads. Stock module 0 kept a 520-byte buffer of its file code just past its code (`0x03079C14`); this firmware replaces that code. Module 0's code room becomes 159,744 bytes; code past it goes to an overlay ("Overlays").
 - **HIGH_RAM's two ends**: 1,696 bytes from module 8's context words (`0x0307E95C`) up to the old start, and 1,196 bytes from the old end up to the top of stock module 39's record (`0x0309F4AC`). SYSRAM1 runs past the TRM's `0x0308FFFF`: stock module 0 indexes arrays at `0x0309C024`, module 39 keeps cells up to `0x0309F4AC`, and the old build's sort-keys cave at `0x0309F000` runs on hardware (`ref/analysis/resident_home/resident_home.md`). Nothing is taken above `0x0309F4AC`, where no evidence of RAM exists.
 - **The handlers' stack**: 8,192 to 6,144 bytes, 2,048 bytes, against its measured peak.
 
@@ -531,7 +529,7 @@ Hardware has not run this layout.
 
 - **STAGED**, 64 KiB. Its 20 ms target needs at most 30 KiB (192 kHz, 24 bits), but before a program reload the player moves core 1's PCM out into the whole queue so the output plays through the reload. `tests/test_latency.py` joins FLAC to ALAC at 192 kHz and 24 bits with no gap: the ALAC's first word comes 38 ms after the FLAC's last was staged, with 9.3 ms still staged of the 42.7 ms the queue holds at that rate. At 96 kHz the same join took 33 ms with 52 ms left (unit 4e's probe). A smaller queue would run the output dry at 176.4 and 192 kHz.
 - **ARENA**, 160 KiB. It sets the library's capacity. 20,000 tracks in 212 folders take 42,672 bytes before the play order and 82,672 with it (`tests/test_library.py`); 36,000 tracks take 144,000 bytes for the tracks and their places, and the claim of about 36,000 leaves the rest for about 1,600 folders. A build uses the free top as scratch (the album table and one folder's sort keys).
-- **COVER**, 72,200: the 190 px cover, kept while Now Playing can show it. **BLOB**, 41,216: the fonts and icons every frame draws from. **RING**, 8,280: two halves of 512 frames at 176.4 and 192 kHz.
+- **COVER**, 72,200: the 190 px cover, kept while Now Playing can show it, and lent to the album grid. **BLOB**, 38,912: the fonts and icons every frame draws from. **RING**, 8,280: two halves of 512 frames at 176.4 and 192 kHz.
 - **WORK**, 19,424 since unit 4l (15,840 before), is already lent twice: the JPEG decoder's scratch while a cover decodes, the drawing strips otherwise. Since unit 4o the two share it during a decode: the decoder keeps at most 15,616 bytes between slices (`Decoder::work_used`: 2,304 of output sums, the 4 KiB input, 9,216 of planes) and the frames draw from the rest, in strips of 3 rows at least. The cover decode cannot share with the library's build scratch: at power-on the resumed track's cover decodes while the library comes up. The EQ design has no buffer of its own: its 31 bands go back by value on the thread's stack.
 
 ### The reserve
@@ -651,7 +649,7 @@ The first three come from the tags (`crates/playback/src/catalog.rs`), so an alb
 - An album's genre is its first track's. Its tracks play by disc and track number.
 - Tracks without an album are one nameless album for each artist. What has no name comes last in a list.
 
-The build gives each track an album number, 2 bytes of RAM a track, and writes each album's names to the heap once.
+The build writes each album's names to the heap once, and uses the album number that RAM keeps for each track.
 After the walk the `finish` overlay sorts the albums by name, by artist and by genre, a few a step, and writes the tables to `/NEOCE.IDX`: 8 bytes a row, whole sectors.
 RAM holds the counts alone, and a list reads the rows it shows.
 Playing a track of an album makes the album the play order, with the scope `album`, which comes back at power-on.
