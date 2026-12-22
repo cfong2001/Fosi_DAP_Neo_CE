@@ -57,7 +57,7 @@ Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `
 | Limit | Detail |
 | --- | --- |
 | Index rebuild | A changed card takes about 18 s for 20,000 tracks, and the lists stay empty until it ends ([test_library.py](tests/test_library.py)) |
-| Large covers | A 1200 x 1200 JPEG takes about 2.5 s to reach the screen |
+| Large covers | A 1200 x 1200 JPEG takes about 1 s to reach the screen |
 | Rates | 352.8 and 384 kHz files do not play, and odd rates such as 37.8 kHz stay silent while the screen shows the rate |
 | Hardware timing | Bluetooth and the clock chip work only in emulation, so the module's real timing and the chip's drift are not measured |
 | Presets | At most 8 of your own; an edit with all 8 taken changes the card's curve |
