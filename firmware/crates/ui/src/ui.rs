@@ -383,6 +383,8 @@ pub struct Ui {
     folder_cursors: [u16; DEPTH],
     /// The row of Music last opened, where it opens again.
     way: u16,
+    /// The list browsed is a grid of covers, as of the last input.
+    grid: bool,
     gestures: Gestures,
     last_input: u32,
     hidden: bool,
@@ -474,6 +476,7 @@ impl Ui {
             depth: 1,
             folder_cursors: [0; DEPTH],
             way: 0,
+            grid: false,
             gestures: Gestures::default(),
             last_input: now,
             hidden: false,
@@ -747,6 +750,7 @@ impl Ui {
             self.letter = None;
         }
         self.motion = state.settings.motion;
+        self.grid = state.library.grid.is_some();
         let input = self.gestures.raw(raw, now)?;
         self.input(input, now, state)
     }
@@ -776,6 +780,7 @@ impl Ui {
         if let Some(cmd) = self.audition(now) {
             return Some(cmd);
         }
+        self.grid = state.library.grid.is_some();
         let input = self.gestures.tick(now)?;
         self.input(input, now, state)
     }
@@ -1013,7 +1018,7 @@ impl Ui {
             Input::Wheel(steps) => {
                 let len = list_len(screen, state);
                 let speed = self.gestures.wheel_speed();
-                let rows = list_steps(steps, speed, len, usize::from(visible_rows(screen)));
+                let rows = list_steps(steps, speed, len, usize::from(self.shown_rows()));
                 self.move_cursor(rows, len, now);
                 if screen == Screen::Eq {
                     self.eq.rest = Some(now);
@@ -1362,12 +1367,20 @@ impl Ui {
             _ => return None,
         };
         self.letter = Some(initial);
-        let rows = visible_rows(screen);
+        let rows = self.shown_rows();
         self.set_cursor(row as u16, len, now);
+        let grid = self.gridded();
         let level = &mut self.stack[self.depth - 1];
         level.top = level
             .cursor
             .min(len.saturating_sub(usize::from(rows)) as u16);
+        if grid {
+            // Whole rows, the last one's cells however few.
+            level.top = level.cursor.min((len - 1) as u16) / GRID * GRID;
+            level.top = level
+                .top
+                .min((len.div_ceil(3) * 3).saturating_sub(9) as u16);
+        }
         None
     }
 
@@ -1409,6 +1422,18 @@ impl Ui {
         // Both start where they are on the panel. A long way is cut to
         // the last row or two of it, so nothing scrolls past unread.
         let new = *self.level();
+        if self.gridded() {
+            // A cell is not a row down: the covers glide a row at a time,
+            // the selection steps.
+            let rows =
+                i32::from(rows) + (i32::from(new.top / GRID) - i32::from(old.top / GRID)) * 64;
+            self.glide = Glide {
+                pill: 0,
+                rows: rows.clamp(-64, 64) as i16,
+                since: now,
+            };
+            return;
+        }
         let by = |a: u16, b: u16| (i32::from(a) - i32::from(b)) * 64;
         let moved = i32::from(rows) + by(new.top, old.top);
         let shown = moved.clamp(-64, 64);
@@ -1421,8 +1446,23 @@ impl Ui {
         };
     }
 
+    /// The list browsed shows as a grid of covers.
+    fn gridded(&self) -> bool {
+        self.grid && self.screen() == Screen::Browse
+    }
+
+    /// Rows of the list, or cells of the grid, on screen.
+    fn shown_rows(&self) -> u16 {
+        if self.gridded() {
+            GRID * GRID
+        } else {
+            visible_rows(self.screen())
+        }
+    }
+
     fn set_cursor(&mut self, cursor: u16, len: usize, now: u32) {
-        let rows = visible_rows(self.screen());
+        let rows = self.shown_rows();
+        let grid = self.gridded();
         let level = &mut self.stack[self.depth - 1];
         let cursor = cursor.min(len.saturating_sub(1) as u16);
         if cursor != level.cursor {
@@ -1434,7 +1474,22 @@ impl Ui {
         } else if cursor >= level.top + rows {
             level.top = cursor + 1 - rows;
         }
+        if grid {
+            level.top = first_cell(level.top, cursor);
+        }
     }
+}
+
+/// Covers in a row of the album grid, and rows on screen.
+pub const GRID: u16 = 3;
+
+/// The first cell on screen for a grid whose list would start at `top` with
+/// the cursor on cell `cursor`: the start of a row, the cursor's row on
+/// screen.
+pub fn first_cell(top: u16, cursor: u16) -> u16 {
+    let row = cursor / GRID;
+    let top = (top / GRID).clamp((row + 1).saturating_sub(GRID), row);
+    top * GRID
 }
 
 /// Rows a list screen shows at once.

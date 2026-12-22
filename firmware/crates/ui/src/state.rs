@@ -296,6 +296,33 @@ pub struct Folder<'a> {
     /// Reads any row's initial for the jump by letter; `None` takes it
     /// from `entries`' labels, which must then hold every row.
     pub initials: Option<Rows<'a>>,
+    /// The list shows as a grid of these covers: albums.
+    pub grid: Option<Grid<'a>>,
+}
+
+/// An album's small cover, as far as it is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Small<'a> {
+    /// Not read yet.
+    Coming,
+    /// The album has none.
+    None,
+    /// Its pixels (`neo_core::tile`), and a number that changes with them.
+    Tile(&'a [u8], u32),
+}
+
+/// The small covers of a grid's rows (its cells), read as they show.
+pub trait Covers {
+    fn small(&self, row: usize) -> Small<'_>;
+}
+
+#[derive(Clone, Copy)]
+pub struct Grid<'a>(pub &'a dyn Covers);
+
+impl core::fmt::Debug for Grid<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Grid")
+    }
 }
 
 /// The initials of a windowed list's rows, read one at a time.
@@ -330,6 +357,7 @@ impl<'a> Folder<'a> {
                     .count(),
             ),
             initials: None,
+            grid: None,
         }
     }
 

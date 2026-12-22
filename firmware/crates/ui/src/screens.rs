@@ -8,14 +8,15 @@ use neo_ui_assets as icons;
 use crate::gfx::{HEIGHT, Rect, WIDTH};
 use crate::scene::{Align, Buf, KNOB, Label, Overflow, Paint, Scene, WAVE_PERIOD, dim};
 use crate::state::{
-    AppState, Auto, BtAutoOff, BtLink, CHECKS, Check, DacFilter, EntryKind, Folder, Ground,
-    Initial, Lyrics, NowPlaying, PlayMode, PowerProfile, SelfCheck, Tag, VOLUME_MAX, Verdict,
+    AppState, Auto, BtAutoOff, BtLink, CHECKS, Check, DacFilter, EntryKind, Folder, Grid, Ground,
+    Initial, Lyrics, NowPlaying, PlayMode, PowerProfile, SelfCheck, Small, Tag, VOLUME_MAX,
+    Verdict,
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
     BT_ROWS, BtRow, CLOCK_ROWS, ClockRow, EQ_ROWS, EqMode, EqRow, HOME, HOME_SOUND, HomeItem,
-    LYRIC_PITCH, Queued, SETTINGS, Screen, SettingsItem, Toast, Ui, list_len, scroll_offset,
-    visible_rows,
+    LYRIC_PITCH, Queued, SETTINGS, Screen, SettingsItem, Toast, Ui, first_cell, list_len,
+    scroll_offset, visible_rows,
 };
 
 /// Soft focus's colours for one background.
@@ -914,6 +915,110 @@ fn empty<'a>(scene: &mut Scene<'a>, state: &AppState, p: &Palette, msg: &'a str)
     );
 }
 
+/// The album grid: a small cover's side and the pitch of its cells, where
+/// the first is, and where the line about the one selected starts.
+const CELL: i16 = neo_core::tile::SIDE as i16;
+const PITCH: i16 = CELL + 4;
+const GRID_X: i16 = (WIDTH - 2 * PITCH - CELL) / 2;
+const GRID_Y: i16 = BAR + 4;
+const GRID_END: i16 = GRID_Y + 3 * PITCH + 1;
+
+/// Albums as their covers, three to a row, the selected one's name and
+/// artist below. One without a cover shows its initial.
+fn grid<'a>(
+    scene: &mut Scene<'a>,
+    ui: &Ui,
+    state: &AppState<'a>,
+    covers: Grid<'a>,
+    now: u32,
+    p: &Palette,
+) {
+    let library = &state.library;
+    header(scene, state, library.title, p);
+    let level = ui.level();
+    let cursor = usize::from(level.cursor);
+    let first = usize::from(first_cell(level.top, level.cursor));
+    let (_, moved) = ui.glide(now, PITCH);
+    let area = Rect::new(0, BAR, WIDTH, GRID_END - BAR);
+    scene.push(Rect::new(0, BAR, WIDTH, HEIGHT - BAR), Paint::Fill(p.bg));
+    let from = first - if moved > 0 { first.min(3) } else { 0 };
+    let to = (first + if moved < 0 { 12 } else { 9 }).min(library.len);
+    scene.within(area, |scene| {
+        for i in from..to {
+            let row = (i / 3) as i16 - (first / 3) as i16;
+            let cell = Rect::new(
+                GRID_X + (i % 3) as i16 * PITCH,
+                GRID_Y + row * PITCH + moved,
+                CELL,
+                CELL,
+            );
+            if i == cursor {
+                scene.push(
+                    cell.inset(-3, -3),
+                    Paint::RoundRect {
+                        color: p.accent,
+                        radius: 9,
+                    },
+                );
+            }
+            if let Small::Tile(tile, serial) = covers.0.small(i) {
+                let radius = 6;
+                scene.push(
+                    cell,
+                    Paint::Tile {
+                        tile,
+                        serial,
+                        radius,
+                    },
+                );
+                continue;
+            }
+            scene.push(
+                cell,
+                Paint::RoundRect {
+                    color: p.panel,
+                    radius: 6,
+                },
+            );
+            if let Some(c) = library.entry(i).and_then(|e| initial(e.label())) {
+                text(
+                    scene,
+                    Rect::new(cell.x, cell.y + (CELL - 20) / 2, CELL, 20),
+                    Label::Buf(Buf::format(format_args!("{c}"))),
+                    Face::Body,
+                    p.dim,
+                    Align::Center,
+                    Overflow::Clip,
+                );
+            }
+        }
+    });
+    let Some(entry) = library.entry(cursor) else {
+        return;
+    };
+    let line = Rect::new(PAD, GRID_END + 5, WIDTH - 2 * PAD, 20);
+    text(
+        scene,
+        line,
+        Label::Str(entry.label()),
+        Face::Body,
+        p.fg,
+        Align::Center,
+        Overflow::Ellipsis,
+    );
+    let under = Rect::new(PAD, line.bottom() + 1, line.w, 15);
+    let sub = entry.sub.unwrap_or(library.title);
+    text(
+        scene,
+        under,
+        Label::Str(sub),
+        Face::Small,
+        p.dim,
+        Align::Center,
+        Overflow::Ellipsis,
+    );
+}
+
 fn lists<'a>(
     scene: &mut Scene<'a>,
     ui: &Ui,
@@ -923,6 +1028,9 @@ fn lists<'a>(
     p: &Palette,
     fonts: &Fonts,
 ) {
+    if let (Screen::Browse, Some(covers)) = (screen, state.library.grid) {
+        return grid(scene, ui, state, covers, now, p);
+    }
     let title = match screen {
         Screen::Browse if !state.library.title.is_empty() => state.library.title,
         _ => title_of(screen),

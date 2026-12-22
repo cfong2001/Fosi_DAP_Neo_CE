@@ -6,3 +6,4 @@
 pub mod calendar;
 pub mod sort;
 pub mod spectrum;
+pub mod tile;

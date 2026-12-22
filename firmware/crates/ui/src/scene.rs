@@ -125,6 +125,13 @@ pub enum Paint<'a> {
         radius: u8,
         shadow: u8,
     },
+    /// An album grid's small cover (`neo_core::tile`) at the rectangle's
+    /// corner; `serial` tells one's pixels from the next's in its place.
+    Tile {
+        tile: &'a [u8],
+        serial: u32,
+        radius: u8,
+    },
     /// The ground of the player: `top` to `bottom`, dithered.
     Ground {
         top: u16,
@@ -244,6 +251,11 @@ impl Hash for Paint<'_> {
                     .hash(h);
                 (ground, radius).hash(h);
             }
+            Paint::Tile {
+                tile,
+                serial,
+                radius,
+            } => (tile.as_ptr() as usize, serial, radius).hash(h),
             Paint::Ground { top, bottom } => (top, bottom).hash(h),
             Paint::Wave {
                 fraction,
@@ -569,6 +581,7 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
             }
             c.cover(art, &cover, i16::from(radius), ground, true);
         }
+        Paint::Tile { tile, radius, .. } => c.tile(r, tile, i16::from(radius)),
         Paint::Ground { top, bottom } => c.gradient(r, top, bottom),
         Paint::Wave {
             fraction,

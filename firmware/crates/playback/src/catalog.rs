@@ -290,8 +290,8 @@ impl Making {
             Phase::Emit => {
                 let name = |r: usize| &keys[usize::from(order[r]) * words..][..head + 1];
                 let end = n.min(self.i + ROWS);
-                for r in self.i..end {
-                    let id = usize::from(order[r]);
+                for (r, &id) in (self.i..).zip(&order[self.i..end]) {
+                    let id = usize::from(id);
                     let full = stage(rows, r, text(id), id as u16, 0);
                     if (full || r + 1 == n) && !put(file, tables(self.order), r, rows) {
                         return Made::Failed;

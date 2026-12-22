@@ -4,16 +4,18 @@
 The image boots under tests/machine.py with core 1 on tests/test_ui.py's
 card, animations, focus mode and the visualizer on (their defaults), and
 is timed as tests/test_frame.py times it: each frame from View::frame's
-entry to its last byte on the panel. Four walks run side by side, a
+entry to its last byte on the panel. Five walks run side by side, a
 process each:
 
-- lists: Home's selection glides, Music slides in and a folder over it, a
+- lists: Home's selection glides, Music slides in and two folders over it, a
   list of 14 rows scrolls down and back, and pages slide back out.
 - player: Now Playing slides in, and the lock screen drops over it and
   leaves.
 - focus: Now Playing's wave travels. After five idle seconds focus mode
   shows the spectrum, whose bars must move with the sound, and a tap of
   Vol+ must reach the DAC and leave the controls hidden.
+- grid: the album grid scrolls while its covers are made, and back over
+  covers that are there.
 - dark: OK held with Vol+ seeks, here past the end of the one-second
   track, which must go on playing. The lock screen's bars must fall to
   rest within a second of a pause. With the screen dark, Vol+ must reach
@@ -34,6 +36,7 @@ from pathlib import Path
 
 FIRMWARE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FIRMWARE / 'tests'))
+import test_albums  # noqa: E402
 import test_frame  # noqa: E402
 import test_play  # noqa: E402
 import test_ui  # noqa: E402
@@ -47,13 +50,13 @@ SLIDE_FRAMES = 8
 
 
 class Walk:
-    def __init__(self, image, elf, screen_off=0):
+    def __init__(self, image, elf, screen_off=0, volume=None):
         [entry] = [a & ~1 for name, a in symbols(elf).items() if name.endswith('4View5frame')]
         test_ui.CFG = (CFG + f'screen-off {screen_off}\n'.encode()).ljust(1024, b'\n')
         # The first track is one whose sound changes from moment to moment.
         first = test_ui.TRACKS[0]
         test_ui.TRACKS[0] = (first[0], NOISE, *first[2:])
-        volume, _ = test_ui.card()
+        volume = volume or test_ui.card()[0]
         self.dev = test_frame.Device(Path(image).read_bytes(), volume, entry)
         self.board = self.dev.board
         while not any(w for w, _ in self.board.played):
@@ -105,11 +108,14 @@ def lists(image, elf):
     dev = w.dev
     w.during('selection glides', lambda: dev.wheel(1))
     w.page('Music slides in', lambda: dev.ok(60))
+    w.during('to the folders', lambda: dev.wheel(3))
+    w.page('the folders slide in', lambda: dev.ok(60))
     w.during('to the folder', lambda: dev.wheel(1))
     w.page('a folder slides in', lambda: dev.ok(60))
     for turn in (1, -1):
         w.during(f'rows scroll, {turn:+}', lambda: [dev.wheel(turn) for _ in range(9)])
     w.page('back', lambda: dev.ok(720))
+    w.page('back to Music', lambda: dev.ok(720))
     w.page('back to Home', lambda: dev.ok(720))
     w.end()
 
@@ -179,7 +185,22 @@ def dark(image, elf):
     w.end()
 
 
-PARTS = {'lists': lists, 'player': player, 'focus': focus, 'dark': dark}
+def grid(image, elf):
+    blocks, total = test_albums.card(CFG.replace(b'/Horizons/01 Ember.flac', b'/MUSIC/A.FLA'))
+    w = Walk(image, elf, volume=(lambda lba: blocks.get(lba, bytes(512)), total))
+    dev = w.dev
+    dev.wheel(1)
+    dev.ok(60)
+    dev.laps(300)
+    dev.wheel(1)
+    w.page('the grid slides in', lambda: dev.ok(60))
+    w.during('covers are made', lambda: dev.wheel(13), 1500)
+    w.during('the grid scrolls back', lambda: dev.wheel(-13))
+    w.page('an album slides in', lambda: dev.ok(60))
+    w.end()
+
+
+PARTS = {'lists': lists, 'grid': grid, 'player': player, 'focus': focus, 'dark': dark}
 
 
 def run(part, image, elf):

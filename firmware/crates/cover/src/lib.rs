@@ -45,6 +45,7 @@
 #![no_std]
 
 pub mod cache;
+pub mod thumb;
 
 /// Where the compressed bytes come from, and when a slice ends.
 pub trait Host {
@@ -729,7 +730,15 @@ impl Decoder {
                     }
                     self.stage = Stage::Markers;
                 }
-                Stage::Markers => self.segment(&mut io, out.len())?,
+                Stage::Markers => {
+                    let planned = self.mode != Mode::Open;
+                    self.segment(&mut io, out.len())?;
+                    if !planned && self.mode == Mode::Kept {
+                        // The scans write the coefficients that are not
+                        // zero; the last cover's pixels are here.
+                        out[self.store as usize..].fill(0);
+                    }
+                }
                 Stage::Scan => {
                     self.unit(&mut io, planes, out)?;
                     if self.scan.x == 0 && self.mode != Mode::Kept {

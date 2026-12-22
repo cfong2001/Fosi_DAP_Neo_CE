@@ -29,6 +29,7 @@ Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `
 | Visualizer | Focus mode and the lock screen show the spectrum of the sound in 24 bars, worked out from the samples on their way to the DAC. Settings, Visualizer switches it off. |
 | Covers | The cover is read from the tags and decoded once per track, in slices while the frames go on. A cover that took 300 ms or more to decode is kept in `/NEOCE.IDX`, up to 12 of them, and shows in about 22 ms the next time. Baseline and progressive JPEG show; PNG and Ogg covers show the no-art tile. |
 | Lyrics | A `.lrc` file beside the track, else the tags (ID3v2 `USLT` or `SYLT`, FLAC `LYRICS` or `UNSYNCEDLYRICS`, MP4 `©lyr`), replace the cover when lyrics are on. The line playing sits in the middle and each new line scrolls in over 300 ms. Limits: 64 KiB of text, 512 lines, 255 bytes a line. |
+| Artists, albums, genres | Music opens on Artists, Albums, Genres and Folders. Albums show as a grid of their covers, three to a row, with the name and artist of the one selected. A cover is made the first time its album is on screen and kept in `/NEOCE.IDX`. An album is a name and an album artist; without that tag, tracks by several artists show as an album for each. |
 | Library | Natural order, so `Disc 2` comes before `Disc 10`. RAM keeps 2 bytes a track. A changed card rebuilds its index in slices while the interface runs. |
 | Automatic lists | Playlists opens with Favourites, Recently added and Most played. OK and Power held 0.7 s mark or unmark a track, on Now Playing or on a list, and a heart shows on Now Playing. A track counts as played at half its length or 4 minutes. The marks are kept by path in `/NEOCE.IDX`, so a rescan keeps them and a renamed file or folder loses them. |
 | Settings file | `/NEOCE.CFG` holds volume, EQ gains and presets, ReplayGain, scope, shuffle, repeat, `jack-pause`, the last track and frame, a queue of up to 32 tracks, backgrounds, lyrics, animations, visualizer, DAC filter, brightness and the screen-off, power-off and Bluetooth auto-off times. The format is in [`crates/playback/src/settings.rs`](crates/playback/src/settings.rs). The image writes it 3 s after a change and before it switches off. |
@@ -102,6 +103,7 @@ Limits: the controller runs at full speed in DAC mode. The high-speed descriptor
 | [test_update.py](tests/test_update.py) | Stock's boot detection and module 8 install an update file and write none of the RAM this image took | `python3 tests/test_update.py` |
 | [test_settings_write.py](tests/test_settings_write.py) | `/NEOCE.IDX` and `/NEOCE.CFG` are created and grown, fsck.fat accepts the card after every block, and the `read-only` build writes nothing | `python3 tests/test_settings_write.py` |
 | [test_lists.py](tests/test_lists.py) | Favourites and play counts reach `/NEOCE.IDX` and survive a rebuild, the three lists play, and fsck.fat accepts the card after every block | `python3 tests/test_lists.py` |
+| [test_albums.py](tests/test_albums.py) | Each cover of the album grid matches the picture it came from, a rebuild keeps them, an album plays, and fsck.fat accepts the card after every block | `python3 tests/test_albums.py` |
 | [test_latency.py](tests/test_latency.py) | Both cores at 205.7 and 480 MHz: a volume step reaches the DAC within 1 ms, a pause starts to fade 7 to 9 ms after OK comes up, a skip plays the next track 25 to 27 ms after the hold counts, no underrun | `python3 tests/test_latency.py` |
 | [`crates/playback/tests`](crates/playback/tests) | The DSP stays within 6 LSB RMS of an f64 model at 24 bits over 28 bands, and the library behaves over every `crates/fs` fixture volume | `cargo test` |
 
@@ -118,7 +120,7 @@ Limits: the controller runs at full speed in DAC mode. The high-speed descriptor
 6. Open Settings, Self-check, the last row. It checks the hardware in about 2 s and shows each result, with a code of five groups of hex digits on the top row. OK runs it again. Write the code down with the image hash; see "Reading the self-check code" below.
 7. Record what you see and hear, with the image hash:
    - Does the player stay on after you release the power key?
-   - Does Home show? Under Music, is every folder and track there, in natural order? Do Cyrillic and CJK names draw? Does a JPEG cover show on Now Playing, with the ground in its colour?
+   - Does Home show? Under Music, Folders, is every folder and track there, in natural order? Do Cyrillic and CJK names draw? Does a JPEG cover show on Now Playing, with the ground in its colour?
    - Which file plays first, and does each format sound clean, at the right speed and pitch, with no clicks or dropouts?
    - Is there a gap between two files of one format? Between formats?
    - Which way of turning raises the volume on Now Playing? Does OK pause and resume there, and holding OK go back? Does holding Vol+ skip forward and Vol- back?
@@ -132,6 +134,7 @@ Limits: the controller runs at full speed in DAC mode. The high-speed descriptor
    - Do a `.lrc` file's lyrics scroll in time on Now Playing (OK held with Power)? Does the queue (OK held with the wheel on Now Playing) add, play and remove tracks?
    - Switch off and on: does it resume the same track at the same place, with the same volume, EQ and queue? Is `/NEOCE.CFG` on the card readable afterwards, and does a PC's disk check find no errors?
    - Does a progressive JPEG cover show?
+   - Under Music, are your artists, albums and genres right? How long does a screen of nine covers take the first time, and is it at once the second time? Does the grid scroll without stutter while a track plays?
    - Does the battery figure look right, and does it show charging on USB?
    - Does Bluetooth find, pair with and play to your headphones, and do their keys pause and skip? Does the wired output come back when you switch Bluetooth off?
    - Does the clock keep the time you set across a power off, and how far is it off after a day?

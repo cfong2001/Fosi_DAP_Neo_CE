@@ -471,7 +471,7 @@ fn the_regions_follow_the_heap_and_are_checked() {
     assert_eq!(at, catalog + room);
     let cache = Some((at + len, REGION));
     assert_eq!(index.cache(), cache);
-    let head = card.0[..72].try_into().unwrap();
+    let head = card.0[..library::HEAD_BYTES].try_into().unwrap();
     assert_eq!(library::marks_in(&head), Some(at));
     let file = at + len + REGION;
     assert_eq!(index.regions_end(), Some(file));

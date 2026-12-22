@@ -5,6 +5,8 @@
 //! is what lets one glyph mask or corner land on any ground (CE baked its
 //! edges toward a fixed grey because its blitter could not read back).
 
+use neo_core::tile::SIDE;
+
 use crate::state::Cover;
 
 pub const WIDTH: i16 = 240;
@@ -609,6 +611,47 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
                         *p = blend(*p, pixel((x - image.x) as u16, dy), a);
                     }
                 }
+            }
+        }
+    }
+
+    /// An album grid's small cover (`neo_core::tile`) at `rect`'s corner,
+    /// with antialiased corners of `radius` px blended into what is under
+    /// them.
+    pub fn tile(&mut self, rect: Rect, tile: &[u8], radius: i16) {
+        let side = SIDE as i16;
+        let image = Rect::new(rect.x, rect.y, side, side);
+        let r = image.intersect(&self.clip);
+        if r.is_empty() || tile.len() < neo_core::tile::BYTES {
+            return;
+        }
+        let rr = i32::from(radius) * 16;
+        for y in r.y..r.bottom() {
+            let dy = (y - image.y) as usize;
+            let mut line = [0u16; SIDE];
+            let line = &mut line[..r.w as usize];
+            neo_core::tile::row(tile, dy, (r.x - image.x) as usize, line);
+            let cy = if y < image.y + radius {
+                Some(image.y + radius)
+            } else if y >= image.bottom() - radius {
+                Some(image.bottom() - radius)
+            } else {
+                None
+            };
+            let out = &mut self.fb.row_mut(y)[r.x as usize..r.right() as usize];
+            let Some(cy) = cy else {
+                out.copy_from_slice(line);
+                continue;
+            };
+            let (left, right) = (image.x + radius, image.right() - radius);
+            for ((x, p), &own) in (r.x..).zip(out).zip(&*line) {
+                let a = if (left..right).contains(&x) {
+                    255
+                } else {
+                    let cx = if x < left { left } else { right };
+                    disc_alpha(x, y, i32::from(cx) * 16, i32::from(cy) * 16, rr)
+                };
+                *p = blend(*p, own, a);
             }
         }
     }

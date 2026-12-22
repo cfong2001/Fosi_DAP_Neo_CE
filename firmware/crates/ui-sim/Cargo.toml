@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 miniz_oxide = "0.8"
+neo-core = { path = "../core" }
 neo-cover = { path = "../cover" }
 neo-eq = { path = "../eq" }
 neo-lyrics = { path = "../lyrics" }

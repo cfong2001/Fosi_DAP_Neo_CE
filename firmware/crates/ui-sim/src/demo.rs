@@ -7,9 +7,9 @@ use neo_eq::response;
 use neo_ui::scene::BARS;
 use neo_ui::state::{
     AppState, Auto, Battery, BtAutoOff, BtLink, BtView, Command, Cover, Crossfeed, DacFilter,
-    Entry, EntryKind, EqEdit, EqView, Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics,
-    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings, Tag,
-    VOLUME_MAX, natural, sort_entries,
+    Entry, EntryKind, EqEdit, EqView, Folder, Grid, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics,
+    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings, Small,
+    Tag, VOLUME_MAX, natural, sort_entries,
 };
 use neo_ui::ui::EqShown;
 
@@ -275,6 +275,10 @@ pub struct Sim {
     /// The track of the play order the queue was put after; Next goes
     /// back to the order after it once the queue is played.
     pub base: usize,
+    /// Each cover as the album grid's tile, and the tiles of the rows
+    /// browsed, when those are albums.
+    tiles: Vec<Vec<u8>>,
+    grid: Option<Vec<Option<usize>>>,
     entries: Vec<Entry<'static>>,
     queued: Vec<Entry<'static>>,
 }
@@ -553,6 +557,8 @@ impl Sim {
             auto: None,
             tags: None,
             favourites: Some(Vec::new()),
+            tiles: Vec::new(),
+            grid: None,
             entries: Vec::new(),
             queued: Vec::new(),
             volume: 50,
@@ -562,6 +568,11 @@ impl Sim {
         for f in &mut sim.folders {
             sort_items(&mut f.items);
         }
+        sim.tiles = sim
+            .covers
+            .iter()
+            .map(|c| tile_of(c.pixels, c.width, c.height))
+            .collect();
         sim.refresh();
         sim
     }
@@ -672,6 +683,12 @@ impl Sim {
     }
 
     fn refresh(&mut self) {
+        let items = self.items();
+        let albums = items.iter().any(|i| i.kind == EntryKind::Album);
+        self.grid = albums.then(|| {
+            let cover = |i: &Item| self.tracks[i.target].cover.filter(|_| !self.no_art);
+            items.iter().map(cover).collect()
+        });
         self.entries = self
             .items()
             .iter()
@@ -737,6 +754,7 @@ impl Sim {
             },
             library: match (&self.tags, self.auto) {
                 (Some((tag, opened)), _) => Folder {
+                    grid: self.grid.is_some().then_some(Grid(self)),
                     split: opened
                         .iter()
                         .all(|i| i.kind != EntryKind::Album)
@@ -1038,6 +1056,11 @@ impl Sim {
             }
         }
         let mut scratch = Box::new(neo_cover::Scratch::new());
+        let side = neo_core::tile::SIDE;
+        let mut small = vec![0u16; side * side];
+        let (w, h) = neo_cover::decode(&mut Bytes(jpeg), &mut scratch, &mut small, side as u16)
+            .map_err(|e| format!("cover: {e:?}"))?;
+        self.tiles.push(tile_of(&small, w, h));
         let mut pixels = vec![0u16; 190 * 190];
         let (w, h) = neo_cover::decode(&mut Bytes(jpeg), &mut scratch, &mut pixels, 190)
             .map_err(|e| format!("cover: {e:?}"))?;
@@ -1046,6 +1069,24 @@ impl Sim {
         self.covers.push(Cover::new(w, h, pixels.leak(), serial));
         Ok(self.covers.len() - 1)
     }
+}
+
+impl neo_ui::state::Covers for Sim {
+    fn small(&self, row: usize) -> Small<'_> {
+        match self.grid.as_ref().and_then(|g| *g.get(row)?) {
+            Some(cover) => Small::Tile(&self.tiles[cover], cover as u32),
+            None => Small::None,
+        }
+    }
+}
+
+/// A picture as the device keeps it for the album grid.
+fn tile_of(pixels: &[u16], w: u16, h: u16) -> Vec<u8> {
+    let mut out = Box::new([0u8; neo_core::tile::BYTES]);
+    for row in 0..neo_core::tile::ROWS {
+        neo_core::tile::encode(pixels, (w.into(), h.into()), row, &mut out);
+    }
+    out.to_vec()
 }
 
 impl Default for Sim {

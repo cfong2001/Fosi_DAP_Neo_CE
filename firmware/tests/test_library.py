@@ -274,8 +274,10 @@ def reuse(raw, card):
     print(f'census: the index was usable {usable} ms after the mount; the census agreed {census:,} ms '
           f'after it; volume taps {taps} ms', flush=True)
     dev.laps(200)
-    # Home: Music is the second row.
+    # Home: Music is the second row, and Folders its fourth.
     dev.wheel(1)
+    dev.until_drawn(dev.press(), BROWSE_MS)
+    dev.wheel(3)
     dev.until_drawn(dev.press(), BROWSE_MS)
     # The root lists Big, then Library.
     browse = dev.until_drawn(dev.press(), BROWSE_MS)

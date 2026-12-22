@@ -77,7 +77,7 @@ const MAGIC: u32 = u32::from_le_bytes(*b"NIX2");
 /// track's entry says where its records are and what they hash to. 4 since
 /// the cover cache: header words 14 and 15 say where its region is and how
 /// long. 5 since the marks: the track table's records, and header words 16
-/// and 17. 6 since the catalog: header words 18 to 20. An index of another
+/// and 17. 6 since the catalog and the small covers: header words 18 to 22. An index of another
 /// version is rebuilt.
 const VERSION: u32 = 6;
 /// Bytes of the track table per track: the heap offset, the identity, the
@@ -218,10 +218,12 @@ struct Head {
     /// The albums the build found, and the catalog's region.
     albums: usize,
     catalog: [u64; 2],
+    /// The small covers' region.
+    tiles: [u64; 2],
 }
 
 /// Header words in use.
-const WORDS: usize = 21;
+const WORDS: usize = 23;
 
 impl Head {
     fn lists_at(&self) -> usize {
@@ -261,6 +263,8 @@ impl Head {
             self.albums as u32,
             self.catalog[0] as u32,
             self.catalog[1] as u32,
+            self.tiles[0] as u32,
+            self.tiles[1] as u32,
         ]
     }
 }
@@ -525,9 +529,15 @@ impl<'a> Index<'a> {
 
     /// Where the file ends with its regions; `None` with none.
     pub fn regions_end(&self) -> Option<u64> {
-        let regions = [self.h.catalog, self.h.marks, self.h.cache];
+        let regions = [self.h.catalog, self.h.marks, self.h.cache, self.h.tiles];
         let last = regions.iter().rev().find(|r| r[1] > 0)?;
         Some(last[0] + last[1])
+    }
+
+    /// The region of the albums' small covers (`neo_cover::thumb`), which
+    /// the device reads and writes as it does the cover cache's.
+    pub fn tiles(&self) -> Option<(u64, u64)> {
+        (self.h.tiles[1] > 0).then_some((self.h.tiles[0], self.h.tiles[1]))
     }
 
     /// The catalog's region (`crate::catalog`).
@@ -541,10 +551,10 @@ impl<'a> Index<'a> {
     }
 
     /// Gives up the last region the index has, for a file that could not
-    /// take it: the cover cache, then the marks, then the catalog.
+    /// take it: the small covers, the cover cache, the marks, the catalog.
     pub fn drop_last(&mut self) {
         let h = &mut self.h;
-        for r in [&mut h.cache, &mut h.marks, &mut h.catalog] {
+        for r in [&mut h.tiles, &mut h.cache, &mut h.marks, &mut h.catalog] {
             if r[1] > 0 {
                 *r = [0, 0];
                 return;
@@ -1100,6 +1110,7 @@ impl<'a> Index<'a> {
             marks: region(w(16), w(17)),
             albums: w(18) as usize,
             catalog: region(w(19), w(20)),
+            tiles: region(w(21), w(22)),
         };
         let b = h.built;
         let fits = h.fixed() <= self.a.len()
@@ -1537,6 +1548,8 @@ pub struct Builder {
     /// Bytes of cover cache to reserve after the heap, and of marks.
     cache: u64,
     marks: u64,
+    /// Bytes to reserve for the small covers of so many albums.
+    tiles: fn(usize) -> u64,
 }
 
 impl Builder {
@@ -1586,6 +1599,7 @@ impl Builder {
             top: len,
             cache: 0,
             marks: 0,
+            tiles: |_| 0,
         }
     }
 
@@ -1600,6 +1614,13 @@ impl Builder {
     /// Reserves `bytes` after the heap for the marks, as for the cache.
     pub fn with_marks(mut self, bytes: u64) -> Self {
         self.marks = bytes;
+        self
+    }
+
+    /// Reserves what `bytes` says the small covers of the albums found
+    /// take, last, as for the cache.
+    pub fn with_tiles(mut self, bytes: fn(usize) -> u64) -> Self {
+        self.tiles = bytes;
         self
     }
 
@@ -2060,8 +2081,10 @@ impl Builder {
             0
         };
         let h = &mut index.h;
-        let regions = [&mut h.catalog, &mut h.marks, &mut h.cache];
-        for (region, len) in regions.into_iter().zip([catalog, self.marks, self.cache]) {
+        let regions = [&mut h.catalog, &mut h.marks, &mut h.cache, &mut h.tiles];
+        let tiles = (self.tiles)(self.album_count);
+        let sizes = [catalog, self.marks, self.cache, tiles];
+        for (region, len) in regions.into_iter().zip(sizes) {
             if at + len <= u64::from(u32::MAX) {
                 *region = [at, len];
                 at += len;
@@ -2081,10 +2104,29 @@ impl Builder {
 
 /// Where the marks are in an index file whose first bytes are `head`, if
 /// it is of a version that keeps them there.
-pub fn marks_in(head: &[u8; 72]) -> Option<u64> {
-    let w = |i: usize| u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
-    (w(0) == MAGIC && (5..=VERSION).contains(&w(4)) && u64::from(w(68)) == crate::marks::REGION)
-        .then(|| u64::from(w(64)))
+pub fn marks_in(head: &[u8; HEAD_BYTES]) -> Option<u64> {
+    let w = |i: usize| word_of(head, i);
+    (w(0) == MAGIC && (5..=VERSION).contains(&w(1)) && u64::from(w(17)) == crate::marks::REGION)
+        .then(|| u64::from(w(16)))
+}
+
+/// Where the small covers are in it, and their bytes, the same way.
+pub fn tiles_in(head: &[u8; HEAD_BYTES]) -> Option<(u64, u64)> {
+    let w = |i: usize| word_of(head, i);
+    (w(0) == MAGIC && (6..=VERSION).contains(&w(1)) && w(22) > 0)
+        .then(|| (w(21).into(), w(22).into()))
+}
+
+/// Bytes of an index file [`marks_in`] and [`tiles_in`] look at.
+pub const HEAD_BYTES: usize = 4 * WORDS;
+
+fn word_of(head: &[u8; HEAD_BYTES], i: usize) -> u32 {
+    u32::from_le_bytes([
+        head[4 * i],
+        head[4 * i + 1],
+        head[4 * i + 2],
+        head[4 * i + 3],
+    ])
 }
 
 /// Empties `tags` field by field, so no whole `Tags` lands on the stack.

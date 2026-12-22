@@ -11,7 +11,7 @@ CE is a firmware for the Fosi Audio DAP Neo, written in Rust, from scratch, and 
 | Track changes | Copies the decoder again and resets core 1 on every track, and silences the first three decoded buffers, up to about 279 ms for FLAC | Keeps the decoder loaded and joins tracks without a gap, even from FLAC to AAC |
 | Formats | No Opus | FLAC, WAV, ALAC, APE, DSD, MP3, AAC and HE-AAC, Ogg Vorbis, Opus and WMA, at seven rates from 32 to 192 kHz. Core 1 raises 8 to 24, 64 and 128 kHz files to one of those rates |
 | Ogg Vorbis | About 40 dB signal-to-noise against a reference decode | 85 dB or more, from Tremor at full precision |
-| Library | Lists file names, and case and accents split the sort | Shows title tags, with the file name as a fallback. Sorts in natural order, so `Disc 2` comes before `Disc 10`. Holds up to 65,534 tracks |
+| Library | Lists file names, and case and accents split the sort | Browses by artist, album, genre or folder. Shows title tags, with the file name as a fallback. Sorts in natural order, so `Disc 2` comes before `Disc 10`. Holds up to 65,534 tracks |
 | Text | 1-bit fonts | Barlow SemiBold with 16 grey levels. Cyrillic and CJK names draw |
 | Playlists | No `.m3u` support | `.m3u` and `.m3u8` files appear under Playlists, after Favourites, Recently added and Most played |
 | Starting a track | Powers the DAC up at each start and waits 80 ms | Powers the DAC up at boot, muted, so no start waits |
@@ -22,6 +22,7 @@ CE also adds these, which stock V137 lacks:
 
 - **Resume.** At power-on the last track starts at the frame you last heard, with the same volume, EQ and queue.
 - **A queue.** OK held with Vol+ plays a track next, and OK held with Vol- queues it, up to 32 tracks.
+- **An album wall.** Albums show as a grid of their covers, kept on the card once made.
 - **Favourites.** OK and Power held together mark a track. The marks and the play counts are kept on the card and survive a rescan.
 - **Jump by letter.** In a long list, OK held with the wheel jumps to the next or previous initial.
 - **Covers.** Baseline and progressive JPEG covers show with rounded corners. In theater mode the player takes its colour from the cover. Focus mode hides the controls and enlarges the cover after 5 s without input.
@@ -108,7 +109,7 @@ The project wrote its own FLAC, DSD and WAV decoders and its own MP4 and Ogg rea
 | --- | --- | --- |
 | Module 0 | The system core's firmware: drivers, library, interface, player | [`firmware/device`](firmware/device), [`firmware/crates`](firmware/crates) |
 | Decoder programs | 10 programs for core 1, in modules 71 to 80, with the shared EQ, gain and limiter | [`firmware/core1`](firmware/core1) |
-| Overlays | 13 overlays run from RAM: update, EQ, lyrics, cover, USB, power, setup, browse, library, order, save, boot and the USB chooser | [overlays](firmware/DESIGN.md#overlays) |
+| Overlays | 14 overlays run from RAM: update, EQ, lyrics, cover, USB, power, setup, browse, library, order, finish, save, boot and the USB chooser | [overlays](firmware/DESIGN.md#overlays) |
 | Interface assets | Fonts, icons and masks in an asset blob in module 61 | [`firmware/crates/ui-assets`](firmware/crates/ui-assets) |
 | Packer and gates | `pack.py`, `flash_gate.py`, `ram_map.py`, `overlay_link.py` | [`firmware/tools`](firmware/tools) |
 | Build inputs | The stock V137 image and the reverse-engineering notes the code cites | [`firmware/ref`](firmware/ref) |
@@ -133,7 +134,7 @@ All rows run in emulation. No row has run on a player.
 | --- | --- |
 | Image pin | `./build.sh --check` rebuilds the image and fails unless its hash equals [PINS.txt](firmware/PINS.txt) |
 | Flash gate | The image keeps every module outside 0, 39, 61 and 71 to 80 equal to stock ([flash_gate.py](firmware/tools/flash_gate.py)) |
-| RAM map | Each core 0 RAM region keeps its 1 KiB reserve, with 7,800 bytes free ([ram_map.py](firmware/tools/ram_map.py)) |
+| RAM map | Each core 0 RAM region keeps its 1 KiB reserve, with 7,680 bytes free ([ram_map.py](firmware/tools/ram_map.py)) |
 | Host tests | 344 tests pass in `cargo test`, with `cargo fmt --check` and `clippy -D warnings` clean |
 | Emulation suites | all scripts in [firmware/tests](firmware/tests) pass except one case in `test_flash_gate.py` (1 of 46), as on `dev`: one asset-blob case is not refused |
 | Stock oracle | 42 recorded stock routines replayed against the Rust drivers ([fixtures](firmware/crates/hal/tests/stock)) |

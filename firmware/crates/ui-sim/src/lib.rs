@@ -291,6 +291,8 @@ impl<'f> Run<'f> {
                 let text = |v: &str| (!v.is_empty()).then(|| demo::leak(v));
                 let cover = match cover {
                     "" => None,
+                    // One of the simulator's own.
+                    n if n.parse().is_ok_and(|n: usize| n < s.covers.len()) => n.parse().ok(),
                     file => {
                         let path = crate_dir().join("covers").join(file);
                         let jpeg =

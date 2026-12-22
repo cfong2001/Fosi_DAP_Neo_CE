@@ -23,7 +23,7 @@ Cases, each on a card of FLAC tracks with a baseline JPEG cover made here:
 4. The same card with that track's cover replaced misses, and shows the new
    cover.
 5. More covers than slots: the oldest is evicted, the others stay.
-6. An index file of the old version 3 is rebuilt, as version 4 with a cache.
+6. An index file of an older version is rebuilt, as this one with a cache.
 7. A card with room for the index but not the cache gets an index without
    one, fsck.fat passes it, and the covers still decode and show.
 
@@ -56,6 +56,7 @@ import test_settings_write as tw  # noqa: E402
 from machine import OK_KEY  # noqa: E402
 
 HZ = 205.7e6
+VERSION = 6                         # crates/playback/src/library.rs
 HIT_LIMIT = 30_000_000              # instructions to the screen on a hit
 ART = tc.ART
 GROUND = (0, 70, 8, 240)            # x, y, w, h of the left margin: the theater ground
@@ -187,7 +188,7 @@ def idx_cache(blocks):
     lbas = [tp.DATA + c - 2 for c in tw.chain(blocks, first)]
     head = blocks[lbas[0]]
     at, length = struct.unpack_from('<II', head, 56)
-    assert head[:5] == b'NIX2' and struct.unpack_from('<I', head, 4)[0] == 4, 'index version 4'
+    assert head[:5] == b'NIX2' and struct.unpack_from('<I', head, 4)[0] == VERSION, f'not index version {VERSION}'
     assert at % 512 == 0 and length == 973 * 512 and at + length == size, (at, length, size)
     return at, lbas
 
@@ -408,20 +409,20 @@ def case6(raw):
     first, size = tw.root_files(made)['NEOCE   IDX']
     at, _ = idx_cache(made)
     lba = tp.DATA + first - 2
-    assert made[lba][4:8] == struct.pack('<I', 4)
-    old = {**made, lba: made[lba][:4] + struct.pack('<I', 3) + made[lba][8:]}
+    assert made[lba][4:8] == struct.pack('<I', VERSION)
+    old = {**made, lba: made[lba][:4] + struct.pack('<I', VERSION - 1) + made[lba][8:]}
     board = tw.boot_on(raw, old, total)
     how = test_boot.library_how(board)
-    assert how == (1, 2), f'a version 3 index was {how}, not rebuilt'
+    assert how == (1, 2), f'an older index was {how}, not rebuilt'
     after = {**old, **dict(tw.writes(board))}
     tw.check_clean(after, total, 'the old index rebuilt')
     again = idx_cache(after)
-    assert tw.read_file(after, 'NEOCE   IDX')[4:8] == struct.pack('<I', 4)
-    # And a version 4 file is loaded, not rebuilt.
+    assert tw.read_file(after, 'NEOCE   IDX')[4:8] == struct.pack('<I', VERSION)
+    # And this version's file is loaded, not rebuilt.
     board = tw.boot_on(raw, made, total)
-    assert test_boot.library_how(board) == (1, 1), 'a version 4 index loads'
-    print(f'  a version 3 file was rebuilt as version 4 ({size:,} bytes, its cache region at '
-          f'{again[0]:,}); fsck.fat passes it; a version 4 file loads without a build')
+    assert test_boot.library_how(board) == (1, 1), 'an index of this version loads'
+    print(f'  a version {VERSION - 1} file was rebuilt as version {VERSION} ({size:,} bytes, its cache region at '
+          f'{again[0]:,}); fsck.fat passes it; it loads without a build')
 
 
 def case7(raw):

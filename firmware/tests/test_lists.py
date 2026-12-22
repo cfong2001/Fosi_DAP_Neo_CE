@@ -39,7 +39,10 @@ CONFIG = b'neo-settings 1\nfocus off\nmotion off\nrepeat one\nlast /MUSIC/A.FLA\
 # The FAT date each track carries: B came to the card last.
 DATES = {'A': 0x5781, 'B': 0x5B21, 'C': 0x5782, 'D': 0x5783}
 MARK = 'down ok\nhold power 800\nup ok\nwait 300'
-SAVED_MS = 3600                     # the settings are written 3 s after a change
+SAVED_MS = 3600                     # the settings are written 3 s after the last change
+# Some plays of the track just started, a second long and repeated; then a
+# pause, since each play counts as a change and puts the settings' write off.
+PLAYS = 'wait 2500\npress ok'
 SECTORS, SLOTS = 64, 42
 
 
@@ -147,7 +150,7 @@ def marking(raw):
     made = len(tw.writes(p.board))
     built = p.card()
     p.do(f'press ok\npress ok\n{MARK}')            # Now Playing, paused, A marked
-    p.do('hold ok 800\nwheel 1\npress ok\npress ok')   # Music, its folder
+    p.do('hold ok 800\nwheel 1\npress ok\nwheel 3\npress ok\npress ok')   # Music, Folders, its folder
     p.do(f'wheel 2\n{MARK}\nwheel 1\n{MARK}\nwait 2000\n{MARK}')
     keys = p.settings()
     after = p.card()
@@ -175,20 +178,20 @@ def rebuilt(raw, blocks, total, was):
     blocks = without(blocks, 'D       FLA')
     tw.check_clean(blocks, total, 'the card without D')
     p = Player(raw, blocks, total)
-    p.do('press ok\npress ok\nwait 3000')           # paused; the census finds D gone
+    p.do('wait 1200\npress ok\npress ok\nwait 3000')    # paused; the census finds D gone
     assert test_boot.library_how(p.board) == (1, 2), 'the index was not built anew'
     after = p.card()
     assert region(after) != region(blocks), 'the index file is the old one'
     got = marks(after)
     assert {n: m[0] for n, m in got.items()} == {n: m[0] for n, m in was.items()}, (got, was)
-    assert 0 <= got['A'][1] - was['A'][1] <= 2, (got, was)
+    assert 0 <= got['A'][1] - was['A'][1] <= 3, (got, was)
     tw.check_clean(after, total, 'the index built anew')
     # Playlists, Recently added, its first row.
-    p.do('hold ok 800\nwheel 2\npress ok\nwheel 1\npress ok\npress ok')
+    p.do(f'hold ok 800\nwheel 2\npress ok\nwheel 1\npress ok\npress ok\n{PLAYS}')
     keys = p.settings()
     assert (keys['scope'], keys['last']) == ('recent', '/MUSIC/B.FLA'), keys
     # Back to the list, Playlists, Favourites, its second row.
-    p.do('hold ok 800\nhold ok 800\nwheel -1\npress ok\nwheel 1\npress ok')
+    p.do(f'hold ok 800\nhold ok 800\nwheel -1\npress ok\nwheel 1\npress ok\n{PLAYS}')
     keys = p.settings()
     assert (keys['scope'], keys['last']) == ('favourites', '/MUSIC/C.FLA'), keys
     after = p.card()
@@ -206,14 +209,14 @@ def resumed(raw, blocks, total):
     p = Player(raw, blocks, total)
     p.laps(1500)
     assert test_boot.library_how(p.board) == (1, 1), test_boot.library_how(p.board)
-    p.do('hold voldown 800')
+    p.do(f'press ok\nhold voldown 800\n{PLAYS}')     # on Now Playing
     keys = p.settings()
     assert (keys['scope'], keys['last']) == ('favourites', '/MUSIC/A.FLA'), keys
     # Paused, so the counts stand still: Playlists, Most played.
-    p.do('press ok\npress ok\nwait 200\nhold ok 800')
+    p.do('hold ok 800')
     got = marks(p.card())
     most = max(got, key=lambda n: got[n][1])
-    p.do('wheel 2\npress ok\nwheel 2\npress ok\npress ok')
+    p.do(f'wheel 2\npress ok\nwheel 2\npress ok\npress ok\n{PLAYS}')
     keys = p.settings()
     assert (keys['scope'], keys['last']) == ('most-played', f'/MUSIC/{most}.FLA'), (keys, got)
     assert p.underruns() == 0

@@ -45,8 +45,8 @@ use neo_ui::screens::EqPart;
 use neo_ui::state::Cover;
 use neo_ui::state::{
     AppState, BtAutoOff, BtLink, BtView, Command, Crossfeed, DacFilter, Entry, EntryKind, Folder,
-    Ground, Initial, Initials, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Rows,
-    SelfCheck, Settings, Tag,
+    Grid, Ground, Initial, Initials, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues,
+    Rows, SelfCheck, Settings, Tag,
 };
 use neo_ui::text::{Fonts, GlyphSource};
 use neo_ui::{Assets, Ui};
@@ -58,6 +58,9 @@ use crate::{Play, Snap, bt, eq, input, library, lyrics};
 use neo_bt::{Bt, Link, event};
 use neo_eq::presets::Name;
 use neo_playback::settings::BtDevice;
+
+#[path = "grid.rs"]
+mod grid;
 
 /// The interface redraws at most this often without an input: 62.5 frames
 /// a second, at or above the panel's own 58 Hz refresh (`panel::INIT`).
@@ -140,6 +143,8 @@ struct CoverTable {
     load: fn(&mut View, u32),
     #[cfg(not(feature = "read-only"))]
     store: fn(&mut View),
+    /// Makes a row of blocks of an album grid's small cover.
+    tile: grid::Encode,
 }
 
 crate::overlay! {
@@ -151,6 +156,7 @@ crate::overlay! {
         load: View::load_cached,
         #[cfg(not(feature = "read-only"))]
         store: View::store_step,
+        tile: neo_core::tile::encode,
     };
 }
 
@@ -195,6 +201,12 @@ enum Job {
     /// Read back from the cover cache, a few sectors a slice. A slot that
     /// fails its checksum falls back to the decode.
     Loading(Load),
+    /// An album's cover decoded for the grid, `row` rows of its blocks made.
+    Tiling {
+        width: u16,
+        height: u16,
+        row: usize,
+    },
     /// Decoded, `row` rows of it fitted to the normal box.
     Fitting {
         width: u16,
@@ -357,6 +369,18 @@ impl Browser {
         self.place = Place::Tags { by, group, album };
         self.depth = u8::from(group.is_some()) + u8::from(album.is_some());
         self.album_id()
+    }
+
+    /// It lists albums, which show as a grid of their covers.
+    fn albums(&self) -> bool {
+        matches!(self.place, Place::Tags { by, group, album: None }
+            if by == By::Album || group.is_some())
+    }
+
+    /// The first row the window holds with row `top` first on screen: the
+    /// one before it, except in the grid, which shows as many as fit.
+    fn window(&self, top: u16) -> usize {
+        usize::from(top).saturating_sub(usize::from(!self.albums()))
     }
 
     /// The id of the album open.
@@ -649,7 +673,11 @@ impl Window {
         serial: u32,
         playing: Option<usize>,
     ) {
-        let first = usize::from(top).saturating_sub(1);
+        let first = if queue {
+            usize::from(top).saturating_sub(1)
+        } else {
+            browser.window(top)
+        };
         let (place, value) = match browser.place {
             _ if queue => (QUEUE_ROWS, 0),
             Place::Folder(f) => (1, f),
@@ -878,6 +906,8 @@ struct Model {
     #[cfg(not(feature = "read-only"))]
     store: Option<Store>,
     serial: u32,
+    /// The album grid's covers, which take COVER while it shows.
+    tiles: grid::Tiles,
     /// What the screens show from the card, and the count of commands
     /// that may have changed it.
     window: &'static mut Window,
@@ -918,6 +948,7 @@ impl View {
                 #[cfg(not(feature = "read-only"))]
                 store: None,
                 serial: 0,
+                tiles: grid::Tiles::OFF,
                 // SAFETY: made once, with the view; this is its only reference.
                 window: unsafe { &mut *WINDOW_RAM.0.get() },
                 changes: 0,
@@ -939,7 +970,7 @@ impl View {
     /// it: the clocks stay at the top.
     pub fn decoding(&self) -> bool {
         #[cfg(not(feature = "read-only"))]
-        if self.m.store.is_some() {
+        if self.m.store.is_some() || self.m.tiles.storing() {
             return true;
         }
         self.m.job.is_some()
@@ -959,6 +990,7 @@ impl View {
         self.m.browser.root(library.index());
         self.m.eq.card_changed();
         self.m.now = None;
+        self.m.tiles.forget();
         self.m.counted = false;
         self.m.window.forget();
         self.m.lyrics.forget();
@@ -1000,7 +1032,11 @@ impl Model {
         let index = library.index();
         let s = &library.settings;
         let look = s.look;
-        let first = usize::from(top).saturating_sub(1);
+        let first = if queue {
+            usize::from(top).saturating_sub(1)
+        } else {
+            self.browser.window(top)
+        };
         let w = &*self.window;
         let n = if w.first() == Some(first) { w.count } else { 0 };
         for (i, (slot, (_, row))) in scratch.entries.iter_mut().zip(&w.rows[..n]).enumerate() {
@@ -1086,6 +1122,7 @@ impl Model {
                     _ => None,
                 },
                 initials: Some(Rows(&self.browser)),
+                grid: self.browser.albums().then_some(Grid(&self.tiles)),
             },
             queue: Folder {
                 title: "Queue",
@@ -1095,6 +1132,7 @@ impl Model {
                 entries: queued,
                 split: None,
                 initials: None,
+                grid: None,
             },
             playing: self.now_playing(snap),
             settings: Settings {
@@ -1636,7 +1674,13 @@ impl View {
         let snap = Snap::take();
         let library = library::get();
         let position = library.position_at(snap.place);
-        self.follow_cover(position);
+        // The grid has COVER while it shows, and the player's cover comes
+        // back after it.
+        if self.follow_grid() {
+            self.m.now = None;
+        } else {
+            self.follow_cover(position);
+        }
         // The resumed track has no place in the index yet, nor lyrics.
         let position = position.filter(|&p| p != library::RESUMED);
         let on = library.settings.look.lyrics;
@@ -1663,7 +1707,8 @@ impl View {
     /// EQ screens, whose frames need their own overlay. Whether it ran.
     #[inline(never)]
     fn slice(&mut self, pass: u32) -> bool {
-        if self.m.job.is_none() || self.urgent || self.ui.eq_shown().is_some() {
+        let grid = self.m.tiles.on();
+        if (self.m.job.is_none() && !grid) || self.urgent || self.ui.eq_shown().is_some() {
             return false;
         }
         let now = crate::board::now_ms();
@@ -1679,12 +1724,19 @@ impl View {
         if !before(now, until) {
             return false;
         }
+        if grid && !matches!(self.m.job, Some(Job::Decoding(_))) {
+            return self.tiles_step(until);
+        }
         let focus = library::get().settings.look.focus;
         match &mut self.m.job {
             Some(Job::Decoding(host)) => {
                 if host.until == 0 {
                     // SAFETY: DECODER's only borrow; zero bytes are idle.
-                    unsafe { &mut *(*DECODER.0.get()).as_mut_ptr() }.start(COVER_SIDE);
+                    unsafe { &mut *(*DECODER.0.get()).as_mut_ptr() }.start(if grid {
+                        neo_core::tile::SIDE as u16
+                    } else {
+                        COVER_SIDE
+                    });
                 }
                 host.until = until.max(1);
                 // SAFETY: the only borrows of DECODER, WORK and COVER
@@ -1697,6 +1749,12 @@ impl View {
                         &mut *(*COVER.0.get()).as_mut_ptr(),
                     )
                 };
+                // The grid's covers on show stay where they are.
+                let pixels = if grid {
+                    &mut pixels[grid::SPARE..]
+                } else {
+                    &mut pixels[..]
+                };
                 let from = crate::board::now_ms();
                 let stepped = DECODE.call(|t| (t.step)(decoder, host, work, pixels));
                 self.m.spent = self
@@ -1705,6 +1763,17 @@ impl View {
                     .saturating_add(crate::board::now_ms().wrapping_sub(from));
                 match stepped {
                     Some(Ok(None)) => {}
+                    Some(Ok(Some((width, height)))) if grid => {
+                        self.m.job = Some(Job::Tiling {
+                            width,
+                            height,
+                            row: 0,
+                        });
+                    }
+                    Some(Err(e)) if grid => {
+                        self.m.job = None;
+                        self.no_tile(e == neo_cover::Error::Unsupported);
+                    }
                     Some(Ok(Some((w, h)))) => {
                         COVERS[1].fetch_add(1, Ordering::Relaxed);
                         self.decoded(w, h, focus);
@@ -1756,7 +1825,7 @@ impl View {
                     }
                 }
             }
-            None => {}
+            Some(Job::Tiling { .. }) | None => {}
         }
         true
     }
@@ -1976,19 +2045,8 @@ impl View {
         let Some(location) = media.cover else {
             return;
         };
-        let (offset, len, unsync) = match location {
-            Location::Plain { offset, len } => (offset, len, false),
-            Location::Unsync { offset, raw_len } => (offset, raw_len, true),
-            // Base64 pictures (Vorbis comments) are not streamed yet.
-            _ => return,
-        };
-        let host = Picture {
-            file,
-            at: offset,
-            end: offset + len,
-            unsync,
-            ff: false,
-            until: 0,
+        let Some(host) = Picture::of(file, location) else {
+            return;
         };
         // The cover cache holds covers fitted to the normal box only.
         let id = if focus {
@@ -2312,6 +2370,26 @@ struct Picture {
     ff: bool,
     /// The millisecond the slice ends.
     until: u32,
+}
+
+impl Picture {
+    /// The picture at `location` of `file`, to be read from its start.
+    fn of(file: neo_fs::File, location: Location) -> Option<Self> {
+        let (offset, len, unsync) = match location {
+            Location::Plain { offset, len } => (offset, len, false),
+            Location::Unsync { offset, raw_len } => (offset, raw_len, true),
+            // Base64 pictures (Vorbis comments) are not streamed yet.
+            _ => return None,
+        };
+        Some(Self {
+            file,
+            at: offset,
+            end: offset + len,
+            unsync,
+            ff: false,
+            until: 0,
+        })
+    }
 }
 
 impl neo_cover::Host for Picture {

@@ -9,9 +9,9 @@ use neo_ui::jump;
 use neo_ui::scene::{Paint, Scene};
 use neo_ui::screens::{self, initial_label};
 use neo_ui::state::{
-    AppState, BtAutoOff, BtView, Command, Crossfeed, DacFilter, Entry, EntryKind, EqView, Folder,
-    Ground, Initial, Initials, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE,
-    Rows, Settings,
+    AppState, BtAutoOff, BtView, Command, Covers, Crossfeed, DacFilter, Entry, EntryKind, EqView,
+    Folder, Grid, Ground, Initial, Initials, NowPlaying, PlayMode, Playlist, PlaylistStats,
+    PowerProfile, QUEUE, Rows, Settings, Small,
 };
 use neo_ui::text::Fonts;
 use neo_ui::ui::{Screen, Toast};
@@ -269,6 +269,7 @@ fn a_jump_in_a_long_list_reads_a_few_rows_and_tops_the_list() {
         entries: &window,
         split: Some(0),
         initials: Some(Rows(&big)),
+        grid: None,
     };
     let s = state(folder, &[], &[]);
     let mut ui = Ui::new(0);
@@ -548,4 +549,54 @@ fn ok_and_power_held_mark_a_favourite_and_pressed_do_what_they_did() {
     assert_eq!(hold(&mut ui), Some(Command::Favourite(Some(track))));
     ui.marked(5000, Some(true));
     assert_eq!(ui.toast(5000), Some(Toast::Favourite(Some(true))));
+}
+
+struct NoCovers;
+
+impl Covers for NoCovers {
+    fn small(&self, _: usize) -> Small<'_> {
+        Small::None
+    }
+}
+
+/// The album grid: whole rows of three, three rows on screen.
+#[test]
+fn the_album_grid_scrolls_by_rows() {
+    let names: Vec<String> = (0..26)
+        .map(|i| format!("{}lbum", char::from(b'A' + i)))
+        .collect();
+    let albums: Vec<Entry> = names.iter().map(|n| entry(EntryKind::Album, n)).collect();
+    let mut folder = Folder::whole("Albums", 0, &albums);
+    folder.grid = Some(Grid(&NoCovers));
+    let s = state(folder, &[], &[]);
+    let mut ui = Ui::new(0);
+    browse(&mut ui, &s);
+    let mut now = 0;
+    let mut at = |ui: &mut Ui, detents: i32| {
+        // Slow turns, a cell each.
+        for _ in 0..detents.abs() {
+            now += 1000;
+            ui.raw(Raw::Wheel(detents.signum() as i8), now, &s);
+        }
+        (ui.level().top, ui.level().cursor)
+    };
+    assert_eq!(at(&mut ui, 8), (0, 8), "the last cell on screen");
+    assert_eq!(at(&mut ui, 1), (3, 9), "a row on");
+    assert_eq!(at(&mut ui, -6), (3, 3), "the first cell on screen");
+    assert_eq!(at(&mut ui, -1), (0, 2), "a row back");
+    assert_eq!(at(&mut ui, 40), (18, 25), "two albums in the last row");
+    // A jump puts its row at the top, or the last rows on screen.
+    ui.raw(Raw::Down(Button::Ok), 100_000, &s);
+    ui.raw(Raw::Wheel(-12), 100_010, &s);
+    assert_eq!((ui.level().top, ui.level().cursor), (12, 13));
+    assert!(ui.letter().is_some());
+    ui.raw(Raw::Wheel(9), 100_020, &s);
+    assert_eq!((ui.level().top, ui.level().cursor), (18, 22));
+    ui.raw(Raw::Up(Button::Ok), 100_030, &s);
+
+    // Nine cells and what is around them; none of the scene is dropped.
+    let mut scene = Scene::default();
+    screens::build(&ui, &s, 200_000, &Fonts::NONE, &mut scene);
+    let cell = |n: &&neo_ui::scene::Node| n.rect.w == 72 && n.rect.h == 72;
+    assert_eq!(scene.nodes().filter(cell).count(), 8);
 }

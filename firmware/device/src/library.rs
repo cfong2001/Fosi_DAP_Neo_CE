@@ -32,6 +32,7 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use neo_cover::cache::{Identity, REGION_BYTES};
+use neo_cover::thumb;
 use neo_fs::{File, Volume};
 use neo_hal::card::{self, Detect, Drive, SdCard};
 use neo_hal::mmc::Source;
@@ -490,8 +491,6 @@ struct Order {
     count_favourites: fn(&mut Library),
     /// [`Library::change_mark`].
     change_mark: fn(&mut Library, usize, Change) -> Option<Mark>,
-    /// [`Library::save_index`].
-    save_index: fn(&mut Library) -> Up,
 }
 
 /// A change to a track's mark.
@@ -542,9 +541,8 @@ crate::overlay! {
 crate::overlay! {
     /// The play order: the choice of a folder or a playlist, the shuffle,
     /// and the playlists' import, which run when the listener chooses one,
-    /// the order's arrangement once a card is indexed, the lists that fill
-    /// themselves with the marks they are drawn from, and the end of an
-    /// index's build, which carries the marks over.
+    /// the order's arrangement once a card is indexed, and the lists that
+    /// fill themselves with the marks they are drawn from.
     static ORDER: Order = "order", Order {
         arrange: Library::arrange,
         play_in: Library::play_in,
@@ -556,6 +554,19 @@ crate::overlay! {
         play_list: Library::play_list,
         count_favourites: Library::count_favourites,
         change_mark: Library::change_mark,
+    };
+}
+
+/// What the "finish" overlay runs.
+struct Finish {
+    /// [`Library::save_index`].
+    save_index: fn(&mut Library) -> Up,
+}
+
+crate::overlay! {
+    /// The end of an index's build, once a card's files changed: its
+    /// catalog, and the marks and small covers of the index it replaces.
+    static FINISH: Finish = "finish", Finish {
         save_index: Library::save_index,
     };
 }
@@ -614,7 +625,7 @@ pub fn resume() -> bool {
 pub fn step() -> Up {
     let library = get_mut();
     if let Job::Save(..) = library.job {
-        return ORDER.call(|t| (t.save_index)(library)).unwrap_or_else(|| {
+        return FINISH.call(|t| (t.save_index)(library)).unwrap_or_else(|| {
             library.redo();
             Up::Busy
         });
@@ -800,7 +811,7 @@ enum Job {
     Stale(Counts),
     Build(Counts, Builder),
     /// Built: the file takes its regions' clusters, a few a step, then the
-    /// marks of the index it replaces, a sector a step, then its catalog,
+    /// marks and small covers of the index it replaces, a sector a step, then its catalog,
     /// a few albums a step, then becomes the card's index. An index in RAM
     /// takes its catalog alone.
     Save(Counts, library::Built, Carry),
@@ -808,15 +819,28 @@ enum Job {
     Redo(Counts),
 }
 
-/// The marks on their way from the old index file to the new one: the
-/// sectors done, and once looked for, the old file and where they are in
-/// it.
+/// The marks and the small covers on their way from the old index file to
+/// the new one: the marks' sectors done, and once looked for, the old file
+/// and where they are in it.
 #[derive(Clone, Default)]
+#[cfg_attr(feature = "read-only", allow(dead_code))]
 struct Carry {
     done: usize,
-    from: Option<(File, u64)>,
+    from: Option<File>,
+    marks: Option<u64>,
+    /// Where the old file's small covers are and how many slots they have,
+    /// the slot being looked at, and the sectors of it copied and the slot
+    /// they go to.
+    tiles: Option<(u64, usize)>,
+    slot: usize,
+    copied: usize,
+    to: usize,
     making: Making,
 }
+
+/// Slots of the old index's small covers a step looks at.
+#[cfg(not(feature = "read-only"))]
+const SLOTS_STEP: usize = 4;
 
 /// Albums whose names a step of the catalog's making reads.
 const CATALOG_STEP: usize = 8;
@@ -1366,7 +1390,7 @@ impl Library {
     #[inline(never)]
     pub fn save_index(&mut self) -> Up {
         self.staged.seal();
-        if self.reserve() || self.carry() {
+        if self.reserve() || self.carry() || self.carry_tiles() {
             return Up::Busy;
         }
         let Job::Save(_, built, carry) = &mut self.job else {
@@ -1412,20 +1436,25 @@ impl Library {
             return false;
         }
         if carry.done == 0 {
-            let mut head = [0u8; 72];
+            let mut head = [0u8; library::HEAD_BYTES];
             carry.from = vol
                 .stat(INDEX)
                 .and_then(|entry| vol.open_file(&entry))
                 .ok()
-                .and_then(|mut old| {
-                    vol.read(&mut old, &mut head).ok()?;
-                    Some((old, library::marks_in(&head)?))
+                .filter(|old| {
+                    let mut old = old.clone();
+                    vol.read(&mut old, &mut head).ok() == Some(head.len())
                 });
+            if carry.from.is_some() {
+                carry.marks = library::marks_in(&head);
+                carry.tiles =
+                    library::tiles_in(&head).map(|(at, len)| (at, len as usize / thumb::SLOT));
+            }
         }
         let within = 512 * carry.done as u64;
         let mut sector = [0u8; 512];
-        if let Some((old, from)) = &mut carry.from {
-            old.seek(*from + within);
+        if let (Some(old), Some(from)) = (&mut carry.from, carry.marks) {
+            old.seek(from + within);
             if vol.read(old, &mut sector).ok() != Some(512) {
                 sector.fill(0);
             }
@@ -1440,6 +1469,80 @@ impl Library {
 
     #[cfg(feature = "read-only")]
     fn carry(&mut self) -> bool {
+        false
+    }
+
+    /// Looks for the next small cover in the index file this one replaces,
+    /// or copies the next sector of the one found to where it goes now.
+    /// Whether there are more. What the old file's slots do not hold whole
+    /// is left there.
+    #[cfg(not(feature = "read-only"))]
+    fn carry_tiles(&mut self) -> bool {
+        let (Job::Save(_, _, carry), Some((at, len)), Some(file), Some(vol)) = (
+            &mut self.job,
+            self.index.tiles(),
+            self.staged.file.as_mut(),
+            volume(),
+        ) else {
+            return false;
+        };
+        let (Some(old), Some((from, slots))) = (&mut carry.from, carry.tiles) else {
+            return false;
+        };
+        if file.allocated(vol) < at + len {
+            return false;
+        }
+        let mut sector = [0u8; 512];
+        let mut read = |vol: &mut Sd, slot: usize, i: usize, sector: &mut [u8; 512]| {
+            old.seek(from + (slot * thumb::SLOT + 512 * i) as u64);
+            vol.read(old, sector).ok() == Some(512)
+        };
+        if carry.copied == 0 {
+            for _ in 0..SLOTS_STEP {
+                if carry.slot == slots {
+                    return false;
+                }
+                let id = read(vol, carry.slot, 0, &mut sector)
+                    .then(|| thumb::whose(&sector))
+                    .flatten();
+                if let Some(id) = id {
+                    let many = len as usize / thumb::SLOT;
+                    carry.to = thumb::place(&id, many, 0);
+                    // The first of its slots without a cover of another's.
+                    for way in 0..thumb::WAYS {
+                        let slot = thumb::place(&id, many, way);
+                        let place = at + (slot * thumb::SLOT) as u64;
+                        let free = vol.read_back(file, place, &mut sector).is_ok()
+                            && thumb::whose(&sector).is_none_or(|other| other == id);
+                        if free {
+                            carry.to = slot;
+                            break;
+                        }
+                    }
+                    break;
+                }
+                carry.slot += 1;
+                if carry.slot % SLOTS_STEP == 0 {
+                    return true;
+                }
+            }
+        }
+        // The slot's first sector says the rest is there: last.
+        let i = (carry.copied + 1) % thumb::SECTORS;
+        let whole = read(vol, carry.slot, i, &mut sector);
+        let place = at + (carry.to * thumb::SLOT + 512 * i) as u64;
+        if whole && vol.write_at(file, place, &sector).is_err() {
+            self.staged.failed = true;
+        }
+        carry.copied += 1;
+        if !whole || carry.copied == thumb::SECTORS {
+            (carry.copied, carry.slot) = (0, carry.slot + 1);
+        }
+        true
+    }
+
+    #[cfg(feature = "read-only")]
+    fn carry_tiles(&mut self) -> bool {
         false
     }
 
@@ -1499,7 +1602,10 @@ impl Library {
         // The marks' room and the cover cache's follow the heap, in a file
         // on the card.
         let builder = if on_card {
-            builder.with_marks(marks::REGION).with_cache(REGION_BYTES)
+            builder
+                .with_marks(marks::REGION)
+                .with_cache(REGION_BYTES)
+                .with_tiles(thumb::region)
         } else {
             builder
         };
@@ -2030,6 +2136,42 @@ impl Library {
         if idx().store != Store::File || self.index.cache().is_none() {
             return None;
         }
+        self.identity(position)
+    }
+
+    /// Whose cover is album `id`'s, and that track: the album's first in
+    /// the library's order.
+    pub fn album_cover(&self, id: u16) -> Option<(usize, Identity)> {
+        let first = (0..self.index.tracks()).find(|&p| self.index.album_of(p) == Some(id))?;
+        Some((first, self.identity(first)?))
+    }
+
+    /// The small covers' region: where it is and its slots. None with an
+    /// index in RAM.
+    fn tiles(&self) -> Option<(u64, usize)> {
+        let (at, len) = self.index.tiles()?;
+        (idx().store == Store::File).then_some((at, len as usize / thumb::SLOT))
+    }
+
+    /// Reads slot `way` of the ones the small cover of `id` may be in.
+    pub fn tile_read(&self, id: &Identity, way: usize, slot: &mut [u8; thumb::SLOT]) -> bool {
+        self.tiles().is_some_and(|(at, slots)| {
+            let place = thumb::place(id, slots, way) * thumb::SLOT;
+            IdxCard.read(at + place as u64, slot)
+        })
+    }
+
+    /// Writes sector `i` of that slot in place, as [`Library::cover_write`]
+    /// does.
+    #[cfg(not(feature = "read-only"))]
+    pub fn tile_write(&self, id: &Identity, way: usize, i: usize, block: &[u8; 512]) -> bool {
+        self.tiles().is_some_and(|(at, slots)| {
+            let place = thumb::place(id, slots, way) * thumb::SLOT + 512 * i;
+            rewrite(at + place as u64, block)
+        })
+    }
+
+    fn identity(&self, position: usize) -> Option<Identity> {
         let e = self.index.entry(&mut IdxCard, position)?;
         Some(Identity([
             e.location[0],
