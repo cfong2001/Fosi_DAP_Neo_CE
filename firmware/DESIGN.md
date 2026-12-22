@@ -510,6 +510,7 @@ Used and free in bytes, from `out/neo.img.ram-map.txt` for the pinned image.
 | HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 130,536 | 3,428 | 1,024 | COVER 72,200, the asset BLOB 38,912, WORK 19,424 |
 
 Free RAM is 7,680 bytes: 2,216 in RAM, 2,036 in TAIL_RAM and 3,428 in HIGH_RAM.
+The thread stack's peak is 15,768 of 16,384 bytes, while a build of the index inspects a file. It is the same for FLAC, MP3, MP4, Ogg and Opus files and for folders inside folders, so 616 bytes stay free.
 The handlers' stack (MSP) is painted at boot; its peak is 3,868 of 6,144 bytes in `tests/test_latency.py`, which requires 1,024 left.
 
 ### Where the reclaimed RAM came from
