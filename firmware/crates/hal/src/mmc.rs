@@ -534,7 +534,11 @@ pub fn read(
         for _ in 0..count.min(pending as u32) {
             let word = slot.read(bus, sdmmc::FIFO).to_le_bytes();
             let out = words.next().expect("pending counts the words left");
-            out.copy_from_slice(&word[..out.len()]);
+            // A whole word is one store; only the last may be short.
+            match out.first_chunk_mut::<4>() {
+                Some(whole) => *whole = word,
+                None => out.copy_from_slice(&word[..out.len()]),
+            }
             pending -= 1;
         }
         polls += 1;
