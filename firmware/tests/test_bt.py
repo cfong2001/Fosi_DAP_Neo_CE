@@ -111,7 +111,7 @@ selfcheck 55AD 0000 74A6 0000 0000
 press ok
 wait 2500
 shot btdev_self_check
-'''
+'''.replace('shot ', f'wait {test_ui.SETTLE_MS}\nshot ')
 
 
 class FakeModule:

@@ -313,6 +313,13 @@ pub const SEEK_S: i16 = 10;
 pub const SEEK_FAST_S: i16 = 30;
 const SEEK_RUN_MS: u32 = 1200;
 
+/// How far into a move that starts at `since` the frame at `now` is. It
+/// starts a frame in, so the first frame after an input already moves.
+fn moved(now: u32, since: u32) -> u32 {
+    const FRAME: u32 = 16;
+    now.wrapping_sub(since).saturating_add(FRAME)
+}
+
 /// What is left of a move of `of` ms at `t`, 0..=256, slowing to its end
 /// (a cubic).
 fn left(t: u32, of: u32) -> i32 {
@@ -624,7 +631,7 @@ impl Ui {
     pub fn toast_drop(&self, now: u32, height: i16) -> i16 {
         match self.toast {
             Some((_, _, since)) if self.motion => {
-                (left(now.wrapping_sub(since), DROP_MS) * i32::from(height) / 256) as i16
+                (left(moved(now, since), DROP_MS) * i32::from(height) / 256) as i16
             }
             _ => 0,
         }
@@ -634,7 +641,7 @@ impl Ui {
     /// it still is from its place.
     pub fn page(&self, now: u32) -> Option<(Rect, (i16, i16))> {
         let (side, since) = self.slide.filter(|_| self.motion)?;
-        let t = now.wrapping_sub(since);
+        let t = moved(now, since);
         if t >= SLIDE_MS {
             return None;
         }
@@ -654,7 +661,7 @@ impl Ui {
     /// row and its rows from their places.
     pub fn glide(&self, now: u32, row: i16) -> (i16, i16) {
         let g = &self.glide;
-        let t = now.wrapping_sub(g.since);
+        let t = moved(now, g.since);
         if !self.motion || t >= GLIDE_MS {
             return (0, 0);
         }

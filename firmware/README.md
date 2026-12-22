@@ -62,6 +62,7 @@ Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `
 | Rates | 352.8 and 384 kHz files do not play, and odd rates such as 37.8 kHz stay silent while the screen shows the rate |
 | Hardware timing | Bluetooth and the clock chip work only in emulation, so the module's real timing and the chip's drift are not measured |
 | Presets | At most 8 of your own; an edit with all 8 taken changes the card's curve |
+| First start with a card | Creating `/NEOCE.IDX` holds the card for about 130 ms, which leaves about 66 ms of silence in a 96 kHz, 24-bit track that resumes at that moment. It happens once a card |
 | Power | Clock profiles stop at stock's 96 MHz floor, and battery current has not been measured on a player |
 | Rate changes | A skip to a track at another rate drains the output first, which leaves a short silence |
 

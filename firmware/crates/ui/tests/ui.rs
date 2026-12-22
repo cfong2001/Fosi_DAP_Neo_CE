@@ -194,25 +194,29 @@ fn pages_lists_and_colours_move_and_come_to_rest() {
     let mut ui = Ui::new(0);
     ui.tick(0, &s);
     assert_eq!(ui.page(0), None);
-    // A step down: the selection starts a row above its place.
+    // A step down: the selection sets off from a row above its place, and
+    // the first frame already shows it on its way.
     ui.raw(Raw::Wheel(1), 1_000, &s);
-    assert_eq!(ui.glide(1_000, 36), (-36, 0));
+    assert!((-35..-20).contains(&ui.glide(1_000, 36).0));
     let at: Vec<i16> = (0..GLIDE_MS).map(|t| ui.glide(1_000 + t, 36).0).collect();
     assert!(at.windows(2).all(|w| w[0] <= w[1]), "{at:?}");
     assert_eq!(ui.glide(1_000 + GLIDE_MS, 36), (0, 0));
     // A page: in from the right, back to the left, over the whole panel.
     press(&mut ui, Button::Ok, 2_000, &s);
     let (window, shift) = ui.page(2_000).unwrap();
-    assert_eq!((window.is_empty(), shift), (true, (240, 0)));
+    assert!(
+        !window.is_empty() && (150..236).contains(&shift.0),
+        "{shift:?}"
+    );
     let (window, shift) = ui.page(2_000 + SLIDE_MS / 2).unwrap();
     assert_eq!((window.right(), window.x), (240, shift.0));
     assert!((1..120).contains(&shift.0), "{shift:?}");
     assert_eq!(ui.page(2_000 + SLIDE_MS), None);
     press(&mut ui, Button::Back, 3_000, &s);
-    assert_eq!(ui.page(3_000).unwrap().1, (-240, 0));
+    assert!(ui.page(3_000).unwrap().1.0 < -150);
     // The lock drops from the top.
     press(&mut ui, Button::Power, 4_000, &s);
-    assert_eq!(ui.page(4_000).unwrap().1, (0, -320));
+    assert!(ui.page(4_000).unwrap().1.1 < -200);
     // The setting stops all of it at once.
     s.settings.motion = false;
     ui.tick(4_001, &s);

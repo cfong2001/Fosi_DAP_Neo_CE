@@ -208,6 +208,9 @@ shot dev_queue_after
 # and MELT_MS): the device animates, the simulator's goldens stand still.
 SETTLE_MS = 500
 STEPS, AFTER = (s.replace('shot ', f'wait {SETTLE_MS}\nshot ') for s in (STEPS, AFTER))
+# The first track plays for a second only: Home, where nothing moves, is
+# compared at once, and the next shot waits in the pause.
+STEPS = STEPS.replace(f'wait {SETTLE_MS}\n', '', 1)
 
 
 # The card: FAT32 with long names, files contiguous.

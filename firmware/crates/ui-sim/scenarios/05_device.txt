@@ -36,7 +36,6 @@ track Letters/Lime.flac |  |  |  | FLAC | 44100 16 215 5497 204 |
 playlist Road trip.m3u | Road trip | 3 2 1
 play 0
 elapsed 0
-wait 500
 shot dev_home
 press ok
 press ok

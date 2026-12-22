@@ -163,7 +163,7 @@ def plain_card(tracks, cfg):
 
 def settings():
     # Repeat one, as test_cover: a long decode is not cut off by the track ending.
-    return tp.settings(jack_pause='off', focus='off', repeat='one')
+    return tp.settings(jack_pause='off', focus='off', motion='off', repeat='one')
 
 
 def written(player, blocks):
@@ -276,7 +276,7 @@ def resuming(blocks, track):
     the frame a real save caught could be too near the end of a track for
     the resume to outlast the library coming up)."""
     first, _ = tw.root_files(blocks)['NEOCE   CFG']
-    cfg = tp.settings(jack_pause='off', focus='off', repeat='one', last=f'/0{track}TRACK.FLA', last_frame=0)
+    cfg = tp.settings(jack_pause='off', focus='off', motion='off', repeat='one', last=f'/0{track}TRACK.FLA', last_frame=0)
     out = dict(blocks)
     for k, c in enumerate(tw.chain(blocks, first)):
         out[tp.DATA + c - 2] = cfg[512 * k:512 * k + 512]
