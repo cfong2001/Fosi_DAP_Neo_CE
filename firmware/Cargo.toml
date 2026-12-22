@@ -29,6 +29,11 @@ opt-level = "s"
 # and the compiler flags in build.sh, scored on module 0's code size with
 # test_frame's longest frame held. Under fat LTO a crate's level sets its
 # functions' size attributes, so a faster level can still give smaller code.
+# The JPEG decoder at "2": it runs 0.7 of the instructions it runs at "z"
+# (decodes measured in Unicorn), for 2.4 KB more of the cover overlay.
+[profile.release.package.neo-cover]
+opt-level = 2
+
 [profile.release.package.neo-eq]
 opt-level = "s"
 

@@ -25,15 +25,24 @@ impl Name {
 
     pub(crate) fn from_units(units: &[u16]) -> Option<Self> {
         let mut name = Self::empty();
-        name.units.get_mut(..units.len())?.copy_from_slice(units);
-        name.len = units.len() as u8;
-        Some(name)
+        name.set_units(units).then_some(name)
     }
 
-    /// An 8.3 name as shown: `NAME.EXT`, with the base or extension in
-    /// lower case when the entry's NT flags (0x08, 0x10) say so.
-    pub(crate) fn from_short(short: &[u8; 11], lower_base: bool, lower_ext: bool) -> Self {
-        let mut name = Self::empty();
+    /// Sets the name to `units`, in place; false (and no change) when they
+    /// are more than [`Name::MAX`].
+    pub(crate) fn set_units(&mut self, units: &[u16]) -> bool {
+        let Some(to) = self.units.get_mut(..units.len()) else {
+            return false;
+        };
+        to.copy_from_slice(units);
+        self.len = units.len() as u8;
+        true
+    }
+
+    /// Sets an empty name to an 8.3 name as shown: `NAME.EXT`, with the
+    /// base or extension in lower case when the entry's NT flags (0x08,
+    /// 0x10) say so.
+    pub(crate) fn set_short(&mut self, short: &[u8; 11], lower_base: bool, lower_ext: bool) {
         for (c, part) in short_chars(short) {
             let lower = if part == Part::Base {
                 lower_base
@@ -42,11 +51,10 @@ impl Name {
             };
             let c = if lower { c.to_ascii_lowercase() } else { c };
             for &unit in c.encode_utf16(&mut [0; 2]).iter() {
-                name.units[usize::from(name.len)] = unit;
-                name.len += 1;
+                self.units[usize::from(self.len)] = unit;
+                self.len += 1;
             }
         }
-        name
     }
 
     pub fn units(&self) -> &[u16] {

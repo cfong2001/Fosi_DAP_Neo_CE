@@ -66,6 +66,7 @@ fn playing() -> NowPlaying<'static> {
         duration_ms: 2,
         playing: true,
         cover: None,
+        cover_pending: false,
         lyrics: None,
     }
 }
@@ -97,10 +98,15 @@ fn state<'a>(
             gain_high: false,
             balance: 0,
             clock_24h: true,
+            motion: false,
+            visualizer: true,
         },
         eq: EqView::EMPTY,
         playlists: lists,
         check: Default::default(),
+        volume: 50,
+        sleep_min: None,
+        spectrum: [0; neo_ui::scene::BARS],
     }
 }
 
@@ -368,7 +374,7 @@ fn play_next_and_add_to_queue_from_a_track_row_and_now_playing() {
     assert_eq!(
         with_ok(&mut ui, Button::VolUp, 10),
         Some(Command::Enqueue {
-            entry: Some(3),
+            entry: 3,
             next: true
         })
     );
@@ -376,25 +382,12 @@ fn play_next_and_add_to_queue_from_a_track_row_and_now_playing() {
     assert_eq!(
         with_ok(&mut ui, Button::VolDown, 20),
         Some(Command::Enqueue {
-            entry: Some(3),
+            entry: 3,
             next: false
         })
     );
     assert_eq!(ui.toast(20), Some(Toast::Queue(Queued::Added)));
     assert_eq!(ui.screen(), Screen::Browse);
-    // On Now Playing, the track playing.
-    ui.raw(Raw::Wheel(-1), 0, &s);
-    press(&mut ui, Button::Ok, 30, &s);
-    let mut ui = Ui::new(0);
-    press(&mut ui, Button::Ok, 0, &s);
-    assert_eq!(ui.screen(), Screen::NowPlaying);
-    assert_eq!(
-        with_ok(&mut ui, Button::VolDown, 40),
-        Some(Command::Enqueue {
-            entry: None,
-            next: false
-        })
-    );
     // A full queue says so and asks for nothing.
     let full: Vec<Entry> = (0..QUEUE).map(|_| entry(EntryKind::Track, "x")).collect();
     let s = state(Folder::whole("Music", 0, &v), &full, &[]);

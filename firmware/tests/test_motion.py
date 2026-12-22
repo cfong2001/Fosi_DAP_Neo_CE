@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""What moves on the screen, on the emulated player.
+
+The image boots under tests/machine.py with core 1 on tests/test_ui.py's
+card, animations, focus mode and the visualizer on (their defaults), and
+is timed as tests/test_frame.py times it: each frame from View::frame's
+entry to its last byte on the panel. Four walks run side by side, a
+process each:
+
+- lists: Home's selection glides, Music slides in and a folder over it, a
+  list of 14 rows scrolls down and back, and pages slide back out.
+- player: Now Playing slides in, and the lock screen drops over it and
+  leaves.
+- focus: Now Playing's wave travels. After five idle seconds focus mode
+  shows the spectrum, whose bars must move with the sound, and a tap of
+  Vol+ must reach the DAC and leave the controls hidden.
+- dark: OK held with Vol+ seeks, here past the end of the one-second
+  track, which must go on playing. The lock screen's bars must fall to
+  rest within a second of a pause. With the screen dark, Vol+ must reach
+  the DAC.
+
+Every frame must take under 16.67 ms (60 fps), a page must take at least
+8 frames to slide in, and nothing may underrun once the player is up.
+
+Needs: ./build.sh (out/neo.img, target/thumbv7m-none-eabi), the core-1
+vectors.
+
+Usage: python3 firmware/tests/test_motion.py [image [elf]]
+"""
+import multiprocessing
+import sys
+import time
+from pathlib import Path
+
+FIRMWARE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(FIRMWARE / 'tests'))
+import test_frame  # noqa: E402
+import test_play  # noqa: E402
+import test_ui  # noqa: E402
+from machine import NO_KEY, symbols  # noqa: E402
+
+CFG = b'neo-settings 1\npower-off 0\nrepeat one\nplayer theater\nlast /Horizons/01 Ember.flac\n'
+NOISE = 'flac_96k_s24_2ch_noise'
+# crates/ui screens.rs SPECTRUM.
+BARS = (12, 268, 216, 44)
+SLIDE_FRAMES = 8
+
+
+class Walk:
+    def __init__(self, image, elf, screen_off=0):
+        [entry] = [a & ~1 for name, a in symbols(elf).items() if name.endswith('4View5frame')]
+        test_ui.CFG = (CFG + f'screen-off {screen_off}\n'.encode()).ljust(1024, b'\n')
+        # The first track is one whose sound changes from moment to moment.
+        first = test_ui.TRACKS[0]
+        test_ui.TRACKS[0] = (first[0], NOISE, *first[2:])
+        volume, _ = test_ui.card()
+        self.dev = test_frame.Device(Path(image).read_bytes(), volume, entry)
+        self.board = self.dev.board
+        while not any(w for w, _ in self.board.played):
+            self.dev.lap()
+        self.dev.laps(300)
+
+    def report(self):
+        return test_play.report(self.board)
+
+    def during(self, name, act, laps=300):
+        """Runs `act` and what it sets off; checks and returns its frames,
+        in ms."""
+        first = len(self.dev.frames)
+        act()
+        self.dev.laps(laps)
+        ms = [c / self.board.per_ms for c, _ in self.dev.frames[first:]]
+        assert ms, f'{name}: no frame'
+        print(f'  {name:<22} {len(ms):>3} frames, longest {max(ms):5.2f} ms', flush=True)
+        assert max(ms) < test_frame.FRAME_60, f'{name}: a frame took {max(ms):.2f} ms'
+        return ms
+
+    def page(self, name, act):
+        ms = self.during(name, act)
+        assert len(ms) >= SLIDE_FRAMES, f'{name}: {len(ms)} frames are no slide'
+
+    def bars(self):
+        x, y, w, h = BARS
+        pixels = self.dev.frame()
+        return [tuple(pixels[r * 240 + x:r * 240 + x + w]) for r in range(y, y + h)]
+
+    def volume_after(self, ms):
+        return any(at >= ms and line.startswith('i2c w 0x66 09000')
+                   for line, at in zip(self.board.i2c, self.board.i2c_ms))
+
+    def tap_volume(self):
+        self.board.ladder = test_ui.LADDER['volup']
+        self.dev.laps(60)
+        self.board.ladder = NO_KEY
+        self.dev.laps(40)
+
+    def end(self):
+        # From the boot on, through the making of the card's first index.
+        under = self.report()[2]
+        assert under == 0, f'{under} underruns'
+
+
+def lists(image, elf):
+    w = Walk(image, elf)
+    dev = w.dev
+    w.during('selection glides', lambda: dev.wheel(1))
+    w.page('Music slides in', lambda: dev.ok(60))
+    w.during('to the folder', lambda: dev.wheel(1))
+    w.page('a folder slides in', lambda: dev.ok(60))
+    for turn in (1, -1):
+        w.during(f'rows scroll, {turn:+}', lambda: [dev.wheel(turn) for _ in range(9)])
+    w.page('back', lambda: dev.ok(720))
+    w.page('back to Home', lambda: dev.ok(720))
+    w.end()
+
+
+def player(image, elf):
+    w = Walk(image, elf)
+    dev = w.dev
+    w.page('Now Playing slides in', lambda: dev.ok(60))
+    w.page('the lock drops', dev.power)
+    w.page('and leaves', dev.power)
+    w.end()
+
+
+def focus(image, elf):
+    w = Walk(image, elf)
+    dev = w.dev
+    ms = w.during('Now Playing, the wave', lambda: dev.ok(60), 1200)
+    assert len(ms) > 25, f'the wave moved in {len(ms)} frames of 1.2 s'
+    # Five idle seconds hide the controls.
+    dev.laps(3700)
+    w.during('focus mode', lambda: None, 500)
+    views = set()
+    for _ in range(6):
+        dev.laps(60)
+        views.add(tuple(w.bars()))
+    assert len(views) >= 5, f'the spectrum shows {len(views)} pictures in 6 looks'
+    at, before = w.board.ms, len(dev.frames)
+    w.during('volume while hidden', w.tap_volume, 200)
+    assert w.volume_after(at), 'Vol+ did not reach the DAC in focus mode'
+    # The spectrum is still there: the controls stayed hidden.
+    assert len(dev.frames) - before > 10, 'the bars stopped'
+    w.end()
+
+
+def dark(image, elf):
+    """The lock screen, a pause under it, and the volume in the dark."""
+    w = Walk(image, elf, screen_off=2)
+    dev = w.dev
+    w.during('the lock screen', dev.power)
+    dev.power()
+    # Home's first tile is Now Playing: OK there, then OK to pause.
+    dev.ok(60)
+    dev.laps(300)
+    # OK held with Vol+: past the end of the one-second track, which the
+    # queue starts again.
+    dev.key('ok', True)
+    w.tap_volume()
+    dev.key('ok', False)
+    dev.laps(400)
+    assert w.report()[0] == 1 and any(v for v, _ in w.board.played[-400:]), \
+        'a seek past the end stopped the player'
+    dev.ok(60)
+    dev.power()
+    dev.laps(1000)
+    rest = w.bars()
+    dev.laps(100)
+    assert w.bars() == rest, 'the bars move in a pause'
+    assert not any(len(set(row)) > 4 for row in rest[:-8]), 'the bars stand in a pause'
+    dev.power()
+    # The screen goes dark after its two seconds; the key still works.
+    dev.laps(2600)
+    first, at = len(dev.frames), w.board.ms
+    dev.laps(100)
+    assert len(dev.frames) == first, 'the screen is not dark'
+    w.tap_volume()
+    assert w.volume_after(at), 'Vol+ did not reach the DAC with the screen dark'
+    w.end()
+
+
+PARTS = {'lists': lists, 'player': player, 'focus': focus, 'dark': dark}
+
+
+def run(part, image, elf):
+    started = time.monotonic()
+    PARTS[part](image, elf)
+    print(f'{part}: passed in {time.monotonic() - started:.0f} s', flush=True)
+
+
+def main():
+    image = sys.argv[1] if len(sys.argv) > 1 else FIRMWARE / 'out' / 'neo.img'
+    elf = sys.argv[2] if len(sys.argv) > 2 else (
+        FIRMWARE / 'target' / 'thumbv7m-none-eabi' / 'release' / 'neo-device')
+    jobs = [multiprocessing.Process(target=run, args=(part, image, elf)) for part in PARTS]
+    for job in jobs:
+        job.start()
+    for job in jobs:
+        job.join()
+    assert all(job.exitcode == 0 for job in jobs), 'a walk failed'
+    print('test_motion: every frame within 16.67 ms, pages slide, the bars follow the sound, '
+          'the volume works hidden and dark, no underrun')
+
+
+if __name__ == '__main__':
+    main()

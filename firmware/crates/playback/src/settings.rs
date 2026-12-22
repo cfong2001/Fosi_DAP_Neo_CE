@@ -245,6 +245,12 @@ pub struct Look {
     pub bluetooth: bool,
     /// `clock 12h`: the time with AM and PM; 24-hour by default.
     pub clock_24h: bool,
+    /// `motion off`: the interface changes at once, with no animation; on
+    /// by default.
+    pub motion: bool,
+    /// `visualizer off`: no spectrum in focus mode and on the lock screen;
+    /// on by default.
+    pub visualizer: bool,
 }
 
 impl Default for Look {
@@ -264,6 +270,8 @@ impl Default for Look {
             bt_auto_off: 10,
             bluetooth: false,
             clock_24h: true,
+            motion: true,
+            visualizer: true,
         }
     }
 }
@@ -418,6 +426,8 @@ impl Settings {
                     None => {}
                 },
                 "focus" => s.look.focus = on_off(value).unwrap_or(s.look.focus),
+                "motion" => s.look.motion = on_off(value).unwrap_or(s.look.motion),
+                "visualizer" => s.look.visualizer = on_off(value).unwrap_or(s.look.visualizer),
                 "lyrics" => s.look.lyrics = on_off(value).unwrap_or(s.look.lyrics),
                 "dac-filter" => {
                     if let Some(f) = value.parse::<u8>().ok().filter(|&f| f < 5) {
@@ -554,6 +564,8 @@ impl Settings {
             ("player", Value::Text(ground_name(l.player))),
             ("focus", Value::Text(on(l.focus))),
             ("lyrics", Value::Text(on(l.lyrics))),
+            ("motion", Value::Text(on(l.motion))),
+            ("visualizer", Value::Text(on(l.visualizer))),
             ("dac-filter", Value::Number(l.dac_filter.into())),
             (
                 "dac-gain",

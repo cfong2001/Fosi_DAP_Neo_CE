@@ -2,10 +2,12 @@
 //! the lock, the title scroll clock and the Bluetooth indicator. Inputs go
 //! in, [`Command`]s come out; nothing here touches the framebuffer.
 
+use crate::gfx::{HEIGHT, Rect, WIDTH};
 use crate::input::{Button, Gestures, Input, Raw, Speed, list_steps};
+use crate::screens::{Palette, player_palette};
 use crate::state::{
     AppState, BtAutoOff, CHECKS, ClockSet, Command, DacFilter, EntryKind, EqEdit, Initial,
-    PlayMode, PowerProfile, QUEUE,
+    PlayMode, PowerProfile, QUEUE, next_sleep,
 };
 
 /// Idle time after which focus mode hides the player's controls.
@@ -110,26 +112,32 @@ pub enum SettingsItem {
     Eq,
     DacFilter,
     Power,
+    Sleep,
     Bluetooth,
     Clock,
     Menu,
     Player,
     Focus,
+    Visualizer,
+    Motion,
     PlayMode,
     Gain,
     Balance,
     SelfCheck,
 }
 
-pub const SETTINGS: [SettingsItem; 12] = [
+pub const SETTINGS: [SettingsItem; 15] = [
     SettingsItem::Eq,
     SettingsItem::DacFilter,
     SettingsItem::Power,
+    SettingsItem::Sleep,
     SettingsItem::Bluetooth,
     SettingsItem::Clock,
     SettingsItem::Menu,
     SettingsItem::Player,
     SettingsItem::Focus,
+    SettingsItem::Visualizer,
+    SettingsItem::Motion,
     SettingsItem::PlayMode,
     SettingsItem::Gain,
     SettingsItem::Balance,
@@ -288,6 +296,60 @@ pub enum Toast {
     Queue(Queued),
     /// Now Playing shows the lyrics (true) or the cover.
     Lyrics(bool),
+    /// The volume moved.
+    Volume,
+}
+
+/// How long a page takes to slide in, a list's selection to glide to its
+/// row, the player's colours to melt into the next cover's and a toast to
+/// drop in.
+pub const SLIDE_MS: u32 = 220;
+/// Then the frame at rest is drawn as quickly as those before it, and the
+/// next one draws the cover finely: a frame and a half.
+const SETTLE_MS: u32 = 24;
+pub const GLIDE_MS: u32 = 130;
+pub const MELT_MS: u32 = 450;
+pub const DROP_MS: u32 = 160;
+/// The seek of OK held with Vol+ or Vol- on Now Playing, seconds, and from
+/// the fourth press within [`SEEK_RUN_MS`] of the last on.
+pub const SEEK_S: i16 = 10;
+pub const SEEK_FAST_S: i16 = 30;
+const SEEK_RUN_MS: u32 = 1200;
+
+/// How far into a move that starts at `since` the frame at `now` is. It
+/// starts a frame in, so the first frame after an input already moves.
+fn moved(now: u32, since: u32) -> u32 {
+    const FRAME: u32 = 16;
+    now.wrapping_sub(since).saturating_add(FRAME)
+}
+
+/// What is left of a move of `of` ms at `t`, 0..=256, slowing to its end
+/// (a cubic).
+fn left(t: u32, of: u32) -> i32 {
+    let rest = (of - t.min(of)) * 256 / of;
+    (rest * rest / 256 * rest / 256) as i32
+}
+
+/// Where a new page comes in from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    /// A step in.
+    Right,
+    /// A step back.
+    Left,
+    /// The lock screen, over what it locks.
+    Top,
+    /// What it locked, coming back.
+    Bottom,
+}
+
+/// A list's selection and rows on their way to where they belong, in 64ths
+/// of a row.
+#[derive(Clone, Copy, Debug, Default)]
+struct Glide {
+    pill: i16,
+    rows: i16,
+    since: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -314,7 +376,18 @@ pub struct Ui {
     locked: bool,
     scroll_since: u32,
     track: Option<u32>,
-    toast: Option<(Toast, u32)>,
+    /// The toast, when it ends and when it came up.
+    toast: Option<(Toast, u32, u32)>,
+    slide: Option<(Side, u32)>,
+    glide: Glide,
+    /// The player's colours: melting from the first to the second since.
+    look: Option<(Palette, Palette, u32)>,
+    /// The track plays (true) or rests, and since when.
+    plays: (bool, u32),
+    /// Seeks in a row, and when the last came.
+    seeks: (u8, u32),
+    /// `Settings::motion`, as of the last input or tick.
+    motion: bool,
     /// The initial the jump by letter landed on, shown while OK is held.
     letter: Option<Initial>,
     lyric: LyricClock,
@@ -394,6 +467,12 @@ impl Ui {
             scroll_since: now,
             track: None,
             toast: None,
+            slide: None,
+            glide: Glide::default(),
+            look: None,
+            plays: (false, now.wrapping_sub(MELT_MS)),
+            seeks: (0, now),
+            motion: false,
             letter: None,
             lyric: LyricClock::default(),
             // The bands start on 1 kHz.
@@ -537,8 +616,93 @@ impl Ui {
 
     pub fn toast(&self, now: u32) -> Option<Toast> {
         self.toast
-            .filter(|&(_, until)| now.wrapping_sub(until) as i32 <= 0)
-            .map(|(t, _)| t)
+            .filter(|&(_, until, _)| now.wrapping_sub(until) as i32 <= 0)
+            .map(|(t, ..)| t)
+    }
+
+    /// Shows `toast`; one of its kind already up stays where it is.
+    fn show(&mut self, toast: Toast, now: u32) {
+        let kind = core::mem::discriminant::<Toast>;
+        let since = match (self.toast, self.toast(now)) {
+            (Some((_, _, since)), Some(up)) if kind(&up) == kind(&toast) => since,
+            _ => now,
+        };
+        self.toast = Some((toast, now + TOAST_MS, since));
+    }
+
+    /// How far above its place a toast still is, of `height` px.
+    pub fn toast_drop(&self, now: u32, height: i16) -> i16 {
+        match self.toast {
+            Some((_, _, since)) if self.motion => {
+                (left(moved(now, since), DROP_MS) * i32::from(height) / 256) as i16
+            }
+            _ => 0,
+        }
+    }
+
+    /// While a page slides in: the part of the panel it covers, and how far
+    /// it still is from its place.
+    pub fn page(&self, now: u32) -> Option<(Rect, (i16, i16))> {
+        let (side, since) = self.slide.filter(|_| self.motion)?;
+        let t = moved(now, since);
+        if t >= SLIDE_MS {
+            return None;
+        }
+        let far = |span: i16| (left(t, SLIDE_MS) * i32::from(span) / 256) as i16;
+        let (x, y) = (far(WIDTH), far(HEIGHT));
+        let shift = match side {
+            Side::Right => (x, 0),
+            Side::Left => (-x, 0),
+            Side::Top => (0, -y),
+            Side::Bottom => (0, y),
+        };
+        let page = Rect::new(shift.0, shift.1, WIDTH, HEIGHT);
+        Some((page.intersect(&Rect::SCREEN), shift))
+    }
+
+    /// A page slides in, or came to rest in the last frame.
+    pub fn arriving(&self, now: u32) -> bool {
+        let slide = self.slide.filter(|_| self.motion);
+        slide.is_some_and(|(_, since)| moved(now, since) < SLIDE_MS + SETTLE_MS)
+    }
+
+    /// How far, in px of rows `row` high, a list's selection is from its
+    /// row and its rows from their places.
+    pub fn glide(&self, now: u32, row: i16) -> (i16, i16) {
+        let g = &self.glide;
+        let t = moved(now, g.since);
+        if !self.motion || t >= GLIDE_MS {
+            return (0, 0);
+        }
+        let at = |v: i16| (left(t, GLIDE_MS) * i32::from(v) * i32::from(row) / (256 * 64)) as i16;
+        (at(g.pill), at(g.rows))
+    }
+
+    /// The player's colours now, melting from one cover's to the next's.
+    pub fn look(&self, now: u32, state: &AppState) -> Palette {
+        match self.look {
+            Some((from, to, since)) if self.motion => {
+                let t = now.wrapping_sub(since).min(MELT_MS);
+                Palette::between(&from, &to, (t * 255 / MELT_MS) as u8)
+            }
+            _ => player_palette(state),
+        }
+    }
+
+    /// The progress wave's height, 0..=255: up while the track plays, flat
+    /// while it rests.
+    pub fn swell(&self, now: u32) -> u8 {
+        let (plays, since) = self.plays;
+        let t = now.wrapping_sub(since).min(MELT_MS);
+        let on = if self.motion { t * 255 / MELT_MS } else { 255 };
+        (if plays { on } else { 255 - on }) as u8
+    }
+
+    /// The screen shows the spectrum: the firmware is to work it out.
+    pub fn hears(&self, state: &AppState) -> bool {
+        state.settings.visualizer
+            && state.playing.is_some()
+            && (self.locked || self.hidden && self.screen() == Screen::NowPlaying)
     }
 
     /// How far Power has been held toward its long press (0..=1000), once
@@ -561,6 +725,7 @@ impl Ui {
         if raw == Raw::Up(Button::Ok) {
             self.letter = None;
         }
+        self.motion = state.settings.motion;
         let input = self.gestures.raw(raw, now)?;
         self.input(input, now, state)
     }
@@ -568,7 +733,9 @@ impl Ui {
     /// Call every frame: long presses, focus mode's idle hide, the scroll
     /// clock's restart on a new track.
     pub fn tick(&mut self, now: u32, state: &AppState) -> Option<Command> {
+        self.motion = state.settings.motion;
         self.follow_lyrics(now, state);
+        self.follow_player(now, state);
         let track = state.playing.map(|p| p.track);
         if track != self.track {
             self.track = track;
@@ -632,23 +799,50 @@ impl Ui {
         }
     }
 
+    /// Starts the melt to a new cover's colours, once it is here, and the
+    /// wave's rise or fall.
+    fn follow_player(&mut self, now: u32, state: &AppState) {
+        let plays = state.playing.is_some_and(|p| p.playing);
+        if plays != self.plays.0 {
+            self.plays = (plays, now);
+        }
+        if self.look.is_some() && state.playing.is_some_and(|p| p.cover_pending) {
+            return;
+        }
+        let to = player_palette(state);
+        match self.look {
+            Some((_, at, _)) if at == to => {}
+            Some(_) => self.look = Some((self.look(now, state), to, now)),
+            None => self.look = Some((to, to, now)),
+        }
+    }
+
     pub fn input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
         match input {
             Input::Press(Button::Power) => {
                 self.locked = !self.locked;
+                let side = if self.locked { Side::Top } else { Side::Bottom };
+                self.slide = Some((side, now));
                 self.last_input = now;
                 return None;
             }
             Input::Long(Button::Power) => {
-                self.toast = Some((Toast::Bluetooth(!state.bluetooth), now + TOAST_MS));
+                self.show(Toast::Bluetooth(!state.bluetooth), now);
                 return Some(Command::ToggleBluetooth);
             }
             _ if self.locked => return None,
             _ => {}
         }
         self.last_input = now;
-        if self.hidden {
-            // The first press after focus mode hid the controls only wakes.
+        let volume = matches!(input, Input::Press(Button::VolUp | Button::VolDown))
+            || matches!(input, Input::Wheel(_)) && self.screen() == Screen::NowPlaying;
+        let skip = matches!(input, Input::Long(Button::VolUp | Button::VolDown));
+        if volume {
+            self.show(Toast::Volume, now);
+        }
+        if self.hidden && !volume && !skip {
+            // The first press after focus mode hid the controls only wakes,
+            // but the volume and a skip work without them.
             self.hidden = false;
             self.scroll_since = now;
             return None;
@@ -656,6 +850,7 @@ impl Ui {
         match input {
             Input::Long(Button::Back) => {
                 self.depth = 1;
+                self.turn_page(Side::Left, now);
                 self.scroll_since = now;
                 return None;
             }
@@ -680,8 +875,11 @@ impl Ui {
                     return None;
                 }
                 let on = !state.settings.lyrics;
-                self.toast = Some((Toast::Lyrics(on), now + TOAST_MS));
+                self.show(Toast::Lyrics(on), now);
                 return Some(Command::SetLyrics(on));
+            }
+            Input::WithOk(button) if self.screen() == Screen::NowPlaying => {
+                return Some(Command::Seek(self.seek(button == Button::VolUp, now)));
             }
             Input::WithOk(button) => return self.enqueue(button == Button::VolUp, state, now),
             Input::Letter(_) if self.screen() == Screen::NowPlaying => {
@@ -828,6 +1026,7 @@ impl Ui {
                         list_len(screen, state).max(usize::from(cursor) + 1),
                         now,
                     );
+                    self.turn_page(Side::Left, now);
                     return Some(Command::ParentFolder);
                 }
                 self.pop(now);
@@ -899,6 +1098,7 @@ impl Ui {
                     let depth = usize::from(state.library.depth).min(DEPTH - 1);
                     self.folder_cursors[depth] = cursor as u16;
                     self.set_cursor(0, 1, now);
+                    self.turn_page(Side::Right, now);
                 }
                 Some(Command::OpenEntry(cursor))
             }
@@ -929,6 +1129,9 @@ impl Ui {
                     self.set_cursor(i as u16, PowerProfile::ALL.len(), now);
                     None
                 }
+                SettingsItem::Sleep => Some(Command::SetSleep(next_sleep(state.sleep_min))),
+                SettingsItem::Visualizer => Some(Command::SetVisualizer(!s.visualizer)),
+                SettingsItem::Motion => Some(Command::SetMotion(!s.motion)),
                 SettingsItem::Bluetooth => {
                     self.push(Screen::Bluetooth, now);
                     None
@@ -997,7 +1200,7 @@ impl Ui {
                 let saved = state.bt.device.is_some();
                 match BT_ROWS[cursor] {
                     BtRow::Power => {
-                        self.toast = Some((Toast::Bluetooth(!on), now + TOAST_MS));
+                        self.show(Toast::Bluetooth(!on), now);
                         Some(Command::ToggleBluetooth)
                     }
                     BtRow::Device => (on && saved).then_some(Command::BtReconnect),
@@ -1056,16 +1259,29 @@ impl Ui {
         }
     }
 
+    /// A step through the track, forward or back: longer once several come
+    /// in a row.
+    fn seek(&mut self, forward: bool, now: u32) -> i16 {
+        let (run, at) = self.seeks;
+        let run = if now.wrapping_sub(at) < SEEK_RUN_MS {
+            run.saturating_add(1)
+        } else {
+            0
+        };
+        self.seeks = (run, now);
+        let s = if run >= 3 { SEEK_FAST_S } else { SEEK_S };
+        if forward { s } else { -s }
+    }
+
     /// "Play next" (`next`) or "Add to queue": the track row at the
-    /// cursor, or on Now Playing the track playing.
+    /// cursor.
     fn enqueue(&mut self, next: bool, state: &AppState, now: u32) -> Option<Command> {
         let entry = match self.screen() {
             Screen::Browse => {
                 let cursor = usize::from(self.level().cursor);
                 let e = state.library.entry(cursor)?;
-                (e.kind == EntryKind::Track).then_some(Some(cursor))?
+                (e.kind == EntryKind::Track).then_some(cursor)?
             }
-            Screen::NowPlaying => state.playing.map(|_| None)?,
             _ => return None,
         };
         let shown = match (state.queue.len >= QUEUE, next) {
@@ -1073,7 +1289,7 @@ impl Ui {
             (false, true) => Queued::Next,
             (false, false) => Queued::Added,
         };
-        self.toast = Some((Toast::Queue(shown), now + TOAST_MS));
+        self.show(Toast::Queue(shown), now);
         (shown != Queued::Full).then_some(Command::Enqueue { entry, next })
     }
 
@@ -1110,6 +1326,7 @@ impl Ui {
             self.depth += 1;
         }
         self.stack[self.depth - 1] = Level::new(screen);
+        self.turn_page(Side::Right, now);
         self.clock = None;
         self.scroll_since = now;
         self.last_input = now;
@@ -1119,18 +1336,39 @@ impl Ui {
     fn pop(&mut self, now: u32) {
         if self.depth > 1 {
             self.depth -= 1;
+            self.turn_page(Side::Left, now);
         }
         self.clock = None;
         self.scroll_since = now;
         self.hidden = false;
     }
 
+    fn turn_page(&mut self, side: Side, now: u32) {
+        self.slide = Some((side, now));
+        self.glide = Glide::default();
+    }
+
     fn move_cursor(&mut self, steps: i32, len: usize, now: u32) {
         if len == 0 {
             return;
         }
+        let (pill, rows) = self.glide(now, 64);
+        let old = *self.level();
         let cursor = (i32::from(self.level().cursor) + steps).clamp(0, len as i32 - 1) as u16;
         self.set_cursor(cursor, len, now);
+        // Both start where they are on the panel. A long way is cut to
+        // the last row or two of it, so nothing scrolls past unread.
+        let new = *self.level();
+        let by = |a: u16, b: u16| (i32::from(a) - i32::from(b)) * 64;
+        let moved = i32::from(rows) + by(new.top, old.top);
+        let shown = moved.clamp(-64, 64);
+        let was = i32::from(pill) + i32::from(rows) + by(old.cursor, old.top);
+        let pill = was - by(new.cursor, new.top) - shown;
+        self.glide = Glide {
+            pill: pill.clamp(-128, 128) as i16,
+            rows: shown as i16,
+            since: now,
+        };
     }
 
     fn set_cursor(&mut self, cursor: u16, len: usize, now: u32) {

@@ -245,6 +245,25 @@ impl<D: BlockWrite> Volume<D> {
         Ok(walk.cluster)
     }
 
+    /// Takes at most `most` free clusters towards a `file` of `bytes`, so a
+    /// caller can let the card go between steps; the clusters' contents are
+    /// what the card held. Whether it has room for `bytes` now.
+    pub fn grow(
+        &mut self,
+        file: &mut NewFile,
+        bytes: u64,
+        most: u32,
+    ) -> Result<bool, Error<D::Error>> {
+        self.writable()?;
+        let want =
+            u32::try_from(bytes.div_ceil(1 << self.g.cluster_shift)).map_err(|_| Error::Full)?;
+        let to = want.min(file.clusters.saturating_add(most));
+        if to > file.clusters {
+            self.chain_at(file, to - 1)?;
+        }
+        Ok(file.clusters >= want)
+    }
+
     /// Writes whole sectors of `file` from byte `offset`, a multiple of
     /// 512, taking free clusters as the file grows.
     pub fn write_at(

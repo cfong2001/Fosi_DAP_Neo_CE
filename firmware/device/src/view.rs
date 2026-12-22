@@ -627,6 +627,28 @@ pub struct View {
     /// A cover's slice ran in this pass: the frame waits for the next.
     sliced: bool,
     seed: u32,
+    /// The last frame showed the spectrum ([`Ui::hears`]).
+    hears: bool,
+}
+
+/// When the sleep timer switches off, in [`crate::board::now_ms`]'s
+/// milliseconds, with bit 0 set; 0 while it is off.
+static SLEEP_AT: AtomicU32 = AtomicU32::new(0);
+
+fn set_sleep(minutes: u16, now: u32) {
+    let at = match minutes {
+        0 => 0,
+        m => now.wrapping_add(u32::from(m) * 60_000) | 1,
+    };
+    SLEEP_AT.store(at, Ordering::Relaxed);
+}
+
+/// Minutes until the sleep timer switches off, rounded up; `None` while it
+/// is off, 0 once it is time.
+pub fn sleep_left(now: u32) -> Option<u16> {
+    let at = SLEEP_AT.load(Ordering::Relaxed);
+    let left = (at.wrapping_sub(now) as i32).max(0) as u32;
+    (at != 0).then(|| left.div_ceil(60_000) as u16)
 }
 
 /// What the app state is made from, apart from the interface's own state.
@@ -640,6 +662,8 @@ struct Model {
     counted: bool,
     /// The EQ screens' own state.
     eq: eq::Screens,
+    /// The spectrum's bars.
+    levels: neo_core::spectrum::Levels,
     /// The Bluetooth link; when its step last ran, and whether the player
     /// played then.
     bt: Bt,
@@ -691,6 +715,7 @@ impl View {
                 stats: [PlaylistStats::default(); PLAYLISTS],
                 counted: false,
                 eq: eq::Screens::new(),
+                levels: neo_core::spectrum::Levels::REST,
                 bt: Bt::OFF,
                 bt_at: 0,
                 bt_playing: false,
@@ -716,6 +741,7 @@ impl View {
             urgent: true,
             sliced: false,
             seed: 0x9E37_79B9,
+            hears: false,
         }
     }
 
@@ -901,6 +927,8 @@ impl Model {
                     _ => BtAutoOff::Min10,
                 },
                 clock_24h: look.clock_24h,
+                motion: look.motion,
+                visualizer: look.visualizer,
             },
             eq: self.eq.view(s, &scratch.eq_rows[..eq_rows]),
             playlists: &scratch.lists[..lists],
@@ -908,6 +936,9 @@ impl Model {
                 usb_audio: crate::usb::audio_counts(),
                 ..self.check
             },
+            volume: s.volume.min(neo_ui::state::VOLUME_MAX),
+            sleep_min: sleep_left(crate::board::now_ms()),
+            spectrum: self.levels.now,
         }
     }
 
@@ -955,6 +986,7 @@ impl Model {
             cover: self
                 .cover
                 .filter(|_| self.now.is_some_and(|n| n.position == position)),
+            cover_pending: self.job.is_some() || self.now.is_none_or(|n| n.position != position),
             lyrics: self.lyrics.shown(position, elapsed_ms, duration_ms),
         })
     }
@@ -966,7 +998,7 @@ fn times(snap: &Snap) -> (u32, u32) {
     let (rate, frames) = snap.audible.unwrap_or((0, None));
     let heard = snap.frame.saturating_sub(snap.pending_frames);
     let per_s = u64::from(rate.max(1));
-    let elapsed_ms = (heard / per_s * 1000) as u32;
+    let elapsed_ms = (heard * 1000 / per_s) as u32;
     let duration_ms = frames.map_or(0, |f| (u64::from(f) * 1000 / per_s) as u32);
     (elapsed_ms, duration_ms)
 }
@@ -1221,11 +1253,29 @@ impl View {
         self.urgent = true;
     }
 
+    /// The spectrum's next step, while the screen shows it. Its samples
+    /// take 2 KiB of stack, which it gives back before the frame.
+    #[inline(never)]
+    fn listen(&mut self, snap: &Snap) {
+        let levels = &mut self.m.levels;
+        match (snap.transport, snap.audible) {
+            (Transport::Playing, Some((rate, _))) if !levels.skip => {
+                levels.to = crate::output::spectrum(rate);
+            }
+            (Transport::Playing, Some(_)) => {}
+            _ => levels.to = [0; neo_core::spectrum::BANDS],
+        }
+        levels.step();
+    }
+
     #[inline(never)]
     fn frame(&mut self, now: u32, headphones: bool, bus: &mut Board, panel: &Panel) {
         let snap = Snap::take();
         self.refresh(&snap);
         self.prepare(&snap);
+        if self.hears {
+            self.listen(&snap);
+        }
         let mut scratch = Scratch::new();
         let state = self.m.state(&snap, headphones, self.list(), &mut scratch);
         let fonts = self.m.fonts();
@@ -1233,6 +1283,7 @@ impl View {
         // Scene's lifetime only bounds what its nodes borrow; it is cleared
         // before the borrow ends, so no node outlives what it points at.
         let scene = unsafe { &mut *(*SCENE.0.get()).as_mut_ptr().cast::<Scene<'_>>() };
+        self.hears = self.ui.hears(&state);
         let retained = &mut self.retained;
         let ui = &self.ui;
         // The words a cover's decode keeps between slices; none once it
@@ -1833,6 +1884,9 @@ impl View {
             Command::SetPlayer(g) => library::get_mut().settings.look.player = g as u8,
             Command::SetFocus(on) => library::get_mut().settings.look.focus = on,
             Command::SetLyrics(on) => library::get_mut().settings.look.lyrics = on,
+            Command::SetMotion(on) => library::get_mut().settings.look.motion = on,
+            Command::SetVisualizer(on) => library::get_mut().settings.look.visualizer = on,
+            Command::SetSleep(minutes) => set_sleep(minutes, crate::board::now_ms()),
             Command::SetGain(high) => {
                 library::get_mut().settings.look.dac_gain_high = high;
                 player.sink_mut().set_gain(high);
@@ -1859,17 +1913,8 @@ impl View {
             | Command::SelfCheck => {}
             Command::Enqueue { entry, next } => {
                 let library = library::get_mut();
-                let position = match entry {
-                    Some(i) => match self.m.browser.entry(library.index(), i) {
-                        Some((_, Item::Track(p))) => Some(p),
-                        _ => None,
-                    },
-                    // The resumed track is outside the library until it is up.
-                    None => library
-                        .position_at(player.position().0)
-                        .filter(|&p| p != library::RESUMED),
-                };
-                if let Some(p) = position {
+                let item = self.m.browser.entry(library.index(), entry);
+                if let Some((_, Item::Track(p))) = item {
                     let position = p as u16;
                     library.edit_queue(Edit::Put { position, next });
                 }
@@ -2062,15 +2107,26 @@ impl Framebuffer for Strip<'_> {
         &mut self.pixels[start..start + 240]
     }
 
+    fn fill_span(&mut self, y: i16, x0: usize, x1: usize, color: u16) {
+        self.fill_pattern(y, x0, x1, [color; 4]);
+    }
+
     /// Eight pixels a store multiple: the screens' grounds and panels are
     /// most of a frame's pixels.
-    fn fill_span(&mut self, y: i16, x0: usize, x1: usize, color: u16) {
+    fn fill_pattern(&mut self, y: i16, x0: usize, x1: usize, four: [u16; 4]) {
         let row = &mut self.row_mut(y)[x0..x1];
         // SAFETY: any bits are a valid u32, and a word covers two pixels.
         let (head, body, tail) = unsafe { row.align_to_mut::<u32>() };
-        head.fill(color);
-        tail.fill(color);
-        let word = u32::from(color) * 0x0001_0001;
+        if let [p] = head {
+            *p = four[x0 & 3];
+        }
+        if let [p] = tail {
+            *p = four[(x1 - 1) & 3];
+        }
+        let at = x0 + head.len();
+        let pair =
+            |i: usize| u32::from(four[(at + i) & 3]) | u32::from(four[(at + i + 1) & 3]) << 16;
+        let (a, b) = (pair(0), pair(2));
         let blocks = body.len() / 4;
         if blocks > 0 {
             // SAFETY: `blocks` stores of four words stay inside `body`.
@@ -2082,15 +2138,17 @@ impl Framebuffer for Strip<'_> {
                     "bne 1b",
                     p = inout(reg) body.as_mut_ptr() => _,
                     n = inout(reg) blocks => _,
-                    in("r0") word,
-                    in("r1") word,
-                    in("r2") word,
-                    in("r3") word,
+                    in("r0") a,
+                    in("r1") b,
+                    in("r2") a,
+                    in("r3") b,
                     options(nostack),
                 );
             }
         }
-        body[blocks * 4..].fill(word);
+        for (i, w) in body[blocks * 4..].iter_mut().enumerate() {
+            *w = if i % 2 == 0 { a } else { b };
+        }
     }
 }
 

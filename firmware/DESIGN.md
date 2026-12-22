@@ -140,6 +140,10 @@ Between two streams the profile does not drop, and when nothing plays core 1 nee
 The thread takes `LOSSLESS` whatever the stream while the screen is in use: lit and playing, or lit with input in the last 2 s, and also while a cover decodes or the library builds, so frames, covers and builds run at the clocks the timing tests measure.
 A lit screen with nothing playing and no input for 2 s drops to the floor; the next input moves back up before the frame it causes is drawn.
 
+### The sleep timer
+
+`view::SLEEP_AT` holds the time to switch off. The thread compares it each pass, and a doze's 16 ms passes are often enough. When it comes the player saves its place and switches off as it does after the idle time. The setting is not written to the card, so a player that starts again has no timer.
+
 ### The change
 
 A change first holds core 1 (`Link::hold`, core1/ABI.md "Hold"): core 1 stops at its next wait and sleeps there, so it never runs while its clock moves.
@@ -365,6 +369,21 @@ The thread reads it once at boot and counts from SysTick after that; setting the
 A chip that lost its time gets stock's default, 2026-06-26 12:00, and its oscillator is started.
 `tests/test_bt.py` runs both against a scripted module and a chip model in `tests/machine.py`.
 
+## Motion and the spectrum
+
+`Ui` holds the start time and starting place of each movement and gives its place at any time after (`crates/ui/src/ui.rs`), so a late frame lands where it should be and no movement keeps a timer.
+
+- **Pages.** A page that opens comes in from the right over 220 ms, one that closes comes from the left, and the lock screen drops from the top. Only the new page is drawn: the old one stays in the panel's own memory under it, so no second screen buffer is needed. `Scene::page` shifts and clips the page's nodes, and `Scene::settle` ends the shift for what lies over it, such as a toast.
+- **Lists.** The selection glides to its row over 130 ms, or the rows move under it.
+- **Colours.** Theater's palette melts to the next cover's over 450 ms. While the next cover decodes the old colours stay (`NowPlaying::cover_pending`), so the ground changes once.
+- **The wave.** The played part of the progress bar is drawn from the sine table each frame, moves on with the sound at 1 px in 50 ms and lies down in a pause.
+
+Theater's ground is a gradient. RGB565 has too few steps for a smooth one, so `Canvas::gradient` dithers it with a 4 x 4 ordered pattern. A row of it repeats every four pixels, so `Framebuffer::fill_pattern` writes it as fast as a plain colour, eight pixels a store.
+
+With focus mode on the cover stays as decoded, since the two boxes it shows in need different sizes. `gfx::scale_row` then scales it in every frame that draws it. It steps through the columns without dividing and adds up to four pixels with their components side by side in a word. A full Now Playing frame takes 14.5 ms with it. The version before divided for each pixel and took 30 ms. A sliding page, and the frame in which it comes to rest, take the nearest pixel instead (`gfx::nearest_row`). The next frame draws the cover alone again, averaged. The longest frame of that slide went from 20.1 ms to 14.1 ms.
+
+The spectrum reads the queue between the engine and the DMA without taking from it (`Staging::around`): the samples just played stay there until the engine comes round. `output::spectrum` averages them down to 22 to 24 kHz, `neo_core::spectrum::analyse` runs a 512-point fixed-point FFT, and `Levels` moves the bars. It runs only while a screen shows the bars, every second frame, and takes about 75,000 instructions a frame.
+
 ## Covers
 
 The thread decodes the playing track's cover in slices (`View::slice`, unit 4o). `follow_cover` only notes the picture's place in the file; each pass then runs the decoder from the `cover` overlay until 5 ms after the pass started (at least 3 ms while the library comes up) and a millisecond before the next frame is due, then the frame, if one is due, draws with what WORK has left. A pass that ran a slice draws no frame, and no slice runs while a frame must be drawn at once (`urgent`) or on the EQ screens, whose frames need the window. The decoder checks the time through `Host::more` after each MCU, each marker segment and each MCU row it restores; a segment it skips whole (an AC refinement scan of a kept file) and the reduction of an MCU row run on past the deadline, which is where the longest passes come from.
@@ -384,9 +403,9 @@ The decoded cover stays in COVER for the playing track: leaving and coming back 
 
 ### The cover cache
 
-Entropy decoding cannot be skipped, so a large cover is decoded once and kept. The next select of that track reads the decoded cover back from `/NEOCE.IDX`. On the emulated player a 1400 x 1400 baseline JPEG costs 512 M thread instructions to decode (2.5 s at 205.7 MHz) and 4.4 M to read back (22 ms).
+Entropy decoding cannot be skipped, so a large cover is decoded once and kept. The next select of that track reads the decoded cover back from `/NEOCE.IDX`. On the emulated player a 1400 x 1400 baseline JPEG costs 178 M thread instructions to decode (864 ms at 205.7 MHz) and 4.0 M to read back (19 ms).
 
-**What is kept.** The cover as Now Playing draws it: scaled and contrasted for the normal 144 x 144 box (`gfx::fit_cover`), as RGB565 in the order the screen takes it, with the theater frame colour sampled from the picture as decoded. A hit shows the same pixels and the same ground as a decode, which `tests/test_cover_cache.py` compares on the panel. Only the normal box is cached. Focus mode's 190 px box would need 72,200 bytes an entry, so with focus on every cover decodes as before. A cover is stored only if its decode took at least 300 ms (`STORE_MIN_MS`), since a small one decodes about as fast as the card gives it back and is not worth the 41 KB of card writes. A 300 x 300 cover reaches the screen in about 230 ms and is not stored; a 500 x 500 one takes about 600 ms and is.
+**What is kept.** The cover as Now Playing draws it: scaled and contrasted for the normal 144 x 144 box (`gfx::fit_cover`), as RGB565 in the order the screen takes it, with the theater frame colour sampled from the picture as decoded. A hit shows the same pixels and the same ground as a decode, which `tests/test_cover_cache.py` compares on the panel. Only the normal box is cached. Focus mode's 190 px box would need 72,200 bytes an entry, so with focus on every cover decodes as before. A cover is stored only if its decode took at least 300 ms (`STORE_MIN_MS`), since a small one decodes about as fast as the card gives it back and is not worth the 41 KB of card writes. A 500 x 500 cover reaches the screen in about 250 ms and is not stored; a 1000 x 1000 one takes over 300 ms to decode and is.
 
 **The key.** A track's identity: the three location words and the records key of its index entry (`Index::entry`, `Entry::key`). The key hashes the long name, the 8.3 record, the first cluster, the size and the times, so a cover that is replaced, a file that is rewritten or one that moves misses. The resumed track at power-on has no index entry while the library builds, so it is not cached.
 
@@ -416,7 +435,7 @@ directory (one sector)
 
 **Power cuts.** A cut in the pixels leaves the slot's old entry in the directory over half-new pixels, and the CRC fails, so the read is a miss. A cut after the pixels leaves the same. The directory is one sector, written last, so it is the old one or the new one. Like the index writes, this assumes the card writes a 512-byte block whole or not at all. A damaged directory (its CRC, magic, box or slot count) reads as empty, and an entry that cannot be right (a size over the box, no pixels) as an empty slot.
 
-**Building the index.** `Library::commit` reserves the region by writing the file's last sector. The clusters in between belong to the file and are not written, which a checked slot does not need. Whatever those clusters held before, a directory that fails its CRC is empty, and an entry that passes it is correct for its identity. A card with no room for 973 more sectors gives the clusters back (`Volume::truncate`) and keeps an index without a cache. A rebuild writes a new file with an empty cache, so a change of the card's folders drops every cached cover. Version 4 of the index file (header words 14 and 15) rebuilds a version 3 file.
+**Building the index.** `Library::reserve` takes the region's clusters 64 a step and lets the card go in between. All at once are 1,000 clusters on a card of 512-byte ones, which held it for 120 ms and left a gap in a 96 kHz, 24-bit track. The clusters belong to the file and are not written, which a checked slot does not need. Whatever those clusters held before, a directory that fails its CRC is empty, and an entry that passes it is correct for its identity. A card with no room for 973 more sectors gives the clusters back (`Volume::truncate`) and keeps an index without a cache. A rebuild writes a new file with an empty cache, so a change of the card's folders drops every cached cover. Version 4 of the index file (header words 14 and 15) rebuilds a version 3 file.
 
 **Checked by.** `crates/cover/tests/cache.rs` (the directory, eviction, damage), `crates/playback/tests/library.rs` (the region in the header, old versions), `crates/fs/tests/write.rs` (`truncate`) and `tests/test_cover_cache.py` on the emulated player: first and repeat views with identical pixels and ground, a resumed cover, three kinds of corruption, a replaced cover, a full cache, an old index and a card with no room.
 

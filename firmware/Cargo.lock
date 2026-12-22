@@ -79,6 +79,7 @@ name = "neo-device"
 version = "0.0.0"
 dependencies = [
  "neo-bt",
+ "neo-core",
  "neo-cover",
  "neo-eq",
  "neo-fs",

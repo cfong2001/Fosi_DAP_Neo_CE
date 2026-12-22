@@ -271,8 +271,17 @@ fn mix_record(hash: &mut u64, record: &[u8; 32], exfat: bool) {
 /// records before the entry are passed over. `None` if no entry starts
 /// there.
 pub fn entry_key<D: BlockDevice>(volume: &mut Volume<D>, dir: &Dir, pos: u64) -> Option<u32> {
+    entry_key_from(volume, dir.cursor_at(pos))
+}
+
+/// [`entry_key`] from a cursor that stands just before the entry. A
+/// cursor that has read on to there keeps its place in the directory's
+/// cluster chain: one made at `pos` walks the chain from its start.
+pub fn entry_key_from<D: BlockDevice>(
+    volume: &mut Volume<D>,
+    mut cursor: DirCursor,
+) -> Option<u32> {
     let exfat = volume.kind() == neo_fs::Kind::ExFat;
-    let mut cursor = dir.cursor_at(pos);
     let mut hash = FNV_SEED;
     // Records of the set still to come (exFAT).
     let mut left = 0usize;
@@ -1350,9 +1359,11 @@ pub enum Step {
 /// folders' items down from the end.
 pub struct Builder {
     cursor: Option<DirCursor>,
-    /// The folder being read, and where the entry being read starts in it.
+    /// The folder being read, and where the entry being read starts in it,
+    /// with a cursor that stood there.
     dir: Dir,
     at: u64,
+    from: Option<DirCursor>,
     phase: Phase,
     levels: [Level; DEPTH],
     depth: usize,
@@ -1402,6 +1413,7 @@ impl Builder {
             cursor: Some(volume.root().cursor()),
             dir: volume.root(),
             at: 0,
+            from: None,
             phase: Phase::Count,
             levels,
             depth: 1,
@@ -1520,6 +1532,9 @@ impl Builder {
                     let next = match self.cursor.as_mut() {
                         Some(cursor) => {
                             self.at = cursor.position();
+                            if self.phase == Phase::Files {
+                                self.from = Some(cursor.clone());
+                            }
                             volume.next_entry(cursor)
                         }
                         None => Err(neo_fs::Error::Corrupt),
@@ -1667,7 +1682,11 @@ impl Builder {
                 };
                 let codec_index = Codec::ALL.iter().position(|&c| c == codec).unwrap_or(0);
                 let dir = self.dir.location().unwrap_or([0, 0]);
-                let key = entry_key(volume, &self.dir, self.at).unwrap_or(0);
+                let key = match self.from.take() {
+                    Some(from) => entry_key_from(volume, from),
+                    None => entry_key(volume, &self.dir, self.at),
+                };
+                let key = key.unwrap_or(0);
                 let words = [
                     loc[0],
                     loc[1],

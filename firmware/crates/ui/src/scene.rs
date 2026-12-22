@@ -120,32 +120,42 @@ pub enum Paint<'a> {
     /// rectangle also holds the shadow's reach ([`shadow_box`]).
     Cover {
         cover: Cover<'a>,
+        /// Under the cover's padding when it has no shadow.
         ground: u16,
         radius: u8,
         shadow: u8,
     },
-    /// The progress line: the baked wave (`neo_ui_assets::WAVE`) up to the
-    /// played fraction (0..=1000) in `played`, a 2 px line after it in
-    /// `unplayed`. The rectangle is the wave's height.
+    /// The ground of the player: `top` to `bottom`, dithered.
+    Ground {
+        top: u16,
+        bottom: u16,
+    },
+    /// The progress line: a wave up to the played fraction (0..=1000) in
+    /// `played`, shifted `phase` px and `swell` (of 255) high, a knob at
+    /// its end, and a 2 px line after it in `unplayed`. The knob's radius
+    /// ([`KNOB`]) is inside the rectangle at both ends.
     Wave {
         fraction: u16,
+        phase: u8,
+        swell: u8,
         played: u16,
         unplayed: u16,
+    },
+    /// The sound's spectrum as [`BARS`] rounded bars standing on the
+    /// rectangle's bottom edge, `levels` of 255 its height, fading toward
+    /// the bottom. At rest each bar is a dot.
+    Spectrum {
+        levels: [u8; BARS],
+        color: u16,
     },
     Battery {
         percent: u8,
         charging: bool,
         ink: u16,
-        ground: u16,
     },
     /// The no-art music note.
     Note {
         color: u16,
-    },
-    /// A padlock.
-    Lock {
-        color: u16,
-        ground: u16,
     },
     /// 31 band gains in tenths of a dB as bars about a zero line, band
     /// `select` in `hi`.
@@ -234,19 +244,21 @@ impl Hash for Paint<'_> {
                     .hash(h);
                 (ground, radius).hash(h);
             }
+            Paint::Ground { top, bottom } => (top, bottom).hash(h),
             Paint::Wave {
                 fraction,
+                phase,
+                swell,
                 played,
                 unplayed,
-            } => (fraction, played, unplayed).hash(h),
+            } => (fraction, phase, swell, played, unplayed).hash(h),
+            Paint::Spectrum { levels, color } => (levels, color).hash(h),
             Paint::Battery {
                 percent,
                 charging,
                 ink,
-                ground,
-            } => (percent, charging, ink, ground).hash(h),
+            } => (percent, charging, ink).hash(h),
             Paint::Note { color } => color.hash(h),
-            Paint::Lock { color, ground } => (color, ground).hash(h),
             Paint::EqBars {
                 gains,
                 bar,
@@ -281,15 +293,37 @@ impl Hash for Paint<'_> {
 #[derive(Clone, Copy, Debug)]
 pub struct Node<'a> {
     pub rect: Rect,
+    /// The part of `rect` that shows.
+    pub shown: Rect,
     pub paint: Paint<'a>,
 }
 
 pub const NODES: usize = 72;
 
+/// The spectrum's bars.
+pub const BARS: usize = neo_core::spectrum::BANDS;
+/// The progress knob's radius.
+pub const KNOB: i16 = 5;
+/// The progress wave's length, px, and its height either side of the line,
+/// 256ths of a px.
+pub const WAVE_PERIOD: i16 = 24;
+const WAVE_HEIGHT: i32 = 640;
+
 /// One frame's nodes, back to front.
 pub struct Scene<'a> {
     nodes: [Option<Node<'a>>; NODES],
     len: usize,
+    /// The part of the panel this frame draws: all of it, but while a page
+    /// slides in only the part the page covers. The rest keeps what the
+    /// panel's memory holds, the page before.
+    window: Rect,
+    /// Nodes pushed now show only inside this (in `window`).
+    clip: Rect,
+    /// Nodes pushed now move by this.
+    shift: (i16, i16),
+    /// The page is on its way in: covers are drawn quickly
+    /// ([`Canvas::moving`]) and once more when this ends.
+    pub moving: bool,
 }
 
 impl Default for Scene<'_> {
@@ -297,6 +331,10 @@ impl Default for Scene<'_> {
         Self {
             nodes: [None; NODES],
             len: 0,
+            window: Rect::SCREEN,
+            clip: Rect::SCREEN,
+            shift: (0, 0),
+            moving: false,
         }
     }
 }
@@ -304,14 +342,47 @@ impl Default for Scene<'_> {
 impl<'a> Scene<'a> {
     pub fn clear(&mut self) {
         self.len = 0;
+        self.page(Rect::SCREEN, (0, 0));
+        self.moving = false;
     }
 
-    /// Adds a node; past [`NODES`] the node is dropped (a debug build
+    /// Draws only inside `window` from here on, every node moved by `shift`.
+    pub fn page(&mut self, window: Rect, shift: (i16, i16)) {
+        (self.window, self.clip, self.shift) = (window, window, shift);
+    }
+
+    /// Ends the page's move, not its window: what follows stays in place.
+    pub fn settle(&mut self) {
+        (self.clip, self.shift) = (self.window, (0, 0));
+    }
+
+    /// Shows the nodes `f` adds only inside `area`.
+    pub fn within(&mut self, area: Rect, f: impl FnOnce(&mut Self)) {
+        let saved = self.clip;
+        self.clip = saved.intersect(&self.moved(area));
+        f(self);
+        self.clip = saved;
+    }
+
+    fn moved(&self, r: Rect) -> Rect {
+        Rect::new(r.x + self.shift.0, r.y + self.shift.1, r.w, r.h)
+    }
+
+    /// Adds a node, unless none of it shows; past [`NODES`] the node is dropped (a debug build
     /// panics, since every screen's count is fixed by its layout).
     pub fn push(&mut self, rect: Rect, paint: Paint<'a>) {
+        let rect = self.moved(rect);
+        let shown = rect.intersect(&self.clip);
+        if shown.is_empty() {
+            return;
+        }
+        let mut paint = paint;
+        if let Paint::Lyric { top, .. } = &mut paint {
+            *top += self.shift.1;
+        }
         debug_assert!(self.len < NODES, "scene full");
         if self.len < NODES {
-            self.nodes[self.len] = Some(Node { rect, paint });
+            self.nodes[self.len] = Some(Node { rect, shown, paint });
             self.len += 1;
         }
     }
@@ -390,17 +461,19 @@ impl Retained {
         let mut next = [(Rect::default(), 0); NODES];
         let mut n = 0;
         for node in scene.nodes() {
-            let now = (node.rect, node_hash(node));
+            let quick = scene.moving
+                && matches!(node.paint, Paint::Cover { cover, .. } if cover.fitted.is_none());
+            let now = (node.shown, node_hash(node) ^ u64::from(quick));
             match (0..self.len).find(|&i| !matched[i] && self.last[i] == now) {
                 Some(i) => matched[i] = true,
-                None => damage.add(node.rect),
+                None => damage.add(node.shown),
             }
             next[n] = now;
             n += 1;
         }
         for (i, gone) in self.last[..self.len].iter().enumerate() {
             if !matched[i] {
-                damage.add(gone.0);
+                damage.add(gone.0.intersect(&scene.window));
             }
         }
         self.last = next;
@@ -413,11 +486,12 @@ impl Retained {
 pub fn render<F: Framebuffer + ?Sized>(scene: &Scene, damage: &Damage, fb: &mut F, fonts: &Fonts) {
     for &area in damage.rects() {
         let mut canvas = Canvas::new(fb, area);
+        canvas.moving = scene.moving;
         if canvas.clip().is_empty() {
             continue;
         }
         for node in scene.nodes() {
-            canvas.clipped(node.rect, |c| {
+            canvas.clipped(node.shown, |c| {
                 if !c.clip().is_empty() {
                     paint(c, node, fonts);
                 }
@@ -491,42 +565,44 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
                 fonts.icon(neo_ui_assets::SHADOW_CORNER),
                 fonts.icon(neo_ui_assets::SHADOW_EDGE),
             ) {
-                let image = crate::gfx::cover_image(art, &cover);
-                c.shadow(r, image, corner, edge, 0x0000, shadow, ground);
-            } else {
-                c.fill(r, ground);
+                c.shadow(crate::gfx::cover_image(art, &cover), corner, edge, shadow);
             }
             c.cover(art, &cover, i16::from(radius), ground, true);
         }
+        Paint::Ground { top, bottom } => c.gradient(r, top, bottom),
         Paint::Wave {
             fraction,
+            phase,
+            swell,
             played,
             unplayed,
-        } => {
-            let split = r.x + (i32::from(r.w) * i32::from(fraction.min(1000)) / 1000) as i16;
-            let mid = r.y + (r.h - 2) / 2;
-            c.fill(Rect::new(split, mid, r.right() - split, 2), unplayed);
-            if let Some(wave) = fonts.icon(neo_ui_assets::WAVE) {
-                let period = i16::from(neo_ui_assets::WAVE_PERIOD);
-                let w = neo_ui_assets::WAVE;
-                c.clipped(Rect::new(r.x, r.y, split - r.x, r.h), |c| {
-                    let mut x = r.x;
-                    while x < split {
-                        c.mask(x, r.y, w.width, w.height, wave, played);
-                        x += period;
-                    }
-                });
+        } => wave(c, r, (fraction, phase, swell), played, unplayed),
+        Paint::Spectrum { levels, color } => {
+            let pitch = r.w / BARS as i16;
+            for (i, level) in (0..).zip(levels) {
+                let w = pitch * 3 / 5;
+                let h = w + (i32::from(r.h - w) * i32::from(level) / 255) as i16;
+                let x = r.x + i * pitch + (pitch - w) / 2;
+                let bar = Rect::new(x, r.bottom() - h, w, h);
+                // A round cap, then the column in steps down to a glow.
+                c.cap(bar, color, 235);
+                let (body, foot) = (bar.y + w / 2, bar.bottom());
+                let mut y = body;
+                while y < foot {
+                    let n = 4.min(foot - y);
+                    let deep = i32::from(y - body) * 175 / i32::from(r.h);
+                    c.tint(Rect::new(x, y, w, n), color, (235 - deep) as u8);
+                    y += n;
+                }
             }
         }
         Paint::Battery {
             percent,
             charging,
             ink,
-            ground,
         } => {
             let shell = Rect::new(r.x, r.y, r.w - 3, r.h);
-            c.round_rect(shell, 3, ink);
-            c.round_rect(shell.inset(2, 2), 2, ground);
+            c.round_outline(shell, 3, 2, ink);
             c.round_rect(Rect::new(shell.right(), r.y + r.h / 2 - 3, 3, 6), 1, ink);
             let inner = shell.inset(3, 3);
             let w = (i32::from(inner.w) * i32::from(percent.min(100)) / 100).max(1) as i16;
@@ -546,14 +622,6 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
             c.round_rect(Rect::new(cx + 2, top, 16, 6), 2, color);
             let head = Rect::new(cx - 14, top + 34, 20, 13);
             c.round_rect(head, 6, color);
-        }
-        Paint::Lock { color, ground } => {
-            let body = Rect::new(r.x, r.y + r.h * 2 / 5, r.w, r.h * 3 / 5);
-            let ring = Rect::new(r.x + r.w / 6, r.y, r.w * 2 / 3, r.h * 4 / 5);
-            c.round_outline(ring, ring.w / 2, 4, color);
-            c.round_rect(body, 5, color);
-            let hole = Rect::new(r.x + r.w / 2 - 3, body.y + body.h / 2 - 5, 6, 10);
-            c.round_rect(hole, 3, ground);
         }
         Paint::EqBars {
             gains,
@@ -691,6 +759,46 @@ fn text_line<F: Framebuffer + ?Sized>(
             fonts.draw(c, face, x, y, s, color);
         }
     }
+}
+
+/// The sine of `t` 256ths of a turn, 256ths, a parabola a half turn.
+fn sine(t: i32) -> i32 {
+    let half = t & 127;
+    let v = half * (128 - half) / 16;
+    if t & 128 == 0 { v } else { -v }
+}
+
+/// [`Paint::Wave`]: the stroke 2.4 px thick across its own direction, a
+/// column at a time.
+fn wave<F: Framebuffer + ?Sized>(
+    c: &mut Canvas<'_, F>,
+    r: Rect,
+    (fraction, phase, swell): (u16, u8, u8),
+    played: u16,
+    unplayed: u16,
+) {
+    let line = r.inset(KNOB, 0);
+    // The knob's centre, 16ths of a px.
+    let at = i32::from(line.x) * 16 + i32::from(line.w) * 16 * i32::from(fraction.min(1000)) / 1000;
+    let split = (at / 16) as i16;
+    let mid = r.y + r.h / 2;
+    c.fill(Rect::new(split, mid - 1, line.right() - split, 2), unplayed);
+    let (first, last) = (line.x.max(c.clip().x), split.min(c.clip().right()));
+    for x in first..last {
+        let turn = (i32::from(x - line.x) - i32::from(phase)) * 256 / i32::from(WAVE_PERIOD);
+        // It rises from the line over its first 12 px.
+        let height = i32::from(swell) * i32::from((x - line.x).min(12)) / 12 * WAVE_HEIGHT / 255;
+        let y = i32::from(mid) * 256 + sine(turn) * height / 256;
+        let slope = sine(turn + 64) * height / 256 * 804 / i32::from(WAVE_PERIOD) / 128;
+        // Thicker down the column where it is steep: 1 + slope^2 / 2.2.
+        let half = 307 + 307 * (slope * slope / 256) / 563;
+        for dy in -5..5 {
+            let far = (i32::from(mid + dy) * 256 + 128 - y).abs();
+            let cover = (half + 128 - far).clamp(0, 255);
+            c.blend_pixel(x, mid + dy, played, cover as u8);
+        }
+    }
+    c.disc(at, i32::from(mid) * 16, i32::from(KNOB) * 16, played);
 }
 
 /// `fg` dimmed toward `bg` (alpha 0..=255 of `fg`).

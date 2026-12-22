@@ -8,7 +8,7 @@ made here with Pillow: baseline JPEGs of 500 x 500, test_latency's
 977 KiB 1200 x 1200 and 1400 x 1400 (a gradient under noise, 4:2:0,
 quality 90), then progressive JPEGs of 100 to 3000 pixels a side and a
 progressive greyscale one. Holding Vol+ skips to each in turn, with
-focus mode off (the cover is then fitted to the normal box). For each it
+focus mode and animations off (the cover is then fitted to the normal box). For each it
 reports:
 
 - whether it shows, and the decode: the thread's time in it (its
@@ -187,7 +187,7 @@ def main():
     elf = Path(sys.argv[2]) if len(sys.argv) > 2 else FIRMWARE / 'target' / 'thumbv7m-none-eabi' / 'release' / 'neo-device'
     started = time.monotonic()
     made = covers()
-    cfg = tp.settings(jack_pause='off', focus='off', repeat='one')
+    cfg = tp.settings(jack_pause='off', focus='off', motion='off', repeat='one')
     volume = tl.card(cfg, [(VECTOR, None)] + [(VECTOR, jpeg) for _, jpeg, _ in made])
     p = Player(path.read_bytes(), volume, elf)
     b = p.board

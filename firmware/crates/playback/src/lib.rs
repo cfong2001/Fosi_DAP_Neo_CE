@@ -344,9 +344,10 @@ pub struct Player<C: Core1, S, Q, K> {
     notices: Fifo<Notice, 32>,
     /// A stream tag that names another track since [`Player::requeue`].
     alias: Option<(Tag, usize)>,
-    /// The frame counts of the last two streams opened (the playing one
-    /// and the one queued to follow it), when their containers said.
-    lengths: [(Tag, u32); 2],
+    /// The frame counts of the last streams opened, when their containers
+    /// said: the playing one and those decoded ahead of it, several when
+    /// the tracks last less than a second.
+    lengths: [(Tag, u32); neo_link::MAX_STREAMS + 1],
     buf: [u8; COPY_BYTES],
 }
 
@@ -394,7 +395,7 @@ where
             deep: false,
             notices: Fifo::new(),
             alias: None,
-            lengths: [(LAP, 0); 2],
+            lengths: [(LAP, 0); neo_link::MAX_STREAMS + 1],
             buf: [0; COPY_BYTES],
         }
     }
@@ -1028,7 +1029,8 @@ where
                 format,
                 total_frames,
             } => {
-                self.lengths = [(tag, total_frames.unwrap_or(0)), self.lengths[0]];
+                self.lengths.rotate_right(1);
+                self.lengths[0] = (tag, total_frames.unwrap_or(0));
                 let fresh = core::mem::take(&mut self.fresh);
                 self.begin_segment(tag, format, fresh);
                 self.prefetch(format.rate);

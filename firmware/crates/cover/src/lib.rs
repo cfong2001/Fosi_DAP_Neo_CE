@@ -105,20 +105,29 @@ pub const WORK: usize = PLANES_AT + PLANES / 4;
 /// (16 runs x 10 sizes, ZRL, EOB and 14 EOB runs).
 const VALUES: usize = 176;
 
+/// Bits of a code's start that pick `Huffman::hint`.
+const HINT_BITS: u32 = 6;
+
 #[derive(Clone, Copy)]
 struct Huffman {
-    /// Codes of each length 1..=16: the first code, and where its values
-    /// start in `values`; `max` is one past the last code (0: none).
-    first: [u16; 17],
-    max: [u32; 17],
-    index: [u8; 17],
+    /// For each length 1..=16, one past its last code, left-aligned in 16
+    /// bits: the length of the code at the head of 16 bits is the first
+    /// `l` whose limit is above them. Never decreases with `l`. 0x1_0000
+    /// where the code of all ones is used.
+    limit: [u32; 17],
+    /// A length's value index less its first code, wrapping: a code of
+    /// that length plus this is its place in `values`.
+    delta: [u16; 17],
+    /// The shortest length a code can have, from its first `HINT_BITS`
+    /// bits (17: none), where the search for the length starts.
+    hint: [u8; 1 << HINT_BITS],
     values: [u8; VALUES],
 }
 
 const NO_TABLE: Huffman = Huffman {
-    first: [0; 17],
-    max: [0; 17],
-    index: [0; 17],
+    limit: [0; 17],
+    delta: [0; 17],
+    hint: [17; 1 << HINT_BITS],
     values: [0; VALUES],
 };
 
@@ -197,7 +206,8 @@ struct Bits {
     /// `count` bits, the next ones the highest.
     bits: u32,
     count: u32,
-    marker: Option<u8>,
+    /// The marker code the entropy data stopped at; 0: none.
+    marker: u8,
     /// Zero bytes fed since the entropy data stopped at a marker.
     fill: u32,
 }
@@ -248,8 +258,8 @@ impl Bits {
     /// 512 bytes and returns 0 when the slice is over: a skipped scan's
     /// entropy data can run to many slices. Called again, it goes on.
     fn marker_or_pause<H: Host>(&mut self, io: &mut Io<'_, H>, pause: bool) -> Result<u8, Error> {
-        if let Some(m) = self.marker.take() {
-            return Ok(m);
+        if self.marker != 0 {
+            return Ok(core::mem::take(&mut self.marker));
         }
         let mut n = 0u32;
         loop {
@@ -278,17 +288,17 @@ impl Bits {
     fn need<H: Host>(&mut self, io: &mut Io<'_, H>, n: u32) -> Result<(), Error> {
         while self.count < n {
             let mut b = 0;
-            if self.marker.is_none() {
+            if self.marker == 0 {
                 b = self.byte(io)?;
                 if b == 0xFF {
                     let next = self.byte(io)?;
                     if next != 0 {
-                        self.marker = Some(next);
+                        self.marker = next;
                         b = 0;
                     }
                 }
             }
-            if self.marker.is_some() {
+            if self.marker != 0 {
                 self.fill += 1;
                 if self.fill > FILL_LIMIT {
                     return Err(Error::Corrupt);
@@ -301,33 +311,58 @@ impl Bits {
     }
 
     fn bits<H: Host>(&mut self, io: &mut Io<'_, H>, n: u32) -> Result<u32, Error> {
-        if n == 0 {
-            return Ok(0);
-        }
         if n > 16 {
             return Err(Error::Corrupt);
         }
-        self.need(io, n)?;
+        if self.count < n {
+            self.fill(io, n)?;
+        }
         self.count -= n;
         Ok(self.bits >> self.count & ((1 << n) - 1))
     }
 
-    fn decode<H: Host>(&mut self, io: &mut Io<'_, H>, h: &Huffman) -> Result<u8, Error> {
-        self.need(io, 16)?;
-        let peek = self.bits >> (self.count - 16) & 0xFFFF;
-        for len in 1..17 {
-            let code = peek >> (16 - len);
-            if code < h.max[len] {
-                self.count -= len as u32;
-                let i = usize::from(h.index[len]) + (code - u32::from(h.first[len])) as usize;
-                return h.values.get(i).copied().ok_or(Error::Corrupt);
+    /// At least `min` (up to 16) bits held, with fewer than `min` held
+    /// now: two bytes straight from the buffer, unless one is 0xFF or it
+    /// runs out, which `need` takes apart.
+    #[inline(always)]
+    fn fill<H: Host>(&mut self, io: &mut Io<'_, H>, min: u32) -> Result<(), Error> {
+        let at = usize::from(self.at);
+        if self.marker == 0 && at + 2 <= usize::from(self.len) {
+            let (a, b) = (io.buf[at], io.buf[at + 1]);
+            if a != 0xFF && b != 0xFF {
+                self.at += 2;
+                self.bits = self.bits << 16 | u32::from(a) << 8 | u32::from(b);
+                self.count += 16;
+                return Ok(());
             }
         }
-        Err(Error::Corrupt)
+        self.need(io, min)
+    }
+
+    #[inline(always)]
+    fn decode<H: Host>(&mut self, io: &mut Io<'_, H>, h: &Huffman) -> Result<u8, Error> {
+        if self.count < 16 {
+            self.fill(io, 16)?;
+        }
+        let peek = self.bits >> (self.count - 16) & 0xFFFF;
+        let mut len = usize::from(h.hint[(peek >> (16 - HINT_BITS)) as usize]);
+        while len < 17 && peek >= h.limit[len] {
+            len += 1;
+        }
+        if len == 17 {
+            return Err(Error::Corrupt);
+        }
+        self.count -= len as u32;
+        let i = ((peek >> (16 - len)) + u32::from(h.delta[len])) as u16 as usize;
+        if i >= VALUES {
+            return Err(Error::Corrupt);
+        }
+        Ok(h.values[i])
     }
 }
 
 /// A coefficient's value from its category and extra bits (F.2.2.1).
+#[inline(always)]
 fn extend(v: u32, size: u32) -> i32 {
     if size == 0 {
         0
@@ -518,6 +553,8 @@ pub struct Decoder {
     mcus_y: u32,
     /// Samples a block gives a side: 8, 4, 2 or 1.
     k: u32,
+    /// The last zigzag index inside the lowest k x k.
+    last: u8,
     /// The reduced picture, and the output.
     sw: u32,
     sh: u32,
@@ -554,7 +591,7 @@ impl Decoder {
                 len: 0,
                 bits: 0,
                 count: 0,
-                marker: None,
+                marker: 0,
                 fill: 0,
             },
             huffman: [NO_TABLE; 4],
@@ -574,6 +611,7 @@ impl Decoder {
             mcus_x: 0,
             mcus_y: 0,
             k: 8,
+            last: 63,
             sw: 0,
             sh: 0,
             dw: 0,
@@ -598,7 +636,7 @@ impl Decoder {
             len: 0,
             bits: 0,
             count: 0,
-            marker: None,
+            marker: 0,
             fill: 0,
         };
         self.comps = [NO_COMPONENT; 3];
@@ -800,14 +838,20 @@ impl Decoder {
                     for v in &mut table.values[..total] {
                         *v = r.byte(io)?;
                     }
-                    let (mut code, mut index) = (0u32, 0usize);
+                    let (mut code, mut index) = (0u32, 0u16);
                     for (l, &n) in counts.iter().enumerate().skip(1) {
-                        table.first[l] = code as u16;
-                        table.index[l] = index as u8;
+                        table.delta[l] = index.wrapping_sub(code as u16);
                         code += u32::from(n);
-                        index += usize::from(n);
-                        table.max[l] = if n > 0 { code } else { 0 };
+                        index += u16::from(n);
+                        table.limit[l] = code << (16 - l);
                         code <<= 1;
+                    }
+                    let mut l = 1;
+                    for (b, h) in table.hint.iter_mut().enumerate() {
+                        while l < 17 && table.limit[l] as usize <= b << (16 - HINT_BITS) {
+                            l += 1;
+                        }
+                        *h = l as u8;
                     }
                     len = len.saturating_sub(17 + total);
                 }
@@ -1015,6 +1059,7 @@ impl Decoder {
         self.row_store = in_row;
         self.store = (out_len as u32).saturating_sub(in_row * mcus_y);
         (self.mode, self.k, self.planes) = (mode, k, at);
+        self.last = ZIGZAG.iter().rposition(|&z| kept(z, k)).unwrap_or(0) as u8;
         (self.hmax, self.vmax, self.mcus_x, self.mcus_y) = (hmax, vmax, mcus_x, mcus_y);
         (self.sw, self.sh, self.dw, self.dh) = (sw, sh, dw, dh);
         Ok(())
@@ -1094,34 +1139,93 @@ impl Decoder {
             coef[0] = dequant(pred << s.al, q[0]);
         } else {
             coef[0] = dequant(pred, q[0]);
-            let ac = &self.huffman[usize::from(comp.ac)];
-            let mut i = 1;
-            while i < 64 {
-                let rs = self.bits.decode(io, ac)?;
-                let (run, size) = (usize::from(rs >> 4), u32::from(rs & 15));
-                if size == 0 {
-                    if run != 15 {
-                        break;
-                    }
-                    i += 16;
-                    continue;
-                }
-                i += run;
-                if i > 63 {
-                    return Err(Error::Corrupt);
-                }
-                let v = extend(self.bits.bits(io, size)?, size);
-                let z = ZIGZAG[i];
-                if kept(z, k) {
-                    coef[usize::from(z)] = dequant(v, q[usize::from(z)]);
-                }
-                i += 1;
-            }
+            self.ac(io, &comp, &mut coef)?;
         }
         // Planes hold one MCU row: rows of blocks of it.
         let at = (comp.plane + (by % u32::from(comp.v)) * k * comp.stride + bx * k) as usize;
         let plane = planes.get_mut(at..).ok_or(Error::Corrupt)?;
         idct(&mut coef, k, plane, comp.stride as usize);
+        Ok(())
+    }
+
+    /// A block's AC coefficients (F.2.2.2), the lowest `k` x `k` of them
+    /// dequantized into `coef`. The bit reader lives in locals here, which
+    /// the loop keeps in registers; `need` gets it back through `self`.
+    fn ac<H: Host>(
+        &mut self,
+        io: &mut Io<'_, H>,
+        comp: &Component,
+        coef: &mut [i32; 64],
+    ) -> Result<(), Error> {
+        let (k, last) = (self.k, usize::from(self.last));
+        let h = &self.huffman[usize::from(comp.ac)];
+        let q = &self.quant[usize::from(comp.quant)];
+        let r = &mut self.bits;
+        let (mut bits, mut count, mut at, mut len) = (r.bits, r.count, r.at, r.len);
+        // At least `$n` (up to 16) bits held, as `Bits::fill`.
+        macro_rules! hold {
+            ($n:expr) => {
+                if count < $n {
+                    let a = usize::from(at);
+                    if r.marker == 0
+                        && a + 2 <= usize::from(len)
+                        && io.buf[a] != 0xFF
+                        && io.buf[a + 1] != 0xFF
+                    {
+                        bits = bits << 16 | u32::from(io.buf[a]) << 8 | u32::from(io.buf[a + 1]);
+                        at += 2;
+                        count += 16;
+                    } else {
+                        (r.bits, r.count, r.at) = (bits, count, at);
+                        r.need(io, $n)?;
+                        (bits, count, at, len) = (r.bits, r.count, r.at, r.len);
+                    }
+                }
+            };
+        }
+        let mut i = 1;
+        while i < 64 {
+            hold!(16);
+            let peek = bits >> (count - 16) & 0xFFFF;
+            let mut l = usize::from(h.hint[(peek >> (16 - HINT_BITS)) as usize]);
+            while l < 17 && peek >= h.limit[l] {
+                l += 1;
+            }
+            if l == 17 {
+                return Err(Error::Corrupt);
+            }
+            count -= l as u32;
+            let at_value = ((peek >> (16 - l)) + u32::from(h.delta[l])) as u16 as usize;
+            if at_value >= VALUES {
+                return Err(Error::Corrupt);
+            }
+            let rs = h.values[at_value];
+            let (run, size) = (usize::from(rs >> 4), u32::from(rs & 15));
+            if size == 0 {
+                if run != 15 {
+                    break;
+                }
+                i += 16;
+                continue;
+            }
+            i += run;
+            if i > 63 {
+                return Err(Error::Corrupt);
+            }
+            hold!(size);
+            count -= size;
+            // Past the lowest k x k only a coefficient's length counts.
+            if i <= last {
+                let z = ZIGZAG[i];
+                if kept(z, k) {
+                    let v = extend(bits >> count & ((1 << size) - 1), size);
+                    // |v| < 2^15 and q < 2^16: the product fits.
+                    coef[usize::from(z)] = (v * i32::from(q[usize::from(z)])).clamp(-8191, 8191);
+                }
+            }
+            i += 1;
+        }
+        (r.bits, r.count, r.at) = (bits, count, at);
         Ok(())
     }
 
@@ -1226,32 +1330,57 @@ impl Decoder {
         let all = self.comps;
         let comps = &all[..usize::from(self.ncomp)];
         let (hmax, vmax) = (self.hmax, self.vmax);
+        let (sw, dw) = (self.sw, self.dw);
         for py in part.start..rows {
             let oy = self.y * self.dh / self.sh;
             if oy != self.row {
                 self.emit(sums, out);
                 (self.row, self.first) = (oy, self.y);
             }
-            let at = |c: &Component, x: u32| {
-                let cy = py * u32::from(c.v) / vmax;
-                let cx = x * u32::from(c.h) / hmax;
-                i32::from(planes[(c.plane + cy * c.stride + cx) as usize])
+            // A component's plane row for this pixel row, and whether its
+            // columns are half as many as the widest's.
+            let line = |c: &Component| {
+                let cy = if u32::from(c.v) < vmax { py / 2 } else { py };
+                let from = (c.plane + cy * c.stride) as usize;
+                (
+                    &planes[from..from + c.stride as usize],
+                    u32::from(u32::from(c.h) < hmax),
+                )
             };
-            for x in 0..self.sw {
-                let y = at(&comps[0], x);
-                let rgb = if comps.len() == 1 {
-                    [y, y, y]
-                } else {
-                    let (cb, cr) = (at(&comps[1], x) - 128, at(&comps[2], x) - 128);
-                    // JFIF's conversion in 16-bit fixed point, rounded.
-                    let red = y + ((91_881 * cr + 32_768) >> 16);
-                    let green = y - ((22_554 * cb + 46_802 * cr - 32_768) >> 16);
-                    let blue = y + ((116_130 * cb + 32_768) >> 16);
-                    [red, green, blue].map(|v| v.clamp(0, 255))
+            let (luma, sl) = line(&comps[0]);
+            let chroma = (comps.len() > 1).then(|| (line(&comps[1]), line(&comps[2])));
+            // The pixels of one output column are summed before they are
+            // added to it: `rem` tracks x * dw % sw as `x` goes up.
+            let (mut ox, mut rem) = (0, 0);
+            let mut sum = [0u32; 3];
+            for x in 0..sw as usize {
+                let y = i32::from(luma[x >> sl]);
+                let rgb = match chroma {
+                    None => [y, y, y],
+                    Some(((cb, sb), (cr, sr))) => {
+                        let (cb, cr) = (i32::from(cb[x >> sb]) - 128, i32::from(cr[x >> sr]) - 128);
+                        // JFIF's conversion in 16-bit fixed point, rounded.
+                        let red = y + ((91_881 * cr + 32_768) >> 16);
+                        let green = y - ((22_554 * cb + 46_802 * cr - 32_768) >> 16);
+                        let blue = y + ((116_130 * cb + 32_768) >> 16);
+                        [red, green, blue].map(|v| v.clamp(0, 255))
+                    }
                 };
-                let s = &mut sums[(x * self.dw / self.sw * 3) as usize..][..3];
-                for (s, v) in s.iter_mut().zip(rgb) {
+                for (s, v) in sum.iter_mut().zip(rgb) {
                     *s += v as u32;
+                }
+                rem += dw;
+                if rem >= sw {
+                    rem -= sw;
+                    for (t, s) in sums[ox * 3..][..3].iter_mut().zip(&mut sum) {
+                        *t += core::mem::take(s);
+                    }
+                    ox += 1;
+                }
+            }
+            if sum != [0; 3] {
+                for (t, s) in sums[ox * 3..][..3].iter_mut().zip(sum) {
+                    *t += s;
                 }
             }
             self.y += 1;

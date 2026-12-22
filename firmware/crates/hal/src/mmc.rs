@@ -463,6 +463,9 @@ fn send(
 }
 
 fn word_of(bytes: &[u8]) -> u32 {
+    if let Ok(whole) = <[u8; 4]>::try_from(bytes) {
+        return u32::from_le_bytes(whole);
+    }
     let mut word = [0; 4];
     word[..bytes.len()].copy_from_slice(bytes);
     u32::from_le_bytes(word)
@@ -523,20 +526,26 @@ pub fn read(
         bytes: buf.len() as u32,
     };
     let response = send(bus, slot, command, argument, Some(shape), &[])?[0];
-    let mut words = buf.chunks_mut(4);
-    let mut pending = words.len();
+    // The whole words, then the last one if it is short.
+    let (whole, short) = buf.as_chunks_mut::<4>();
+    let mut pending = whole.len() + usize::from(!short.is_empty());
+    let mut words = whole.iter_mut();
+    let (status, fifo) = (slot.reg(sdmmc::STATUS), slot.reg(sdmmc::FIFO));
     let mut polls = 0;
     while pending > 0 {
         if let Some(error) = data_error(bus, slot) {
             return Err(error);
         }
-        let count = slot.read(bus, sdmmc::STATUS) >> FIFO_COUNT_SHIFT & FIFO_COUNT_MASK;
-        for _ in 0..count.min(pending as u32) {
-            let word = slot.read(bus, sdmmc::FIFO).to_le_bytes();
-            let out = words.next().expect("pending counts the words left");
-            out.copy_from_slice(&word[..out.len()]);
-            pending -= 1;
+        let count = bus.read(status) >> FIFO_COUNT_SHIFT & FIFO_COUNT_MASK;
+        let take = count.min(pending as u32) as usize;
+        for _ in 0..take {
+            let word = bus.read(fifo).to_le_bytes();
+            match words.next() {
+                Some(out) => *out = word,
+                None => short.copy_from_slice(&word[..short.len()]),
+            }
         }
+        pending -= take;
         polls += 1;
         if polls > DATA_POLLS {
             return Err(Error::Data(slot.read(bus, sdmmc::RINTSTS)));

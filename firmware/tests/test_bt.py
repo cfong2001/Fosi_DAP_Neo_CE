@@ -74,7 +74,7 @@ wait 6000
 bt connected
 wheel 5
 press ok
-wheel 3
+wheel 4
 press ok
 shot btdev_connected
 wheel 2
@@ -106,12 +106,14 @@ press ok
 press ok
 shot btdev_clock_set
 hold ok 800
-wheel 7
+wheel 9
 selfcheck 55AD 0000 74A6 0000 0000
 press ok
 wait 2500
 shot btdev_self_check
-'''
+'''.replace('shot ', f'wait {test_ui.SETTLE_MS}\nshot ')
+# Home, where nothing moves, is compared at once (test_ui.py STEPS).
+STEPS = STEPS.replace(f'wait {test_ui.SETTLE_MS}\n', '', 1)
 
 
 class FakeModule:

@@ -154,13 +154,16 @@ wheel 2
 down ok
 press voldown
 up ok
+wheel -1
+down ok
+press voldown
+up ok
 wait 2000
 hold ok 800
 hold ok 800
 wheel -1
 press ok
 down ok
-press voldown
 wheel 1
 up ok
 wait 2000
@@ -191,6 +194,7 @@ press ok
 shot dev_eq_saved
 '''
 STEPS = STEPS.replace('EQ_AGAIN\n', EQ_AGAIN)
+
 # After a power cut: the second boot's steps, to the same queue view.
 AFTER = '''press ok
 down ok
@@ -199,6 +203,14 @@ up ok
 wait 2000
 shot dev_queue_after
 ''' + EQ_AGAIN
+
+# Each shot waits for what moves to come to rest (crates/ui ui.rs SLIDE_MS
+# and MELT_MS): the device animates, the simulator's goldens stand still.
+SETTLE_MS = 500
+STEPS, AFTER = (s.replace('shot ', f'wait {SETTLE_MS}\nshot ') for s in (STEPS, AFTER))
+# The first track plays for a second only: Home, where nothing moves, is
+# compared at once, and the next shot waits in the pause.
+STEPS = STEPS.replace(f'wait {SETTLE_MS}\n', '', 1)
 
 
 # The card: FAT32 with long names, files contiguous.

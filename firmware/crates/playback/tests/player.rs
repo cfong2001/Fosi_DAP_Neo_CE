@@ -472,6 +472,9 @@ fn short_tracks_past_the_links_stream_records_wait_and_join() {
     let mut waited = 0;
     run_until(&mut p, &mut notices, |p| {
         waited += usize::from(matches!(p.stage(), Stage::Following(_)));
+        // The playing track's length outlasts those opened ahead of it.
+        let playing = ts[p.position().0].frames;
+        assert_eq!(p.audible().unwrap().1, Some(playing));
         waited > 100
     });
     p.play();

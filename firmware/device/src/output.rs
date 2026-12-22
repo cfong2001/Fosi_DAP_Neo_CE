@@ -245,6 +245,28 @@ pub fn refill() {
     }
 }
 
+/// The spectrum of what is heard now, at `rate`: 512 samples of both
+/// channels together at 22 to 24 kHz, a quarter of a second at most of the
+/// sound around the DMA. It reads the queue beside the engine and the
+/// interrupt and changes nothing.
+pub fn spectrum(rate: u32) -> [u8; neo_core::spectrum::BANDS] {
+    use neo_core::spectrum::{SAMPLES, analyse};
+    // Frames a sample: 2 up to 48 kHz, 4 up to 96, 8 up to 192.
+    let step = half_frames(rate) / 64;
+    let word = STAGED.around(SAMPLES * step * WPF);
+    let mut samples: [i32; SAMPLES] = core::array::from_fn(|n| {
+        // Two frames averaged, against the worst of the folding.
+        (0..2)
+            .flat_map(|k| {
+                let at = (n * step + k * step / 2) * WPF;
+                [at, at + 1]
+            })
+            .map(|at| word(at) as i32 >> 18)
+            .sum()
+    });
+    analyse(&mut samples)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Run {
     Stopped,

@@ -66,7 +66,7 @@ use input::Keyboard;
 use library::{Library, SdFile, Tracks};
 use neo_playback::dsp::Design;
 use neo_playback::settings::Path;
-use neo_ui::input::Raw;
+use neo_ui::input::{Button, Raw};
 use output::{Output, Rising};
 use programs::Store;
 use view::View;
@@ -472,11 +472,12 @@ fn run(mut bus: Board) -> ! {
             seen = seen.wrapping_add(1);
             input_at = at;
             if dark {
-                // The first input after the screen went dark only wakes it.
-                if matches!(raw, Raw::Down(_)) {
-                    dark = false;
+                // The first input after the screen went dark only wakes it,
+                // but a volume key also does its work.
+                dark &= !matches!(raw, Raw::Down(_));
+                if !matches!(raw, Raw::Down(Button::VolUp | Button::VolDown)) {
+                    continue;
                 }
-                continue;
             }
             view.timers(at, plugged);
             view.input(raw, at, plugged);
@@ -616,7 +617,8 @@ fn run(mut bus: Board) -> ! {
         let idle_off =
             power_off_ms > 0 && idle_ms >= power_off_ms && snap.transport != Transport::Playing;
         let empty = input::BATTERY_EMPTY.load(Ordering::Acquire);
-        if input::POWER_OFF.load(Ordering::Acquire) || idle_off || empty {
+        let asleep_now = view::sleep_left(ms) == Some(0);
+        if input::POWER_OFF.load(Ordering::Acquire) || idle_off || empty || asleep_now {
             with_player(|player| {
                 note(player);
                 library::get_mut().power_off();

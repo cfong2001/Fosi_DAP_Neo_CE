@@ -9,7 +9,10 @@ use neo_ui::state::{
     EqView, Folder, Ground, NowPlaying, PlayMode, PowerProfile, Settings, sort_entries,
 };
 use neo_ui::text::{Bitmap, Face, Fonts, GlyphImage, GlyphSource};
-use neo_ui::ui::{DWELL_MS, FOCUS_HIDE_MS, SCROLL_PX_PER_S, Screen, audible, scroll_offset};
+use neo_ui::ui::{
+    DWELL_MS, FOCUS_HIDE_MS, GLIDE_MS, MELT_MS, SCROLL_PX_PER_S, SLIDE_MS, Screen, Toast, audible,
+    scroll_offset,
+};
 use neo_ui::{Band, Ui};
 
 const RED: [u16; 4] = [0xF800; 4];
@@ -75,6 +78,7 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
             duration_ms: 120_000,
             playing: true,
             cover,
+            cover_pending: false,
             lyrics: None,
         }),
         settings: Settings {
@@ -89,10 +93,15 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
             gain_high: false,
             balance: 0,
             clock_24h: true,
+            motion: false,
+            visualizer: true,
         },
         eq: EQ,
         playlists: &[],
         check: Default::default(),
+        volume: 50,
+        sleep_min: None,
+        spectrum: [0; neo_ui::scene::BARS],
     }
 }
 
@@ -152,12 +161,124 @@ fn focus_hides_after_five_idle_seconds_and_the_first_press_only_wakes() {
         press(&mut ui, Button::Play, 7_100, &s),
         Some(Command::TogglePause)
     );
-    // The wheel wakes too, and the idle clock restarts from the last input.
+    // The volume and a skip work without the controls, which stay hidden.
     ui.tick(7_100 + FOCUS_HIDE_MS, &s);
     assert!(ui.focus_hidden());
-    assert_eq!(ui.raw(Raw::Wheel(3), 13_000, &s), None);
-    ui.tick(13_000 + FOCUS_HIDE_MS - 1, &s);
+    assert_eq!(ui.raw(Raw::Wheel(3), 13_000, &s), Some(Command::Volume(3)));
+    assert_eq!(ui.toast(13_000), Some(Toast::Volume));
+    assert_eq!(
+        press(&mut ui, Button::VolDown, 13_100, &s),
+        Some(Command::Volume(-1))
+    );
+    ui.raw(Raw::Down(Button::VolUp), 14_000, &s);
+    assert_eq!(
+        ui.tick(14_000 + LONG_PRESS_MS, &s),
+        Some(Command::Next),
+        "a skip"
+    );
+    ui.raw(Raw::Up(Button::VolUp), 15_000, &s);
+    assert!(ui.focus_hidden());
+    // The idle clock starts again from the waking press.
+    press(&mut ui, Button::Ok, 16_000, &s);
+    ui.tick(16_000 + FOCUS_HIDE_MS - 1, &s);
     assert!(!ui.focus_hidden());
+}
+
+/// The motion between two settled frames: where each starts, that it only
+/// closes in, and that it ends in time.
+#[test]
+fn pages_lists_and_colours_move_and_come_to_rest() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    s.settings.motion = true;
+    let mut ui = Ui::new(0);
+    ui.tick(0, &s);
+    assert_eq!(ui.page(0), None);
+    // A step down: the selection sets off from a row above its place, and
+    // the first frame already shows it on its way.
+    ui.raw(Raw::Wheel(1), 1_000, &s);
+    assert!((-35..-20).contains(&ui.glide(1_000, 36).0));
+    let at: Vec<i16> = (0..GLIDE_MS).map(|t| ui.glide(1_000 + t, 36).0).collect();
+    assert!(at.windows(2).all(|w| w[0] <= w[1]), "{at:?}");
+    assert_eq!(ui.glide(1_000 + GLIDE_MS, 36), (0, 0));
+    // A page: in from the right, back to the left, over the whole panel.
+    press(&mut ui, Button::Ok, 2_000, &s);
+    let (window, shift) = ui.page(2_000).unwrap();
+    assert!(
+        !window.is_empty() && (150..236).contains(&shift.0),
+        "{shift:?}"
+    );
+    let (window, shift) = ui.page(2_000 + SLIDE_MS / 2).unwrap();
+    assert_eq!((window.right(), window.x), (240, shift.0));
+    assert!((1..120).contains(&shift.0), "{shift:?}");
+    assert_eq!(ui.page(2_000 + SLIDE_MS), None);
+    assert!(ui.arriving(2_000 + SLIDE_MS) && !ui.arriving(2_000 + SLIDE_MS + 16));
+    press(&mut ui, Button::Back, 3_000, &s);
+    assert!(ui.page(3_000).unwrap().1.0 < -150);
+    // The lock drops from the top.
+    press(&mut ui, Button::Power, 4_000, &s);
+    assert!(ui.page(4_000).unwrap().1.1 < -200);
+    // The setting stops all of it at once.
+    s.settings.motion = false;
+    ui.tick(4_001, &s);
+    assert_eq!(ui.page(4_001), None);
+}
+
+#[test]
+fn the_ground_melts_once_the_next_cover_is_here() {
+    let e = entries();
+    let blue = [0x001Fu16; 4];
+    let mut s = state(&e, 0, Some(Cover::new(2, 2, &RED, 0)));
+    s.settings.player = Ground::Theater;
+    s.settings.motion = true;
+    let mut ui = Ui::new(0);
+    ui.tick(0, &s);
+    let red = screens::theater([255, 0, 0]);
+    assert_eq!(ui.look(0, &s), red);
+    // The next track's cover still decodes: the old colours stay.
+    let playing = s.playing.as_mut().unwrap();
+    (playing.cover, playing.cover_pending, playing.track) = (None, true, 9);
+    ui.tick(1_000, &s);
+    assert_eq!(ui.look(1_000, &s), red);
+    let playing = s.playing.as_mut().unwrap();
+    (playing.cover, playing.cover_pending) = (Some(Cover::new(2, 2, &blue, 1)), false);
+    ui.tick(2_000, &s);
+    assert_eq!(ui.look(2_000, &s), red);
+    let end = screens::theater([0, 0, 255]);
+    let half = ui.look(2_000 + MELT_MS / 2, &s);
+    assert!(half != red && half != end);
+    assert_eq!(ui.look(2_000 + MELT_MS, &s), end);
+}
+
+#[test]
+fn ok_with_a_volume_key_seeks_further_in_a_run() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    open_player(&mut ui, 0, &s);
+    let mut seek = |button, now| {
+        ui.raw(Raw::Down(Button::Ok), now, &s);
+        let cmd = ui.raw(Raw::Down(button), now, &s);
+        ui.raw(Raw::Up(button), now, &s);
+        ui.raw(Raw::Up(Button::Ok), now, &s);
+        cmd
+    };
+    for now in [3_000, 3_300, 3_600] {
+        assert_eq!(seek(Button::VolUp, now), Some(Command::Seek(10)));
+    }
+    assert_eq!(seek(Button::VolUp, 3_900), Some(Command::Seek(30)));
+    assert_eq!(seek(Button::VolDown, 4_200), Some(Command::Seek(-30)));
+    assert_eq!(seek(Button::VolDown, 9_000), Some(Command::Seek(-10)));
+}
+
+#[test]
+fn the_sleep_timer_steps_on_from_what_is_left() {
+    use neo_ui::state::next_sleep;
+    let steps = [(None, 15), (Some(15), 30), (Some(12), 15), (Some(75), 90)];
+    for (left, next) in steps {
+        assert_eq!(next_sleep(left), next);
+    }
+    assert_eq!(next_sleep(Some(90)), 0);
 }
 
 #[test]
@@ -300,7 +421,7 @@ fn settings_screens_open_on_the_current_choice_and_set_it() {
         Some(Command::SetPower(PowerProfile::High))
     );
     press(&mut ui, Button::Back, 0, &s);
-    ui.raw(Raw::Wheel(3), 0, &s); // Menu background
+    ui.raw(Raw::Wheel(4), 0, &s); // Menu background
     assert_eq!(
         press(&mut ui, Button::Ok, 0, &s),
         Some(Command::SetMenu(Ground::Light))
@@ -421,6 +542,7 @@ fn theater_ground_comes_from_the_cover_and_the_bar_inverts_it() {
         played,
         unplayed,
         fraction,
+        ..
     } = bar.paint
     else {
         unreachable!()
@@ -442,7 +564,9 @@ fn theater_ground_comes_from_the_cover_and_the_bar_inverts_it() {
         &Fonts::NONE,
     );
     let at = |x: usize, y: usize| px[y * 240 + x];
-    assert_eq!(at(5, 200), ground);
+    // Dark ink: the ground lightens upward from the cover's colour.
+    assert_eq!(at(5, 319), ground);
+    assert!(at(5, 0) & 0x07E0 > ground & 0x07E0);
     let row = bar.rect.y as usize + (bar.rect.h as usize - 2) / 2;
     assert_eq!(at(bar.rect.right() as usize - 10, row), unplayed);
     // A dark or light player, or theater with no cover: Soft focus's own.

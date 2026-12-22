@@ -5,7 +5,7 @@ back (DESIGN.md, "Covers"; crates/cover/src/cache.rs).
 
 Cases, each on a card of FLAC tracks with a baseline JPEG cover made here:
 
-1. First view and repeat view. A 1400 x 1400 and a 500 x 500 cover are
+1. First view and repeat view. A 1400 x 1400 and a 1000 x 1000 cover are
    decoded on the first select (and stored); the player goes back to the
    first track with Vol- and selects each again. The repeat reads the cache: no
    decode starts, the art box is pixel for pixel what the decode drew, and
@@ -59,6 +59,9 @@ HZ = 205.7e6
 HIT_LIMIT = 30_000_000              # instructions to the screen on a hit
 ART = tc.ART
 GROUND = (0, 70, 8, 240)            # x, y, w, h of the left margin: the theater ground
+# The smaller cover: its decode must take the player's STORE_MIN_MS (300 ms)
+# or the cover is not stored. 500 x 500 did before the decoder was faster.
+SMALL = 1000
 STORE_MS = 4000                     # the longest wait for a store
 SLOTS = 12
 
@@ -163,7 +166,7 @@ def plain_card(tracks, cfg):
 
 def settings():
     # Repeat one, as test_cover: a long decode is not cut off by the track ending.
-    return tp.settings(jack_pause='off', focus='off', repeat='one')
+    return tp.settings(jack_pause='off', focus='off', motion='off', repeat='one')
 
 
 def written(player, blocks):
@@ -276,7 +279,7 @@ def resuming(blocks, track):
     the frame a real save caught could be too near the end of a track for
     the resume to outlast the library coming up)."""
     first, _ = tw.root_files(blocks)['NEOCE   CFG']
-    cfg = tp.settings(jack_pause='off', focus='off', repeat='one', last=f'/0{track}TRACK.FLA', last_frame=0)
+    cfg = tp.settings(jack_pause='off', focus='off', motion='off', repeat='one', last=f'/0{track}TRACK.FLA', last_frame=0)
     out = dict(blocks)
     for k, c in enumerate(tw.chain(blocks, first)):
         out[tp.DATA + c - 2] = cfg[512 * k:512 * k + 512]
@@ -365,7 +368,7 @@ def case4(raw, elf, final, total, covers, sides, first):
 def case5(raw, elf):
     n = SLOTS + 1
     print(f'case 5: {n} covers in {SLOTS} slots: the oldest is evicted')
-    covers_ = [cover(500, 40 + i, ((i * 37) % 120, (i * 53) % 100, (i * 29) % 90)) for i in range(n)]
+    covers_ = [cover(SMALL, 40 + i, ((i * 37) % 120, (i * 53) % 100, (i * 29) % 90)) for i in range(n)]
     blocks, total = plain_card([None] + covers_, settings())
     p = start(raw, elf, blocks, total)
     arts = []
@@ -456,14 +459,14 @@ def main():
     if '--baseline' in args:
         at = args.index('--baseline')
         image, elf = Path(args[at + 1]), Path(args[at + 2])
-        sides = [500] if quick else [1400]
+        sides = [SMALL] if quick else [1400]
         case1(image.read_bytes(), elf, sides, baseline=True)
         print(f'test_cover_cache: baseline numbers only; {time.monotonic() - started:.0f} s')
         return
     image = FIRMWARE / 'out' / 'neo.img'
     elf = FIRMWARE / 'target' / 'thumbv7m-none-eabi' / 'release' / 'neo-device'
     raw = image.read_bytes()
-    sides = [500] if quick else [1400, 500]
+    sides = [SMALL] if quick else [1400, SMALL]
     final, total, covers, first = case1(raw, elf, sides)
     if only in (None, 2):
         case2(raw, elf, final, total, first, sides)

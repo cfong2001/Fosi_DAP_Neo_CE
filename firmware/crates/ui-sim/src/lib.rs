@@ -16,6 +16,8 @@
 //! balance <-12..12>
 //! preamp auto|<tenths>      (the EQ's preamp)
 //! lyrics on|off             lrc <track> <file>   (lyrics/<file> for a track)
+//! motion on|off             visualizer on|off    volume <0..120>
+//! spectrum <level> ...      (the bars, 0 to 255; the last fills the rest)
 //! elapsed-ms <ms>
 //! at <ms>                   wait <ms>            (advance the clock, then tick)
 //! press <button>            hold <button> <ms>   down <button>   up <button>
@@ -37,7 +39,8 @@
 //!
 //! Buttons: ok back play prev next power volup voldown. Each `shot` renders
 //! the frame three ways (repainting only the retained model's damage, in
-//! full, and in eight 40-row bands) and fails unless all three agree.
+//! full, and in eight 40-row bands) and fails unless all three agree. While a page
+//! slides in, a shot is the page over the last shot, as on the panel.
 
 pub mod covers;
 pub mod demo;
@@ -201,6 +204,11 @@ impl<'f> Run<'f> {
             },
             &self.fonts,
         );
+        if self.usb.is_none() && self.ui.page(self.now).is_some() {
+            // A page on its way in, over the last shot, which the panel's
+            // memory still holds: a full render has only the page.
+            return Ok(self.frame.clone());
+        }
         let mut full = vec![0u16; PIXELS];
         render(
             &scene,
@@ -372,6 +380,20 @@ impl<'f> Run<'f> {
             "menu" => s.settings.menu = ground(arg)?,
             "player" => s.settings.player = ground(arg)?,
             "focus" => s.settings.focus = on(arg.unwrap_or(""))?,
+            "motion" => s.settings.motion = on(arg.unwrap_or(""))?,
+            "visualizer" => s.settings.visualizer = on(arg.unwrap_or(""))?,
+            "volume" => s.volume = num(arg)?,
+            // The bars' heights, 0 to 255, the last one for the rest.
+            "spectrum" => {
+                let mut last = 0;
+                let mut levels = arg.into_iter().chain(words.by_ref());
+                for bar in &mut s.spectrum {
+                    if let Some(level) = levels.next() {
+                        last = num(Some(level))?;
+                    }
+                    *bar = last;
+                }
+            }
             "bluetooth" => s.bluetooth = on(arg.unwrap_or(""))?,
             "headphones" => s.headphones = on(arg.unwrap_or(""))?,
             "bt" => {

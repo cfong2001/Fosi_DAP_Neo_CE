@@ -144,6 +144,9 @@ jobs:
       - name: Frame times through the VOP and its DMA
         run: python tests/test_frame.py
 
+      - name: Animations hold 60 frames a second with a 96 kHz track playing
+        run: python tests/test_motion.py
+
       - name: Card writes leave a volume fsck accepts after every block
         run: python tests/test_settings_write.py
 
