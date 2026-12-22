@@ -12,6 +12,7 @@
 
 use crate::Repeat;
 use crate::dsp::{Cross, EqSettings, Preamp, RgMode, RgSettings};
+use crate::marks::Auto;
 use neo_eq::presets::{Bank, Custom, Name, SLOTS};
 
 pub const VERSION: u32 = 1;
@@ -30,6 +31,8 @@ pub enum ScopeKind {
     Folder,
     Album,
     Playlist,
+    /// A list that fills itself: the favourites, say.
+    Auto(Auto),
 }
 
 /// What a computer sees when the cable goes in.
@@ -381,6 +384,9 @@ impl Settings {
                         "folder" => ScopeKind::Folder,
                         "album" => ScopeKind::Album,
                         "playlist" => ScopeKind::Playlist,
+                        "favourites" => ScopeKind::Auto(Auto::Favourites),
+                        "recent" => ScopeKind::Auto(Auto::Recent),
+                        "most-played" => ScopeKind::Auto(Auto::Most),
                         _ => s.scope,
                     }
                 }
@@ -544,6 +550,9 @@ impl Settings {
             ScopeKind::Folder => "folder",
             ScopeKind::Album => "album",
             ScopeKind::Playlist => "playlist",
+            ScopeKind::Auto(Auto::Favourites) => "favourites",
+            ScopeKind::Auto(Auto::Recent) => "recent",
+            ScopeKind::Auto(Auto::Most) => "most-played",
         };
         let repeat = match self.repeat {
             Repeat::Off => "off",

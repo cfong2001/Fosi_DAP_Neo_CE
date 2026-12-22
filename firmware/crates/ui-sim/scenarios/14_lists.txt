@@ -1,0 +1,42 @@
+# Favourites and the lists that fill themselves: the empty list, a mark
+# made on Now Playing and one on a list, and a card that keeps none.
+play 0
+motion off
+wheel 2
+press ok                    # Playlists
+press ok                    # Favourites, empty
+shot lists_none
+hold ok 800
+hold ok 800
+wheel -2
+press ok                    # Now Playing
+down ok
+hold power 800
+up ok
+shot lists_marked           # the toast, and the heart
+wait 2000
+shot lists_heart
+hold ok 800
+wheel 2
+press ok
+wheel 1
+press ok                    # Recently added
+wheel 1
+down ok
+hold power 800
+up ok
+shot lists_recent
+wait 2000
+hold ok 800
+shot lists_count
+wheel -1
+press ok
+shot lists_favourites
+down ok                     # and off again
+hold power 800
+up ok
+shot lists_unmarked
+marks off
+wait 2000
+hold ok 800
+shot lists_no_room

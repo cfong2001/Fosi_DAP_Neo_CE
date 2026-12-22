@@ -67,6 +67,7 @@ fn playing() -> NowPlaying<'static> {
         playing: true,
         cover: None,
         cover_pending: false,
+        favourite: false,
         lyrics: None,
     }
 }
@@ -104,6 +105,7 @@ fn state<'a>(
         },
         eq: EqView::EMPTY,
         playlists: lists,
+        favourites: Some(0),
         check: Default::default(),
         volume: 50,
         sleep_min: None,
@@ -334,7 +336,7 @@ fn a_playlist_has_no_letter_order_and_the_playlists_screen_is_searched_whole() {
     assert_eq!(ui.level().cursor, 0);
     assert_eq!(ui.letter(), None);
     ui.raw(Raw::Up(Button::Ok), 0, &s);
-    // Playlists, unsorted: from Zydeco back to Motown, then Ambient.
+    // Playlists, unsorted, after Favourites, Recently added and Most played.
     ui.raw(Raw::Down(Button::Ok), 1000, &s);
     ui.tick(1000 + LONG_PRESS_MS, &s);
     ui.raw(Raw::Up(Button::Ok), 1000 + LONG_PRESS_MS, &s);
@@ -347,11 +349,13 @@ fn a_playlist_has_no_letter_order_and_the_playlists_screen_is_searched_whole() {
     );
     ui.raw(Raw::Down(Button::Ok), 0, &s);
     ui.raw(Raw::Wheel(-1), 0, &s);
-    assert_eq!(ui.level().cursor, 2, "Zydeco back to Motown");
-    ui.raw(Raw::Wheel(-1), 0, &s);
-    assert_eq!(ui.level().cursor, 1, "then Ambient");
-    ui.raw(Raw::Wheel(2), 0, &s);
+    assert_eq!(ui.level().cursor, 4, "Favourites back to Ambient");
+    ui.raw(Raw::Wheel(1), 0, &s);
     assert_eq!(ui.level().cursor, 0);
+    ui.raw(Raw::Wheel(1), 0, &s);
+    assert_eq!(ui.level().cursor, 2, "Most played, before Motown");
+    ui.raw(Raw::Wheel(2), 0, &s);
+    assert_eq!(ui.level().cursor, 3, "past Recently added to Zydeco");
 }
 
 #[test]
@@ -458,12 +462,12 @@ fn ok_held_with_power_switches_lyrics_and_cover_on_now_playing() {
     press(&mut ui, Button::Ok, 0, &s);
     assert_eq!(ui.screen(), Screen::NowPlaying);
     assert_eq!(ui.raw(Raw::Down(Button::Ok), 10, &s), None);
+    assert_eq!(ui.raw(Raw::Down(Button::Power), 20, &s), None);
     assert_eq!(
-        ui.raw(Raw::Down(Button::Power), 20, &s),
+        ui.raw(Raw::Up(Button::Power), 40, &s),
         Some(Command::SetLyrics(true))
     );
-    assert_eq!(ui.toast(30), Some(Toast::Lyrics(true)));
-    assert_eq!(ui.raw(Raw::Up(Button::Power), 40, &s), None);
+    assert_eq!(ui.toast(40), Some(Toast::Lyrics(true)));
     assert_eq!(ui.raw(Raw::Up(Button::Ok), 50, &s), None);
     assert!(!ui.locked(), "Power under OK does not lock");
     assert_eq!(ui.screen(), Screen::NowPlaying);
@@ -471,12 +475,12 @@ fn ok_held_with_power_switches_lyrics_and_cover_on_now_playing() {
     let mut on = state(Folder::whole("Music", 0, &v), &[], &[]);
     on.settings.lyrics = true;
     ui.raw(Raw::Down(Button::Ok), 100, &on);
+    ui.raw(Raw::Down(Button::Power), 110, &on);
     assert_eq!(
-        ui.raw(Raw::Down(Button::Power), 110, &on),
+        ui.raw(Raw::Up(Button::Power), 130, &on),
         Some(Command::SetLyrics(false))
     );
-    assert_eq!(ui.toast(120), Some(Toast::Lyrics(false)));
-    ui.raw(Raw::Up(Button::Power), 130, &on);
+    assert_eq!(ui.toast(130), Some(Toast::Lyrics(false)));
     ui.raw(Raw::Up(Button::Ok), 140, &on);
     // Power alone still locks, and elsewhere the chord does nothing.
     assert_eq!(press(&mut ui, Button::Power, 200, &s), None);
@@ -489,4 +493,53 @@ fn ok_held_with_power_switches_lyrics_and_cover_on_now_playing() {
     ui.raw(Raw::Up(Button::Ok), 330, &s);
     assert_eq!(ui.screen(), Screen::Home);
     assert!(!ui.locked());
+}
+
+#[test]
+fn ok_and_power_held_mark_a_favourite_and_pressed_do_what_they_did() {
+    let mut g = Gestures::default();
+    let shift = |g: &mut Gestures, at| {
+        assert_eq!(g.raw(Raw::Down(Button::Ok), at), None);
+        assert_eq!(g.raw(Raw::Down(Button::Power), at + 50), None);
+    };
+    shift(&mut g, 0);
+    assert_eq!(g.tick(49 + LONG_PRESS_MS), None);
+    assert_eq!(g.tick(50 + LONG_PRESS_MS), Some(Input::HoldWithOk));
+    assert_eq!(g.tick(900), None, "once");
+    assert_eq!(g.raw(Raw::Up(Button::Power), 1000), None);
+    assert_eq!(g.raw(Raw::Up(Button::Ok), 1010), None);
+    // A press, whichever of the two is let go of first.
+    for (first, second) in [(Button::Power, Button::Ok), (Button::Ok, Button::Power)] {
+        shift(&mut g, 2000);
+        let press = Some(Input::WithOk(Button::Power));
+        assert_eq!(g.raw(Raw::Up(first), 2100), press);
+        assert_eq!(g.raw(Raw::Up(second), 2110), None);
+        assert_eq!(g.tick(4000), None);
+    }
+    // Neither key alone changed.
+    g.raw(Raw::Down(Button::Power), 5000);
+    let long = Some(Input::Long(Button::Power));
+    assert_eq!(g.tick(5000 + LONG_PRESS_MS), long);
+
+    let v = library();
+    let s = state(Folder::whole("Music", 0, &v), &[], &[]);
+    let hold = |ui: &mut Ui| {
+        ui.raw(Raw::Down(Button::Ok), 0, &s);
+        ui.raw(Raw::Down(Button::Power), 0, &s);
+        let cmd = ui.tick(LONG_PRESS_MS, &s);
+        ui.raw(Raw::Up(Button::Power), LONG_PRESS_MS, &s);
+        ui.raw(Raw::Up(Button::Ok), LONG_PRESS_MS, &s);
+        cmd
+    };
+    let mut ui = Ui::new(0);
+    assert_eq!(hold(&mut ui), None, "Home has no track to mark");
+    browse(&mut ui, &s);
+    let track = v.iter().position(|e| e.kind == EntryKind::Track).unwrap();
+    if track > 0 {
+        assert_eq!(hold(&mut ui), None, "a folder is no track");
+    }
+    ui.raw(Raw::Wheel(track as i8), 3000, &s);
+    assert_eq!(hold(&mut ui), Some(Command::Favourite(Some(track))));
+    ui.marked(5000, Some(true));
+    assert_eq!(ui.toast(5000), Some(Toast::Favourite(Some(true))));
 }

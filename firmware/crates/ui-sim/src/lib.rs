@@ -50,7 +50,9 @@ use std::path::{Path, PathBuf};
 use neo_ui::gfx::Damage;
 use neo_ui::input::{Button, Raw};
 use neo_ui::scene::{Retained, Scene, render};
-use neo_ui::state::{Battery, BtAutoOff, BtLink, DacFilter, Ground, PlayMode, PowerValues};
+use neo_ui::state::{
+    Battery, BtAutoOff, BtLink, Command, DacFilter, Ground, PlayMode, PowerValues,
+};
 use neo_ui::text::{Fonts, StockFont};
 use neo_ui::{Band, Ui};
 
@@ -160,7 +162,13 @@ impl<'f> Run<'f> {
             self.ui.raw(raw, self.now, &state)
         };
         if let Some(cmd) = cmd {
-            self.sim.apply(cmd);
+            self.apply(cmd);
+        }
+    }
+
+    fn apply(&mut self, cmd: Command) {
+        if let Some(marked) = self.sim.apply(cmd) {
+            self.ui.marked(self.now, marked);
         }
     }
 
@@ -174,7 +182,7 @@ impl<'f> Run<'f> {
                 self.ui.tick(self.now, &state)
             };
             if let Some(cmd) = cmd {
-                self.sim.apply(cmd);
+                self.apply(cmd);
             }
         }
     }
@@ -500,6 +508,8 @@ impl<'f> Run<'f> {
                 s.paused = words.next() == Some("paused");
             }
             "stop" => s.playing = None,
+            // `marks off`: a card that cannot keep favourites.
+            "marks" => s.favourites = on(arg.unwrap_or(""))?.then(Vec::new),
             "elapsed" => s.elapsed_ms = num::<u32>(arg)? * 1000,
             "elapsed-ms" => s.elapsed_ms = num(arg)?,
             "power" => {

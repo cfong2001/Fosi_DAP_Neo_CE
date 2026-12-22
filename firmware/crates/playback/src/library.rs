@@ -16,11 +16,17 @@
 //! - bytes 0..512: the header ([`HEADER`] words: magic, version, the
 //!   card's [`Census`] fingerprint, the counts and the region offsets);
 //! - from 512: the RAM image, the arena's regions as RAM holds them;
-//! - the track table: per library position, its entry's heap offset;
+//! - the track table: per library position, its entry's heap offset, its
+//!   identity (`crate::marks::path_ident`) and the day it was created
+//!   ([`STAMP_BYTES`]);
 //! - the heap: per track its location (first cluster, size), codec,
 //!   numbers, ReplayGain, file name, title, album and artist; per folder
 //!   and playlist its name (and a playlist's location);
-//! - after the heap, when the build reserved it ([`Builder::with_cache`]),
+//! - after the heap, when the build reserved it ([`Builder::with_marks`]),
+//!   the marks (`crate::marks`), at the byte offset and of the length the
+//!   header gives ([`Index::marks`]). The index does not read or write
+//!   them: the device does, in place;
+//! - after that, when the build reserved it ([`Builder::with_cache`]),
 //!   the cover cache's region, at the byte offset and of the length the
 //!   header gives ([`Index::cache`]). The index does not read or write it:
 //!   the device keeps decoded covers there (`neo_cover::cache`), in place,
@@ -66,8 +72,12 @@ const MAGIC: u32 = u32::from_le_bytes(*b"NIX2");
 /// 3 since unit 4j: the fingerprint hashes raw directory records, and a
 /// track's entry says where its records are and what they hash to. 4 since
 /// the cover cache: header words 14 and 15 say where its region is and how
-/// long. An index of another version is rebuilt.
-const VERSION: u32 = 4;
+/// long. 5 since the marks: the track table's records, and header words 16
+/// and 17. An index of another version is rebuilt.
+const VERSION: u32 = 5;
+/// Bytes of the track table per track: the heap offset, the identity, the
+/// day (a FAT date, 0 for none), and two spare.
+pub const STAMP_BYTES: usize = 12;
 /// A track entry's fixed part on the heap, before its four strings.
 const TRACK_HEAD: usize = 56;
 /// A playlist entry's: its location and its name's length.
@@ -193,6 +203,8 @@ struct Head {
     /// Where the cover cache's region starts in the file (a multiple of
     /// 512) and its length; 0, 0 for none.
     cache: [u64; 2],
+    /// The marks' region, the same way.
+    marks: [u64; 2],
 }
 
 impl Head {
@@ -209,7 +221,7 @@ impl Head {
         self.albums_at() + self.cap[2]
     }
 
-    fn words(&self) -> [u32; 16] {
+    fn words(&self) -> [u32; 18] {
         let b = self.built;
         [
             MAGIC,
@@ -228,6 +240,8 @@ impl Head {
             self.heap as u32,
             self.cache[0] as u32,
             self.cache[1] as u32,
+            self.marks[0] as u32,
+            self.marks[1] as u32,
         ]
     }
 }
@@ -238,6 +252,16 @@ fn align(at: u64) -> u64 {
 
 const FNV_SEED: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x100_0000_01b3;
+
+pub(crate) const FNV32_SEED: u32 = 0x811c_9dc5;
+pub(crate) const FNV32_PRIME: u32 = 0x0100_0193;
+
+/// `folder`'s identity taken on to `name` in it: that of the path.
+fn ident(folder: u32, name: &[u8]) -> u32 {
+    b"/".iter()
+        .chain(name)
+        .fold(folder, |h, &b| (h ^ u32::from(b)).wrapping_mul(FNV32_PRIME))
+}
 
 fn fnv(hash: &mut u64, bytes: &[u8]) {
     for &b in bytes {
@@ -475,9 +499,53 @@ impl<'a> Index<'a> {
         (self.h.cache[1] > 0).then_some((self.h.cache[0], self.h.cache[1]))
     }
 
-    /// The file could not take the region: the index has none.
+    /// The marks' region, the same way.
+    pub fn marks(&self) -> Option<(u64, u64)> {
+        (self.h.marks[1] > 0).then_some((self.h.marks[0], self.h.marks[1]))
+    }
+
+    /// Where the file ends with its regions; `None` with neither.
+    pub fn regions_end(&self) -> Option<u64> {
+        let end = |r: [u64; 2]| if r[1] > 0 { r[0] + r[1] } else { 0 };
+        Some(end(self.h.cache).max(end(self.h.marks))).filter(|&e| e > 0)
+    }
+
+    /// The file could not take the cover cache: the index has none.
     pub fn drop_cache(&mut self) {
         self.h.cache = [0, 0];
+    }
+
+    /// The file could not take the regions: the index has neither.
+    pub fn drop_regions(&mut self) {
+        (self.h.cache, self.h.marks) = ([0, 0], [0, 0]);
+    }
+
+    /// Where in the index file the track table's record of `position` is.
+    pub(crate) fn stamps_at(&self, position: usize) -> u64 {
+        self.h.table + (STAMP_BYTES * position) as u64
+    }
+
+    /// The identity of the track at `position` (`crate::marks`).
+    pub fn ident(&self, card: &mut dyn Card, position: usize) -> Option<u32> {
+        let mut w = [0u8; 4];
+        (position < self.tracks() && card.read(self.stamps_at(position) + 4, &mut w))
+            .then(|| u32::from_le_bytes(w))
+    }
+
+    /// The index, and the arena past its play order, which no one uses
+    /// between two calls.
+    pub fn with_spare(&mut self) -> (Index<'_>, &mut [u16]) {
+        let (h, order) = (self.h, self.order);
+        let (a, spare) = self.a.split_at_mut(h.fixed() + order);
+        (Index { a, h, order }, spare)
+    }
+
+    /// The play order: the library positions `list`, as many as fit.
+    pub fn set_order(&mut self, list: &[u16]) {
+        self.order = 0;
+        for &p in list {
+            self.push_order(usize::from(p));
+        }
     }
 
     /// Where the track table starts in the index file: the header and the
@@ -570,7 +638,7 @@ impl<'a> Index<'a> {
             return None;
         }
         let mut w = [0u8; 4];
-        if !card.read(self.h.table + 4 * position as u64, &mut w) {
+        if !card.read(self.stamps_at(position), &mut w) {
             return None;
         }
         let at = self.h.heap + u64::from(u32::from_le_bytes(w));
@@ -911,13 +979,13 @@ impl<'a> Index<'a> {
     #[inline(never)]
     pub fn restore(&mut self, card: &mut dyn Card, want: Option<u64>, size: u64) -> Option<Built> {
         self.clear();
-        let mut b = [0u8; 4 * 16];
+        let mut b = [0u8; 4 * 18];
         if !card.read(0, &mut b) {
             return None;
         }
         let w = |i: usize| u32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]);
         let fingerprint = u64::from(w(2)) | u64::from(w(3)) << 32;
-        let tables = u64::from(w(12)) + 4 * u64::from(w(5));
+        let tables = u64::from(w(12)) + STAMP_BYTES as u64 * u64::from(w(5));
         if w(0) != MAGIC
             || w(1) != VERSION
             || want.is_some_and(|f| f != fingerprint)
@@ -926,6 +994,17 @@ impl<'a> Index<'a> {
         {
             return None;
         }
+        // Kept only when the whole region lies in the file, past the heap's
+        // start, on a sector: else the file has none.
+        let region = |at: u32, len: u32| {
+            let sound =
+                at.is_multiple_of(512) && at >= w(13) && u64::from(at) + u64::from(len) <= size;
+            if sound {
+                [u64::from(at), u64::from(len)]
+            } else {
+                [0, 0]
+            }
+        };
         let h = Head {
             built: Built {
                 folders: w(4),
@@ -938,16 +1017,8 @@ impl<'a> Index<'a> {
             cap: [w(9) as usize, w(10) as usize, w(11) as usize],
             table: u64::from(w(12)),
             heap: u64::from(w(13)),
-            // Kept only when the whole region lies in the file, past the
-            // heap's start, on a sector: else the file has no cache.
-            cache: if w(14).is_multiple_of(512)
-                && u64::from(w(14)) >= u64::from(w(13))
-                && u64::from(w(14)) + u64::from(w(15)) <= size
-            {
-                [u64::from(w(14)), u64::from(w(15))]
-            } else {
-                [0, 0]
-            },
+            cache: region(w(14), w(15)),
+            marks: region(w(16), w(17)),
         };
         let b = h.built;
         let fits = h.fixed() <= self.a.len()
@@ -1305,6 +1376,8 @@ impl Items {
 #[derive(Clone, Copy, Debug, Default)]
 struct Level {
     folder: u16,
+    /// Its path's identity.
+    ident: u32,
     /// The scratch top before this folder took any.
     mark: usize,
     kids: Items,
@@ -1335,10 +1408,11 @@ fn set32(a: &mut [u16], at: usize, v: u32) {
     a[at + 1] = (v >> 16) as u16;
 }
 
-/// A file item: heap offset (2 words), ordinal (2), kind, album, key. A
-/// subfolder item: location (4), name's heap offset (2), ordinal (2), key.
-const FILE_FIXED: usize = 6;
-const KID_FIXED: usize = 8;
+/// A file item: heap offset (2 words), ordinal (2), kind, album, identity
+/// (2), day, key. A subfolder item: location (4), name's heap offset (2),
+/// ordinal (2), identity (2), key.
+const FILE_FIXED: usize = 9;
+const KID_FIXED: usize = 10;
 const TRACK_KIND: u16 = 1;
 /// Key units an item keeps at least when scratch runs short.
 const MIN_KEY: usize = 8;
@@ -1379,8 +1453,9 @@ pub struct Builder {
     album_count: usize,
     last_album: Option<u16>,
     top: usize,
-    /// Bytes of cover cache to reserve after the heap.
+    /// Bytes of cover cache to reserve after the heap, and of marks.
     cache: u64,
+    marks: u64,
 }
 
 impl Builder {
@@ -1402,13 +1477,14 @@ impl Builder {
             ..Head::default()
         };
         h.table = align(IMAGE_AT + 2 * h.fixed() as u64);
-        h.heap = align(h.table + 4 * t as u64);
+        h.heap = align(h.table + (STAMP_BYTES * t) as u64);
         h.built.fingerprint = census.fingerprint;
         h.built.folders = 1;
         index.h = h;
         index.a[..6].copy_from_slice(&[NONE, 0, 0, 0, 0, 0]);
         let mut levels = [Level::default(); DEPTH];
         levels[0].mark = len;
+        levels[0].ident = FNV32_SEED;
         Builder {
             cursor: Some(volume.root().cursor()),
             dir: volume.root(),
@@ -1428,14 +1504,21 @@ impl Builder {
             last_album: None,
             top: len,
             cache: 0,
+            marks: 0,
         }
     }
 
-    /// Reserves `bytes` after the heap for the cover cache: the header
+    /// Reserves `bytes` after the marks for the cover cache: the header
     /// says where, and the caller makes the file that long
     /// ([`Index::cache`]). Call before the first step.
     pub fn with_cache(mut self, bytes: u64) -> Self {
         self.cache = bytes;
+        self
+    }
+
+    /// Reserves `bytes` after the heap for the marks, as for the cache.
+    pub fn with_marks(mut self, bytes: u64) -> Self {
+        self.marks = bytes;
         self
     }
 
@@ -1746,6 +1829,8 @@ impl Builder {
         set32(a, i + 2, self.ordinal);
         a[i + 4] = kind;
         a[i + 5] = album;
+        set32(a, i + 6, ident(self.levels[self.depth - 1].ident, text));
+        a[i + 8] = entry.created();
         put_key(
             a,
             i + FILE_FIXED,
@@ -1785,6 +1870,7 @@ impl Builder {
         set32(a, i + 2, location[1]);
         set32(a, i + 4, at);
         set32(a, i + 6, self.ordinal);
+        set32(a, i + 8, ident(self.levels[level].ident, text));
         put_key(
             a,
             i + KID_FIXED,
@@ -1807,7 +1893,12 @@ impl Builder {
             let at = get32(index.a, i);
             if index.a[i + 4] == TRACK_KIND {
                 let position = first + tracks;
-                if !out.put(1, self.h.table + 4 * position as u64, &at.to_le_bytes()) {
+                let mut stamp = [0u8; STAMP_BYTES];
+                stamp[..4].copy_from_slice(&at.to_le_bytes());
+                stamp[4..8].copy_from_slice(&get32(index.a, i + 6).to_le_bytes());
+                stamp[8..10].copy_from_slice(&index.a[i + 8].to_le_bytes());
+                let to = self.h.table + (STAMP_BYTES * position) as u64;
+                if !out.put(1, to, &stamp) {
                     return false;
                 }
                 index.a[self.h.albums_at() + position] = index.a[i + 5];
@@ -1859,6 +1950,7 @@ impl Builder {
         index.h.built.folders += 1;
         self.levels[self.depth] = Level {
             folder: folder as u16,
+            ident: get32(index.a, i + 8),
             mark: self.top,
             ..Level::default()
         };
@@ -1873,8 +1965,11 @@ impl Builder {
     /// Writes the header and the RAM image.
     fn finish(&mut self, index: &mut Index, out: &mut dyn Out) -> Step {
         let at = align(index.h.heap + self.heap);
-        if self.cache > 0 && at + self.cache <= u64::from(u32::MAX) {
-            index.h.cache = [at, self.cache];
+        // The marks first: a card with room for them alone keeps them.
+        let cache = at + self.marks;
+        if cache + self.cache <= u64::from(u32::MAX) {
+            index.h.marks = [at, self.marks];
+            index.h.cache = [cache, self.cache];
         }
         let h = index.h;
         let mut head = [0u8; 512];
@@ -1886,6 +1981,14 @@ impl Builder {
         }
         Step::Done(h.built)
     }
+}
+
+/// Where the marks are in an index file whose first bytes are `head`, if
+/// it is this version's.
+pub fn marks_in(head: &[u8; 72]) -> Option<u64> {
+    let w = |i: usize| u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
+    (w(0) == MAGIC && w(4) == VERSION && u64::from(w(68)) == crate::marks::REGION)
+        .then(|| u64::from(w(64)))
 }
 
 /// Empties `tags` field by field, so no whole `Tags` lands on the stack.

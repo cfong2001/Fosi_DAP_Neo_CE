@@ -69,6 +69,7 @@ pub extern "C" fn _start() -> ! {
         },
         eq: black_box(EqView::EMPTY),
         playlists: black_box(&[]),
+        favourites: Some(0),
         check: Default::default(),
     };
     let table: &[u8] = black_box(&[]);

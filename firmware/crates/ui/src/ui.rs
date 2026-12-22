@@ -6,7 +6,7 @@ use crate::gfx::{HEIGHT, Rect, WIDTH};
 use crate::input::{Button, Gestures, Input, Raw, Speed, list_steps};
 use crate::screens::{Palette, player_palette};
 use crate::state::{
-    AppState, BtAutoOff, CHECKS, ClockSet, Command, DacFilter, EntryKind, EqEdit, Initial,
+    AppState, Auto, BtAutoOff, CHECKS, ClockSet, Command, DacFilter, EntryKind, EqEdit, Initial,
     PlayMode, PowerProfile, QUEUE, next_sleep,
 };
 
@@ -298,6 +298,9 @@ pub enum Toast {
     Queue(Queued),
     /// Now Playing shows the lyrics (true) or the cover.
     Lyrics(bool),
+    /// A track became a favourite (true) or stopped being one; `None` when
+    /// the card cannot keep it.
+    Favourite(Option<bool>),
     /// The volume moved.
     Volume,
 }
@@ -632,6 +635,12 @@ impl Ui {
         self.toast = Some((toast, now + TOAST_MS, since));
     }
 
+    /// What became of [`Command::Favourite`]: the track is one now, is one
+    /// no more, or the card cannot keep it.
+    pub fn marked(&mut self, now: u32, favourite: Option<bool>) {
+        self.show(Toast::Favourite(favourite), now);
+    }
+
     /// How far above its place a toast still is, of `height` px.
     pub fn toast_drop(&self, now: u32, height: i16) -> i16 {
         match self.toast {
@@ -880,6 +889,7 @@ impl Ui {
                 self.show(Toast::Lyrics(on), now);
                 return Some(Command::SetLyrics(on));
             }
+            Input::HoldWithOk => return self.favourite(state),
             Input::WithOk(button) if self.screen() == Screen::NowPlaying => {
                 return Some(Command::Seek(self.seek(button == Button::VolUp, now)));
             }
@@ -1105,6 +1115,11 @@ impl Ui {
                 Some(Command::OpenEntry(cursor))
             }
             Screen::Playlists => {
+                if let Some(&list) = Auto::ALL.get(cursor) {
+                    self.push(Screen::Browse, now);
+                    return Some(Command::OpenAuto(list));
+                }
+                let cursor = cursor - Auto::ALL.len();
                 state.playlists.get(cursor)?;
                 self.push(Screen::Browse, now);
                 Some(Command::OpenPlaylist(cursor))
@@ -1296,6 +1311,19 @@ impl Ui {
         (shown != Queued::Full).then_some(Command::Enqueue { entry, next })
     }
 
+    /// OK and Power held: the track at the cursor, or the one playing.
+    fn favourite(&mut self, state: &AppState) -> Option<Command> {
+        match self.screen() {
+            Screen::NowPlaying => state.playing.map(|_| Command::Favourite(None)),
+            Screen::Browse => {
+                let cursor = usize::from(self.level().cursor);
+                let e = state.library.entry(cursor)?;
+                (e.kind == EntryKind::Track).then_some(Command::Favourite(Some(cursor)))
+            }
+            _ => None,
+        }
+    }
+
     /// The jump by letter, `steps` initials on from the cursor: the row it
     /// lands on goes to the top of the list.
     fn jump(&mut self, steps: i8, state: &AppState, now: u32) -> Option<Command> {
@@ -1310,7 +1338,7 @@ impl Ui {
                 crate::jump::sorted(len, split, cursor, steps, &mut |i| library.initial(i))
             }
             Screen::Playlists => crate::jump::any(len, cursor, steps, &mut |i| {
-                Initial::of_utf8(state.playlists[i].name)
+                Initial::of_utf8(playlist_name(state, i))
             }),
             _ => return None,
         };
@@ -1398,11 +1426,19 @@ pub fn visible_rows(screen: Screen) -> u16 {
     }
 }
 
+/// Row `row` of Playlists: the lists that fill themselves, then the card's.
+pub(crate) fn playlist_name<'a>(state: &AppState<'a>, row: usize) -> &'a str {
+    match Auto::ALL.get(row) {
+        Some(list) => list.name(),
+        None => state.playlists[row - Auto::ALL.len()].name,
+    }
+}
+
 pub fn list_len(screen: Screen, state: &AppState) -> usize {
     match screen {
         Screen::Home => HOME.len(),
         Screen::Browse => state.library.len,
-        Screen::Playlists => state.playlists.len(),
+        Screen::Playlists => Auto::ALL.len() + state.playlists.len(),
         Screen::Settings => SETTINGS.len(),
         Screen::Eq => state.eq.edit_row() + 1,
         Screen::EqEdit => Ui::eq_rows(state),

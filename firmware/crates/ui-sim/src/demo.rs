@@ -6,10 +6,10 @@ use neo_eq::presets::{self, Bank, Choice};
 use neo_eq::response;
 use neo_ui::scene::BARS;
 use neo_ui::state::{
-    AppState, Battery, BtAutoOff, BtLink, BtView, Command, Cover, Crossfeed, DacFilter, Entry,
-    EntryKind, EqEdit, EqView, Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying,
-    PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings, VOLUME_MAX,
-    sort_entries,
+    AppState, Auto, Battery, BtAutoOff, BtLink, BtView, Command, Cover, Crossfeed, DacFilter,
+    Entry, EntryKind, EqEdit, EqView, Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics,
+    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings,
+    VOLUME_MAX, sort_entries,
 };
 use neo_ui::ui::EqShown;
 
@@ -214,6 +214,7 @@ impl SimLyrics {
     }
 }
 
+#[derive(Clone)]
 pub struct Item {
     pub kind: EntryKind,
     pub file: &'static str,
@@ -251,6 +252,10 @@ pub struct Sim {
     pub covers: Vec<Cover<'static>>,
     pub folders: Vec<FolderData>,
     pub path: Vec<usize>,
+    /// The list that fills itself being browsed, instead of `path`'s folder.
+    pub auto: Option<Auto>,
+    /// The tracks marked, and whether the card can keep them.
+    pub favourites: Option<Vec<usize>>,
     pub playing: Option<usize>,
     pub paused: bool,
     pub elapsed_ms: u32,
@@ -539,6 +544,8 @@ impl Sim {
             playlist_folders: vec![3, 2],
             queue: Vec::new(),
             base: 0,
+            auto: None,
+            favourites: Some(Vec::new()),
             entries: Vec::new(),
             queued: Vec::new(),
             volume: 50,
@@ -552,10 +559,48 @@ impl Sim {
         sim
     }
 
+    /// The rows browsed: a folder's, or a list's tracks.
+    fn items(&self) -> Vec<Item> {
+        let of = |tracks: &mut dyn Iterator<Item = usize>| {
+            tracks
+                .map(|t| {
+                    let track = &self.tracks[t];
+                    item(EntryKind::Track, track.file, track.title, t)
+                })
+                .collect()
+        };
+        match self.auto {
+            None => self.folders[*self.path.last().unwrap()].items.clone(),
+            Some(Auto::Favourites) => {
+                let mut marked = self.favourites.clone().unwrap_or_default();
+                marked.sort_unstable();
+                of(&mut marked.into_iter())
+            }
+            // The demo's last tracks came last, and its first play most.
+            Some(Auto::Recent) => of(&mut (0..self.tracks.len()).rev()),
+            Some(Auto::Most) => of(&mut (0..self.tracks.len().min(4))),
+        }
+    }
+
+    /// Marks a track, or takes its mark off: whether it has one now.
+    fn favour(&mut self, entry: Option<usize>) -> Option<bool> {
+        let track = match entry {
+            Some(i) => self.items().get(i).map(|it| it.target),
+            None => self.playing,
+        }?;
+        let marked = self.favourites.as_mut()?;
+        let on = !marked.contains(&track);
+        if on {
+            marked.push(track);
+        } else {
+            marked.retain(|&t| t != track);
+        }
+        Some(on)
+    }
+
     fn refresh(&mut self) {
-        let folder = &self.folders[*self.path.last().unwrap()];
-        self.entries = folder
-            .items
+        self.entries = self
+            .items()
             .iter()
             .map(|i| Entry {
                 kind: i.kind,
@@ -593,6 +638,7 @@ impl Sim {
                 playing: !self.paused,
                 cover: t.cover.filter(|_| !self.no_art).map(|c| self.covers[c]),
                 cover_pending: false,
+                favourite: self.favourites.iter().flatten().any(|&f| f == i),
                 lyrics: t
                     .lyrics
                     .map(|k| self.lyrics[k].view(self.elapsed_ms, t.duration_ms)),
@@ -614,16 +660,23 @@ impl Sim {
                 found: &self.bt_found,
                 scanning: self.bt_scanning,
             },
-            library: Folder::whole(
-                self.folders[*self.path.last().unwrap()].title,
-                (self.path.len() - 1) as u8,
-                &self.entries,
-            ),
+            library: match self.auto {
+                Some(list) => Folder {
+                    split: None,
+                    ..Folder::whole(list.name(), 0, &self.entries)
+                },
+                None => Folder::whole(
+                    self.folders[*self.path.last().unwrap()].title,
+                    (self.path.len() - 1) as u8,
+                    &self.entries,
+                ),
+            },
             queue: Folder::whole("Queue", 0, &self.queued),
             playing,
             settings: self.settings,
             eq: self.eq.view(),
             playlists: &self.playlists,
+            favourites: self.favourites.as_ref().map(|f| f.len() as u16),
             check: self.check,
             volume: self.volume,
             sleep_min: self.sleep,
@@ -631,13 +684,15 @@ impl Sim {
         }
     }
 
-    pub fn apply(&mut self, cmd: Command) {
+    /// Does what `cmd` asks; for a favourite, [`neo_ui::Ui::marked`]'s
+    /// answer.
+    pub fn apply(&mut self, cmd: Command) -> Option<Option<bool>> {
+        let mut answer = None;
+        let items = self.items();
         let s = &mut self.settings;
         match cmd {
             Command::OpenEntry(i) => {
-                let Some(it) = self.folders[*self.path.last().unwrap()].items.get(i) else {
-                    return;
-                };
+                let it = items.get(i)?;
                 match it.kind {
                     EntryKind::Track => {
                         self.base = it.target;
@@ -653,8 +708,11 @@ impl Sim {
                     self.path.pop();
                 }
             }
-            Command::BrowseRoot => self.path.truncate(1),
+            Command::BrowseRoot => (self.auto, _) = (None, self.path.truncate(1)),
+            Command::OpenAuto(list) => self.auto = Some(list),
+            Command::Favourite(entry) => answer = Some(self.favour(entry)),
             Command::OpenPlaylist(i) => {
+                self.auto = None;
                 if let Some(&folder) = self.playlist_folders.get(i) {
                     self.path.truncate(1);
                     self.path.push(folder);
@@ -681,9 +739,7 @@ impl Sim {
                 }
             }
             Command::Enqueue { entry, next } => {
-                let folder = &self.folders[*self.path.last().unwrap()];
-                let track = folder
-                    .items
+                let track = items
                     .get(entry)
                     .filter(|it| it.kind == EntryKind::Track)
                     .map(|it| it.target);
@@ -754,6 +810,7 @@ impl Sim {
             }
         }
         self.refresh();
+        answer
     }
 }
 
@@ -773,6 +830,8 @@ impl Sim {
             items: Vec::new(),
         }];
         self.path = vec![0];
+        self.auto = None;
+        self.favourites = Some(Vec::new());
         self.playing = None;
         self.queue.clear();
         self.eq = SimEq::new();

@@ -15,7 +15,7 @@ pub const BODY: Metrics = Metrics { ascent: 16, line_height: 20 };
 /// Barlow SemiBold 34 px: 15 glyphs, 2199 bytes of coverage.
 pub const LARGE: Metrics = Metrics { ascent: 34, line_height: 41 };
 
-/// Barlow SemiBold 22 px: 34 glyphs, 2704 bytes of coverage.
+/// Barlow SemiBold 22 px: 39 glyphs, 3160 bytes of coverage.
 pub const TITLE: Metrics = Metrics { ascent: 22, line_height: 27 };
 
 /// Resource 155 (CE), 11x22.
@@ -66,14 +66,20 @@ pub const TILE_QUEUE: Icon = Icon { width: 12, height: 12, offset: 2216 };
 pub const TILE_EQ: Icon = Icon { width: 12, height: 12, offset: 2288 };
 /// Drawn by tools/gen_ui_assets.py, 12x12.
 pub const TILE_SETTINGS: Icon = Icon { width: 12, height: 12, offset: 2360 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_HEART: Icon = Icon { width: 12, height: 12, offset: 2432 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_RECENT: Icon = Icon { width: 12, height: 12, offset: 2504 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_MOST: Icon = Icon { width: 12, height: 12, offset: 2576 };
 /// Drawn by tools/gen_ui_assets.py, 7x12.
-pub const BACK: Icon = Icon { width: 7, height: 12, offset: 2432 };
+pub const BACK: Icon = Icon { width: 7, height: 12, offset: 2648 };
 /// Drawn by tools/gen_ui_assets.py, 16x8.
-pub const WAVE: Icon = Icon { width: 16, height: 8, offset: 2480 };
+pub const WAVE: Icon = Icon { width: 16, height: 8, offset: 2696 };
 /// Drawn by tools/gen_ui_assets.py, 22x22.
-pub const SHADOW_CORNER: Icon = Icon { width: 22, height: 22, offset: 2544 };
+pub const SHADOW_CORNER: Icon = Icon { width: 22, height: 22, offset: 2760 };
 /// Drawn by tools/gen_ui_assets.py, 12x1.
-pub const SHADOW_EDGE: Icon = Icon { width: 12, height: 1, offset: 2786 };
+pub const SHADOW_EDGE: Icon = Icon { width: 12, height: 1, offset: 3002 };
 
 /// The cover shadow's reach past the cover, its drop, and the cover's
 /// corner radius it was drawn for.

@@ -34,6 +34,7 @@ use neo_hal::panel::Panel;
 use neo_link::Codec;
 use neo_playback::dsp::Cross;
 use neo_playback::library::{Index, Item};
+use neo_playback::marks::{Auto, Heard};
 use neo_playback::{Queue, Repeat, Transport};
 use neo_tags::Location;
 use neo_ui::gfx::{Damage, Framebuffer, Rect};
@@ -51,7 +52,7 @@ use neo_ui::{Assets, Ui};
 
 use crate::assets::FontB;
 use crate::board::Board;
-use crate::library::Edit;
+use crate::library::{Change, Edit};
 use crate::{Play, Snap, bt, eq, input, library, lyrics};
 use neo_bt::{Bt, Link, event};
 use neo_eq::presets::Name;
@@ -235,12 +236,13 @@ struct Store {
 /// deepest paths. Filled and emptied within one `View::frame`.
 static SCENE: HighRam<Scene<'static>> = HighRam(UnsafeCell::new(MaybeUninit::uninit()));
 
-/// What the browser shows: a folder of the card, or the play order after
-/// a playlist was chosen.
+/// What the browser shows: a folder of the card, the play order after a
+/// playlist was chosen, or a list that fills itself.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
     Folder(u32),
     Queue { playlist: u32, depth: u8 },
+    List(Auto),
 }
 
 struct Browser {
@@ -295,6 +297,7 @@ impl Browser {
         match self.place {
             Place::Folder(_) => self.folders + self.lists + self.tracks.len(),
             Place::Queue { .. } => index.order_len(),
+            Place::List(_) => library::get().listed().len(),
         }
     }
 
@@ -302,6 +305,10 @@ impl Browser {
     fn entry(&self, index: &Index, i: usize) -> Option<(EntryKind, Item)> {
         if let Place::Queue { .. } = self.place {
             return Some((EntryKind::Track, Item::Track(index.order(i)?)));
+        }
+        if let Place::List(_) = self.place {
+            let position = usize::from(*library::get().listed().get(i)?);
+            return Some((EntryKind::Track, Item::Track(position)));
         }
         if i < self.folders {
             return Some((EntryKind::Folder, Item::Folder(self.subfolders[i])));
@@ -332,6 +339,7 @@ impl Browser {
                     ""
                 }
             }
+            Place::List(list) => neo_ui::state::Auto::ALL[list as usize].name(),
             _ => utf8(window.title.get(0)),
         }
     }
@@ -341,6 +349,7 @@ impl Browser {
         match self.place {
             Place::Folder(f) => (self.depth > 0).then_some(Item::Folder(f)),
             Place::Queue { playlist, .. } => Some(Item::Playlist(playlist)),
+            Place::List(_) => None,
         }
     }
 }
@@ -427,6 +436,7 @@ struct Window {
     now: usize,
     now_text: Texts<4>,
     codec: u8,
+    favourite: bool,
 }
 
 struct WindowRam(UnsafeCell<Window>);
@@ -445,13 +455,16 @@ static WINDOW_RAM: WindowRam = WindowRam(UnsafeCell::new(Window {
     now: 0,
     now_text: Texts::EMPTY,
     codec: 0,
+    favourite: false,
 }));
 
 const KINDS: [EntryKind; 3] = [EntryKind::Folder, EntryKind::Track, EntryKind::Playlist];
 
 /// The window's key for the queue view's rows (a browser place is 1 for
-/// a folder, 2 and up for a playlist's order).
+/// a folder, 2 and up for a playlist's order), and for a list that fills
+/// itself.
 const QUEUE_ROWS: u32 = u32::MAX;
+const LIST_ROWS: u32 = u32::MAX - 1;
 
 impl Window {
     fn forget(&mut self) {
@@ -492,6 +505,7 @@ impl Window {
             _ if queue => (QUEUE_ROWS, 0),
             Place::Folder(f) => (1, f),
             Place::Queue { playlist, depth } => (2 + u32::from(depth), playlist),
+            Place::List(list) => (LIST_ROWS, list as u32),
         };
         let key = [place, value, u32::from(browser.depth), first as u32, serial];
         let now = playing.map_or(0, |p| p + 1);
@@ -533,6 +547,7 @@ impl Window {
             if self.now != now {
                 self.now = now;
                 self.now_text.lens = [0; 4];
+                self.favourite = false;
                 if playing == Some(library::RESUMED) {
                     let t = &mut self.now_text;
                     for i in 0..4 {
@@ -543,6 +558,7 @@ impl Window {
                     self.now_text.fill(Item::Track(p), false);
                     let entry = index.entry(&mut library::IdxCard, p);
                     self.codec = entry.map_or(0, |e| e.codec_index);
+                    self.favourite = library::get().mark_of(p).favourite;
                 }
             }
         });
@@ -661,6 +677,8 @@ struct Model {
     /// The playlists' counts, once the Playlists screen asked for them.
     stats: [PlaylistStats; PLAYLISTS],
     counted: bool,
+    /// How much of the track was heard, for the play counts.
+    heard: Heard,
     /// The EQ screens' own state.
     eq: eq::Screens,
     /// The spectrum's bars.
@@ -715,6 +733,7 @@ impl View {
                 now: None,
                 stats: [PlaylistStats::default(); PLAYLISTS],
                 counted: false,
+                heard: Heard::default(),
                 eq: eq::Screens::new(),
                 levels: neo_core::spectrum::Levels::REST,
                 bt: Bt::OFF,
@@ -894,7 +913,7 @@ impl Model {
                 // A playlist's own order has no letter order to jump in.
                 split: match self.browser.place {
                     Place::Folder(_) => Some(self.browser.folders),
-                    Place::Queue { .. } => None,
+                    _ => None,
                 },
                 initials: Some(Rows(&self.browser)),
             },
@@ -934,6 +953,7 @@ impl Model {
             },
             eq: self.eq.view(s, &scratch.eq_rows[..eq_rows]),
             playlists: &scratch.lists[..lists],
+            favourites: library.favourites(),
             check: neo_ui::state::SelfCheck {
                 usb_audio: crate::usb::audio_counts(),
                 ..self.check
@@ -989,6 +1009,7 @@ impl Model {
                 .cover
                 .filter(|_| self.now.is_some_and(|n| n.position == position)),
             cover_pending: self.job.is_some() || self.now.is_none_or(|n| n.position != position),
+            favourite: w.favourite,
             lyrics: self.lyrics.shown(position, elapsed_ms, duration_ms),
         })
     }
@@ -1053,8 +1074,46 @@ impl View {
             crate::settings_changed();
             return;
         }
-        if !input::applied(cmd, now) {
-            crate::with_player(|player| self.apply(cmd, player));
+        // The marks and their lists read more of the card than one hold of
+        // the engine may last.
+        match cmd {
+            Command::OpenAuto(list) => {
+                let list = [Auto::Favourites, Auto::Recent, Auto::Most][list as usize];
+                library::open_list(list);
+                (self.m.browser.place, self.m.browser.depth) = (Place::List(list), 0);
+                self.m.changes = self.m.changes.wrapping_add(1);
+            }
+            Command::Favourite(entry) => {
+                let track = match entry {
+                    Some(i) => match self.m.browser.entry(library::get().index(), i) {
+                        Some((_, Item::Track(p))) => Some(p),
+                        _ => None,
+                    },
+                    None => self.m.window.playing(),
+                };
+                let marked = track
+                    .filter(|&p| p != library::RESUMED)
+                    .and_then(|p| library::change_mark(p, Change::Turn));
+                if marked.is_some() && self.m.window.playing() == track {
+                    self.m.window.favourite = marked.is_some_and(|m| m.favourite);
+                }
+                self.ui.marked(now, marked.map(|m| m.favourite));
+            }
+            _ if input::applied(cmd, now) => {}
+            _ => crate::with_player(|player| self.apply(cmd, player)),
+        }
+    }
+
+    /// Counts a play of the track heard, once enough of it was.
+    pub fn count_play(&mut self, snap: &Snap) {
+        let playing = snap.transport == Transport::Playing;
+        let library = library::get();
+        let Some(track) = library.position_at(snap.place).filter(|_| playing) else {
+            return;
+        };
+        let (elapsed, duration) = times(snap);
+        if track != library::RESUMED && self.m.heard.follow(track, elapsed, duration) {
+            library::change_mark(track, Change::Played);
         }
     }
 
@@ -1246,6 +1305,7 @@ impl View {
     #[inline(never)]
     fn count_playlists(&mut self) {
         self.m.counted = true;
+        library::count_favourites();
         for k in 0..PLAYLISTS {
             let Some(record) = library::get().index().playlists().nth(k) else {
                 break;
@@ -1806,6 +1866,10 @@ impl View {
                         self.m.browser.depth = depth;
                     }
                     (Item::Track(_), Place::Queue { .. }) => start(player, i),
+                    (Item::Track(_), Place::List(list)) => {
+                        let place = library::play_list(list, i, seed);
+                        start(player, place);
+                    }
                     (Item::Track(position), Place::Folder(_)) => {
                         let place = library::play_folder(position, seed);
                         start(player, place);
@@ -1824,8 +1888,11 @@ impl View {
                         Some(p) => self.m.browser.enter(index, p, self.m.browser.depth - 1),
                         None => self.m.browser.root(index),
                     },
+                    Place::List(_) => self.m.browser.root(index),
                 }
             }
+            // `View::run`'s.
+            Command::OpenAuto(_) | Command::Favourite(_) => {}
             Command::BrowseRoot => self.m.browser.root(library::get().index()),
             Command::OpenPlaylist(i) => {
                 let record = library::get().index().playlists().take(PLAYLISTS).nth(i);

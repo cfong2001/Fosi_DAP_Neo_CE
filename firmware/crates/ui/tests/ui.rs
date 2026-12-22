@@ -79,6 +79,7 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
             playing: true,
             cover,
             cover_pending: false,
+            favourite: false,
             lyrics: None,
         }),
         settings: Settings {
@@ -99,6 +100,7 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
         },
         eq: EQ,
         playlists: &[],
+        favourites: Some(0),
         check: Default::default(),
         volume: 50,
         sleep_min: None,
@@ -899,11 +901,11 @@ fn the_editor_grabs_a_band_steps_half_db_and_compares() {
     assert_eq!(ui.eq().band, 19);
     // OK with Power turns the EQ off to compare, and back.
     ui.raw(Raw::Down(Button::Ok), 3000, &s);
+    ui.raw(Raw::Down(Button::Power), 3010, &s);
     assert_eq!(
-        ui.raw(Raw::Down(Button::Power), 3010, &s),
+        ui.raw(Raw::Up(Button::Power), 3020, &s),
         Some(Command::CompareEq(true))
     );
-    ui.raw(Raw::Up(Button::Power), 3020, &s);
     ui.raw(Raw::Up(Button::Ok), 3030, &s);
     assert!(ui.eq().compare);
     // Back leaves the bands, then the editor, ending the comparison.

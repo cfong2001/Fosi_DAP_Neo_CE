@@ -41,6 +41,7 @@ use neo_playback::dsp::ReplayGain;
 use neo_playback::library::{
     self, Builder, Card, Census, Counts, Found, Index, Item, Out, Scope, Step,
 };
+use neo_playback::marks::{self, Auto, Mark};
 use neo_playback::settings::{MAX_BYTES, Path, QUEUE, ScopeKind, Settings};
 use neo_playback::upnext::UpNext;
 use neo_tags::Tags;
@@ -125,6 +126,8 @@ static LISTING: Shared<Listing> = Shared(UnsafeCell::new(Listing {
 }));
 
 static ARENA: Shared<[u16; ARENA_WORDS]> = Shared(UnsafeCell::new([0; ARENA_WORDS]));
+/// The tracks of the list that fills itself opened last.
+static LIST: Shared<[u16; marks::LIST]> = Shared(UnsafeCell::new([0; marks::LIST]));
 /// `/NEOCE.CFG`'s text as read or about to be written: 4 KiB, too much for
 /// the stack.
 static CFG_TEXT: Shared<[u8; MAX_BYTES]> = Shared(UnsafeCell::new([0; MAX_BYTES]));
@@ -259,6 +262,16 @@ fn ram_file() -> &'static mut [u8] {
     }
 }
 
+/// [`IdxCard`] for the thread outside the engine lock: each read takes it,
+/// so a long run of them leaves the engine room.
+struct Shy;
+
+impl Card for Shy {
+    fn read(&mut self, at: u64, buf: &mut [u8]) -> bool {
+        neo_rt::engine(|| IdxCard.read(at, buf))
+    }
+}
+
 /// The index file through its sector cache.
 pub struct IdxCard;
 
@@ -318,6 +331,19 @@ impl Card for IdxCard {
         }
         true
     }
+}
+
+/// Writes a sector of one of the index file's regions in place.
+#[cfg(not(feature = "read-only"))]
+fn rewrite(at: u64, block: &[u8; 512]) -> bool {
+    let s = idx();
+    let Some(vol) = volume().filter(|_| s.store == Store::File) else {
+        return false;
+    };
+    // SAFETY: Store::File means `file` was written.
+    let file = unsafe { s.file.assume_init_mut() };
+    file.seek(at);
+    vol.rewrite(file, block).is_ok()
 }
 
 fn set_store(store: Store, file: Option<File>) {
@@ -453,6 +479,25 @@ struct Order {
     playlist_stats: fn(&mut Library, u32) -> neo_playlist::Stats,
     /// [`Library::reorder`].
     reorder: fn(&mut Library, usize, u32) -> usize,
+    /// [`Library::open_list`].
+    open_list: fn(&mut Library, Auto),
+    /// [`Library::play_list`].
+    play_list: fn(&mut Library, Auto, usize, u32) -> usize,
+    /// [`Library::count_favourites`].
+    count_favourites: fn(&mut Library),
+    /// [`Library::change_mark`].
+    change_mark: fn(&mut Library, usize, Change) -> Option<Mark>,
+    /// [`Library::save_index`].
+    save_index: fn(&mut Library) -> Up,
+}
+
+/// A change to a track's mark.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// A favourite, or no longer one.
+    Turn,
+    /// Played once more.
+    Played,
 }
 
 /// [`Index::import`]: a playlist's tracks, found in the index.
@@ -494,13 +539,20 @@ crate::overlay! {
 crate::overlay! {
     /// The play order: the choice of a folder or a playlist, the shuffle,
     /// and the playlists' import, which run when the listener chooses one,
-    /// and the order's arrangement once a card is indexed.
+    /// the order's arrangement once a card is indexed, the lists that fill
+    /// themselves with the marks they are drawn from, and the end of an
+    /// index's build, which carries the marks over.
     static ORDER: Order = "order", Order {
         arrange: Library::arrange,
         play_folder: Library::play_folder,
         play_playlist: Library::play_playlist,
         playlist_stats: Library::playlist_stats,
         reorder: Library::reorder,
+        open_list: Library::open_list,
+        play_list: Library::play_list,
+        count_favourites: Library::count_favourites,
+        change_mark: Library::change_mark,
+        save_index: Library::save_index,
     };
 }
 
@@ -553,10 +605,16 @@ pub fn resume() -> bool {
     LIFECYCLE.call(|t| (t.resume)(library)).unwrap_or(false)
 }
 
-/// [`Library::step`] in the "library" overlay. A library whose overlay
-/// does not load stays empty.
+/// [`Library::step`] in the "library" overlay, or [`Library::save_index`]
+/// in "order". A library whose overlay does not load stays empty.
 pub fn step() -> Up {
     let library = get_mut();
+    if let Job::Save(..) = library.job {
+        return ORDER.call(|t| (t.save_index)(library)).unwrap_or_else(|| {
+            library.redo();
+            Up::Busy
+        });
+    }
     LIFECYCLE.call(|t| (t.step)(library)).unwrap_or_else(|| {
         library.job = Job::Idle;
         Up::Busy
@@ -609,6 +667,37 @@ pub fn reorder(position: usize, seed: u32) -> usize {
     ORDER
         .call(|t| (t.reorder)(library, position, seed))
         .unwrap_or(0)
+}
+
+/// [`Library::open_list`] in the "order" overlay: outside the engine lock.
+pub fn open_list(list: Auto) {
+    let library = get_mut();
+    library.listed = 0;
+    ORDER.call(|t| (t.open_list)(library, list));
+}
+
+/// [`Library::play_list`] in the "order" overlay.
+pub fn play_list(list: Auto, row: usize, seed: u32) -> usize {
+    let library = get_mut();
+    ORDER
+        .call(|t| (t.play_list)(library, list, row, seed))
+        .unwrap_or(0)
+}
+
+/// [`Library::count_favourites`] in the "order" overlay: outside the
+/// engine lock.
+pub fn count_favourites() {
+    let library = get_mut();
+    ORDER.call(|t| (t.count_favourites)(library));
+}
+
+/// [`Library::change_mark`] in the "order" overlay: outside the engine
+/// lock.
+pub fn change_mark(position: usize, change: Change) -> Option<Mark> {
+    let library = get_mut();
+    ORDER
+        .call(|t| (t.change_mark)(library, position, change))
+        .flatten()
 }
 
 /// The track that plays while the library comes up: the settings' last
@@ -698,9 +787,21 @@ enum Job {
     /// ([`Library::sync_queue`]).
     Stale(Counts),
     Build(Counts, Builder),
-    /// Built: the file takes the cover cache's clusters, a few a step,
-    /// then becomes the card's index.
-    Save(Counts, library::Built),
+    /// Built: the file takes its regions' clusters, a few a step, then the
+    /// marks of the index it replaces, a sector a step, then becomes the
+    /// card's index.
+    Save(Counts, library::Built, Carry),
+    /// It could not: build in RAM.
+    Redo(Counts),
+}
+
+/// The marks on their way from the old index file to the new one: the
+/// sectors done, and once looked for, the old file and where they are in
+/// it.
+#[derive(Clone, Default)]
+struct Carry {
+    done: usize,
+    from: Option<(File, u64)>,
 }
 
 /// The index file being written: a stage of one sector per stream.
@@ -825,6 +926,10 @@ pub struct Library {
     edits: [Option<Edit>; EDITS],
     /// Counts the queue's changes, for the interface's view of it.
     pub queue_serial: u32,
+    /// How many tracks [`LIST`] holds.
+    listed: usize,
+    /// The favourites on the card, as last counted.
+    favourites: u16,
 }
 
 /// What [`Library::step`] reports.
@@ -875,6 +980,8 @@ impl Library {
             up_next: UpNext::new(),
             edits: [None; EDITS],
             queue_serial: 0,
+            listed: 0,
+            favourites: 0,
         });
     }
 
@@ -1144,7 +1251,7 @@ impl Library {
                         if let Store::Ram(_) = idx().store {
                             return self.up(built, 3);
                         }
-                        self.job = Job::Save(counts, built);
+                        self.job = Job::Save(counts, built, Carry::default());
                     }
                     Step::Failed if matches!(idx().store, Store::Ram(_)) => {
                         self.index.clear();
@@ -1156,29 +1263,103 @@ impl Library {
                     }
                 }
             }
-            Job::Save(counts, built) => {
-                let (counts, built) = (*counts, *built);
-                if self.reserve() {
-                    return Up::Busy;
-                }
-                if self.commit() {
-                    return self.up(built, 2);
-                }
-                self.abandon();
+            // [`Library::save_index`]'s.
+            Job::Save(..) => {}
+            Job::Redo(counts) => {
+                let counts = *counts;
                 self.begin(counts, false);
             }
         }
         Up::Busy
     }
 
-    /// Takes the next clusters of the cover cache's region for the new
-    /// index file. Whether there are more to take: a card without room
-    /// ends it, and [`Library::commit`] then drops the cache.
+    /// One slice of making a finished build the card's index: what
+    /// [`step`] runs for [`Job::Save`].
+    #[inline(never)]
+    pub fn save_index(&mut self) -> Up {
+        if self.reserve() || self.carry() {
+            return Up::Busy;
+        }
+        let Job::Save(_, built, _) = &self.job else {
+            return Up::Busy;
+        };
+        let built = *built;
+        if self.commit() {
+            return self.up(built, 2);
+        }
+        self.redo();
+        Up::Busy
+    }
+
+    /// Gives a finished build's file up, for a build in RAM.
+    fn redo(&mut self) {
+        if let Job::Save(counts, ..) = &self.job {
+            let counts = *counts;
+            self.abandon();
+            self.job = Job::Redo(counts);
+        }
+    }
+
+    /// Copies the next sector of the marks from the index file this one
+    /// replaces, or starts it empty. Whether there are more to copy.
+    #[cfg(not(feature = "read-only"))]
+    fn carry(&mut self) -> bool {
+        let (Job::Save(_, _, carry), Some((at, len)), Some(file), Some(vol)) = (
+            &mut self.job,
+            self.index.marks(),
+            self.staged.file.as_mut(),
+            volume(),
+        ) else {
+            return false;
+        };
+        if carry.done == marks::SECTORS || file.allocated(vol) < at + len {
+            return false;
+        }
+        if carry.done == 0 {
+            let mut head = [0u8; 72];
+            carry.from = vol
+                .stat(INDEX)
+                .and_then(|entry| vol.open_file(&entry))
+                .ok()
+                .and_then(|mut old| {
+                    vol.read(&mut old, &mut head).ok()?;
+                    Some((old, library::marks_in(&head)?))
+                });
+        }
+        let within = 512 * carry.done as u64;
+        let mut sector = [0u8; 512];
+        if let Some((old, from)) = &mut carry.from {
+            old.seek(*from + within);
+            if vol.read(old, &mut sector).ok() != Some(512) {
+                sector.fill(0);
+            }
+        }
+        marks::carry(&mut sector);
+        carry.done += 1;
+        if vol.write_at(file, at + within, &sector).is_err() {
+            self.staged.failed = true;
+        }
+        true
+    }
+
+    #[cfg(feature = "read-only")]
+    fn carry(&mut self) -> bool {
+        false
+    }
+
+    /// Takes the next clusters of the regions for the new index file: the
+    /// marks', then the cover cache's. Whether there are more to take: a
+    /// card without room ends it, and [`Library::commit`] then drops what
+    /// it has none for.
     #[cfg(not(feature = "read-only"))]
     fn reserve(&mut self) -> bool {
-        match (self.index.cache(), self.staged.file.as_mut(), volume()) {
-            (Some((at, len)), Some(file), Some(vol)) => {
-                matches!(vol.grow(file, at + len, RESERVE_STEP), Ok(false))
+        match (
+            self.index.regions_end(),
+            self.staged.file.as_mut(),
+            volume(),
+        ) {
+            (Some(end), Some(file), Some(vol)) => {
+                matches!(vol.grow(file, end, RESERVE_STEP), Ok(false))
             }
             _ => false,
         }
@@ -1218,8 +1399,13 @@ impl Library {
         };
         self.index = Index::new(arena);
         let builder = Builder::new(vol, &counts, &mut self.index);
-        // The cover cache's room follows the heap, in a file on the card.
-        let builder = builder.with_cache(if on_card { REGION_BYTES } else { 0 });
+        // The marks' room and the cover cache's follow the heap, in a file
+        // on the card.
+        let builder = if on_card {
+            builder.with_marks(marks::REGION).with_cache(REGION_BYTES)
+        } else {
+            builder
+        };
         // Nothing reads a new index file until it is committed and opened.
         let store = if on_card {
             Store::None
@@ -1249,14 +1435,20 @@ impl Library {
         if !flushed {
             return false;
         }
-        if let Some((at, len)) = self.index.cache() {
-            // [`Library::reserve`] took the cache's clusters, whose contents
-            // a checked slot does not trust. A card with no room for them
-            // gives back what it had and keeps an index without a cache.
-            if file.allocated(vol) >= at + len {
-                size = at + len;
+        if let Some(end) = self.index.regions_end() {
+            // [`Library::reserve`] took the regions' clusters; what the
+            // cache's hold, a checked slot does not trust. A card with no
+            // room for the cache gives back what it had of it and keeps an
+            // index without one, and so for the marks.
+            let has = file.allocated(vol);
+            if has >= end {
+                size = end;
             } else {
                 self.index.drop_cache();
+                match self.index.regions_end() {
+                    Some(end) if has >= end => size = end,
+                    _ => self.index.drop_regions(),
+                }
                 if vol.truncate(&mut file, size).is_err() {
                     let _ = vol.discard(file);
                     return false;
@@ -1333,8 +1525,10 @@ impl Library {
             }
             (ScopeKind::Folder, ..) => self.index.set_scope(card, Scope::Folder, last),
             (ScopeKind::Album, ..) => self.index.set_scope(card, Scope::Album, last),
+            (ScopeKind::Auto(list), ..) => self.order_list(list, last),
             _ => self.index.set_scope(card, Scope::All, last),
         };
+        let s = &self.settings;
         let place = if s.shuffle {
             let seed = s.order_seed;
             let first = at(&self.index, first).or(place);
@@ -1528,6 +1722,124 @@ impl Library {
         Some(self.splice(place))
     }
 
+    /// Where the marks start in the index file, when the card keeps them.
+    fn marks_at(&self) -> Option<u64> {
+        let (at, _) = self.index.marks()?;
+        (idx().store == Store::File).then_some(at)
+    }
+
+    /// The favourites on the card, as last counted; `None` when it keeps
+    /// none.
+    pub fn favourites(&self) -> Option<u16> {
+        self.marks_at().map(|_| self.favourites)
+    }
+
+    /// Counts the favourites, 64 sectors, each in its own engine lock.
+    #[inline(never)]
+    pub fn count_favourites(&mut self) {
+        if let Some(at) = self.marks_at() {
+            self.favourites = marks::favourites(&mut Shy, at);
+        }
+    }
+
+    /// The tracks of the list that fills itself opened last.
+    pub fn listed(&self) -> &'static [u16] {
+        // SAFETY: written only by `gather`, in the thread, whose callers hold
+        // no slice of it.
+        unsafe { &(&*LIST.0.get())[..self.listed] }
+    }
+
+    /// Reads `list`'s tracks into [`LIST`].
+    fn gather(&mut self, card: &mut dyn Card, list: Auto) {
+        let region = self.marks_at();
+        // SAFETY: as in `listed`.
+        let out = unsafe { &mut *LIST.0.get() };
+        let (index, spare) = self.index.with_spare();
+        self.listed = marks::collect(&index, card, region, list, spare, out);
+    }
+
+    /// Lists a list that fills itself, for the browser, the sound going on:
+    /// call outside the engine lock.
+    #[inline(never)]
+    pub fn open_list(&mut self, list: Auto) {
+        if self.ready {
+            self.gather(&mut Shy, list);
+        }
+    }
+
+    /// Plays the list opened last, `list`, from its row `row`.
+    #[inline(never)]
+    pub fn play_list(&mut self, list: Auto, row: usize, seed: u32) -> usize {
+        self.settings.scope = ScopeKind::Auto(list);
+        self.index.set_order(self.listed());
+        let place = self.shuffled(Some(row), seed);
+        self.splice(place)
+    }
+
+    /// The play order is `list` as it is now: where `current` is in it. A
+    /// track it no longer holds plays on in its folder.
+    fn order_list(&mut self, list: Auto, current: Option<usize>) -> Option<usize> {
+        self.gather(&mut Shy, list);
+        self.index.set_order(self.listed());
+        let order = &self.index;
+        (0..order.order_len())
+            .find(|&i| order.order(i) == current)
+            .or_else(|| self.index.set_scope(&mut IdxCard, Scope::Folder, current))
+    }
+
+    /// What is kept of the track at `position`: inside the engine lock.
+    pub fn mark_of(&self, position: usize) -> Mark {
+        let mut sector = [0u8; 512];
+        self.marks_at()
+            .and_then(|at| {
+                let ident = self.index.ident(&mut IdxCard, position)?;
+                let at = at + 512 * marks::sector_of(ident) as u64;
+                IdxCard
+                    .read(at, &mut sector)
+                    .then(|| marks::find(&sector, ident))
+            })
+            .unwrap_or_default()
+    }
+
+    /// Changes the mark of the track at `position`, in its sector alone:
+    /// the mark now, `None` when it cannot be kept. Call outside the engine
+    /// lock.
+    #[cfg(not(feature = "read-only"))]
+    #[inline(never)]
+    pub fn change_mark(&mut self, position: usize, change: Change) -> Option<Mark> {
+        let region = self.marks_at()?;
+        let ident = neo_rt::engine(|| self.index.ident(&mut IdxCard, position))?;
+        let at = region + 512 * marks::sector_of(ident) as u64;
+        let mut sector = [0u8; 512];
+        if !Shy.read(at, &mut sector) {
+            return None;
+        }
+        let mut mark = marks::find(&sector, ident);
+        match change {
+            Change::Turn if mark.favourite => {
+                mark.favourite = false;
+                self.favourites = self.favourites.saturating_sub(1);
+            }
+            Change::Turn => {
+                self.count_favourites();
+                if usize::from(self.favourites) >= marks::LIST {
+                    return None;
+                }
+                mark.favourite = true;
+                self.favourites += 1;
+            }
+            Change::Played => mark.plays = mark.plays.saturating_add(1),
+        }
+        let kept = marks::set(&mut sector, ident, mark) && neo_rt::engine(|| rewrite(at, &sector));
+        kept.then_some(mark)
+    }
+
+    #[cfg(feature = "read-only")]
+    #[inline(never)]
+    pub fn change_mark(&mut self, _: usize, _: Change) -> Option<Mark> {
+        None
+    }
+
     /// What playlist `playlist` resolves to, leaving the order alone.
     #[inline(never)]
     pub fn playlist_stats(&mut self, playlist: u32) -> neo_playlist::Stats {
@@ -1557,6 +1869,7 @@ impl Library {
             }
             ScopeKind::Folder => self.index.set_scope(card, Scope::Folder, Some(position)),
             ScopeKind::Album => self.index.set_scope(card, Scope::Album, Some(position)),
+            ScopeKind::Auto(list) => self.order_list(list, Some(position)),
             ScopeKind::All => self.index.set_scope(card, Scope::All, Some(position)),
         };
         let place = self.shuffled(place, seed);
@@ -1636,18 +1949,11 @@ impl Library {
     /// before, and a cut leaves the sector old or new.
     #[cfg(not(feature = "read-only"))]
     pub fn cover_write(&mut self, sector: usize, block: &[u8; 512]) -> bool {
-        let (Some((at, len)), Some(vol)) = (self.index.cache(), volume()) else {
-            return false;
-        };
         let from = sector as u64 * 512;
-        let s = idx();
-        if s.store != Store::File || from + 512 > len {
-            return false;
+        match self.index.cache() {
+            Some((at, len)) if from + 512 <= len => rewrite(at + from, block),
+            _ => false,
         }
-        // SAFETY: Store::File means `file` was written.
-        let file = unsafe { s.file.assume_init_mut() };
-        file.seek(at + from);
-        vol.rewrite(file, block).is_ok()
     }
 
     /// The size of the file at library position `position`.

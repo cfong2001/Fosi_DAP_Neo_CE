@@ -8,8 +8,8 @@ use neo_ui_assets as icons;
 use crate::gfx::{HEIGHT, Rect, WIDTH};
 use crate::scene::{Align, Buf, KNOB, Label, Overflow, Paint, Scene, WAVE_PERIOD, dim};
 use crate::state::{
-    AppState, BtAutoOff, BtLink, CHECKS, Check, DacFilter, EntryKind, Folder, Ground, Initial,
-    Lyrics, NowPlaying, PlayMode, PowerProfile, SelfCheck, VOLUME_MAX, Verdict,
+    AppState, Auto, BtAutoOff, BtLink, CHECKS, Check, DacFilter, EntryKind, Folder, Ground,
+    Initial, Lyrics, NowPlaying, PlayMode, PowerProfile, SelfCheck, VOLUME_MAX, Verdict,
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
@@ -697,7 +697,7 @@ fn home<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, ctx: &ListCtx, p: &Pale
             )),
             HomeItem::Playlists => Some(Label::Buf(Buf::format(format_args!(
                 "{}",
-                state.playlists.len()
+                list_len(Screen::Playlists, state)
             )))),
             HomeItem::Queue if state.queue.len > 0 => Some(Label::Buf(Buf::format(format_args!(
                 "{} next",
@@ -931,6 +931,7 @@ fn lists<'a>(
     let back = match screen {
         Screen::Home => None,
         Screen::Browse if state.library.depth > 0 => None,
+        Screen::Browse if state.library.split.is_none() => Some(title_of(Screen::Playlists)),
         _ => Some(title_of(Screen::Home)),
     };
     big_header(scene, state, (title, back), p, fonts);
@@ -954,7 +955,11 @@ fn lists<'a>(
     match screen {
         Screen::Home => home(scene, state, &ctx, p),
         Screen::Browse => {
-            if ctx.len == 0 {
+            if ctx.len == 0 && state.library.split.is_none() {
+                let mark = state.library.title == Auto::Favourites.name();
+                let how = mark.then_some("Hold OK and Power on a track");
+                hint(scene, p, "Nothing here yet", how);
+            } else if ctx.len == 0 {
                 hint(scene, p, "Empty folder", None);
             } else {
                 rows(scene, &ctx, p, &state.library);
@@ -972,20 +977,45 @@ fn lists<'a>(
                 rows(scene, &ctx, p, &state.queue);
             }
         }
-        Screen::Playlists => list(scene, &ctx, p, &|i| {
-            let pl = state.playlists[i];
-            let mut r = Row::new(Label::Str(pl.name));
-            r.sub = Some(Label::Buf(if pl.stats.missing > 0 {
-                Buf::format(format_args!(
-                    "{} tracks · {} not found",
-                    pl.stats.resolved, pl.stats.missing
-                ))
-            } else {
-                Buf::format(format_args!("{} tracks", pl.stats.resolved))
-            }));
-            r.chevron = true;
-            r
-        }),
+        Screen::Playlists => {
+            let colours = tiles(p);
+            list(scene, &ctx, p, &|i| {
+                let mut r = Row::new(Label::Str(crate::ui::playlist_name(state, i)));
+                let (icon, colour, sub) = match Auto::ALL.get(i) {
+                    Some(Auto::Favourites) => (
+                        icons::TILE_HEART,
+                        0,
+                        match state.favourites {
+                            Some(0) => Label::Str("Hold OK and Power on a track"),
+                            Some(n) => tracks(n.into()),
+                            None => Label::Str("Needs a FAT32 card"),
+                        },
+                    ),
+                    Some(Auto::Recent) => (
+                        icons::TILE_RECENT,
+                        1,
+                        Label::Str("The 100 newest on the card"),
+                    ),
+                    Some(Auto::Most) => (icons::TILE_MOST, 4, Label::Str("The 100 played most")),
+                    None => {
+                        let stats = state.playlists[i - Auto::ALL.len()].stats;
+                        let sub = if stats.missing > 0 {
+                            Label::Buf(Buf::format(format_args!(
+                                "{} tracks · {} not found",
+                                stats.resolved, stats.missing
+                            )))
+                        } else {
+                            tracks(stats.resolved)
+                        };
+                        (icons::TILE_LISTS, 2, sub)
+                    }
+                };
+                r.badge = Some(Badge::Tile(icon, colours[colour]));
+                r.sub = Some(sub);
+                r.chevron = true;
+                r
+            })
+        }
         Screen::Settings => list(scene, &ctx, p, &|i| {
             let item = SETTINGS[i];
             let (label, value) = match item {
@@ -1050,6 +1080,12 @@ fn lists<'a>(
         | Screen::Clock
         | Screen::SelfCheck => {}
     }
+}
+
+/// "1 track", "12 tracks".
+fn tracks(n: u32) -> Label<'static> {
+    let s = if n == 1 { "" } else { "s" };
+    Label::Buf(Buf::format(format_args!("{n} track{s}")))
 }
 
 /// Bluetooth on Settings' row: off, on, or the device it is connected to.
@@ -1847,6 +1883,15 @@ fn player<'a>(
                 color: ink,
             },
         );
+        if np.favourite {
+            scene.push(
+                Rect::new(38, 12, 12, 12),
+                Paint::Icon {
+                    icon: icons::TILE_HEART,
+                    color: ink,
+                },
+            );
+        }
         if let Some(c) = clock(state) {
             text(
                 scene,
@@ -2390,7 +2435,9 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
             Align::Left,
             Overflow::Clip,
         );
-    } else if let Some(toast @ (Toast::Queue(_) | Toast::Lyrics(_))) = ui.toast(now) {
+    } else if let Some(toast @ (Toast::Queue(_) | Toast::Lyrics(_) | Toast::Favourite(_))) =
+        ui.toast(now)
+    {
         scene.push(
             pill,
             Paint::RoundRect {
@@ -2403,6 +2450,9 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
             Toast::Queue(Queued::Added) => "Added to queue",
             Toast::Queue(Queued::Full) => "Queue full",
             Toast::Lyrics(true) => "Lyrics on",
+            Toast::Favourite(Some(true)) => "Favourite",
+            Toast::Favourite(Some(false)) => "Not a favourite",
+            Toast::Favourite(None) => "Can't be kept",
             _ => "Lyrics off",
         };
         text(

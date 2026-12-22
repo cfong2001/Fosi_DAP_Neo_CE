@@ -44,7 +44,8 @@ LATIN = [c for c in range(0x20, 0x7F)] + [c for c in range(0xA0, 0x180) if c != 
 LARGE = [ord(c) for c in ' 0123456789:/-.']
 # The large titles: only the letters of the fixed screen titles, as the
 # blob is read into RAM. A title with any other letter is drawn in BODY.
-TITLES = ['Library', 'Music', 'Playlists', 'Settings', 'Equalizer', 'Edit EQ', 'DAC filter',
+TITLES = ['Library', 'Music', 'Playlists', 'Favourites', 'Recently added', 'Most played',
+          'Artists', 'Albums', 'Genres', 'Folders', 'Settings', 'Equalizer', 'Edit EQ', 'DAC filter',
           'Power Profile', 'Balance', 'Now playing', 'Track info', 'Queue']
 TITLE = sorted({ord(c) for t in TITLES for c in t})
 # (name, size, code points): the line height is the face's ascent + descent.
@@ -218,6 +219,22 @@ def tile_settings(d, k):
     d.ellipse([c - 1.9 * k, c - 1.9 * k, c + 1.9 * k, c + 1.9 * k], fill=0)
 
 
+def tile_heart(d, k):
+    d.ellipse([0.8 * k, 1.6 * k, 6.4 * k, 7.2 * k], fill=255)
+    d.ellipse([5.6 * k, 1.6 * k, 11.2 * k, 7.2 * k], fill=255)
+    d.polygon([(1.35 * k, 6 * k), (6 * k, 11 * k), (10.65 * k, 6 * k), (6 * k, 4 * k)], fill=255)
+
+
+def tile_recent(d, k):
+    d.ellipse([0.8 * k, 0.8 * k, 11.2 * k, 11.2 * k], fill=255)
+    d.line([(6 * k, 3 * k), (6 * k, 6.3 * k), (8.4 * k, 7.8 * k)], fill=0, width=int(1.4 * k), joint='curve')
+
+
+def tile_most(d, k):
+    for x, top in ((1, 7), (5, 4), (9, 1)):
+        block(d, k, x, top, x + 2, 11)
+
+
 def back(d, k):
     d.line([(5.6 * k, 1 * k), (1.4 * k, 6 * k), (5.6 * k, 11 * k)], fill=255, width=int(1.7 * k), joint='curve')
 
@@ -265,6 +282,8 @@ DRAWN = [
     ('TILE_NOW', 12, 12, tile_now), ('TILE_MUSIC', 12, 12, tile_music),
     ('TILE_LISTS', 12, 12, tile_lists), ('TILE_QUEUE', 12, 12, tile_queue),
     ('TILE_EQ', 12, 12, tile_eq), ('TILE_SETTINGS', 12, 12, tile_settings),
+    ('TILE_HEART', 12, 12, tile_heart), ('TILE_RECENT', 12, 12, tile_recent),
+    ('TILE_MOST', 12, 12, tile_most),
     ('BACK', 7, 12, back), ('WAVE', WAVE_PERIOD, WAVE_H, wave),
 ]
 

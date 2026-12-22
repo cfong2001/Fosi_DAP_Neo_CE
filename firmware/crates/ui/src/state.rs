@@ -61,6 +61,8 @@ pub struct AppState<'a> {
     pub settings: Settings,
     pub eq: EqView<'a>,
     pub playlists: &'a [Playlist<'a>],
+    /// The favourites there are, when the card can keep them.
+    pub favourites: Option<u16>,
     /// The Self-check screen's results.
     pub check: SelfCheck,
     /// The volume, 0 to [`VOLUME_MAX`].
@@ -483,6 +485,8 @@ pub struct NowPlaying<'a> {
     pub cover: Option<Cover<'a>>,
     /// The track has a cover that is not ready yet.
     pub cover_pending: bool,
+    /// The listener marked it.
+    pub favourite: bool,
     /// The track's lyrics, when it has them and they were read.
     pub lyrics: Option<Lyrics<'a>>,
 }
@@ -786,6 +790,27 @@ pub struct Playlist<'a> {
     pub stats: PlaylistStats,
 }
 
+/// The lists that fill themselves, ahead of the card's playlists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Auto {
+    Favourites,
+    Recent,
+    Most,
+}
+
+impl Auto {
+    /// In `neo_playback::marks::Auto` order.
+    pub const ALL: [Auto; 3] = [Auto::Favourites, Auto::Recent, Auto::Most];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Auto::Favourites => "Favourites",
+            Auto::Recent => "Recently added",
+            Auto::Most => "Most played",
+        }
+    }
+}
+
 /// What the interface asks the firmware to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -796,6 +821,11 @@ pub enum Command {
     /// Browse the music root.
     BrowseRoot,
     OpenPlaylist(usize),
+    /// Browse a list that fills itself, playing nothing yet.
+    OpenAuto(Auto),
+    /// Mark `library.entries[index]`, or with `None` the track playing, as
+    /// a favourite, or take the mark off. [`crate::Ui::marked`] answers.
+    Favourite(Option<usize>),
     TogglePause,
     Next,
     Prev,

@@ -14,7 +14,8 @@
 //! OK held is also a shift, until its long press fires: the wheel turned
 //! then gives [`Input::Letter`] (the jump by letter), and Vol+ or Vol-
 //! pressed then gives [`Input::WithOk`] (play next, add to queue), and so
-//! does Power (on Now Playing, the lyrics or the cover). Either
+//! does Power let go of again (on Now Playing, the lyrics or the cover).
+//! Power held down with OK gives [`Input::HoldWithOk`] (a favourite). Each
 //! makes OK's release silent and keeps its long press from firing, so OK
 //! alone, the wheel alone and the volume keys alone mean what they did.
 //!
@@ -114,8 +115,10 @@ pub enum Input {
     Long(Button),
     /// The wheel turned while OK was held.
     Letter(i8),
-    /// Vol+, Vol- or Power went down while OK was held.
+    /// Vol+ or Vol- went down while OK was held, or Power was pressed.
     WithOk(Button),
+    /// Power was held for a long press while OK was.
+    HoldWithOk,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -125,6 +128,8 @@ struct Held {
     fired: bool,
     /// OK held as a shift: the wheel or a volume key came with it.
     chord: bool,
+    /// When Power went down under the shift, until it means something.
+    power: Option<u32>,
 }
 
 /// Tracks the one button being held.
@@ -150,7 +155,11 @@ impl Gestures {
                 Some(Input::Letter(steps))
             }
             Raw::Wheel(steps) => Some(Input::Wheel(steps)),
-            Raw::Down(button @ (Button::VolUp | Button::VolDown | Button::Power)) if shift => {
+            Raw::Down(Button::Power) if shift => {
+                (held.fired, held.chord, held.power) = (true, true, Some(now));
+                None
+            }
+            Raw::Down(button @ (Button::VolUp | Button::VolDown)) if shift => {
                 (held.fired, held.chord) = (true, true);
                 Some(Input::WithOk(button))
             }
@@ -160,8 +169,17 @@ impl Gestures {
                     since: now,
                     fired: false,
                     chord: false,
+                    power: None,
                 };
                 None
+            }
+            // Power let go of under the shift, or OK before it.
+            Raw::Up(button @ (Button::Power | Button::Ok)) if held.power.is_some() => {
+                held.power = None;
+                if button == Button::Ok {
+                    self.held = Held::default();
+                }
+                Some(Input::WithOk(Button::Power))
             }
             // A volume key let go of under the shift.
             Raw::Up(button) if held.chord && held.button != Some(button) => None,
@@ -175,6 +193,13 @@ impl Gestures {
     /// Call on every frame: fires the long press of a button held long enough.
     pub fn tick(&mut self, now: u32) -> Option<Input> {
         let held = &mut self.held;
+        if held
+            .power
+            .is_some_and(|since| now.wrapping_sub(since) >= LONG_PRESS_MS)
+        {
+            held.power = None;
+            return Some(Input::HoldWithOk);
+        }
         let button = held.button?;
         if held.fired || now.wrapping_sub(held.since) < LONG_PRESS_MS {
             return None;

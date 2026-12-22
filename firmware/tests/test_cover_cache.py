@@ -187,7 +187,7 @@ def idx_cache(blocks):
     lbas = [tp.DATA + c - 2 for c in tw.chain(blocks, first)]
     head = blocks[lbas[0]]
     at, length = struct.unpack_from('<II', head, 56)
-    assert head[:4] == b'NIX2' and struct.unpack_from('<I', head, 4)[0] == 4, 'index version 4'
+    assert head[:5] == b'NIX2' and struct.unpack_from('<I', head, 4)[0] == 4, 'index version 4'
     assert at % 512 == 0 and length == 973 * 512 and at + length == size, (at, length, size)
     return at, lbas
 

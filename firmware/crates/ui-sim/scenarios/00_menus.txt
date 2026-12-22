@@ -24,5 +24,6 @@ press back
 wheel 1
 press ok                    # Playlists
 shot playlists
+wheel 3
 press ok                    # Road trip
 shot playlist_road_trip

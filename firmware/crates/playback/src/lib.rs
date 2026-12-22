@@ -47,6 +47,7 @@
 
 pub mod dsp;
 pub mod library;
+pub mod marks;
 pub mod output;
 pub mod settings;
 pub mod upnext;
