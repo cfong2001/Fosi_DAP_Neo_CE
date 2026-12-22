@@ -448,6 +448,8 @@ An album without a cover the firmware can show has its initial instead.
 
 **The pixels.** A small cover is 2,592 bytes, 4 bits a pixel (`crates/core/src/tile.rs`): blocks of 4 x 4 pixels, each two RGB565 colours and for each pixel one of them or of the two between. A frame reads them straight from that form (`Canvas::tile`). The four colours of a row of blocks are mixed once for its four rows of pixels. In `tests/test_motion.py` the longest frame of the grid's scroll takes 10.4 ms; mixing them for each row took 17.3 ms, over the 16.67 ms limit.
 
+A frame can still be late when the next track opens in the middle of a page's slide: core 0 waits for the card first, about 0.25 ms a read, and the longest such frame measured is 18.2 ms. It was so before the grid too (17.6 ms).
+
 **In RAM.** Twelve take the first 36,864 bytes of COVER, those on screen and the row the last move went toward. The player's cover gives COVER up as the grid opens, and comes back from the cover cache or a decode when it closes. A decode for the grid has the 35,336 bytes left, and its frames and slices are the same as the player's.
 
 **On the card.** `/NEOCE.IDX` ends with a region of slots of 3,072 bytes, at least two for each album: a power of two from 64 to 4,096, so 192 KB to 12 MB (`crates/cover/src/thumb.rs`). A slot holds whose cover it is, the identity of the album's first track as in the cover cache, two CRC-32s and the pixels, or says the album has none. A hash of the identity picks four slots in a row, and the cover is in one of them. The first sector is written last, and a slot that fails a checksum is a miss, so a power cut costs one cover. A card without room for the region has an index without it, and then covers decode each time.
