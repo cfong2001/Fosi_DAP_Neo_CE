@@ -113,22 +113,61 @@ pub fn encode(pixels: &[u16], (w, h): (usize, usize), row: usize, out: &mut [u8;
 /// Rows of blocks.
 pub const ROWS: usize = BLOCKS;
 
-/// Pixels from `x` on of the tile's row `y`, as many as `out` holds.
-#[inline]
-pub fn row(tile: &[u8], y: usize, x: usize, out: &mut [u16]) {
-    let blocks = &tile[y / 4 * BLOCKS * 8..][..BLOCKS * 8];
-    let (mut x, mut done) = (x, 0);
-    while done < out.len() && x < SIDE {
-        let b = &blocks[x / 4 * 8..][..8];
-        let four = choices(
-            u16::from_le_bytes([b[0], b[1]]),
-            u16::from_le_bytes([b[2], b[3]]),
-        );
-        let bits = b[4 + y % 4] >> (2 * (x % 4));
-        let n = (4 - x % 4).min(out.len() - done);
-        for (i, p) in out[done..done + n].iter_mut().enumerate() {
-            *p = four[usize::from(bits >> (2 * i) & 3)];
+/// The colours the blocks of one row choose from, kept for its four rows
+/// of pixels: mixing them is most of the work.
+pub struct Colours {
+    row: usize,
+    four: [[u16; 4]; BLOCKS],
+}
+
+impl Default for Colours {
+    fn default() -> Self {
+        Colours {
+            row: usize::MAX,
+            four: [[0; 4]; BLOCKS],
         }
-        (x, done) = (x + n, done + n);
+    }
+}
+
+/// Pixels from `x` on of the tile's row `y`, as many as `out` holds.
+/// `colours` starts as its default and stays with one tile.
+#[inline]
+pub fn row(tile: &[u8], y: usize, x: usize, colours: &mut Colours, out: &mut [u16]) {
+    let blocks = tile[y / 4 * BLOCKS * 8..][..BLOCKS * 8].chunks_exact(8);
+    if colours.row != y / 4 {
+        colours.row = y / 4;
+        for (four, b) in colours.four.iter_mut().zip(blocks.clone()) {
+            let end = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+            *four = choices(end(0), end(2));
+        }
+    }
+    let mut blocks = blocks.zip(&colours.four).skip(x / 4);
+    let four_of = |(b, four): (&[u8], &[u16; 4])| {
+        let bits = usize::from(b[4 + y % 4]);
+        [
+            four[bits & 3],
+            four[bits >> 2 & 3],
+            four[bits >> 4 & 3],
+            four[bits >> 6 & 3],
+        ]
+    };
+    // The end of a block that `x` is inside of, then whole blocks.
+    let mut out = out;
+    if !x.is_multiple_of(4)
+        && let Some(block) = blocks.next()
+    {
+        let px = four_of(block);
+        let n = (4 - x % 4).min(out.len());
+        let (head, rest) = out.split_at_mut(n);
+        head.copy_from_slice(&px[x % 4..][..n]);
+        out = rest;
+    }
+    for (to, block) in out.chunks_mut(4).zip(blocks) {
+        let px = four_of(block);
+        if let Ok(to) = <&mut [u16; 4]>::try_from(&mut *to) {
+            *to = px;
+        } else {
+            to.copy_from_slice(&px[..to.len()]);
+        }
     }
 }

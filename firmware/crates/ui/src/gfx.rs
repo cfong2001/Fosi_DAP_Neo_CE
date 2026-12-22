@@ -626,31 +626,30 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
             return;
         }
         let rr = i32::from(radius) * 16;
+        let (left, right) = (image.x + radius, image.right() - radius);
+        let from = (r.x - image.x) as usize;
+        let mut colours = neo_core::tile::Colours::default();
         for y in r.y..r.bottom() {
             let dy = (y - image.y) as usize;
-            let mut line = [0u16; SIDE];
-            let line = &mut line[..r.w as usize];
-            neo_core::tile::row(tile, dy, (r.x - image.x) as usize, line);
-            let cy = if y < image.y + radius {
-                Some(image.y + radius)
-            } else if y >= image.bottom() - radius {
-                Some(image.bottom() - radius)
-            } else {
-                None
-            };
             let out = &mut self.fb.row_mut(y)[r.x as usize..r.right() as usize];
-            let Some(cy) = cy else {
-                out.copy_from_slice(line);
+            let cy = if y < image.y + radius {
+                image.y + radius
+            } else if y >= image.bottom() - radius {
+                image.bottom() - radius
+            } else {
+                neo_core::tile::row(tile, dy, from, &mut colours, out);
                 continue;
             };
-            let (left, right) = (image.x + radius, image.right() - radius);
+            let mut line = [0u16; SIDE];
+            let line = &mut line[..r.w as usize];
+            neo_core::tile::row(tile, dy, from, &mut colours, line);
             for ((x, p), &own) in (r.x..).zip(out).zip(&*line) {
-                let a = if (left..right).contains(&x) {
-                    255
-                } else {
-                    let cx = if x < left { left } else { right };
-                    disc_alpha(x, y, i32::from(cx) * 16, i32::from(cy) * 16, rr)
-                };
+                if (left..right).contains(&x) {
+                    *p = own;
+                    continue;
+                }
+                let cx = if x < left { left } else { right };
+                let a = disc_alpha(x, y, i32::from(cx) * 16, i32::from(cy) * 16, rr);
                 *p = blend(*p, own, a);
             }
         }

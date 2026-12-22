@@ -1,4 +1,4 @@
-use neo_core::tile::{BYTES, ROWS, SIDE, encode, row};
+use neo_core::tile::{BYTES, Colours, ROWS, SIDE, encode, row};
 
 fn tile(pixels: &[u16], w: usize, h: usize) -> Vec<u8> {
     let mut out = [0u8; BYTES];
@@ -10,8 +10,9 @@ fn tile(pixels: &[u16], w: usize, h: usize) -> Vec<u8> {
 
 fn decoded(tile: &[u8]) -> Vec<u16> {
     let mut out = vec![0; SIDE * SIDE];
+    let mut colours = Colours::default();
     for (y, line) in out.chunks_exact_mut(SIDE).enumerate() {
-        row(tile, y, 0, line);
+        row(tile, y, 0, &mut colours, line);
     }
     out
 }
@@ -89,7 +90,7 @@ fn part_of_a_row_is_that_part() {
     for (x, n) in [(0, 1), (1, 70), (5, 3), (71, 1), (30, 42)] {
         for y in [0, 3, 41, 71] {
             let mut part = vec![0; n];
-            row(&tile, y, x, &mut part);
+            row(&tile, y, x, &mut Colours::default(), &mut part);
             assert_eq!(part, whole[y * SIDE + x..][..n]);
         }
     }
