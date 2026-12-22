@@ -15,7 +15,7 @@ CE is a firmware for the Fosi Audio DAP Neo, written in Rust, from scratch, and 
 | Text | 1-bit fonts | Barlow SemiBold with 16 grey levels. Cyrillic and CJK names draw |
 | Playlists | No `.m3u` support | `.m3u` and `.m3u8` files appear under Playlists |
 | Starting a track | Powers the DAC up at each start and waits 80 ms | Powers the DAC up at boot, muted, so no start waits |
-| EQ | No ReplayGain | 31 bands, 16 built-in curves and 8 of your own. ReplayGain, an automatic preamp and a 2 ms look-ahead limiter run on core 1. With the EQ off, the output is the decoded PCM bit for bit |
+| EQ | No ReplayGain | 31 bands, 16 built-in curves and 8 of your own. ReplayGain, an automatic preamp and a 2 ms look-ahead limiter run on core 1. Crossfeed for headphones in three strengths. With both off, the output is the decoded PCM bit for bit |
 | Clock | No clock on V137 | The clock chip sets the status bar's time. Settings sets the date, the time and 12 or 24-hour time |
 
 CE also adds these, which stock V137 lacks:
@@ -56,7 +56,7 @@ The firmware replaces module 0 of the stock V137 update package, the code that r
 
 Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in 20 Rust crates. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
 
-The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `6ee2bc322852f6a892c22ab6f606903c5e62c3dd7f8277917432e3e2390526e8`. A clean build reproduces it byte for byte.
+The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `32d9c79986a76be546c273c5aa428485df44a2fb58d1921b3f114123306b4d99`. A clean build reproduces it byte for byte.
 
 ## The Rust port
 

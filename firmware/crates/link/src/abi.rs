@@ -29,6 +29,7 @@ pub struct HostBlock {
     pub out_lead: u32,
     pub eq_warm: u32,
     pub hold: u32,
+    pub xf_level: u32,
 }
 
 /// Written only by core 1.

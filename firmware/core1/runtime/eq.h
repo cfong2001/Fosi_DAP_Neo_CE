@@ -3,6 +3,7 @@
  *
  * Core 1's page (CE_DSP_BLOCK, 4 KiB) holds the core-1 block, then the EQ:
  *   +0x100  the parameters in use, copied from the core-0 block
+ *   +0x3F0  the crossfeed's state (CE_XF_STATE), which outlives a reload
  *   +0x400  two 1 KiB sample buffers, one per channel
  *   +0xC00  the filter state (CE_EQ_STATE), which outlives a reload
  *
@@ -21,13 +22,16 @@
 /* `page` is core 1's page, the core-1 block at its start. */
 void ce_eq_init(const volatile ce_host_block *host, volatile ce_dsp_block *page);
 
+/* A stream opened: the crossfeed's corner at its rate, and none for mono. */
+void ce_eq_open(uint32_t rate, uint32_t channels);
+
 /* Takes the parameters core 0 has published, if they changed. 1 when those
  * in use are for segment `seg`; the first time for a segment, applies its
  * CE_EQ_RESET. */
 int ce_eq_take(uint32_t seg);
 
 /* 1 when the parameters in use change nothing: no bands, unity gain, no
- * crossfade and the limiter at unity gain. Frames the limiter still holds
+ * crossfade, no crossfeed and the limiter at unity gain. Frames the limiter still holds
  * (ce_eq_held) go out with ce_eq_flush before the bypass passes more. */
 int ce_eq_bypass(void);
 

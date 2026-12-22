@@ -4,7 +4,7 @@
 use neo_eq::presets::{self, Bank, Choice, Name, SLOTS};
 use neo_playback::Repeat;
 use neo_playback::dsp::Design;
-use neo_playback::dsp::{Preamp, RgMode};
+use neo_playback::dsp::{Cross, Preamp, RgMode};
 use neo_playback::settings::{BtDevice, MAX_BYTES, Path, ScopeKind, Settings, UsbMode};
 
 #[test]
@@ -39,6 +39,7 @@ fn every_setting_reads_back_and_the_file_keeps_its_length() {
     s.look.focus = false;
     s.look.dac_gain_high = true;
     s.look.balance = -7;
+    s.crossfeed = Cross::Medium;
     s.look.bluetooth = true;
     s.look.clock_24h = false;
     s.bt_device = Some(BtDevice {
@@ -213,6 +214,21 @@ fn the_dac_gain_and_balance_read_back_and_an_older_file_keeps_low_and_centre() {
     let len = s.write(&mut file).unwrap();
     let text = core::str::from_utf8(&file[..len]).unwrap();
     assert!(text.contains("\ndac-gain high\nbalance 12\n"), "{text}");
+}
+
+#[test]
+fn the_crossfeed_reads_back_and_is_off_by_default() {
+    assert_eq!(Settings::parse(b"neo-settings 1\n").crossfeed, Cross::Off);
+    for (name, cross) in ["off", "light", "medium", "strong"].iter().zip(Cross::ALL) {
+        let line = format!("crossfeed {name}\n");
+        let s = Settings::parse(format!("neo-settings 1\n{line}").as_bytes());
+        assert_eq!(s.crossfeed, cross);
+        let mut file = [0u8; MAX_BYTES];
+        let len = s.write(&mut file).unwrap();
+        assert!(core::str::from_utf8(&file[..len]).unwrap().contains(&line));
+    }
+    let bad = Settings::parse(b"neo-settings 1\ncrossfeed loud\n");
+    assert_eq!(bad.crossfeed, Cross::Off);
 }
 
 #[test]

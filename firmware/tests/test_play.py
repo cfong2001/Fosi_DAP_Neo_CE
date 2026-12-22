@@ -23,7 +23,7 @@ The image's own underrun count must be zero.
 Then OK pauses and resumes a replay without losing a sample, holding Vol+
 skips, the wheel sets the DAC volume, and the long press stops playback
 with stock's mute and power-down bytes before switching off. A pause, a
-resume, a skip and a start after a stop ramp the gain over 2 ms
+resume fade over 80 ms, a start after a stop ramps the gain over 2 ms
 (neo_playback::output): the words of a ramp must equal the reference
 scaled by exactly the documented ramp, and every other word must equal
 the reference as given (`match_ramped`).
@@ -67,9 +67,10 @@ from machine import CORE1_BUILD, OK_KEY, POWER_KEY, WHEEL_A, WHEEL_B  # noqa: E4
 
 VECTORS = FIRMWARE / 'core1' / 'build' / 'vectors'
 # Root entries in directory order: (8.3 name, vector or None for a text file).
+# The first lasts a second: a pause and a resume fade inside it.
 FILES = [
     ('README  TXT', None),
-    ('01FLAC  FLA', 'flac_44k1_s16_2ch_left'),
+    ('01FLAC  FLA', 'flac_44k1_s16_2ch'),
     ('02AAC   M4A', 'aac_square_44k1_2ch'),
     ('03MP3   MP3', 'l3_gap_1'),
     ('04WMA   WMA', 'wma2_short_44k1_2ch_128k'),
@@ -228,15 +229,15 @@ def match(played, cursor, expected, fade_rate=None):
     return at, None, f'word {lead + first} is {got[first]:#010x}, reference {body[first]:#010x}'
 
 
-# The output's ramps (crates/playback/src/output.rs): linear in Q15 over
-# RAMP_MS, frame k of a fade-out at UNIT - (k + 1) * step and of a fade-in
+# The output's ramps (crates/playback/src/output.rs): linear in Q24 over
+# RAMP_MS, or over FADE_MS for a pause and a resume, frame k of a fade-out at UNIT - (k + 1) * step and of a fade-in
 # at (k + 1) * step, clamped, step being UNIT over the ramp's frames.
-RAMP_MS, UNIT = 2, 1 << 15
+RAMP_MS, FADE_MS, UNIT = 2, 80, 1 << 24
 
 
-def ramp(rate):
-    """(frames, step) of a ramp at `rate`."""
-    frames = max(1, rate * RAMP_MS // 1000)
+def ramp(rate, ms=RAMP_MS):
+    """(frames, step) of a ramp of `ms` at `rate`."""
+    frames = max(1, rate * ms // 1000)
     step = -(-UNIT // frames)
     return -(-UNIT // step), step
 
@@ -245,7 +246,7 @@ def scale(word, bits, gain):
     """One I2S word through the gain, as the output's 24-bit words take it
     whatever the stream's depth."""
     signed = word - (1 << 32) if word >> 31 else word
-    return (((signed >> 8) * gain >> 15) << 8) & 0xFFFFFFFF
+    return (((signed >> 8) * gain >> 24) << 8) & 0xFFFFFFFF
 
 
 def match_ramped(played, cursor, expected, bits, rate):
@@ -253,13 +254,13 @@ def match_ramped(played, cursor, expected, bits, rate):
     and back in (a pause) anywhere, each ramp exactly as documented.
     Returns (begin, end, error, ramps)."""
     wpf = 2
-    frames, step = ramp(rate)
+    start_ramp, pause_ramp = ramp(rate), ramp(rate, FADE_MS)
     lead = next((i for i, w in enumerate(expected) if w), len(expected)) // wpf * wpf
     body = expected[lead:]
     zero = [0] * wpf
     frame = lambda seq, at: seq[at:at + wpf]  # noqa: E731
 
-    def fits(i, j, gain_of):
+    def fits(i, j, frames, gain_of):
         """Played from i is body from j through the ramp `gain_of(k)`."""
         for k in range(frames):
             want = [scale(w, bits, gain_of(k)) for w in frame(body, j + k * wpf)]
@@ -267,15 +268,15 @@ def match_ramped(played, cursor, expected, bits, rate):
                 return False
         return True
 
-    fade_out = lambda k: max(0, UNIT - (k + 1) * step)  # noqa: E731
-    fade_in = lambda k: min(UNIT, (k + 1) * step)  # noqa: E731
+    fade_out = lambda k: max(0, UNIT - (k + 1) * pause_ramp[1])  # noqa: E731
 
-    def fade_in_from(i, j):
+    def fade_in_from(i, j, kind):
         """Where a fade-in of body[j:] ends, if one starts at or a little
         before played[i] (its first frames may scale to silence)."""
+        frames, step = kind
         for back in range(frames + 1):
             at = i - back * wpf
-            if at >= 0 and fits(at, j, fade_in):
+            if at >= 0 and fits(at, j, frames, lambda k: min(UNIT, (k + 1) * step)):
                 return at + frames * wpf
         return None
 
@@ -285,10 +286,11 @@ def match_ramped(played, cursor, expected, bits, rate):
     i -= (i - cursor) % wpf
     begin, j, ramps = i, 0, 0
     if frame(played, i) != frame(body, 0):
-        end = fade_in_from(i, 0)
+        end = fade_in_from(i, 0, start_ramp)
         if end is None:
             return begin, None, 'neither the reference nor a fade-in of it at its start', 0
-        i, j, ramps = end, frames * wpf, 1
+        i, j, ramps = end, start_ramp[0] * wpf, 1
+    frames = pause_ramp[0]
     while j < len(body):
         if i + wpf > len(played):
             return begin, None, f'only {j} of {len(body)} words played', ramps
@@ -298,7 +300,7 @@ def match_ramped(played, cursor, expected, bits, rate):
         # A fade-out starts here, or a few frames back (its first frames
         # may round to the samples as given).
         for back in range(frames + 1):
-            if j - back * wpf >= 0 and fits(i - back * wpf, j - back * wpf, fade_out):
+            if j - back * wpf >= 0 and fits(i - back * wpf, j - back * wpf, frames, fade_out):
                 i, j = i + (frames - back) * wpf, j + (frames - back) * wpf
                 break
         else:
@@ -309,7 +311,7 @@ def match_ramped(played, cursor, expected, bits, rate):
             return begin, i, None, ramps + 1
         while i < len(played) and frame(played, i) == zero:
             i += wpf
-        end = fade_in_from(i, j)
+        end = fade_in_from(i, j, pause_ramp)
         if end is None:
             return begin, None, f'no fade-in after the hold at word {lead + j}', ramps
         i, j, ramps = end, j + frames * wpf, ramps + 2
@@ -415,6 +417,9 @@ def main():
 
     check_controls(clock, refs)
     print(f'stack: {board.stack_used()} of 16384 bytes used')
+    for vector in NESTED_ORDER:
+        if vector not in refs:
+            refs[vector] = reference(vector)
     check_library(raw, refs)
     print(f'test_play: passed in {time.monotonic() - started:.0f} s')
 
@@ -425,11 +430,11 @@ def nonzero_from(board, start):
 
 def silent_after(board, start, ms):
     """The DMA plays on for `ms` from `start` (a word index) with nothing
-    but silence once the fade-out (two halves and a ramp) is through."""
+    but silence once the fade-out (two halves and FADE_MS) is through."""
     for _ in range(ms):
         board.lap(LAP_LIMIT)
     words = [w for w, _ in board.played[start:]]
-    fade = 2 * 512 + 2 * 96 * 2
+    fade = 2 * 512 + 2 * 96 * FADE_MS
     return len(words) > fade and not any(words[fade:])
 
 
@@ -445,8 +450,8 @@ def check_controls(clock, refs):
     replay = len(board.played)
     press(clock, OK_KEY)
     clock.until(lambda: len(nonzero_from(board, replay)) > 3000, 3000, 'replay')
-    # OK pauses: the gain ramps down and the DMA plays silence; OK again
-    # ramps back in where it stopped.
+    # OK pauses: the sound fades out and the DMA plays silence; OK again
+    # fades back in where it stopped.
     press(clock, OK_KEY)
     assert report(board)[0] == 2, 'OK did not pause'
     assert silent_after(board, len(board.played), 200), 'sound went on while paused'
@@ -505,7 +510,7 @@ def check_controls(clock, refs):
     assert tail == MUTE + PCM_MUTE + down, f'power off did not mute and power down as stock: {tail}'
     assert board.word(machine.SOFTRST3) == machine.CORE1_HOLD, 'core 1 not held at power off'
     print('controls: OK replays the queue; a pause and resume inside the first file loses no '
-          'sample (equal to emu.py but for its 2 ms ramps); holding Vol+ skips to the next file; '
+          'sample (equal to emu.py but for its 80 ms fades); holding Vol+ skips to the next file; '
           'the wheel sets the DAC volume; the long press mutes, powers the DAC down as stock and '
           'holds core 1')
 
@@ -662,14 +667,38 @@ class Limiter:
         return out
 
 
-def dsp(pcm, bits, channels, bands, gain, state, rate, line=256, end=True):
+# The crossfeed's strengths (neo_playback::dsp::Cross::level) and constants
+# (ce_core1_abi.h).
+CROSS = {'light': 32888, 'medium': 43760, 'strong': 48929}
+XF_CORNER = 4398
+
+
+def crossfeed(frames, level, rate, state):
+    """neo_playback::dsp::Crossfeed, restated, at a steady `level`: the
+    side through a one-pole low-pass, off the left and onto the right."""
+    corner, limit = (XF_CORNER << 16) // (rate + XF_CORNER), 1 << 29
+    side, rest = state.setdefault('cross', (0, 0))
+    out = []
+    for left, right in frames:
+        acc = ((left - right >> 1) - side) * corner + rest
+        side, rest = side + (acc >> 16), acc & 0xFFFF
+        cross = side * level >> 16
+        out.append([max(-limit, min(limit - 1, v)) for v in (left - cross, right + cross)])
+    state['cross'] = side, rest
+    return out
+
+
+def dsp(pcm, bits, channels, bands, gain, state, rate, line=256, end=True, cross=0):
     """neo_playback::dsp::Dsp::process, restated: the gain stage in Q4.28,
     then Direct Form I biquads in Q2.30 sharing histories, second-order
-    error feedback, saturation at 2^29; then the `Limiter`, on through
+    error feedback, saturation at 2^29; then the `crossfeed` at strength
+    `cross`; then the `Limiter`, on through
     `state` and flushed when the stream `end`s."""
     unity, limit, mask = 1 << 28, 1 << 29, (1 << 30) - 1
     lim = state.setdefault('lim', Limiter())
-    if not bands and gain == unity and lim.idle():
+    if channels == 1:
+        cross = 0
+    if not bands and gain == unity and not cross and lim.idle():
         return pcm
     lim.open(rate, line)
     width = bits // 8
@@ -693,6 +722,8 @@ def dsp(pcm, bits, channels, bands, gain, state, rate, line=256, end=True):
                 x, x1, x2 = y, y1, y2
             frame[ch] = x
         xs.append(frame)
+    if cross:
+        xs = crossfeed(xs, cross, rate, state)
     samples = lim.run(xs, width, channels) + (lim.flush(width, channels) if end else [])
     return b''.join(v.to_bytes(width, 'little', signed=True) for v in samples)
 

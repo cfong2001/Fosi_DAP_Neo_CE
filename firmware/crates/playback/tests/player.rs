@@ -3,7 +3,8 @@
 
 use neo_link::{Chunk, Codec, Eq, Event, Flush, Format, LinkError, Micros, Status, Tag};
 use neo_playback::dsp::{
-    Design, Dsp, EqSettings, Preamp, ReplayGain, RgMode, RgSettings, replay_gain, times, to_q28,
+    Cross, Design, Dsp, EqSettings, Preamp, ReplayGain, RgMode, RgSettings, replay_gain, times,
+    to_q28,
 };
 use neo_playback::{Clock, Core1, Error, Notice, Player, Queue, Repeat, Sink, Stage, Transport};
 use std::collections::VecDeque;
@@ -316,6 +317,8 @@ struct TestSink {
     /// Each change asked for while something was pending, and the bytes
     /// pending then.
     changes: Vec<(Format, usize)>,
+    /// Polls a pause still fades for: it plays on through them.
+    fade: u32,
     /// Plays 200 bytes per poll, slower than core 1 decodes.
     slow: bool,
 }
@@ -342,6 +345,9 @@ impl Sink for TestSink {
     }
     fn pause(&mut self, paused: bool) {
         self.paused = paused;
+    }
+    fn fading(&self) -> bool {
+        self.fade > 0
     }
     fn flush(&mut self) {
         self.pending.clear();
@@ -622,6 +628,68 @@ fn pause_holds_and_stop_then_play_restarts_the_track() {
     run_until(&mut p, &mut notices, |_| false);
     let after = &p.sink().played[played_before..];
     assert_eq!(after, [pcm(&a, 0..4000), pcm(&b, 0..100)].concat());
+}
+
+/// While a pause fades out the sink still plays, so the player still
+/// writes; then it holds, and the resume loses no frame.
+#[test]
+fn a_fading_pause_is_fed_until_it_is_silent() {
+    let a = track(1, Codec::Wav, F8K, 4000);
+    let mut p = player(vec![Some(a)]);
+    let mut notices = Vec::new();
+    p.play();
+    run_until(&mut p, &mut notices, |p| p.position().1 >= 1000);
+    p.sink_mut().fade = 3;
+    p.pause();
+    let at = p.position().1;
+    for _ in 0..3 {
+        p.poll();
+        let sink = p.sink_mut();
+        sink.fade -= 1;
+        let n = sink.pending.len().min(1000);
+        assert!(n > 0, "the fade ran dry");
+        sink.played
+            .extend(sink.pending.drain(..n).collect::<Vec<_>>());
+    }
+    let held = p.position().1;
+    assert!(held > at);
+    for _ in 0..50 {
+        step(&mut p, &mut notices);
+    }
+    assert_eq!(p.position().1, held, "then it holds");
+    p.play();
+    run_until(&mut p, &mut notices, |_| false);
+    assert!(p.sink().played == pcm(&a, 0..4000));
+}
+
+#[test]
+fn the_filters_cost_counts_the_limiter_and_the_crossfeed() {
+    let cost = |cross, enabled, gain: i32| {
+        let mut p = player(vec![Some(track(1, Codec::Wav, F44, 4000))]);
+        p.queue_mut().1 = vec![ReplayGain {
+            track_gain: Some(gain),
+            ..ReplayGain::default()
+        }];
+        p.set_eq(EqSettings {
+            enabled,
+            gains: [10; 31],
+            preamp: Preamp::Auto,
+        });
+        p.set_replay_gain(RgSettings {
+            mode: RgMode::Track,
+            preamp: 0,
+            clip_protect: true,
+        });
+        p.set_crossfeed(cross);
+        p.play();
+        run_until(&mut p, &mut Vec::new(), |p| p.position().1 >= 1000);
+        p.filter_cost()
+    };
+    assert_eq!(cost(Cross::Off, false, 0), 0, "nothing runs");
+    assert_eq!(cost(Cross::Off, false, -3000), 4);
+    assert_eq!(cost(Cross::Light, false, 0), 6);
+    assert_eq!(cost(Cross::Off, true, 0), 31);
+    assert_eq!(cost(Cross::Strong, true, 0), 33);
 }
 
 #[test]

@@ -140,8 +140,10 @@ fn load_places_the_image_zeroes_the_blocks_and_releases() {
     let mut fake = Fake::new(Boot::Silent);
     fake.set(CE_HOST_BLOCK + 0x100, 0xDEAD);
     fake.set(CE_DSP_BLOCK + 0x800, 0xBEEF);
-    // The EQ's filter state runs on across a reload: left as it is.
+    // The filter state of the EQ and the crossfeed runs on across a
+    // reload: left as it is.
     fake.set(CE_EQ_STATE + CE_EQ_STATE_BYTES - 4, 0x5EED);
+    fake.set(CE_XF_STATE, 0xFEED);
     let mut link: TestLink = Link::new(fake);
     let img = image(0x1234);
     let program = link.load(&mut img.as_slice(), 0).unwrap();
@@ -153,10 +155,12 @@ fn load_places_the_image_zeroes_the_blocks_and_releases() {
     let at = |addr: u32| (addr - BASE) as usize;
     let state = at(CE_EQ_STATE)..at(CE_EQ_STATE + CE_EQ_STATE_BYTES);
     assert!(
-        fake.mem[at(CE_HOST_BLOCK)..state.start]
+        fake.mem[at(CE_HOST_BLOCK)..at(CE_XF_STATE)]
             .iter()
+            .chain(&fake.mem[at(CE_XF_STATE + CE_XF_STATE_BYTES)..state.start])
             .all(|&b| b == 0)
     );
+    assert_eq!(&fake.mem[at(CE_XF_STATE)..][..4], &0xFEEDu32.to_le_bytes());
     assert!(
         fake.mem[state.end..at(CE_DSP_BLOCK + CE_BLOCK_SIZE)]
             .iter()
@@ -286,6 +290,7 @@ fn the_eq_goes_to_the_segment_core_1_writes() {
         gain: 0x0800_0000,
         bands: &[[1, 2, 3, -2, 5], [6, 7, 8, -7, 10]],
         warm: 0,
+        crossfeed: 0x8000,
     };
     assert!(!link.set_eq(&eq(true)), "no segment yet");
     link.filter_streams(true);
@@ -318,6 +323,7 @@ fn the_eq_goes_to_the_segment_core_1_writes() {
     ]
     .map(|ofs| host(&mut link, ofs));
     assert_eq!(fields, [4, 1, CE_EQ_RESET, 0x0800_0000, 2]);
+    assert_eq!(host(&mut link, CE_HOST_OFS_XF_LEVEL), 0x8000);
     let coefs: Vec<i32> = (0..10)
         .map(|i| host(&mut link, CE_HOST_OFS_EQ_COEF + 4 * i) as i32)
         .collect();

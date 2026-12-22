@@ -53,7 +53,7 @@ pub mod upnext;
 
 #[cfg(doc)]
 use dsp::Dsp;
-use dsp::{Design, EqSettings, ReplayGain, RgSettings, UNITY, replay_gain, times, to_q28};
+use dsp::{Cross, Design, EqSettings, ReplayGain, RgSettings, UNITY, replay_gain, times, to_q28};
 use neo_eq::Biquad;
 use neo_link::{
     Chunk, Codec, Eq, Event, Fifo, Flush, Format, Link, LinkError, Micros, Port, Reader, Status,
@@ -155,6 +155,11 @@ pub trait Sink {
     /// Bytes written and not yet played.
     fn pending(&self) -> usize;
     fn pause(&mut self, paused: bool);
+    /// A pause is still fading out: the player goes on writing, so the
+    /// fade does not run dry.
+    fn fading(&self) -> bool {
+        false
+    }
     /// Drops what is pending.
     fn flush(&mut self);
     fn set_volume(&mut self, volume: u8);
@@ -316,6 +321,7 @@ pub struct Player<C: Core1, S, Q, K> {
     failures: usize,
     sink_format: Option<Format>,
     eq: EqSettings,
+    cross: Cross,
     rg: RgSettings,
     repeat: Repeat,
     /// Designs come from [`Player::install_design`], not from here.
@@ -378,6 +384,7 @@ where
             failures: 0,
             sink_format: None,
             eq: EqSettings::FLAT,
+            cross: Cross::Off,
             rg: RgSettings::OFF,
             repeat: Repeat::Off,
             defer: false,
@@ -684,6 +691,14 @@ where
         self.apply_gain();
     }
 
+    /// The crossfeed, on the PCM core 1 decodes from now on.
+    pub fn set_crossfeed(&mut self, cross: Cross) {
+        if self.cross != cross {
+            self.cross = cross;
+            self.apply_gain();
+        }
+    }
+
     pub fn set_repeat(&mut self, repeat: Repeat) {
         self.repeat = repeat;
     }
@@ -695,6 +710,16 @@ where
     /// The gain stage (Q4.28) and the number of bands handed to core 1 last.
     pub fn eq_in_use(&self) -> (i32, usize) {
         (self.gain, self.bands)
+    }
+
+    /// What core 1's filters cost, in EQ bands: the bands, two for the
+    /// crossfeed, and with no bands, four for the gain stage, the limiter
+    /// and the dither, which any filter brings (beside bands,
+    /// `EQ_BAND_COST` covers them). For the clock core 1 needs.
+    pub fn filter_cost(&self) -> usize {
+        let cross = 2 * usize::from(self.cross != Cross::Off);
+        let rest = 4 * usize::from(self.bands == 0 && (cross > 0 || self.gain != UNITY));
+        self.bands + cross + rest
     }
 
     /// Leaves EQ designs to [`Player::install_design`].
@@ -812,6 +837,7 @@ where
         }
         let rate = self.last_format.map_or(0, |f| f.rate);
         let eq = Eq {
+            crossfeed: self.cross.level(),
             reset,
             gain,
             bands: &bands[..active.len()],
@@ -888,7 +914,8 @@ where
         }
         self.sink
             .reserve(self.deep && self.lead_ms == 0 || matches!(self.stage, Stage::Reloading(_)));
-        if self.transport == Transport::Playing {
+        let fading = self.transport == Transport::Paused && self.sink.fading();
+        if self.transport == Transport::Playing || fading {
             self.drain();
         }
     }

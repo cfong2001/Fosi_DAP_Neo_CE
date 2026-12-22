@@ -27,8 +27,8 @@
 //! urgent on core 0, refills the half that just played from the staging
 //! queue ([`refill`], `neo_playback::output`). A half lasts about 2.9 ms
 //! (128 frames to 48 kHz, 256 to 96 kHz, 512 above), so a pause, a
-//! resume or a skip, which ramp the gain there over 2 ms, is heard within
-//! two halves. The engine keeps [`TARGET_MS`] staged, which covers what
+//! resume or a skip, which fade there, starts to be heard within two
+//! halves. The engine keeps [`TARGET_MS`] staged, which covers what
 //! can hold it off (the thread's longest lock); before a program reload,
 //! when core 1's PCM must all move out first, it takes up to its 64 KiB
 //! (85 ms at 96 kHz and 24 bits), so the reload stays gapless.
@@ -59,7 +59,7 @@
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use neo_hal::board as pins;
 use neo_hal::dac::{self, Balance, Filter, Gain, Sequence, Settings, Step, Volume};
@@ -69,7 +69,7 @@ use neo_hal::i2s::{self, Rate};
 use neo_hal::{Bus, dma_irq, i2c, nvic};
 use neo_link::Format;
 use neo_playback::Sink;
-use neo_playback::output::{Feed, Staging, Width};
+use neo_playback::output::{FADE_MS, Feed, Staging, Want, Width};
 use neo_playback::settings::Look;
 
 use crate::board::{self, Board};
@@ -162,9 +162,9 @@ impl Rising {
     }
 }
 
-/// The engine asks for a hold (a pause) rather than play. False, so it
-/// lives in .bss.
-static HOLD: AtomicBool = AtomicBool::new(false);
+/// What the engine asks of the refill, a [`Want`]: to play (0, so it lives
+/// in .bss), or a hold.
+static WANT: AtomicU8 = AtomicU8::new(Want::Play as u8);
 /// Words in the two halves that came from the queue, not padding.
 static IN_RING: AtomicU32 = AtomicU32::new(0);
 /// A refill ran out while a stream played.
@@ -236,7 +236,14 @@ pub fn refill() {
         words.fill(0);
         Default::default()
     } else {
-        feed.fill(words, &STAGED, !HOLD.load(Ordering::Acquire))
+        const PAUSE: u8 = Want::Pause as u8;
+        const MUTE: u8 = Want::Mute as u8;
+        let want = match WANT.load(Ordering::Acquire) {
+            PAUSE => Want::Pause,
+            MUTE => Want::Mute,
+            _ => Want::Play,
+        };
+        feed.fill(words, &STAGED, want)
     };
     ring.real[done] = filled.words as u32;
     IN_RING.store(ring.real[0] + ring.real[1], Ordering::Release);
@@ -276,7 +283,7 @@ enum Run {
     Running,
 }
 
-/// From a hold to silence in the ring: the rest of the half playing and
+/// From a [`Want::Mute`] to silence in the ring: the rest of the half playing and
 /// the half already queued (2.9 ms each at most), then the next one's 2 ms
 /// ramp, 7.8 ms in all; 2 ms of silence before the DAC mutes.
 const HOLD_MS: u32 = 10;
@@ -457,7 +464,7 @@ impl Output {
         let bus = &mut self.bus;
         let playing = self.run == Run::Running;
         if playing {
-            HOLD.store(true, Ordering::Release);
+            WANT.store(Want::Mute as u8, Ordering::Release);
             bus.delay_ms(HOLD_MS);
         }
         let _ = dac::mute(bus, true);
@@ -465,8 +472,13 @@ impl Output {
         self.dac_gain = self.gain;
         if playing {
             let _ = dac::mute(bus, false);
-            HOLD.store(self.paused, Ordering::Release);
+            self.want();
         }
+    }
+
+    fn want(&self) {
+        let want = if self.paused { Want::Pause } else { Want::Play };
+        WANT.store(want as u8, Ordering::Release);
     }
 
     /// -12 (left louder) to 12 dB between the channels.
@@ -687,7 +699,7 @@ impl Sink for Output {
         words / WPF * self.frame_bytes() as usize
     }
 
-    /// A pause ramps down and holds, with the DMA running on silence, so
+    /// A pause fades out and holds, with the DMA running on silence, so
     /// a resume is heard within a half too; after [`PARK_MS`] with the
     /// screen dark the output parks, and starts on silence again when the
     /// screen lights.
@@ -696,7 +708,12 @@ impl Sink for Output {
             self.paused_at = board::now_ms();
         }
         self.paused = paused;
-        HOLD.store(paused, Ordering::Release);
+        self.want();
+    }
+
+    /// While the fade runs, and until the half it ends in has been filled.
+    fn fading(&self) -> bool {
+        self.run == Run::Running && board::now_ms().wrapping_sub(self.paused_at) < FADE_MS + HOLD_MS
     }
 
     /// Ramps down what plays and drops the rest; the DMA runs on, so what

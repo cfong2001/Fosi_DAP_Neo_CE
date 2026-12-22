@@ -138,6 +138,16 @@
 #define CE_EQ_STATE 0x01021C00        /* in the core-1 page: x1 x2, then y1 y2 e1 e2 per band, per channel; then the bands it ran with, the limiter's gain and the dither's generator */
 #define CE_EQ_STATE_BYTES 0x00000400
 
+/* The crossfeed on core 1, between the EQ and the limiter (ABI.md
+ * "Crossfeed"). Core 0 gives its strength in xf_level, Q16; 0 is none. Its
+ * state, the strength in use, the low-passed side and its remainder, sits
+ * just under the EQ's buffers and outlives a reload as the EQ's does. */
+#define CE_XF_STATE 0x010213F0
+#define CE_XF_STATE_BYTES 0x00000010
+#define CE_XF_SHIFT 16
+#define CE_XF_CORNER 4398             /* the low-pass corner, 700 Hz, in radians a second */
+#define CE_XF_STEP 64                 /* the strength moves this much a frame at most */
+
 /* After the EQ, a filtered stream passes a look-ahead peak limiter, then
  * TPDF dither and rounding to its depth (ABI.md "Limiter"). The limiter
  * holds rate / CE_LIM_RATE_DIV frames (2 ms), at most CE_LIM_FRAMES_MAX
@@ -172,7 +182,8 @@
 #define CE_HOST_OFS_OUT_LEAD 0x2AC
 #define CE_HOST_OFS_EQ_WARM 0x2B0
 #define CE_HOST_OFS_HOLD 0x2B4
-#define CE_HOST_BYTES 0x2B8
+#define CE_HOST_OFS_XF_LEVEL 0x2B8
+#define CE_HOST_BYTES 0x2BC
 
 #define CE_DSP_OFS_MAGIC 0x00
 #define CE_DSP_OFS_ABI_VERSION 0x04
@@ -247,6 +258,7 @@ typedef struct ce_host_block {
 	uint32_t out_lead;     /* most PCM bytes core 1 keeps ahead of out_tail, 0 for the whole ring */
 	uint32_t eq_warm;      /* frames a change within a segment runs unheard first, 0 for CE_EQ_FADE_WARM */
 	uint32_t hold;         /* nonzero: core 1 sleeps at its next wait until it is 0 again (a clock change) */
+	uint32_t xf_level;     /* the crossfeed's strength, Q16, 0 for none; written with the EQ fields */
 } ce_host_block;
 
 /* Written only by core 1, except that core 0 zeroes it while core 1 is in reset. */
@@ -307,6 +319,7 @@ CE_CHECK_OFS(ce_host_block, eq_coef, CE_HOST_OFS_EQ_COEF);
 CE_CHECK_OFS(ce_host_block, out_lead, CE_HOST_OFS_OUT_LEAD);
 CE_CHECK_OFS(ce_host_block, eq_warm, CE_HOST_OFS_EQ_WARM);
 CE_CHECK_OFS(ce_host_block, hold, CE_HOST_OFS_HOLD);
+CE_CHECK_OFS(ce_host_block, xf_level, CE_HOST_OFS_XF_LEVEL);
 _Static_assert(sizeof(ce_host_block) == CE_HOST_BYTES, "ce_host_block size");
 
 CE_CHECK_OFS(ce_dsp_block, magic, CE_DSP_OFS_MAGIC);
@@ -359,6 +372,8 @@ _Static_assert(CE_HOST_BYTES <= CE_BLOCK_SIZE && CE_DSP_BYTES <= CE_BLOCK_SIZE, 
 _Static_assert(CE_CODEC_COUNT <= 32, "codec_mask has 32 bits");
 _Static_assert(CE_EQ_STATE >= CE_DSP_BLOCK + CE_DSP_BYTES && CE_EQ_STATE + CE_EQ_STATE_BYTES <= CE_DSP_BLOCK + CE_BLOCK_SIZE,
 	       "the EQ state sits in the core-1 page, after the core-1 block");
+_Static_assert(CE_XF_STATE >= CE_DSP_BLOCK + CE_DSP_BYTES && CE_XF_STATE + CE_XF_STATE_BYTES <= CE_EQ_STATE,
+	       "the crossfeed's state sits in the core-1 page, under the EQ's");
 _Static_assert(CE_EQ_STATE_BYTES >= 2 * 4 * (2 + 4 * CE_EQ_BANDS_MAX) + 3 * 4,
 	       "the EQ state holds two channels, the bands, the limiter's gain and the dither's generator");
 #endif /* __ASSEMBLER__ */

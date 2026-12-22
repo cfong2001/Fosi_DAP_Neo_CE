@@ -27,6 +27,13 @@ DAC's gain and balance.
    to the card, and a second boot on that card powers the DAC up with the
    low gain, unchanged after, and the volumes 6 steps apart the other way.
 
+3. The crossfeed. A 96 kHz, 24-bit stereo WAV with a different tone on each
+   channel plays with `crossfeed strong` and the EQ off: every word must
+   equal test_play's model (`crossfeed`, then the limiter and dither).
+   Then the crossfeed goes off through the interface (Settings, two rows
+   past Output gain) while the tones play: from then on, once what core 1
+   had ahead has played, the words are the file's own again, bit for bit.
+
 Needs: ./build.sh (out/neo.img, target/core1).
 
 Usage: python3 firmware/tests/test_quality.py [image]
@@ -221,12 +228,51 @@ def gain_and_balance(raw):
           f'wrote the low gain once and the same volumes')
 
 
+def crossfeed(raw):
+    rate, seconds = 96000, 5
+    pcm = bytearray()
+    for n in range(rate * seconds):
+        for hz, peak in ((220, 6_000_000), (331, 4_000_000)):
+            pcm += round(peak * math.sin(2 * math.pi * hz * n / rate)).to_bytes(3, 'little', signed=True)
+    pcm = bytes(pcm)
+    dev = Device(raw, [('NEOCE.CFG', cfg('crossfeed strong', 'repeat off', 'last /Wide.wav')),
+                       ('Wide.wav', wav(pcm, rate, 24, 2))])
+    board = dev.board
+    dev.until(lambda: any(w for w, _ in board.played), 4000, 'the tones')
+    # Settings, then Crossfeed: strong, then off.
+    for line in ('wheel 5', 'press ok', 'wheel 14'):
+        dev.step(line)
+    changed_at = len(board.played)
+    dev.step('press ok')
+    dev.until(lambda: tp.report(board)[4], 1000 * seconds + 1000, 'the end of the stream')
+    assert tp.report(board)[2] == 0, f'{tp.report(board)[2]} underruns'
+    played = [w for w, _ in board.played]
+    first = next(i for i, w in enumerate(played) if w) // 2 * 2
+    # The model, over what played before the change; the first frame of the
+    # file is silence but for its dither.
+    crossed = changed_at - first
+    out = tp.dsp(pcm[:crossed * 3 + 6000], 24, 2, [], 1 << 28, {}, rate, end=False, cross=tp.CROSS['strong'])
+    words = tp.i2s_words(out, 24, 2)
+    lead = next(i for i, w in enumerate(words) if w) // 2 * 2
+    same = next((i for i, (a, b) in enumerate(zip(played[first:], words[lead:])) if a != b), len(words))
+    assert same >= crossed - lead, f'word {same} of {crossed} differs from the model'
+    given = tp.i2s_words(pcm, 24, 2)
+    tail = given[-2 * rate:]
+    at = max(i for i, w in enumerate(played) if w) + 1
+    at += (at - first) % 2
+    end = next((e for e in range(at - 8, at + 9) if played[e - len(tail):e] == tail), None)
+    assert end is not None, 'the last second is not the file bit for bit after the crossfeed went off'
+    print(f'crossfeed: strong at 96 kHz, 24 bits, {crossed} words equal to the model; off while playing, '
+          f'and the last second is the file bit for bit; no underrun')
+
+
 def main():
     path = Path(sys.argv[1]) if len(sys.argv) > 1 else FIRMWARE / 'out' / 'neo.img'
     raw = path.read_bytes()
     started = time.monotonic()
     limiter(raw)
     gain_and_balance(raw)
+    crossfeed(raw)
     print(f'test_quality: passed in {time.monotonic() - started:.0f} s')
 
 

@@ -6,8 +6,8 @@ use crate::abi::{
     CE_DSP_BLOCK, CE_DSP_MAGIC, CE_EQ_BANDS_MAX, CE_EQ_COEFS, CE_EQ_RESET, CE_EQ_STATE,
     CE_EQ_STATE_BYTES, CE_ERR_IO, CE_FRAMES_UNKNOWN, CE_HOST_BLOCK, CE_MB_A2B_CMD0, CE_MB_A2B_DAT0,
     CE_MB_B2A_CMD0, CE_MB_B2A_DAT0, CE_MB_B2A_STATUS, CE_MB_BASE, CE_MB_CHANNEL0, CE_MB_KICK,
-    CE_MB_READY, CE_OK, CE_OPEN_EQ, CE_OPEN_RAISE, CE_STATE_FAULT, CE_STATE_IDLE, Codec, Format,
-    Status, dsp, host,
+    CE_MB_READY, CE_OK, CE_OPEN_EQ, CE_OPEN_RAISE, CE_STATE_FAULT, CE_STATE_IDLE, CE_XF_STATE,
+    CE_XF_STATE_BYTES, Codec, Format, Status, dsp, host,
 };
 use crate::image::{CRC_FIELD, Crc32, HEADER_END, ImageError, Program};
 use crate::{Fifo, Micros, Port, Reader};
@@ -142,6 +142,8 @@ pub struct Eq<'a> {
     /// crossfades to it, 0 for `CE_EQ_FADE_WARM`: long enough, and the
     /// change's filters settle on the signal first.
     pub warm: u32,
+    /// The crossfeed's strength, Q16, 0 for none (ABI.md "Crossfeed").
+    pub crossfeed: u32,
 }
 
 /// Bands core 1 runs at most.
@@ -313,6 +315,7 @@ impl<P: Port, R: Reader> Link<P, R> {
         p.write32(host!(eq_gain), eq.gain as u32);
         p.write32(host!(eq_bands), bands.len() as u32);
         p.write32(host!(eq_warm), eq.warm);
+        p.write32(host!(xf_level), eq.crossfeed);
         for (k, band) in bands.iter().enumerate() {
             for (i, &c) in band.iter().enumerate() {
                 let at = host!(eq_coef) + 4 * (k as u32 * CE_EQ_COEFS + i as u32);
@@ -489,10 +492,13 @@ impl<P: Port, R: Reader> Link<P, R> {
         if crc.finish() != program.crc32 {
             return Err(self.fail_load(ImageError::Crc));
         }
-        // Both blocks, but not the EQ's state, which runs on across a reload.
+        // Both blocks, but not the EQ's and the crossfeed's state, which run
+        // on across a reload.
         for block in [CE_HOST_BLOCK, CE_DSP_BLOCK] {
             for at in (block..block + CE_BLOCK_SIZE).step_by(4) {
-                if !(CE_EQ_STATE..CE_EQ_STATE + CE_EQ_STATE_BYTES).contains(&at) {
+                if !(CE_EQ_STATE..CE_EQ_STATE + CE_EQ_STATE_BYTES).contains(&at)
+                    && !(CE_XF_STATE..CE_XF_STATE + CE_XF_STATE_BYTES).contains(&at)
+                {
                     self.port.write32(at, 0);
                 }
             }

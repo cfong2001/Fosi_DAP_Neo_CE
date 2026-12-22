@@ -369,6 +369,7 @@ static ce_status cmd_open(void)
 		}
 	}
 	ce_lim_open(rate);
+	ce_eq_open(rate, format.channels);
 	dsp->sample_rate = rate;
 	dsp->channels = format.channels;
 	dsp->bits = format.bits;

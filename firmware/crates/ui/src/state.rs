@@ -651,6 +651,37 @@ pub enum BtAutoOff {
     Never,
 }
 
+/// How much of each channel reaches the other ear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Crossfeed {
+    Off,
+    Light,
+    Medium,
+    Strong,
+}
+
+impl Crossfeed {
+    pub const ALL: [Crossfeed; 4] = [
+        Crossfeed::Off,
+        Crossfeed::Light,
+        Crossfeed::Medium,
+        Crossfeed::Strong,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Crossfeed::Off => "Off",
+            Crossfeed::Light => "Light",
+            Crossfeed::Medium => "Medium",
+            Crossfeed::Strong => "Strong",
+        }
+    }
+
+    pub fn next(self) -> Crossfeed {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub dac_filter: DacFilter,
@@ -667,6 +698,7 @@ pub struct Settings {
     pub gain_high: bool,
     /// -12 (left louder) to 12 (right louder) dB between the channels.
     pub balance: i8,
+    pub crossfeed: Crossfeed,
     /// The clock in 24-hour time; else with AM and PM.
     pub clock_24h: bool,
     /// Pages slide, lists glide and colours melt; else they change at once.
@@ -783,6 +815,7 @@ pub enum Command {
     SetDacFilter(DacFilter),
     SetGain(bool),
     SetBalance(i8),
+    SetCrossfeed(Crossfeed),
     SetPower(PowerProfile),
     SetMenu(Ground),
     SetPlayer(Ground),

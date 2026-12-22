@@ -1021,6 +1021,7 @@ fn lists<'a>(
                     Label::Str(if s.gain_high { "High" } else { "Low" }),
                 ),
                 SettingsItem::Balance => ("Balance", balance_name(s.balance)),
+                SettingsItem::Crossfeed => ("Crossfeed", Label::Str(s.crossfeed.name())),
                 SettingsItem::SelfCheck => ("Self-check", Label::Str("")),
             };
             let mut r = Row::new(Label::Str(label));

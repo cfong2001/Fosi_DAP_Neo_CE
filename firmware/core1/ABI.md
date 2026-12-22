@@ -303,6 +303,29 @@ of format. The rest of the core-1 page after the block is core 1's own
 (`runtime/eq.h`). Hosts that never set `CE_OPEN_EQ`, such as the harnesses,
 see no change.
 
+## Crossfeed
+
+Between the EQ and the limiter core 1 may cross the channels of a stereo
+stream (`runtime/eq.c`, `xf_run`; the model it must equal bit for bit is
+`neo_playback::dsp::Crossfeed`). Core 0 writes its strength, Q16 and at most
+one, in `xf_level` with the EQ fields and under the same `eq_seq`; 0 is none.
+
+- A frame's side is `(left - right) >> 1`. It passes a one-pole low-pass
+  whose coefficient is `CE_XF_CORNER` / (rate + `CE_XF_CORNER`) in Q16, 700
+  Hz, with the remainder of its shift fed back. The result times the
+  strength comes off the left and goes onto the right.
+- So the sum of the channels is as it was, and mono passes as given. At low
+  frequencies a strength `k` leaves an ear `1 - k/2` of its own channel and
+  gives it `k/2` of the other, some 0.3 ms late.
+- The strength in use moves to the one asked for by at most `CE_XF_STEP` a
+  frame, so a change makes no click and needs no EQ crossfade. Once it is
+  back at 0 the state clears, and with the EQ off too the PCM passes as
+  given again.
+
+The strength, the low-passed side and its remainder live at `CE_XF_STATE`,
+which core 0 leaves alone at a load as it does `CE_EQ_STATE`. `CE_EQ_RESET`
+clears them and takes the strength asked for at once.
+
 ## Limiter
 
 After the EQ, on every stream opened with `CE_OPEN_EQ` that is not passed
@@ -435,6 +458,9 @@ words, so single reads and writes of them are atomic.
 
 ## Versions
 
+- 2, with the crossfeed: `xf_level` extends the core-0 block from 696 to 700
+  bytes, and `CE_XF_STATE` takes 16 bytes of the core-1 page; zero in
+  `xf_level` behaves as before.
 - 2, with sleep: `hold` extends the core-0 block from 692 to 696 bytes and
   `held` the core-1 block from 76 to 80; zero in `hold` behaves as before.
   Core 1 sleeps in `wfi` where it spun (Sleep, Hold).
