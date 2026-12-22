@@ -58,7 +58,7 @@ The firmware replaces module 0 of the stock V137 update package, the code that r
 
 Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in 20 Rust crates. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
 
-The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `32d9c79986a76be546c273c5aa428485df44a2fb58d1921b3f114123306b4d99`. A clean build reproduces it byte for byte.
+The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `2c977706ee6c33eb85eee4f2e1d2503e68626575c0676a12ac7894a3f714a114`. A clean build reproduces it byte for byte.
 
 ## The Rust port
 
@@ -135,7 +135,7 @@ All rows run in emulation. No row has run on a player.
 | Image pin | `./build.sh --check` rebuilds the image and fails unless its hash equals [PINS.txt](firmware/PINS.txt) |
 | Flash gate | The image keeps every module outside 0, 39, 61 and 71 to 80 equal to stock ([flash_gate.py](firmware/tools/flash_gate.py)) |
 | RAM map | Each core 0 RAM region keeps its 1 KiB reserve, with 7,680 bytes free ([ram_map.py](firmware/tools/ram_map.py)) |
-| Host tests | 344 tests pass in `cargo test`, with `cargo fmt --check` and `clippy -D warnings` clean |
+| Host tests | 420 tests pass in `cargo test`, with `cargo fmt --check` and `clippy -D warnings` clean |
 | Emulation suites | all scripts in [firmware/tests](firmware/tests) pass except one case in `test_flash_gate.py` (1 of 46), as on `dev`: one asset-blob case is not refused |
 | Stock oracle | 42 recorded stock routines replayed against the Rust drivers ([fixtures](firmware/crates/hal/tests/stock)) |
 | Fuzzing | 6 targets: covers, file systems, lyrics, paths, probe and tags ([fuzz](firmware/fuzz/fuzz_targets)) |
