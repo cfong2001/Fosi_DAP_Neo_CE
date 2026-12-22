@@ -1,0 +1,27 @@
+# Browsing by what the tags name: an artist's albums, an album's tracks,
+# every album, the genres, and what has no name, last.
+play 0
+wheel 1
+press ok                    # Music
+press ok                    # Artists
+shot tags_artists
+press ok                    # Demonstration Ensemble
+shot tags_artist
+press ok                    # Horizons
+shot tags_album
+hold ok 800
+hold ok 800
+hold ok 800
+wheel 1
+press ok                    # Albums
+shot tags_albums
+hold ok 800
+wheel 1
+press ok                    # Genres
+shot tags_genres
+wheel 1
+press ok                    # what has none
+shot tags_no_genre
+hold ok 800
+hold ok 800
+shot tags_way_back          # Music, on Genres

@@ -7,7 +7,7 @@ use crate::input::{Button, Gestures, Input, Raw, Speed, list_steps};
 use crate::screens::{Palette, player_palette};
 use crate::state::{
     AppState, Auto, BtAutoOff, CHECKS, ClockSet, Command, DacFilter, EntryKind, EqEdit, Initial,
-    PlayMode, PowerProfile, QUEUE, next_sleep,
+    PlayMode, PowerProfile, QUEUE, Tag, next_sleep,
 };
 
 /// Idle time after which focus mode hides the player's controls.
@@ -59,6 +59,9 @@ pub fn scroll_offset(overflow: i16, elapsed_ms: u32) -> i16 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Screen {
     Home,
+    /// The ways into the card's music: its artists, albums, genres and
+    /// folders.
+    Music,
     Browse,
     Playlists,
     Settings,
@@ -92,6 +95,9 @@ pub enum HomeItem {
     Equalizer,
     Settings,
 }
+
+/// Music's rows: [`Tag::ALL`], then the folders.
+pub const MUSIC_ROWS: usize = Tag::ALL.len() + 1;
 
 /// Home's rows: the library's four, then, under Sound, the equalizer and
 /// Settings ([`HOME_SOUND`]).
@@ -375,6 +381,8 @@ pub struct Ui {
     depth: usize,
     /// Browse cursors of the folders above the one shown.
     folder_cursors: [u16; DEPTH],
+    /// The row of Music last opened, where it opens again.
+    way: u16,
     gestures: Gestures,
     last_input: u32,
     hidden: bool,
@@ -465,6 +473,7 @@ impl Ui {
             stack: [Level::new(Screen::Home); DEPTH],
             depth: 1,
             folder_cursors: [0; DEPTH],
+            way: 0,
             gestures: Gestures::default(),
             last_input: now,
             hidden: false,
@@ -531,6 +540,7 @@ impl Ui {
         matches!(
             self.screen(),
             Screen::Home
+                | Screen::Music
                 | Screen::Browse
                 | Screen::Playlists
                 | Screen::Settings
@@ -1082,8 +1092,9 @@ impl Ui {
                     None
                 }
                 HomeItem::Music => {
-                    self.push(Screen::Browse, now);
-                    Some(Command::BrowseRoot)
+                    self.push(Screen::Music, now);
+                    self.set_cursor(self.way, MUSIC_ROWS, now);
+                    None
                 }
                 HomeItem::Playlists => {
                     self.push(Screen::Playlists, now);
@@ -1102,6 +1113,14 @@ impl Ui {
                     None
                 }
             },
+            Screen::Music => {
+                self.way = cursor as u16;
+                self.push(Screen::Browse, now);
+                Some(match Tag::ALL.get(cursor) {
+                    Some(&tag) => Command::OpenTags(tag),
+                    None => Command::BrowseRoot,
+                })
+            }
             Screen::Browse => {
                 let entry = state.library.entry(cursor)?;
                 if entry.kind == EntryKind::Track {
@@ -1437,6 +1456,7 @@ pub(crate) fn playlist_name<'a>(state: &AppState<'a>, row: usize) -> &'a str {
 pub fn list_len(screen: Screen, state: &AppState) -> usize {
     match screen {
         Screen::Home => HOME.len(),
+        Screen::Music => MUSIC_ROWS,
         Screen::Browse => state.library.len,
         Screen::Playlists => Auto::ALL.len() + state.playlists.len(),
         Screen::Settings => SETTINGS.len(),

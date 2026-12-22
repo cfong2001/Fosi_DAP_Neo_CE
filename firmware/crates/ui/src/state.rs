@@ -63,6 +63,9 @@ pub struct AppState<'a> {
     pub playlists: &'a [Playlist<'a>],
     /// The favourites there are, when the card can keep them.
     pub favourites: Option<u16>,
+    /// The artists, albums and genres the card's tags name ([`Tag::ALL`]);
+    /// `None` until the card is indexed.
+    pub tags: Option<[u16; 3]>,
     /// The Self-check screen's results.
     pub check: SelfCheck,
     /// The volume, 0 to [`VOLUME_MAX`].
@@ -351,6 +354,7 @@ pub enum EntryKind {
     Folder,
     Track,
     Playlist,
+    Album,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -359,6 +363,8 @@ pub struct Entry<'a> {
     pub file_name: &'a str,
     /// The title tag, when the file has one.
     pub title: Option<&'a str>,
+    /// A smaller line under it: an album's artist.
+    pub sub: Option<&'a str>,
 }
 
 impl<'a> Entry<'a> {
@@ -811,6 +817,36 @@ impl Auto {
     }
 }
 
+/// What Music lists the card by, besides its folders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tag {
+    Artist,
+    Album,
+    Genre,
+}
+
+impl Tag {
+    pub const ALL: [Tag; 3] = [Tag::Artist, Tag::Album, Tag::Genre];
+
+    /// The list's name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Tag::Artist => "Artists",
+            Tag::Album => "Albums",
+            Tag::Genre => "Genres",
+        }
+    }
+
+    /// What stands for the name of what has none.
+    pub fn unnamed(self) -> &'static str {
+        match self {
+            Tag::Artist => "Unknown artist",
+            Tag::Album => "Unknown album",
+            Tag::Genre => "No genre",
+        }
+    }
+}
+
 /// What the interface asks the firmware to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -820,6 +856,8 @@ pub enum Command {
     ParentFolder,
     /// Browse the music root.
     BrowseRoot,
+    /// Browse the artists, the albums or the genres.
+    OpenTags(Tag),
     OpenPlaylist(usize),
     /// Browse a list that fills itself, playing nothing yet.
     OpenAuto(Auto),

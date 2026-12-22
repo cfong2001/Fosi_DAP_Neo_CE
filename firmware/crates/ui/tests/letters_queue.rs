@@ -22,6 +22,7 @@ fn entry(kind: EntryKind, name: &str) -> Entry<'static> {
         kind,
         file_name: Box::leak(name.to_string().into_boxed_str()),
         title: None,
+        sub: None,
     }
 }
 
@@ -106,6 +107,7 @@ fn state<'a>(
         eq: EqView::EMPTY,
         playlists: lists,
         favourites: Some(0),
+        tags: Some([3, 4, 2]),
         check: Default::default(),
         volume: 50,
         sleep_min: None,
@@ -118,9 +120,11 @@ fn press(ui: &mut Ui, b: Button, now: u32, s: &AppState) -> Option<Command> {
     ui.raw(Raw::Up(b), now, s)
 }
 
-/// Home, then Music.
+/// Home, Music, its folders.
 fn browse(ui: &mut Ui, s: &AppState) {
     ui.raw(Raw::Wheel(1), 0, s);
+    assert_eq!(press(ui, Button::Ok, 0, s), None);
+    ui.raw(Raw::Wheel(3), 0, s);
     assert_eq!(press(ui, Button::Ok, 0, s), Some(Command::BrowseRoot));
     assert_eq!(ui.screen(), Screen::Browse);
 }
@@ -337,9 +341,11 @@ fn a_playlist_has_no_letter_order_and_the_playlists_screen_is_searched_whole() {
     assert_eq!(ui.letter(), None);
     ui.raw(Raw::Up(Button::Ok), 0, &s);
     // Playlists, unsorted, after Favourites, Recently added and Most played.
-    ui.raw(Raw::Down(Button::Ok), 1000, &s);
-    ui.tick(1000 + LONG_PRESS_MS, &s);
-    ui.raw(Raw::Up(Button::Ok), 1000 + LONG_PRESS_MS, &s);
+    for at in [1000, 2000] {
+        ui.raw(Raw::Down(Button::Ok), at, &s);
+        ui.tick(at + LONG_PRESS_MS, &s);
+        ui.raw(Raw::Up(Button::Ok), at + LONG_PRESS_MS, &s);
+    }
     ui.raw(Raw::Wheel(1), 0, &s);
     press(&mut ui, Button::Ok, 0, &s);
     assert_eq!(ui.screen(), Screen::Playlists);

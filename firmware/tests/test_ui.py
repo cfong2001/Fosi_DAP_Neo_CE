@@ -99,9 +99,26 @@ shot dev_track_info
 press ok
 wheel 1
 press ok
+shot dev_music
+press ok
+shot dev_artists
+press ok
+shot dev_artist
+press ok
+shot dev_album
+hold ok 800
+hold ok 800
+hold ok 800
+wheel 1
+press ok
+shot dev_albums
+hold ok 800
+wheel 2
+press ok
 shot dev_browse_root
 press ok
 shot dev_browse_folder
+hold ok 800
 hold ok 800
 hold ok 800
 wheel 1
@@ -147,6 +164,7 @@ hold ok 800
 hold ok 800
 wheel -4
 press ok
+press ok
 wheel 1
 press ok
 down ok
@@ -167,6 +185,7 @@ down ok
 press voldown
 up ok
 wait 2000
+hold ok 800
 hold ok 800
 hold ok 800
 wheel -1
@@ -363,14 +382,14 @@ def card():
     """The FAT32 card and the simulator script describing it."""
     files, lines = {}, ['# Written by tests/test_ui.py --write: the card it gives the emulated',
                         '# player, as the device reads it, then the same key presses.',
-                        'world Music', 'clock off', 'battery off', 'bluetooth off',
+                        'world Folders', 'clock off', 'battery off', 'bluetooth off',
                         'headphones on', 'theme dark', 'theater on', 'focus off', 'mode once',
                         'autooff 10', 'eq off', 'dac 0', 'power 60 30 10', 'noart off']
     lines += ['folder Horizons', 'folder Letters']
     for path, vector, title, cover in TRACKS:
         comments = [f'TITLE={title}'] if title else []
         if path.startswith('Horizons/'):
-            comments += [f'ARTIST={ALBUM[0]}', f'ALBUM={ALBUM[1]}']
+            comments += [f'ARTIST={ALBUM[0]}', f'ALBUM={ALBUM[1]}', 'GENRE=Ambient']
         data = flac(vector, comments, cover)
         files[path] = data
         info = vector_info(vector)

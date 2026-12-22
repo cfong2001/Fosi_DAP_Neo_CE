@@ -68,12 +68,20 @@ pub const TILE_HEART: Icon = Icon { width: 12, height: 12, offset: 2352 };
 pub const TILE_RECENT: Icon = Icon { width: 12, height: 12, offset: 2424 };
 /// Drawn by tools/gen_ui_assets.py, 12x12.
 pub const TILE_MOST: Icon = Icon { width: 12, height: 12, offset: 2496 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_ARTIST: Icon = Icon { width: 12, height: 12, offset: 2568 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_ALBUM: Icon = Icon { width: 12, height: 12, offset: 2640 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_GENRE: Icon = Icon { width: 12, height: 12, offset: 2712 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_FOLDER: Icon = Icon { width: 12, height: 12, offset: 2784 };
 /// Drawn by tools/gen_ui_assets.py, 7x12.
-pub const BACK: Icon = Icon { width: 7, height: 12, offset: 2568 };
+pub const BACK: Icon = Icon { width: 7, height: 12, offset: 2856 };
 /// Drawn by tools/gen_ui_assets.py, 22x22.
-pub const SHADOW_CORNER: Icon = Icon { width: 22, height: 22, offset: 2616 };
+pub const SHADOW_CORNER: Icon = Icon { width: 22, height: 22, offset: 2904 };
 /// Drawn by tools/gen_ui_assets.py, 12x1.
-pub const SHADOW_EDGE: Icon = Icon { width: 12, height: 1, offset: 2858 };
+pub const SHADOW_EDGE: Icon = Icon { width: 12, height: 1, offset: 3146 };
 
 /// The cover shadow's reach past the cover, its drop, and the cover's
 /// corner radius it was drawn for.
@@ -81,4 +89,4 @@ pub const SHADOW: u8 = 12;
 pub const SHADOW_DROP: u8 = 4;
 pub const SHADOW_RADIUS: u8 = 10;
 /// Bytes of the blob, for the room the device keeps for it.
-pub const BLOB_LEN: usize = 38448;
+pub const BLOB_LEN: usize = 38736;

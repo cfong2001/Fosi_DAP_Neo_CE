@@ -8,8 +8,8 @@ use neo_ui::scene::BARS;
 use neo_ui::state::{
     AppState, Auto, Battery, BtAutoOff, BtLink, BtView, Command, Cover, Crossfeed, DacFilter,
     Entry, EntryKind, EqEdit, EqView, Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics,
-    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings,
-    VOLUME_MAX, sort_entries,
+    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings, Tag,
+    VOLUME_MAX, natural, sort_entries,
 };
 use neo_ui::ui::EqShown;
 
@@ -219,7 +219,9 @@ pub struct Item {
     pub kind: EntryKind,
     pub file: &'static str,
     pub title: Option<&'static str>,
-    /// A folder index for folders and playlists, a track index for tracks.
+    pub sub: Option<&'static str>,
+    /// A folder index for folders and playlists, a track index for tracks,
+    /// a place in its list for what the tags name.
     pub target: usize,
 }
 
@@ -254,6 +256,9 @@ pub struct Sim {
     pub path: Vec<usize>,
     /// The list that fills itself being browsed, instead of `path`'s folder.
     pub auto: Option<Auto>,
+    /// The list of what the tags name being browsed, and the rows opened
+    /// in it.
+    pub tags: Option<(Tag, Vec<Item>)>,
     /// The tracks marked, and whether the card can keep them.
     pub favourites: Option<Vec<usize>>,
     pub playing: Option<usize>,
@@ -312,6 +317,7 @@ fn item(kind: EntryKind, file: &'static str, title: Option<&'static str>, target
         kind,
         file,
         title,
+        sub: None,
         target,
     }
 }
@@ -411,7 +417,7 @@ impl Sim {
         let blue = |n: &'static str, title| item(EntryKind::Track, n, title, 3);
         let folders = vec![
             FolderData {
-                title: "Music",
+                title: "Folders",
                 items: vec![
                     item(EntryKind::Folder, "Horizons", None, 1),
                     item(EntryKind::Folder, "Kind of Blue", None, 2),
@@ -545,6 +551,7 @@ impl Sim {
             queue: Vec::new(),
             base: 0,
             auto: None,
+            tags: None,
             favourites: Some(Vec::new()),
             entries: Vec::new(),
             queued: Vec::new(),
@@ -569,6 +576,9 @@ impl Sim {
                 })
                 .collect()
         };
+        if let Some((tag, opened)) = &self.tags {
+            return self.tagged(*tag, opened);
+        }
         match self.auto {
             None => self.folders[*self.path.last().unwrap()].items.clone(),
             Some(Auto::Favourites) => {
@@ -580,6 +590,69 @@ impl Sim {
             Some(Auto::Recent) => of(&mut (0..self.tracks.len()).rev()),
             Some(Auto::Most) => of(&mut (0..self.tracks.len().min(4))),
         }
+    }
+
+    /// A track's artist, album and genre, as [`Tag::ALL`], empty for none:
+    /// the demo's one named album is its Ambient one.
+    fn names(&self, track: usize) -> [&'static str; 3] {
+        let t = &self.tracks[track];
+        let genre = t.album.map_or("", |_| "Ambient");
+        [t.artist.unwrap_or(""), t.album.unwrap_or(""), genre]
+    }
+
+    /// The rows of the artists, albums or genres once `opened` were, as
+    /// `neo_playback::catalog` lists them.
+    fn tagged(&self, tag: Tag, opened: &[Item]) -> Vec<Item> {
+        let shown = |t: Tag, name: &'static str| if name.is_empty() { t.unnamed() } else { name };
+        let last = |a: &str, b: &str| a.is_empty().cmp(&b.is_empty()).then_with(|| natural(a, b));
+        let group = opened.iter().find(|i| i.kind == EntryKind::Folder);
+        let within = |t: &usize| {
+            group.is_none_or(|g| self.names(*t)[tag as usize] == self.names(g.target)[tag as usize])
+        };
+        let mut tracks: Vec<usize> = (0..self.tracks.len()).filter(within).collect();
+        if let Some(album) = opened.iter().find(|i| i.kind == EntryKind::Album) {
+            let of = |t: usize| [self.names(t)[0], self.names(t)[1]];
+            tracks.retain(|&t| of(t) == of(album.target));
+            return tracks
+                .into_iter()
+                .map(|t| {
+                    item(
+                        EntryKind::Track,
+                        self.tracks[t].file,
+                        self.tracks[t].title,
+                        t,
+                    )
+                })
+                .collect();
+        }
+        let albums = tag == Tag::Album || group.is_some();
+        tracks.sort_by(|&a, &b| {
+            let (a, b) = (self.names(a), self.names(b));
+            let which = if albums { [1, 0] } else { [tag as usize; 2] };
+            last(a[which[0]], b[which[0]]).then_with(|| last(a[which[1]], b[which[1]]))
+        });
+        tracks.dedup_by_key(|t| {
+            let n = self.names(*t);
+            if albums {
+                [n[1], n[0]]
+            } else {
+                [n[tag as usize]; 2]
+            }
+        });
+        tracks
+            .into_iter()
+            .map(|t| {
+                let n = self.names(t);
+                if albums {
+                    Item {
+                        sub: Some(shown(Tag::Artist, n[0])),
+                        ..item(EntryKind::Album, shown(Tag::Album, n[1]), None, t)
+                    }
+                } else {
+                    item(EntryKind::Folder, shown(tag, n[tag as usize]), None, t)
+                }
+            })
+            .collect()
     }
 
     /// Marks a track, or takes its mark off: whether it has one now.
@@ -606,6 +679,7 @@ impl Sim {
                 kind: i.kind,
                 file_name: i.file,
                 title: i.title,
+                sub: i.sub,
             })
             .collect();
         self.queued = self
@@ -615,6 +689,7 @@ impl Sim {
                 kind: EntryKind::Track,
                 file_name: self.tracks[t].file,
                 title: self.tracks[t].title,
+                sub: None,
             })
             .collect();
     }
@@ -660,12 +735,23 @@ impl Sim {
                 found: &self.bt_found,
                 scanning: self.bt_scanning,
             },
-            library: match self.auto {
-                Some(list) => Folder {
+            library: match (&self.tags, self.auto) {
+                (Some((tag, opened)), _) => Folder {
+                    split: opened
+                        .iter()
+                        .all(|i| i.kind != EntryKind::Album)
+                        .then_some(0),
+                    ..Folder::whole(
+                        opened.last().map_or(tag.name(), |i| i.file),
+                        opened.len() as u8,
+                        &self.entries,
+                    )
+                },
+                (None, Some(list)) => Folder {
                     split: None,
                     ..Folder::whole(list.name(), 0, &self.entries)
                 },
-                None => Folder::whole(
+                (None, None) => Folder::whole(
                     self.folders[*self.path.last().unwrap()].title,
                     (self.path.len() - 1) as u8,
                     &self.entries,
@@ -677,6 +763,7 @@ impl Sim {
             eq: self.eq.view(),
             playlists: &self.playlists,
             favourites: self.favourites.as_ref().map(|f| f.len() as u16),
+            tags: Some(Tag::ALL.map(|t| self.tagged(t, &[]).len() as u16)),
             check: self.check,
             volume: self.volume,
             sleep_min: self.sleep,
@@ -700,19 +787,28 @@ impl Sim {
                         self.paused = false;
                         self.elapsed_ms = 0;
                     }
-                    _ => self.path.push(it.target),
+                    _ => match &mut self.tags {
+                        Some((_, opened)) => opened.push(it.clone()),
+                        None => self.path.push(it.target),
+                    },
                 }
             }
             Command::ParentFolder => {
-                if self.path.len() > 1 {
+                if let Some((_, opened)) = &mut self.tags {
+                    opened.pop();
+                } else if self.path.len() > 1 {
                     self.path.pop();
                 }
             }
-            Command::BrowseRoot => (self.auto, _) = (None, self.path.truncate(1)),
-            Command::OpenAuto(list) => self.auto = Some(list),
+            Command::BrowseRoot => {
+                (self.auto, self.tags) = (None, None);
+                self.path.truncate(1);
+            }
+            Command::OpenTags(tag) => self.tags = Some((tag, Vec::new())),
+            Command::OpenAuto(list) => (self.auto, self.tags) = (Some(list), None),
             Command::Favourite(entry) => answer = Some(self.favour(entry)),
             Command::OpenPlaylist(i) => {
-                self.auto = None;
+                (self.auto, self.tags) = (None, None);
                 if let Some(&folder) = self.playlist_folders.get(i) {
                     self.path.truncate(1);
                     self.path.push(folder);
@@ -966,6 +1062,7 @@ fn sort_items(items: &mut Vec<Item>) {
             kind: i.kind,
             file_name: i.file,
             title: i.title,
+            sub: i.sub,
         })
         .collect();
     sort_entries(&mut views);

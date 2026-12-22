@@ -9,7 +9,7 @@ use crate::gfx::{HEIGHT, Rect, WIDTH};
 use crate::scene::{Align, Buf, KNOB, Label, Overflow, Paint, Scene, WAVE_PERIOD, dim};
 use crate::state::{
     AppState, Auto, BtAutoOff, BtLink, CHECKS, Check, DacFilter, EntryKind, Folder, Ground,
-    Initial, Lyrics, NowPlaying, PlayMode, PowerProfile, SelfCheck, VOLUME_MAX, Verdict,
+    Initial, Lyrics, NowPlaying, PlayMode, PowerProfile, SelfCheck, Tag, VOLUME_MAX, Verdict,
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
@@ -793,7 +793,8 @@ fn power_note(p: PowerProfile) -> Buf {
 fn title_of(screen: Screen) -> &'static str {
     match screen {
         Screen::Home => "Library",
-        Screen::Browse => "Music",
+        Screen::Music => "Music",
+        Screen::Browse => "Folders",
         Screen::Playlists => "Playlists",
         Screen::Settings => "Settings",
         Screen::Eq => "Equalizer",
@@ -932,6 +933,7 @@ fn lists<'a>(
         Screen::Home => None,
         Screen::Browse if state.library.depth > 0 => None,
         Screen::Browse if state.library.split.is_none() => Some(title_of(Screen::Playlists)),
+        Screen::Browse => Some(title_of(Screen::Music)),
         _ => Some(title_of(Screen::Home)),
     };
     big_header(scene, state, (title, back), p, fonts);
@@ -954,13 +956,38 @@ fn lists<'a>(
     let s = state.settings;
     match screen {
         Screen::Home => home(scene, state, &ctx, p),
+        Screen::Music => {
+            let colours = tiles(p);
+            list(scene, &ctx, p, &|i| {
+                let (label, icon, colour) = match Tag::ALL.get(i) {
+                    Some(Tag::Artist) => (Tag::Artist.name(), icons::TILE_ARTIST, 0),
+                    Some(Tag::Album) => (Tag::Album.name(), icons::TILE_ALBUM, 1),
+                    Some(Tag::Genre) => (Tag::Genre.name(), icons::TILE_GENRE, 2),
+                    None => (title_of(Screen::Browse), icons::TILE_FOLDER, 3),
+                };
+                let mut r = Row::new(Label::Str(label));
+                r.badge = Some(Badge::Tile(icon, colours[colour]));
+                r.chevron = true;
+                r.value = state
+                    .tags
+                    .and_then(|n| n.get(i).copied())
+                    .map(|n| Label::Buf(Buf::format(format_args!("{n}"))));
+                r
+            })
+        }
         Screen::Browse => {
             if ctx.len == 0 && state.library.split.is_none() {
                 let mark = state.library.title == Auto::Favourites.name();
                 let how = mark.then_some("Hold OK and Power on a track");
                 hint(scene, p, "Nothing here yet", how);
             } else if ctx.len == 0 {
-                hint(scene, p, "Empty folder", None);
+                let tags = Tag::ALL.iter().any(|t| t.name() == title);
+                let msg = if tags {
+                    "Nothing here yet"
+                } else {
+                    "Empty folder"
+                };
+                hint(scene, p, msg, None);
             } else {
                 rows(scene, &ctx, p, &state.library);
             }
@@ -1799,6 +1826,7 @@ fn rows<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, folder: &Folder<'
         Some(e) => {
             let mut r = Row::new(Label::Str(e.label()));
             r.chevron = e.kind != EntryKind::Track;
+            r.sub = e.sub.map(Label::Str);
             if !ctx.card {
                 r.badge = initial(e.label()).map(Badge::Letter);
             }

@@ -233,6 +233,29 @@ def tile_most(d, k):
         block(d, k, x, top, x + 2, 11)
 
 
+def tile_artist(d, k):
+    d.ellipse([3.4 * k, 0.8 * k, 8.6 * k, 6 * k], fill=255)
+    d.pieslice([1.2 * k, 6.8 * k, 10.8 * k, 16.4 * k], 180, 360, fill=255)
+
+
+def tile_album(d, k):
+    d.ellipse([0.6 * k, 0.6 * k, 11.4 * k, 11.4 * k], fill=255)
+    d.ellipse([4.2 * k, 4.2 * k, 7.8 * k, 7.8 * k], fill=0)
+    d.ellipse([5.3 * k, 5.3 * k, 6.7 * k, 6.7 * k], fill=255)
+
+
+def tile_genre(d, k):
+    # A label with its hole.
+    d.polygon([(0.9 * k, 0.9 * k), (6.2 * k, 0.9 * k), (11.4 * k, 6.1 * k), (6.1 * k, 11.4 * k), (0.9 * k, 6.2 * k)],
+              fill=255)
+    d.ellipse([2.4 * k, 2.4 * k, 4.6 * k, 4.6 * k], fill=0)
+
+
+def tile_folder(d, k):
+    d.rounded_rectangle([0.7 * k, 1.6 * k, 5.6 * k, 5 * k], radius=k, fill=255)
+    d.rounded_rectangle([0.7 * k, 3 * k, 11.3 * k, 10.4 * k], radius=k, fill=255)
+
+
 def back(d, k):
     d.line([(5.6 * k, 1 * k), (1.4 * k, 6 * k), (5.6 * k, 11 * k)], fill=255, width=int(1.7 * k), joint='curve')
 
@@ -270,7 +293,9 @@ DRAWN = [
     ('TILE_LISTS', 12, 12, tile_lists), ('TILE_QUEUE', 12, 12, tile_queue),
     ('TILE_EQ', 12, 12, tile_eq), ('TILE_SETTINGS', 12, 12, tile_settings),
     ('TILE_HEART', 12, 12, tile_heart), ('TILE_RECENT', 12, 12, tile_recent),
-    ('TILE_MOST', 12, 12, tile_most),
+    ('TILE_MOST', 12, 12, tile_most), ('TILE_ARTIST', 12, 12, tile_artist),
+    ('TILE_ALBUM', 12, 12, tile_album), ('TILE_GENRE', 12, 12, tile_genre),
+    ('TILE_FOLDER', 12, 12, tile_folder),
     ('BACK', 7, 12, back),
 ]
 

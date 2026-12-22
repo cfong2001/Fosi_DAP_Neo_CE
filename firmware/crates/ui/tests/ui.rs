@@ -6,7 +6,8 @@ use neo_ui::scene::{Paint, Retained, Scene, render};
 use neo_ui::screens::{self, ART, HEADER, ROW};
 use neo_ui::state::{
     AppState, Battery, BtAutoOff, BtView, Command, Cover, Crossfeed, DacFilter, Entry, EntryKind,
-    EqEdit, EqView, Folder, Ground, NowPlaying, PlayMode, PowerProfile, Settings, sort_entries,
+    EqEdit, EqView, Folder, Ground, NowPlaying, PlayMode, PowerProfile, Settings, Tag,
+    sort_entries,
 };
 use neo_ui::text::{Bitmap, Face, Fonts, GlyphImage, GlyphSource};
 use neo_ui::ui::{
@@ -22,6 +23,7 @@ fn entries() -> Vec<Entry<'static>> {
         kind: EntryKind::Track,
         file_name: n,
         title: None,
+        sub: None,
     };
     let mut v: Vec<Entry> = (1..=12)
         .map(|i| track(Box::leak(format!("Track {i}.mp3").into_boxed_str())))
@@ -30,6 +32,7 @@ fn entries() -> Vec<Entry<'static>> {
         kind: EntryKind::Folder,
         file_name: "Zebra",
         title: None,
+        sub: None,
     });
     sort_entries(&mut v);
     v
@@ -101,6 +104,7 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
         eq: EQ,
         playlists: &[],
         favourites: Some(0),
+        tags: Some([3, 4, 2]),
         check: Default::default(),
         volume: 50,
         sleep_min: None,
@@ -334,6 +338,8 @@ fn wheel_moves_the_cursor_within_the_list_and_keeps_it_visible() {
     press(&mut ui, Button::Back, 0, &s);
     assert_eq!(ui.screen(), Screen::Home);
     ui.raw(Raw::Wheel(1), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s);
+    ui.raw(Raw::Wheel(3), 0, &s);
     assert_eq!(press(&mut ui, Button::Ok, 0, &s), Some(Command::BrowseRoot));
     assert_eq!(ui.screen(), Screen::Browse);
     ui.raw(Raw::Wheel(-3), 0, &s);
@@ -352,6 +358,8 @@ fn folders_open_in_place_and_back_restores_the_cursor() {
     let root = state(&e, 0, None);
     let mut ui = Ui::new(0);
     ui.raw(Raw::Wheel(1), 0, &root);
+    press(&mut ui, Button::Ok, 0, &root);
+    ui.raw(Raw::Wheel(3), 0, &root);
     press(&mut ui, Button::Ok, 0, &root);
     // The folder sorts first; a track opens the player.
     assert_eq!(
@@ -372,10 +380,34 @@ fn folders_open_in_place_and_back_restores_the_cursor() {
         Some(Command::OpenEntry(3))
     );
     assert_eq!(ui.screen(), Screen::NowPlaying);
-    // At the root, Back leaves the browser; a long Back goes home.
+    // At the root, Back leaves the browser.
     press(&mut ui, Button::Back, 0, &root);
+    press(&mut ui, Button::Back, 0, &root);
+    assert_eq!(ui.screen(), Screen::Music);
     press(&mut ui, Button::Back, 0, &root);
     assert_eq!(ui.screen(), Screen::Home);
+}
+
+#[test]
+fn music_opens_what_the_tags_name_and_remembers_the_way() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    ui.raw(Raw::Wheel(1), 0, &s);
+    for (row, tag) in Tag::ALL.into_iter().enumerate() {
+        assert_eq!(press(&mut ui, Button::Ok, 0, &s), None);
+        assert_eq!(ui.screen(), Screen::Music);
+        assert_eq!(ui.level().cursor as usize, row.saturating_sub(1));
+        ui.raw(Raw::Wheel(i8::from(row > 0)), 0, &s);
+        assert_eq!(
+            press(&mut ui, Button::Ok, 0, &s),
+            Some(Command::OpenTags(tag))
+        );
+        assert_eq!(ui.screen(), Screen::Browse);
+        press(&mut ui, Button::Back, 0, &s);
+        press(&mut ui, Button::Back, 0, &s);
+        assert_eq!(ui.screen(), Screen::Home);
+    }
 }
 
 #[test]
@@ -506,21 +538,25 @@ fn entries_sort_naturally_folders_first_with_titles_over_file_names() {
             kind: EntryKind::Track,
             file_name: "b.mp3",
             title: Some("Track 10"),
+            sub: None,
         },
         Entry {
             kind: EntryKind::Track,
             file_name: "a.mp3",
             title: Some("track 2"),
+            sub: None,
         },
         Entry {
             kind: EntryKind::Track,
             file_name: "Track 3.mp3",
             title: Some("  "),
+            sub: None,
         },
         Entry {
             kind: EntryKind::Folder,
             file_name: "Zz",
             title: None,
+            sub: None,
         },
     ];
     sort_entries(&mut v);

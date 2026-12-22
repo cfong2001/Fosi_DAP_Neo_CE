@@ -18,6 +18,7 @@ static ENTRIES: [Entry; 1] = [Entry {
     kind: EntryKind::Track,
     file_name: "a.flac",
     title: None,
+    sub: None,
 }];
 
 static mut BAND: [u16; 240 * 40] = [0; 240 * 40];
@@ -70,6 +71,7 @@ pub extern "C" fn _start() -> ! {
         eq: black_box(EqView::EMPTY),
         playlists: black_box(&[]),
         favourites: Some(0),
+        tags: Some([3, 4, 2]),
         check: Default::default(),
     };
     let table: &[u8] = black_box(&[]);
