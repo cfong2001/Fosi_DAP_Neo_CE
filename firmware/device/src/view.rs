@@ -32,8 +32,9 @@ use neo_hal::backlight;
 use neo_hal::dac::Filter;
 use neo_hal::panel::Panel;
 use neo_link::Codec;
+use neo_playback::catalog::{self, By};
 use neo_playback::dsp::Cross;
-use neo_playback::library::{Index, Item};
+use neo_playback::library::{Index, Item, Scope};
 use neo_playback::marks::{Auto, Heard};
 use neo_playback::{Queue, Repeat, Transport};
 use neo_tags::Location;
@@ -45,7 +46,7 @@ use neo_ui::state::Cover;
 use neo_ui::state::{
     AppState, BtAutoOff, BtLink, BtView, Command, Crossfeed, DacFilter, Entry, EntryKind, Folder,
     Ground, Initial, Initials, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Rows,
-    SelfCheck, Settings,
+    SelfCheck, Settings, Tag,
 };
 use neo_ui::text::{Fonts, GlyphSource};
 use neo_ui::{Assets, Ui};
@@ -237,12 +238,43 @@ struct Store {
 static SCENE: HighRam<Scene<'static>> = HighRam(UnsafeCell::new(MaybeUninit::uninit()));
 
 /// What the browser shows: a folder of the card, the play order after a
-/// playlist was chosen, or a list that fills itself.
+/// playlist was chosen, a list that fills itself, or what the tags name.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
     Folder(u32),
-    Queue { playlist: u32, depth: u8 },
+    Queue {
+        playlist: u32,
+        depth: u8,
+    },
     List(Auto),
+    /// The artists, albums or genres; once `group` is open, that artist's
+    /// or genre's albums; once `album` is, its tracks: rows of the
+    /// catalog's tables.
+    Tags {
+        by: By,
+        group: Option<u16>,
+        album: Option<u16>,
+    },
+}
+
+/// Where the interface's tags stand in the catalog, as `Tag::ALL`.
+const BY: [By; 3] = [By::Artist, By::Album, By::Genre];
+
+fn tag_of(by: By) -> Tag {
+    match by {
+        By::Artist => Tag::Artist,
+        By::Album => Tag::Album,
+        By::Genre => Tag::Genre,
+    }
+}
+
+/// The string of an album's texts that is its artist, name or genre.
+fn string_of(by: By) -> usize {
+    match by {
+        By::Artist => catalog::ARTIST,
+        By::Album => catalog::NAMES,
+        By::Genre => catalog::GENRE,
+    }
 }
 
 struct Browser {
@@ -297,16 +329,94 @@ impl Browser {
         match self.place {
             Place::Folder(_) => self.folders + self.lists + self.tracks.len(),
             Place::Queue { .. } => index.order_len(),
-            Place::List(_) => library::get().listed().len(),
+            Place::List(_) | Place::Tags { album: Some(_), .. } => library::get().listed().len(),
+            Place::Tags { by, group, .. } => match library::get().catalog() {
+                Some(_) if group.is_some() => self.tracks.len(),
+                Some(c) if by == By::Album => c.albums.into(),
+                Some(c) => c.groups(by),
+                None => 0,
+            },
         }
     }
 
-    /// Entry `i`: a folder, a playlist, or a track's library position.
+    /// Opens the artist, the genre or the album of row `row`, or with
+    /// `None` the list `by` itself. An album's tracks are read after:
+    /// its id. Inside the engine lock.
+    fn tags(&mut self, by: By, row: Option<usize>) -> Option<u16> {
+        let (group, album) = match (self.place, row) {
+            (Place::Tags { group: None, .. }, Some(row)) if by != By::Album => {
+                let c = library::get().catalog()?;
+                let g = c.group(&mut library::IdxCard, by, row)?;
+                let first = usize::from(g.first);
+                self.tracks = first..first + usize::from(g.count);
+                (Some(row as u16), None)
+            }
+            (Place::Tags { group, .. }, Some(row)) => (group, Some(row as u16)),
+            _ => (None, None),
+        };
+        self.place = Place::Tags { by, group, album };
+        self.depth = u8::from(group.is_some()) + u8::from(album.is_some());
+        self.album_id()
+    }
+
+    /// The id of the album open.
+    fn album_id(&self) -> Option<u16> {
+        let Place::Tags { album, .. } = self.place else {
+            return None;
+        };
+        Some(self.album_row(album?.into())?.id)
+    }
+
+    /// The album of row `row` of the albums listed.
+    fn album_row(&self, row: usize) -> Option<catalog::Album> {
+        let Place::Tags { by, group, .. } = self.place else {
+            return None;
+        };
+        let row = match group {
+            Some(_) => self.tracks.clone().nth(row)?,
+            None => row,
+        };
+        library::get()
+            .catalog()?
+            .album(&mut library::IdxCard, by, row)
+    }
+
+    /// The strings row `row`'s name and smaller line are, of an album's
+    /// texts; `None` for a row that is not the tags'.
+    fn strings(&self) -> Option<[Option<By>; 2]> {
+        match self.place {
+            Place::Tags { album: Some(_), .. } => None,
+            Place::Tags {
+                by, group: None, ..
+            } if by != By::Album => Some([Some(by), None]),
+            // An artist's albums do not each repeat the artist.
+            Place::Tags { by: By::Artist, .. } => Some([Some(By::Album), None]),
+            Place::Tags { .. } => Some([Some(By::Album), Some(By::Artist)]),
+            _ => None,
+        }
+    }
+
+    /// Entry `i`: a folder, a playlist, a track's library position, or an
+    /// album's texts for what the tags name. Those are read from the card:
+    /// inside the engine lock.
     fn entry(&self, index: &Index, i: usize) -> Option<(EntryKind, Item)> {
         if let Place::Queue { .. } = self.place {
             return Some((EntryKind::Track, Item::Track(index.order(i)?)));
         }
-        if let Place::List(_) = self.place {
+        if let Place::Tags {
+            by,
+            group,
+            album: None,
+        } = self.place
+        {
+            if by == By::Album || group.is_some() {
+                return Some((EntryKind::Album, Item::Album(self.album_row(i)?.text)));
+            }
+            let c = library::get().catalog()?;
+            let g = c.group(&mut library::IdxCard, by, i)?;
+            return Some((EntryKind::Folder, Item::Album(g.text)));
+        }
+        if let Place::List(_) | Place::Tags { .. } = self.place {
             let position = usize::from(*library::get().listed().get(i)?);
             return Some((EntryKind::Track, Item::Track(position)));
         }
@@ -334,23 +444,34 @@ impl Browser {
         match self.place {
             Place::Folder(f) if self.depth == 0 => {
                 if f == 0 {
-                    "Music"
+                    "Folders"
                 } else {
                     ""
                 }
             }
             Place::List(list) => neo_ui::state::Auto::ALL[list as usize].name(),
+            Place::Tags { by, .. } if self.depth == 0 => tag_of(by).name(),
             _ => utf8(window.title.get(0)),
         }
     }
 
-    /// What names the list: its folder or playlist.
-    fn named(&self) -> Option<Item> {
-        match self.place {
-            Place::Folder(f) => (self.depth > 0).then_some(Item::Folder(f)),
-            Place::Queue { playlist, .. } => Some(Item::Playlist(playlist)),
-            Place::List(_) => None,
-        }
+    /// What names the list: its folder or playlist, or the album whose
+    /// texts say so and which of them. Inside the engine lock.
+    fn named(&self) -> Option<(Item, By)> {
+        let item = match self.place {
+            Place::Folder(f) => Item::Folder(f),
+            Place::Queue { playlist, .. } => Item::Playlist(playlist),
+            Place::List(_) => return None,
+            Place::Tags { album: Some(a), .. } => {
+                return Some((Item::Album(self.album_row(a.into())?.text), By::Album));
+            }
+            Place::Tags { by, group, .. } => {
+                let c = library::get().catalog()?;
+                let g = c.group(&mut library::IdxCard, by, group?.into())?;
+                return Some((Item::Album(g.text), by));
+            }
+        };
+        (self.depth > 0 || matches!(item, Item::Playlist(_))).then_some((item, By::Album))
     }
 }
 
@@ -365,8 +486,15 @@ impl Initials for Browser {
         neo_rt::engine(|| {
             let library = library::get();
             let mut name = [0u8; INITIAL_BYTES];
+            let which = match self.strings() {
+                Some([Some(by), _]) => string_of(by),
+                _ => 0,
+            };
             match self.entry(library.index(), row) {
-                Some((_, item)) => Initial::of_utf8(utf8(library.text(item, 0, &mut name))),
+                Some((_, item)) => match library.text(item, which, &mut name) {
+                    [] if matches!(item, Item::Album(_)) => Initial::LAST,
+                    text => Initial::of_utf8(utf8(text)),
+                },
                 None => Initial::default(),
             }
         })
@@ -413,6 +541,19 @@ impl<const N: usize, const L: usize> Texts<N, L> {
             }
         }
     }
+
+    /// Reads into string `i` what an album's texts say of `by`, or what
+    /// stands for a name it does not have.
+    fn tag(&mut self, i: usize, item: Item, by: By) {
+        let out = &mut self.bytes[i];
+        let mut n = library::get().text(item, string_of(by), out).len();
+        if n == 0 {
+            let name = tag_of(by).unnamed().as_bytes();
+            out[..name.len()].copy_from_slice(name);
+            n = name.len();
+        }
+        self.lens[i] = n as u16;
+    }
 }
 
 /// What the screens show from the card, read through the index file's
@@ -424,7 +565,8 @@ struct Window {
     /// What the rows hold, 0 for nothing yet: the list, its depth, its
     /// first row and the count of changes it was read at.
     key: [u32; 5],
-    /// Each row's kind (`EntryKind` as 0, 1, 2) and strings.
+    /// Each row's kind (its place in [`KINDS`]) and strings: a track's title
+    /// or an album's artist is the second.
     rows: [(u8, Texts<2>); WINDOW],
     count: usize,
     title: Texts<1>,
@@ -458,13 +600,20 @@ static WINDOW_RAM: WindowRam = WindowRam(UnsafeCell::new(Window {
     favourite: false,
 }));
 
-const KINDS: [EntryKind; 3] = [EntryKind::Folder, EntryKind::Track, EntryKind::Playlist];
+const KINDS: [EntryKind; 4] = [
+    EntryKind::Folder,
+    EntryKind::Track,
+    EntryKind::Playlist,
+    EntryKind::Album,
+];
 
 /// The window's key for the queue view's rows (a browser place is 1 for
 /// a folder, 2 and up for a playlist's order), and for a list that fills
 /// itself.
 const QUEUE_ROWS: u32 = u32::MAX;
 const LIST_ROWS: u32 = u32::MAX - 1;
+/// For what the tags name, less the list (`By`).
+const TAG_ROWS: u32 = u32::MAX - 2;
 
 impl Window {
     fn forget(&mut self) {
@@ -478,7 +627,7 @@ impl Window {
     }
 
     fn kind(&self, row: usize) -> EntryKind {
-        KINDS[usize::from(self.rows[row].0) % 3]
+        KINDS[usize::from(self.rows[row].0) % KINDS.len()]
     }
 
     fn codec(&self) -> Codec {
@@ -506,6 +655,10 @@ impl Window {
             Place::Folder(f) => (1, f),
             Place::Queue { playlist, depth } => (2 + u32::from(depth), playlist),
             Place::List(list) => (LIST_ROWS, list as u32),
+            Place::Tags { by, group, album } => {
+                let row = |r: Option<u16>| r.map_or(0, |r| u32::from(r) + 1);
+                (TAG_ROWS - by as u32, row(group) << 16 | row(album))
+            }
         };
         let key = [place, value, u32::from(browser.depth), first as u32, serial];
         let now = playing.map_or(0, |p| p + 1);
@@ -528,12 +681,24 @@ impl Window {
                         break;
                     };
                     row.0 = KINDS.iter().position(|&k| k == kind).unwrap_or(0) as u8;
-                    row.1.fill(item, false);
+                    match browser.strings().filter(|_| !queue) {
+                        Some(which) => {
+                            row.1.lens = [0; 2];
+                            for (i, by) in which.into_iter().enumerate() {
+                                if let Some(by) = by {
+                                    row.1.tag(i, item, by);
+                                }
+                            }
+                        }
+                        None => row.1.fill(item, false),
+                    }
                     self.count += 1;
                 }
                 self.title.lens = [0];
-                if let Some(item) = browser.named() {
-                    self.title.fill(item, true);
+                match browser.named() {
+                    Some((item @ Item::Album(_), by)) => self.title.tag(0, item, by),
+                    Some((item, _)) => self.title.fill(item, true),
+                    None => {}
                 }
             }
             if !self.lists_read {
@@ -615,6 +780,7 @@ impl<'a> Scratch<'a> {
                 kind: EntryKind::Track,
                 file_name: "",
                 title: None,
+                sub: None,
             }; WINDOW],
             eq_rows: [""; eq::ROWS],
             lists: [Playlist {
@@ -838,11 +1004,14 @@ impl Model {
         let w = &*self.window;
         let n = if w.first() == Some(first) { w.count } else { 0 };
         for (i, (slot, (_, row))) in scratch.entries.iter_mut().zip(&w.rows[..n]).enumerate() {
-            let title = row.get(1);
+            let more = (!row.get(1).is_empty()).then(|| utf8(row.get(1)));
+            let kind = w.kind(i);
+            let album = kind == EntryKind::Album;
             *slot = Entry {
-                kind: w.kind(i),
+                kind,
                 file_name: utf8(row.get(0)),
-                title: (!title.is_empty()).then(|| utf8(title)),
+                title: more.filter(|_| !album),
+                sub: more.filter(|_| album),
             };
         }
         let eq_rows = self.eq.rows(s, &mut scratch.eq_rows);
@@ -913,6 +1082,7 @@ impl Model {
                 // A playlist's own order has no letter order to jump in.
                 split: match self.browser.place {
                     Place::Folder(_) => Some(self.browser.folders),
+                    Place::Tags { album: None, .. } => Some(0),
                     _ => None,
                 },
                 initials: Some(Rows(&self.browser)),
@@ -954,6 +1124,7 @@ impl Model {
             eq: self.eq.view(s, &scratch.eq_rows[..eq_rows]),
             playlists: &scratch.lists[..lists],
             favourites: library.favourites(),
+            tags: library.catalog().map(|c| [c.artists, c.albums, c.genres]),
             check: neo_ui::state::SelfCheck {
                 usb_audio: crate::usb::audio_counts(),
                 ..self.check
@@ -1083,8 +1254,27 @@ impl View {
                 (self.m.browser.place, self.m.browser.depth) = (Place::List(list), 0);
                 self.m.changes = self.m.changes.wrapping_add(1);
             }
+            Command::OpenTags(tag) => {
+                neo_rt::engine(|| self.m.browser.tags(BY[tag as usize], None));
+            }
+            Command::OpenEntry(i) if self.m.browser.strings().is_some() => {
+                self.open_tag(i);
+            }
+            Command::ParentFolder if matches!(self.m.browser.place, Place::Tags { .. }) => {
+                let Place::Tags { by, group, album } = self.m.browser.place else {
+                    return;
+                };
+                self.m.browser.place = Place::Tags {
+                    by,
+                    group: group.filter(|_| album.is_some()),
+                    album: None,
+                };
+                self.m.browser.depth = self.m.browser.depth.saturating_sub(1);
+            }
             Command::Favourite(entry) => {
                 let track = match entry {
+                    // A list of tracks: no read of the card.
+                    _ if self.m.browser.strings().is_some() && entry.is_some() => None,
                     Some(i) => match self.m.browser.entry(library::get().index(), i) {
                         Some((_, Item::Track(p))) => Some(p),
                         _ => None,
@@ -1101,6 +1291,31 @@ impl View {
             }
             _ if input::applied(cmd, now) => {}
             _ => crate::with_player(|player| self.apply(cmd, player)),
+        }
+        // A list that fills itself, put in order for a change of the play
+        // mode, was read where an album's tracks are.
+        if let (Command::SetPlayMode(_), Place::Tags { album: Some(_), .. }) =
+            (cmd, self.m.browser.place)
+        {
+            let row = neo_rt::engine(|| self.m.browser.album_id());
+            self.open_tracks(row);
+        }
+    }
+
+    /// Opens row `i` of what the tags name.
+    fn open_tag(&mut self, i: usize) {
+        let Place::Tags { by, .. } = self.m.browser.place else {
+            return;
+        };
+        let album = neo_rt::engine(|| self.m.browser.tags(by, Some(i)));
+        self.open_tracks(album);
+    }
+
+    /// Reads the tracks of the album opened.
+    fn open_tracks(&mut self, album: Option<u16>) {
+        if let Some(id) = album {
+            library::open_album(id);
+            self.m.changes = self.m.changes.wrapping_add(1);
         }
     }
 
@@ -1871,9 +2086,14 @@ impl View {
                         start(player, place);
                     }
                     (Item::Track(position), Place::Folder(_)) => {
-                        let place = library::play_folder(position, seed);
+                        let place = library::play_in(Scope::Folder, position, seed);
                         start(player, place);
                     }
+                    (Item::Track(position), Place::Tags { .. }) => {
+                        let place = library::play_in(Scope::Album, position, seed);
+                        start(player, place);
+                    }
+                    (Item::Album(_), _) => {}
                 }
                 let _ = kind;
             }
@@ -1888,11 +2108,11 @@ impl View {
                         Some(p) => self.m.browser.enter(index, p, self.m.browser.depth - 1),
                         None => self.m.browser.root(index),
                     },
-                    Place::List(_) => self.m.browser.root(index),
+                    Place::List(_) | Place::Tags { .. } => self.m.browser.root(index),
                 }
             }
             // `View::run`'s.
-            Command::OpenAuto(_) | Command::Favourite(_) => {}
+            Command::OpenAuto(_) | Command::OpenTags(_) | Command::Favourite(_) => {}
             Command::BrowseRoot => self.m.browser.root(library::get().index()),
             Command::OpenPlaylist(i) => {
                 let record = library::get().index().playlists().take(PLAYLISTS).nth(i);

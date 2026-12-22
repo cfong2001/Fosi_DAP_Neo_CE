@@ -284,6 +284,24 @@ impl<D: BlockWrite> Volume<D> {
         Ok(())
     }
 
+    /// Reads the sector of `file` at byte `offset`, a multiple of 512, back
+    /// from the clusters it has: what is past them is not there.
+    pub fn read_back(
+        &mut self,
+        file: &mut NewFile,
+        offset: u64,
+        sector: &mut [u8; BLOCK],
+    ) -> Result<(), Error<D::Error>> {
+        if offset >= file.allocated(self) {
+            return Err(Error::NotFound);
+        }
+        let shift = self.g.cluster_shift;
+        let cluster = self.chain_at(file, (offset >> shift) as u32)?;
+        let byte = self.g.heap + (u64::from(cluster - 2) << shift) + (offset & ((1 << shift) - 1));
+        let lba = self.lba(byte)?;
+        self.dev.read(lba, sector).map_err(Error::Device)
+    }
+
     /// The root's records: calls `f` with each one's byte position and
     /// bytes until it answers true. The position past the last record, and
     /// the last cluster of a FAT32 root, when none did.

@@ -37,6 +37,7 @@ use neo_hal::card::{self, Detect, Drive, SdCard};
 use neo_hal::mmc::Source;
 use neo_link::{Codec, Reader};
 use neo_playback::Queue;
+use neo_playback::catalog::{Catalog, Made, Making, Shelf};
 use neo_playback::dsp::ReplayGain;
 use neo_playback::library::{
     self, Builder, Card, Census, Counts, Found, Index, Item, Out, Scope, Step,
@@ -471,8 +472,10 @@ type Imported = Result<neo_playlist::Stats, neo_playlist::ReadError>;
 struct Order {
     /// [`Library::arrange`].
     arrange: fn(&mut Library) -> (usize, u64),
-    /// [`Library::play_folder`].
-    play_folder: fn(&mut Library, usize, u32) -> usize,
+    /// [`Library::play_in`].
+    play_in: fn(&mut Library, Scope, usize, u32) -> usize,
+    /// [`Library::open_album`].
+    open_album: fn(&mut Library, u16),
     /// [`Library::play_playlist`].
     play_playlist: fn(&mut Library, u32, u32) -> Option<usize>,
     /// [`Library::playlist_stats`].
@@ -544,7 +547,8 @@ crate::overlay! {
     /// index's build, which carries the marks over.
     static ORDER: Order = "order", Order {
         arrange: Library::arrange,
-        play_folder: Library::play_folder,
+        play_in: Library::play_in,
+        open_album: Library::open_album,
         play_playlist: Library::play_playlist,
         playlist_stats: Library::playlist_stats,
         reorder: Library::reorder,
@@ -636,11 +640,19 @@ pub fn arrange() -> (usize, u64) {
     ORDER.call(|t| (t.arrange)(library)).unwrap_or((0, 0))
 }
 
-/// [`Library::play_folder`] in the "order" overlay.
-pub fn play_folder(position: usize, seed: u32) -> usize {
+/// [`Library::open_album`] in the "order" overlay: outside the engine
+/// lock.
+pub fn open_album(id: u16) {
+    let library = get_mut();
+    library.listed = 0;
+    ORDER.call(|t| (t.open_album)(library, id));
+}
+
+/// [`Library::play_in`] in the "order" overlay.
+pub fn play_in(scope: Scope, position: usize, seed: u32) -> usize {
     let library = get_mut();
     ORDER
-        .call(|t| (t.play_folder)(library, position, seed))
+        .call(|t| (t.play_in)(library, scope, position, seed))
         .unwrap_or(0)
 }
 
@@ -788,8 +800,9 @@ enum Job {
     Stale(Counts),
     Build(Counts, Builder),
     /// Built: the file takes its regions' clusters, a few a step, then the
-    /// marks of the index it replaces, a sector a step, then becomes the
-    /// card's index.
+    /// marks of the index it replaces, a sector a step, then its catalog,
+    /// a few albums a step, then becomes the card's index. An index in RAM
+    /// takes its catalog alone.
     Save(Counts, library::Built, Carry),
     /// It could not: build in RAM.
     Redo(Counts),
@@ -802,7 +815,11 @@ enum Job {
 struct Carry {
     done: usize,
     from: Option<(File, u64)>,
+    making: Making,
 }
+
+/// Albums whose names a step of the catalog's making reads.
+const CATALOG_STEP: usize = 8;
 
 /// The index file being written: a stage of one sector per stream.
 struct Staged {
@@ -811,6 +828,62 @@ struct Staged {
     stage: [(u64, [u8; 512]); 3],
     /// A sector did not go to the card: the file is not committed.
     failed: bool,
+    /// The file's bytes once all of the build is written: the stages then
+    /// hold sectors read back ([`Card`]).
+    sealed: Option<u64>,
+}
+
+impl Card for Staged {
+    fn read(&mut self, at: u64, buf: &mut [u8]) -> bool {
+        if let Store::Ram(_) = idx().store {
+            return IdxCard.read(at, buf);
+        }
+        let mut done = 0;
+        while done < buf.len() {
+            let pos = at + done as u64;
+            let sector = pos / 512 + 1;
+            let slot = match self.stage.iter().position(|s| s.0 == sector) {
+                Some(slot) => slot,
+                None => {
+                    let slot = (sector % 3) as usize;
+                    self.stage[slot].0 = 0;
+                    #[cfg(not(feature = "read-only"))]
+                    if let (Some(file), Some(vol)) = (self.file.as_mut(), volume()) {
+                        let to = &mut self.stage[slot].1;
+                        if vol.read_back(file, (sector - 1) * 512, to).is_ok() {
+                            self.stage[slot].0 = sector;
+                        }
+                    }
+                    if self.stage[slot].0 == 0 {
+                        return false;
+                    }
+                    slot
+                }
+            };
+            let within = (pos % 512) as usize;
+            let n = (512 - within).min(buf.len() - done);
+            buf[done..done + n].copy_from_slice(&self.stage[slot].1[within..within + n]);
+            done += n;
+        }
+        true
+    }
+}
+
+impl Shelf for Staged {
+    fn write(&mut self, at: u64, sector: &[u8; 512]) -> bool {
+        if let Store::Ram(_) = idx().store {
+            return self.put(0, at, sector);
+        }
+        #[cfg(not(feature = "read-only"))]
+        if let (Some(file), Some(vol)) = (self.file.as_mut(), volume())
+            // A card without room for it keeps an index without a catalog.
+            && at < file.allocated(vol)
+        {
+            self.failed |= vol.write_at(file, at, sector).is_err();
+            return !self.failed;
+        }
+        false
+    }
 }
 
 impl Out for Staged {
@@ -853,6 +926,21 @@ impl Out for Staged {
 }
 
 impl Staged {
+    /// Writes what the build left staged, once.
+    fn seal(&mut self) {
+        if self.sealed.is_some() {
+            return;
+        }
+        let end = self.stage.iter().map(|s| s.0).max().unwrap_or(0) * 512;
+        if idx().store == Store::None {
+            self.failed |= !(0..3).all(|s| self.flush(s));
+        }
+        for stage in &mut self.stage {
+            stage.0 = 0;
+        }
+        self.sealed = Some(end);
+    }
+
     /// Writes a stream's staged sector.
     fn flush(&mut self, stream: usize) -> bool {
         let (sector, block) = &self.stage[stream];
@@ -930,6 +1018,7 @@ pub struct Library {
     listed: usize,
     /// The favourites on the card, as last counted.
     favourites: u16,
+    catalog: Option<Catalog>,
 }
 
 /// What [`Library::step`] reports.
@@ -967,6 +1056,7 @@ impl Library {
                 file: None,
                 stage: [(0, [0; 512]); 3],
                 failed: false,
+                sealed: None,
             },
             ready: false,
             checked: false,
@@ -982,6 +1072,7 @@ impl Library {
             queue_serial: 0,
             listed: 0,
             favourites: 0,
+            catalog: None,
         });
     }
 
@@ -1044,7 +1135,7 @@ impl Library {
         self.up_next.forget();
         self.edits = [None; EDITS];
         (self.ready, self.resumed, self.job) = (false, None, Job::Idle);
-        (self.checked, self.news) = (false, None);
+        (self.checked, self.news, self.catalog) = (false, None, None);
         self.listing.check = 0;
         if let Some(card) = self.card.take() {
             card.close(&mut self.bus);
@@ -1248,9 +1339,6 @@ impl Library {
                 match step {
                     Step::Working => {}
                     Step::Done(built) => {
-                        if let Store::Ram(_) = idx().store {
-                            return self.up(built, 3);
-                        }
                         self.job = Job::Save(counts, built, Carry::default());
                     }
                     Step::Failed if matches!(idx().store, Store::Ram(_)) => {
@@ -1277,13 +1365,21 @@ impl Library {
     /// [`step`] runs for [`Job::Save`].
     #[inline(never)]
     pub fn save_index(&mut self) -> Up {
+        self.staged.seal();
         if self.reserve() || self.carry() {
             return Up::Busy;
         }
-        let Job::Save(_, built, _) = &self.job else {
+        let Job::Save(_, built, carry) = &mut self.job else {
             return Up::Busy;
         };
         let built = *built;
+        let making = &mut carry.making;
+        if making.step(&mut self.index, &mut self.staged, CATALOG_STEP) == Made::Working {
+            return Up::Busy;
+        }
+        if let Store::Ram(_) = idx().store {
+            return self.up(built, 3);
+        }
         if self.commit() {
             return self.up(built, 2);
         }
@@ -1398,6 +1494,7 @@ impl Library {
             &mut arena[..RAM_FILE_AT]
         };
         self.index = Index::new(arena);
+        self.catalog = None;
         let builder = Builder::new(vol, &counts, &mut self.index);
         // The marks' room and the cover cache's follow the heap, in a file
         // on the card.
@@ -1413,41 +1510,36 @@ impl Library {
             Store::Ram(self.index.file_start())
         };
         set_store(store, None);
-        self.staged.failed = false;
+        (self.staged.failed, self.staged.sealed) = (false, None);
         self.job = Job::Build(counts, builder);
     }
 
     /// Writes what is staged and makes the new `/NEOCE.IDX` the card's.
     #[cfg(not(feature = "read-only"))]
     fn commit(&mut self) -> bool {
-        // The streams were staged with Store::None set; write them out.
         let staged = &mut self.staged;
-        let flushed = (0..3).all(|s| staged.flush(s)) && !staged.failed;
         let (Some(mut file), Some(vol)) = (staged.file.take(), volume()) else {
             return false;
         };
-        let size = file.allocated(vol);
-        let mut size = (0..3)
-            .map(|s| staged.stage[s].0 * 512)
-            .max()
-            .unwrap_or(0)
-            .min(size);
-        if !flushed {
+        let mut size = staged.sealed.unwrap_or(0).min(file.allocated(vol));
+        if staged.failed {
             return false;
         }
         if let Some(end) = self.index.regions_end() {
             // [`Library::reserve`] took the regions' clusters; what the
             // cache's hold, a checked slot does not trust. A card with no
             // room for the cache gives back what it had of it and keeps an
-            // index without one, and so for the marks.
+            // index without one, and so for the marks and the catalog.
             let has = file.allocated(vol);
             if has >= end {
                 size = end;
             } else {
-                self.index.drop_cache();
-                match self.index.regions_end() {
-                    Some(end) if has >= end => size = end,
-                    _ => self.index.drop_regions(),
+                while let Some(end) = self.index.regions_end() {
+                    if has >= end {
+                        size = end;
+                        break;
+                    }
+                    self.index.drop_last();
                 }
                 if vol.truncate(&mut file, size).is_err() {
                     let _ = vol.discard(file);
@@ -1483,6 +1575,7 @@ impl Library {
     fn up(&mut self, built: library::Built, how: u32) -> Up {
         self.job = Job::Idle;
         self.ready = true;
+        self.catalog = Catalog::open(&self.index, &mut IdxCard);
         // A loaded index is checked by the census; a built one is the card's.
         self.checked = how != 1;
         self.listing.ms[1] = crate::board::now_ms();
@@ -1693,14 +1786,15 @@ impl Library {
         self.index.text(&mut IdxCard, item, which, out)
     }
 
-    /// Plays the folder of library position `position` from it (the
-    /// interface's choice of a track): returns its place in the order.
+    /// Plays the folder or the album of library position `position` from it
+    /// (the interface's choice of a track): returns its place in the order.
     #[inline(never)]
-    pub fn play_folder(&mut self, position: usize, seed: u32) -> usize {
-        self.settings.scope = ScopeKind::Folder;
-        let place = self
-            .index
-            .set_scope(&mut IdxCard, Scope::Folder, Some(position));
+    pub fn play_in(&mut self, scope: Scope, position: usize, seed: u32) -> usize {
+        self.settings.scope = match scope {
+            Scope::Album => ScopeKind::Album,
+            _ => ScopeKind::Folder,
+        };
+        let place = self.index.set_scope(&mut IdxCard, scope, Some(position));
         let place = self.shuffled(place, seed);
         self.splice(place)
     }
@@ -1756,6 +1850,20 @@ impl Library {
         let out = unsafe { &mut *LIST.0.get() };
         let (index, spare) = self.index.with_spare();
         self.listed = marks::collect(&index, card, region, list, spare, out);
+    }
+
+    /// Lists album `id`'s tracks for the browser, by disc and number: call
+    /// outside the engine lock.
+    #[inline(never)]
+    pub fn open_album(&mut self, id: u16) {
+        // SAFETY: as in `listed`.
+        let out = unsafe { &mut *LIST.0.get() };
+        self.listed = self.index.album_tracks(&mut Shy, id, out);
+    }
+
+    /// The albums, artists and genres, if the index has them.
+    pub fn catalog(&self) -> Option<Catalog> {
+        self.catalog
     }
 
     /// Lists a list that fills itself, for the browser, the sound going on:

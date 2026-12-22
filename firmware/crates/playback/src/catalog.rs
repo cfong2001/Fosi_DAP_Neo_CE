@@ -259,6 +259,10 @@ impl Making {
         let tables = |k: usize| at + SECTOR as u64 + k as u64 * table(n);
         match self.phase {
             Phase::Load => {
+                // What the card held there may be another index's catalog.
+                if (self.order, self.i) == (0, 0) && !file.write(at, &[0; SECTOR]) {
+                    return Made::Failed;
+                }
                 let (a, b) = [(NAMES, ARTIST), (ARTIST, NAMES), (GENRE, NAMES)][self.order];
                 for i in self.i..n.min(self.i + budget) {
                     let mut buf = [0u8; NAME];
