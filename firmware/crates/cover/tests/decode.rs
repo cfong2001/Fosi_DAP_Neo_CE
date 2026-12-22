@@ -244,3 +244,35 @@ fn tall_frame_with_an_empty_scan_is_corrupt() {
     assert_eq!(got, Err(Error::Corrupt));
     assert!(start.elapsed().as_secs() < 2);
 }
+
+/// Decodes a hand-built file of gen.py at full size and at DC only, and
+/// compares with the pixels the decoder gave at commit 823c0ed.
+fn matches_old_decoder(name: &str) {
+    let mut scratch = Box::new(Scratch::new());
+    let jpeg = data(&format!("{name}.jpg"));
+    let mut reference = &data(&format!("{name}.old"))[..];
+    for max in [96, 5] {
+        let mut out = vec![0u16; 96 * 96];
+        let (w, h) = decode(&mut Bytes(&jpeg), &mut scratch, &mut out, max).unwrap();
+        let mut got = [w, h].to_vec();
+        got.extend_from_slice(&out[..usize::from(w) * usize::from(h)]);
+        let want: Vec<u16> = reference
+            .chunks_exact(2)
+            .take(got.len())
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        assert_eq!(got, want, "{name} at {max}");
+        reference = &reference[2 * got.len()..];
+    }
+}
+
+#[test]
+fn luma_sampled_less_than_chroma() {
+    matches_old_decoder("luma_h1v1");
+    matches_old_decoder("luma_h1v2");
+}
+
+#[test]
+fn a_table_may_use_the_code_of_all_ones() {
+    matches_old_decoder("all_ones");
+}

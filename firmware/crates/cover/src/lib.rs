@@ -112,8 +112,9 @@ const HINT_BITS: u32 = 6;
 struct Huffman {
     /// For each length 1..=16, one past its last code, left-aligned in 16
     /// bits: the length of the code at the head of 16 bits is the first
-    /// `l` whose limit is above them. Never decreases with `l`.
-    limit: [u16; 17],
+    /// `l` whose limit is above them. Never decreases with `l`. 0x1_0000
+    /// where the code of all ones is used.
+    limit: [u32; 17],
     /// A length's value index less its first code, wrapping: a code of
     /// that length plus this is its place in `values`.
     delta: [u16; 17],
@@ -345,7 +346,7 @@ impl Bits {
         }
         let peek = self.bits >> (self.count - 16) & 0xFFFF;
         let mut len = usize::from(h.hint[(peek >> (16 - HINT_BITS)) as usize]);
-        while len < 17 && peek >= u32::from(h.limit[len]) {
+        while len < 17 && peek >= h.limit[len] {
             len += 1;
         }
         if len == 17 {
@@ -842,12 +843,12 @@ impl Decoder {
                         table.delta[l] = index.wrapping_sub(code as u16);
                         code += u32::from(n);
                         index += u16::from(n);
-                        table.limit[l] = (code << (16 - l)).min(0xFFFF) as u16;
+                        table.limit[l] = code << (16 - l);
                         code <<= 1;
                     }
                     let mut l = 1;
                     for (b, h) in table.hint.iter_mut().enumerate() {
-                        while l < 17 && usize::from(table.limit[l]) <= b << (16 - HINT_BITS) {
+                        while l < 17 && table.limit[l] as usize <= b << (16 - HINT_BITS) {
                             l += 1;
                         }
                         *h = l as u8;
@@ -1187,7 +1188,7 @@ impl Decoder {
             hold!(16);
             let peek = bits >> (count - 16) & 0xFFFF;
             let mut l = usize::from(h.hint[(peek >> (16 - HINT_BITS)) as usize]);
-            while l < 17 && peek >= u32::from(h.limit[l]) {
+            while l < 17 && peek >= h.limit[l] {
                 l += 1;
             }
             if l == 17 {
@@ -1346,14 +1347,14 @@ impl Decoder {
                     u32::from(u32::from(c.h) < hmax),
                 )
             };
-            let (luma, _) = line(&comps[0]);
+            let (luma, sl) = line(&comps[0]);
             let chroma = (comps.len() > 1).then(|| (line(&comps[1]), line(&comps[2])));
             // The pixels of one output column are summed before they are
             // added to it: `rem` tracks x * dw % sw as `x` goes up.
             let (mut ox, mut rem) = (0, 0);
             let mut sum = [0u32; 3];
             for x in 0..sw as usize {
-                let y = i32::from(luma[x]);
+                let y = i32::from(luma[x >> sl]);
                 let rgb = match chroma {
                     None => [y, y, y],
                     Some(((cb, sb), (cr, sr))) => {
