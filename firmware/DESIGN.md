@@ -316,8 +316,8 @@ Sizes are bytes in the pinned image, from the build's check.
 - `eq`, 16,240: the EQ design (`neo_playback::dsp::Design::update` and the band design under it), the graph, matching what plays to a preset, a preset's gains, an edit (`device/src/eq.rs`) and the scene code of the EQ screens and of the lists Settings opens, DAC filter, Power Profile and Balance (`neo_ui::screens::eq_screens`). The thread runs it when the EQ or the stream's rate changes, and on every frame of those screens. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat, and its screens show only their header.
 - `browse`, 12,768: the library's lists, Settings, the queue, Playlists and Track info (`neo_ui::screens::browse_screens`: the rows, the cover tiles of Home, the initials, the Settings rows) and the inputs of those lists and the jump by letter (`Ui::lists_input`, through a hook the interface keeps, `Ui::set_lists`). The thread runs it on every frame of those screens and on each wheel step or key they take. Now playing, its lyrics, the volume popup and the lock screen stay in module 0, since they draw on every frame of playback.
 - `setup`, 10,368: the Bluetooth link (`neo_bt::Bt`'s step and commands, through `device/src/bt.rs`), the clock chip's read and write (`neo_hal::rtc`) and the Bluetooth, device scan, Clock and Self-check screens (`neo_ui::screens::setup_screens`). The thread runs it about once a second while Bluetooth is on, at once when the module sent bytes or playback started or stopped, on a Bluetooth or clock command, on each frame of those screens, and once at boot to read the clock. Nothing of it runs while Bluetooth is off.
-- `library`, 17,504: what a card's coming up runs (`device/src/library.rs`): opening and listing the card (`mount`, `follow_card`), the settings parser (`Settings::read`), the resumed track (`resume`), the census and the index's build a slice at a time (`step`, with `neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it) and the hand-over to a rebuild (`give_way`). The thread runs it at boot, when a card goes in and for each build slice. A build whose overlay does not load fails, and the library comes up empty. A track start or a frame that loads another overlay meanwhile displaces it, and the next slice loads it again (about 2 ms).
-- `order`, 8,899: what makes the play order (`Library::arrange`, `play_folder`, `play_playlist`, `reorder`, `playlist_stats`, `Index::find`, `set_scope`, the shuffle and the playlists' import, `Index::import` with the M3U reading under it). The thread runs it once when a library is up, and when the listener chooses a folder, a playlist or the shuffle. An import whose overlay does not load fails as a missing playlist does.
+- `library`, 17,504: what a card's coming up runs (`device/src/library.rs`): opening and listing the card (`mount`, `follow_card`), the settings parser (`Settings::read`), the resumed track (`resume`), the census and the index's build a slice at a time (`step`, with `neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it) and the hand-over to a rebuild (`give_way`). A build's last part, taking the index file's room and swapping it in, is `order`'s. The thread runs it at boot, when a card goes in and for each build slice. A build whose overlay does not load fails, and the library comes up empty. A track start or a frame that loads another overlay meanwhile displaces it, and the next slice loads it again (about 2 ms).
+- `order`, 8,899: what makes the play order (`Library::arrange`, `play_folder`, `play_playlist`, `reorder`, `playlist_stats`, `Index::find`, `set_scope`, the shuffle and the playlists' import, `Index::import` with the M3U reading under it). It also holds the lists that fill themselves (`open_list`, `play_list`, `change_mark`, `count_favourites`) and the end of an index's build (`save_index`), which the library overlay has no room for. The thread runs it once when a library is up, when the listener chooses a folder, a playlist, a list or the shuffle, when a mark changes and when a track counts as played. An import whose overlay does not load fails as a missing playlist does.
 - `save`, 2,912: the settings' writer (`Settings::write`), which runs once a save.
 - `lyrics`, 3,946: finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`). The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
 - `power`, 1,356: a change of clock profile (`device/src/power.rs` `change`, `clock::apply` and the retiming under it). The thread runs it only when the profile changes, inside the engine lock.
@@ -412,7 +412,7 @@ Entropy decoding cannot be skipped, so a large cover is decoded once and kept. T
 
 **The key.** A track's identity: the three location words and the records key of its index entry (`Index::entry`, `Entry::key`). The key hashes the long name, the 8.3 record, the first cluster, the size and the times, so a cover that is replaced, a file that is rewritten or one that moves misses. The resumed track at power-on has no index entry while the library builds, so it is not cached.
 
-**The layout.** The index file holds the cache after its heap, as a region of 973 sectors (498,176 bytes). Header words 14 and 15 give its byte offset and length. The loader believes them only if the whole region lies inside the file, so a file that is too short for it has no cache.
+**The layout.** The index file holds the cache after its heap, and the marks ("Lists that fill themselves"), as a region of 973 sectors (498,176 bytes). Header words 14 and 15 give its byte offset and length. The loader believes them only if the whole region lies inside the file, so a file that is too short for it has no cache.
 
 ```text
 sector 0               the directory
@@ -438,7 +438,7 @@ directory (one sector)
 
 **Power cuts.** A cut in the pixels leaves the slot's old entry in the directory over half-new pixels, and the CRC fails, so the read is a miss. A cut after the pixels leaves the same. The directory is one sector, written last, so it is the old one or the new one. Like the index writes, this assumes the card writes a 512-byte block whole or not at all. A damaged directory (its CRC, magic, box or slot count) reads as empty, and an entry that cannot be right (a size over the box, no pixels) as an empty slot.
 
-**Building the index.** `Library::reserve` takes the region's clusters 64 a step and lets the card go in between. All at once are 1,000 clusters on a card of 512-byte ones, which held it for 120 ms and left a gap in a 96 kHz, 24-bit track. The clusters belong to the file and are not written, which a checked slot does not need. Whatever those clusters held before, a directory that fails its CRC is empty, and an entry that passes it is correct for its identity. A card with no room for 973 more sectors gives the clusters back (`Volume::truncate`) and keeps an index without a cache. A rebuild writes a new file with an empty cache, so a change of the card's folders drops every cached cover. Version 4 of the index file (header words 14 and 15) rebuilds a version 3 file.
+**Building the index.** `Library::reserve` takes the region's clusters 64 a step and lets the card go in between. All at once are 1,000 clusters on a card of 512-byte ones, which held it for 120 ms and left a gap in a 96 kHz, 24-bit track. The clusters belong to the file and are not written, which a checked slot does not need. Whatever those clusters held before, a directory that fails its CRC is empty, and an entry that passes it is correct for its identity. A card with no room for 973 more sectors gives the clusters back (`Volume::truncate`) and keeps an index without a cache. A rebuild writes a new file with an empty cache, so a change of the card's folders drops every cached cover. The marks come first in the file, so a card with room for them alone keeps them.
 
 **Checked by.** `crates/cover/tests/cache.rs` (the directory, eviction, damage), `crates/playback/tests/library.rs` (the region in the header, old versions), `crates/fs/tests/write.rs` (`truncate`) and `tests/test_cover_cache.py` on the emulated player: first and repeat views with identical pixels and ground, a resumed cover, three kinds of corruption, a replaced cover, a full cache, an old index and a card with no room.
 
@@ -529,14 +529,14 @@ Keep a DMA buffer in SYSRAM0 (`.bss`): SYSRAM1, where TAIL_RAM and HIGH_RAM are,
 
 The image writes the microSD card by default: two files in its root, `/NEOCE.CFG` (the settings) and `/NEOCE.IDX` (the library index).
 It writes nothing else on the card, and it writes the internal eMMC only through `card::FirmwareArea`, the installer's path.
-The cover cache lives inside `/NEOCE.IDX` ("The cover cache" under Covers), so it adds no file.
+The cover cache and the marks live inside `/NEOCE.IDX` ("The cover cache" under Covers, "Lists that fill themselves" under Library), so they add no file.
 `neo_fs::BlockWrite` exists only for a microSD drive; a drive over the eMMC refuses it (`crates/hal/src/card.rs`).
 The `read-only` feature compiles every card write out: the settings are only read, and an index that is not on the card is built in RAM, as before this unit.
 `tests/test_settings_write.py` checks the read-only image's symbols for the writer and boots it without a single block written.
 
 The writer (`crates/fs/src/write.rs`) works on FAT16 and FAT32.
 It never changes a file's clusters in place: a new version of a root file goes to a fresh chain, and one directory sector swaps it in.
-A settings file that is already large enough is the exception: its sectors are rewritten in place, which changes no FAT or directory sector. The cover cache's sectors inside the index file are the other: rewritten in place, one at a time, with a CRC-32 that makes a torn write a miss.
+A settings file that is already large enough is the exception: its sectors are rewritten in place, which changes no FAT or directory sector. The cover cache's and the marks' sectors inside the index file are the other: rewritten in place, one at a time, with a checksum that shows a torn write.
 exFAT cards are only read, but for that in-place rewrite; their index lives in RAM.
 
 ### Write order
@@ -573,7 +573,7 @@ A track is its library position: folders by path, then files by name, both in na
 So a track costs 2 bytes of RAM and 2 more per place in the play order, whatever its names and tags; the device's 160 KiB arena holds about 36,000 tracks.
 Tracks, folders and playlists are counted in 16 bits, so a card holds at most 65,534 of each.
 
-Names, tags and where each file is live in `/NEOCE.IDX`: a header with its version (4), the card's fingerprint, the RAM image, a table of each position's entry, a heap of entries, and the cover cache's region.
+Names, tags and where each file is live in `/NEOCE.IDX`: a header with its version (5), the card's fingerprint, the RAM image, a table of each position's entry, a heap of entries, the marks and the cover cache's region. A track's record in the table is 12 bytes: where its entry is, the hash of its path and the date its file came to the card.
 A track's entry holds its first cluster, size, codec, disc and track number, ReplayGain, file name, title, album and artist, and where its directory records are: its folder's first cluster, the record's position in the folder, and a key over its records.
 The player opens a track from its entry, with no directory walk.
 The interface reads names through a cache of four sectors of the file, inside the engine lock, only when the visible rows or the playing track change; a frame draws from RAM (`device/src/view.rs`, `Window`).
@@ -581,7 +581,7 @@ The interface reads names through a cache of four sectors of the file, inside th
 At power-on and at card insertion, the settings' last track starts at once, found by its path, at the frame last heard.
 Meanwhile the library comes up in slices, each inside the engine lock, at most six slices or 8 ms of each main-loop pass:
 
-1. If `/NEOCE.IDX` has a sound header (magic, version 4, a table and heap inside the file), its RAM image loads at once, before any census: the library is usable as soon as the volume mounts.
+1. If `/NEOCE.IDX` has a sound header (magic, version 5, a table and heap inside the file), its RAM image loads at once, before any census: the library is usable as soon as the volume mounts.
 2. A census then walks the directories in the background, 96 raw records a slice. It hashes every record's 32 bytes as they are on the card, with the access date masked, but for the two files the image writes; it also counts folders, files and playlists. A FAT record holds the short name, attributes, first cluster, size and modified time, and each long-name record its part of the name, so any rename, copy, deletion or rewrite changes the hash. Decoding no names makes it cheaper than unit 4a's census of decoded entries.
 3. If the census agrees with the loaded index's fingerprint, nothing more happens. If it disagrees, or no index loaded, a build walks the card depth first. In each folder it counts the entries, inspects each file (probe and tags) and writes its entry to the heap, sorts the files by name, gives the tracks the next positions, then lists, sorts and walks the subfolders. Each folder's names sit in scratch past the RAM image only while it is sorted; a folder too large for whole names is sorted on the first units that fit, at least 8. The build's step runs as the overlay `build` ("Overlays").
 
@@ -600,7 +600,7 @@ Unit 4l moved the reads that play and show a track to multiple-block reads too, 
 - **Covers.** The JPEG decoder takes its input 4 KiB at a time (`neo_cover`'s `INPUT`), and `Picture` ends each read on a sector boundary, so a cover is one CMD18 per eight sectors.
 - **Deep staging.** While the library comes up, the player offers the output all of STAGED, not 20 ms (`Player::stage_deep`). The build's last slice, which flushes the index file, finds free clusters and writes the FAT, held the engine lock 25 ms on the timed card, so the output ran dry once at a re-index.
 
-An index of an older version fails the header check and is rebuilt: version 3 added the record words, so a version 2 file is never read with the new layout, and version 4 added the cover cache's place (header words 14 and 15), so a version 3 file is rebuilt.
+An index of an older version fails the header check and is rebuilt: version 3 added the record words, so a version 2 file is never read with the new layout, and version 4 added the cover cache's place (header words 14 and 15), so a version 3 file is rebuilt. Version 5 added the path hash and the date to the table, and the marks' place (header words 16 and 17).
 
 Then the play order is arranged as the settings say, the shuffle made again from its saved seed and first track, and the player renumbers the resumed track into it (`Player::requeue`): the sound goes on without a break, and what follows comes from the new order.
 
@@ -625,6 +625,31 @@ It takes the change only between stream changes (`Player::settled`), so the inte
 The queue holds at most 32 tracks by library position, kept in `/NEOCE.CFG` as its last line, `queue`, with the index's fingerprint, so the queue comes back at power-on and is dropped on a card whose library changed.
 The line is written only while the 2 KiB file has room after every other setting; a queue that does not fit keeps its head.
 No other file is written for it.
+
+### Lists that fill themselves
+
+Playlists opens with three lists the card does not hold as files (`crates/playback/src/marks.rs`):
+
+- **Favourites**, the tracks marked with OK and Power held together for 0.7 s, on Now Playing or on a list, in library order, up to 512.
+- **Recently added**, the 100 tracks whose files came to the card last, newest day first. The date is the FAT creation date, or the date of the last change when the computer wrote none.
+- **Most played**, the 100 tracks played most. A track counts once half of it or 4 minutes were heard, and again when it starts over (`Heard`).
+
+The marks are 64 sectors (32,768 bytes) of `/NEOCE.IDX`, after its heap.
+Each sector holds a magic word, a checksum and 42 records of 12 bytes: the FNV-1a hash of the track's path, a favourite flag, a count of plays and an age.
+The hash picks the sector, so a change reads one sector and rewrites it in place.
+A full sector gives up the record played least, then the one touched longest ago, and never a favourite.
+A power cut that tears a sector fails its checksum and that sector reads as empty, which loses the marks of about one track in 64.
+
+A rebuild writes a new index file, so `Library::save_index` copies the marks from the old one first, a sector a step.
+The marks outlive new tags, a changed card and a rescan.
+They are lost for a file that is renamed or moved, or whose folder is, and for all files if `/NEOCE.IDX` is deleted.
+Without a writable FAT16 or FAT32 card, Favourites says "Needs a FAT32 card", Most played is empty and Recently added still works.
+
+A list opens in the `order` overlay (`Library::open_list`): it reads the 64 sectors, or the table's dates, with one engine lock a sector, and keeps library positions in `LIST` (1 KiB).
+Playing a row makes the list the play order, with the scope `favourites`, `recent` or `most-played` in `/NEOCE.CFG`, so the same list comes back at power-on.
+If the last track has left its list by then, its folder plays on instead.
+
+`crates/playback/tests/marks.rs` checks the sectors and the lists, and `tests/test_lists.py` the marks, the counts, a rebuild, the three lists and the resume on the emulated player, with fsck.fat on the card after each block written.
 
 ### Lyrics
 

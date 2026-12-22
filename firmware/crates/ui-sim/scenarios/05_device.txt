@@ -54,6 +54,12 @@ up ok
 wait 2000
 wait 500
 shot dev_lyrics_off
+down ok
+hold power 800
+up ok
+wait 500
+shot dev_favourite
+wait 2000
 hold ok 800
 hold ok 800
 wait 500
@@ -72,6 +78,10 @@ wheel 1
 press ok
 wait 500
 shot dev_playlists
+press ok
+wait 500
+shot dev_favourites
+hold ok 800
 hold ok 800
 wheel 3
 press ok

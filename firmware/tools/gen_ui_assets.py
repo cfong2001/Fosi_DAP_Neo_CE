@@ -72,8 +72,6 @@ ICONS = [
     ('HEADPHONES', 262, 0xFFFF, STATUS, None),
     ('SLEEP', 266, 0xFFFF, STATUS, None),
     ('BLUETOOTH', 283, 0xDEDB, 0x0000, None),
-    ('STATE_PAUSE', 143, 0xFFFF, 0x0000, None),
-    ('STATE_PLAY', 144, 0xFFFF, 0x0000, None),
     ('CARD', 264, 0xFFFF, STATUS, None),
     ('CHEVRON', 130, 0x738E, 0x0000, None),
 ]
@@ -239,17 +237,6 @@ def back(d, k):
     d.line([(5.6 * k, 1 * k), (1.4 * k, 6 * k), (5.6 * k, 11 * k)], fill=255, width=int(1.7 * k), joint='curve')
 
 
-WAVE_PERIOD, WAVE_H = 16, 8
-
-
-def wave(d, k):
-    """One period of the played part of the progress line, 2 px thick."""
-    import math
-    pts = [(x / 4 * k, (WAVE_H / 2 + 2.3 * math.sin(2 * math.pi * x / 4 / WAVE_PERIOD)) * k)
-           for x in range(-8, WAVE_PERIOD * 4 + 9)]
-    d.line(pts, fill=255, width=2 * k, joint='curve')
-
-
 # The cover's shadow: a box blurred out SHADOW px past the cover, which is
 # 144 px with 10 px corners, dropped SHADOW_DROP px. The corner mask covers
 # the shadow's corner square out to the cover's straight edge; the edge
@@ -284,7 +271,7 @@ DRAWN = [
     ('TILE_EQ', 12, 12, tile_eq), ('TILE_SETTINGS', 12, 12, tile_settings),
     ('TILE_HEART', 12, 12, tile_heart), ('TILE_RECENT', 12, 12, tile_recent),
     ('TILE_MOST', 12, 12, tile_most),
-    ('BACK', 7, 12, back), ('WAVE', WAVE_PERIOD, WAVE_H, wave),
+    ('BACK', 7, 12, back),
 ]
 
 
@@ -292,7 +279,7 @@ def font(face, size, codes):
     ttf = ImageFont.truetype(str(face), size)
     ascent, descent = ttf.getmetrics()
     digits = max(round(ttf.getlength(str(d))) for d in range(10))
-    glyphs, data = [], bytearray()
+    glyphs, masks = [], []
     for code in sorted(set(codes)):
         ch = chr(code)
         advance = digits if ch.isdigit() else round(ttf.getlength(ch))
@@ -301,7 +288,8 @@ def font(face, size, codes):
         ImageDraw.Draw(image).text((pad, pad + ascent), ch, fill=255, font=ttf, anchor='ls')
         box = image.getbbox()
         if box is None:
-            glyphs.append((code, advance, 0, 0, 0, 0, len(data)))
+            glyphs.append((code, advance, 0, 0, 0, 0))
+            masks.append(b'')
             continue
         x0, y0, x1, y1 = box
         w, h = x1 - x0, y1 - y0
@@ -309,9 +297,15 @@ def font(face, size, codes):
         left = x0 - pad
         if ch.isdigit():
             left = (advance - w) // 2
-        glyphs.append((code, advance, left, y0 - pad, w, h, len(data)))
-        data += pack(levels, w, h)
-    return ascent, descent, glyphs, bytes(data)
+        glyphs.append((code, advance, left, y0 - pad, w, h))
+        masks.append(pack(levels, w, h))
+    # A mask found inside another is not stored again: the rows of most
+    # letters are the last ones of the same letter with an accent.
+    data = b''
+    for mask in sorted(masks, key=len, reverse=True):
+        if mask not in data:
+            data += mask
+    return ascent, descent, [(*g, data.index(m)) for g, m in zip(glyphs, masks)], data
 
 
 # The blob tools/pack.py stores in module 61 and the device reads at boot
@@ -382,10 +376,10 @@ def render():
     lines += ['', '/// The cover shadow\'s reach past the cover, its drop, and the cover\'s',
               '/// corner radius it was drawn for.',
               f'pub const SHADOW: u8 = {SHADOW};', f'pub const SHADOW_DROP: u8 = {SHADOW_DROP};',
-              f'pub const SHADOW_RADIUS: u8 = {SHADOW_R};',
-              '/// One period of the progress wave.',
-              f'pub const WAVE_PERIOD: u8 = {WAVE_PERIOD};']
+              f'pub const SHADOW_RADIUS: u8 = {SHADOW_R};']
     files['data/ui.blob'] = blob(faces, bytes(icon_data))
+    lines += ['/// Bytes of the blob, for the room the device keeps for it.',
+              f'pub const BLOB_LEN: usize = {len(files["data/ui.blob"])};']
     lines.append('')
     files['src/generated.rs'] = '\n'.join(lines).encode()
     return files

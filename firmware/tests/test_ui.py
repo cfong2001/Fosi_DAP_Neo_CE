@@ -88,6 +88,11 @@ press power
 up ok
 wait 2000
 shot dev_lyrics_off
+down ok
+hold power 800
+up ok
+shot dev_favourite
+wait 2000
 hold ok 800
 hold ok 800
 shot dev_track_info
@@ -102,6 +107,9 @@ hold ok 800
 wheel 1
 press ok
 shot dev_playlists
+press ok
+shot dev_favourites
+hold ok 800
 hold ok 800
 wheel 3
 press ok
@@ -477,6 +485,8 @@ class Device:
             self.key(rest[0], cmd == 'down')
         elif cmd == 'hold' and rest[0] == 'ok':
             self.ok(int(rest[1]))
+        elif cmd == 'hold' and rest[0] == 'power':
+            self.power(int(rest[1]))
         elif cmd == 'hold':
             self.board.ladder = LADDER[rest[0]]
             self.laps(int(rest[1]))
@@ -487,9 +497,9 @@ class Device:
         elif cmd == 'wait':
             self.laps(int(rest[0]))
 
-    def power(self):
+    def power(self, ms=60):
         self.board.pins[POWER_KEY] = 1
-        self.laps(60)
+        self.laps(ms)
         self.board.pins[POWER_KEY] = 0
         self.laps(20)
 

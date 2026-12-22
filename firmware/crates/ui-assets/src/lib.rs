@@ -290,7 +290,6 @@ mod tests {
             TILE_RECENT,
             TILE_MOST,
             BACK,
-            WAVE,
             SHADOW_CORNER,
             SHADOW_EDGE,
         ] {

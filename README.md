@@ -13,7 +13,7 @@ CE is a firmware for the Fosi Audio DAP Neo, written in Rust, from scratch, and 
 | Ogg Vorbis | About 40 dB signal-to-noise against a reference decode | 85 dB or more, from Tremor at full precision |
 | Library | Lists file names, and case and accents split the sort | Shows title tags, with the file name as a fallback. Sorts in natural order, so `Disc 2` comes before `Disc 10`. Holds up to 65,534 tracks |
 | Text | 1-bit fonts | Barlow SemiBold with 16 grey levels. Cyrillic and CJK names draw |
-| Playlists | No `.m3u` support | `.m3u` and `.m3u8` files appear under Playlists |
+| Playlists | No `.m3u` support | `.m3u` and `.m3u8` files appear under Playlists, after Favourites, Recently added and Most played |
 | Starting a track | Powers the DAC up at each start and waits 80 ms | Powers the DAC up at boot, muted, so no start waits |
 | EQ | No ReplayGain | 31 bands, 16 built-in curves and 8 of your own. ReplayGain, an automatic preamp and a 2 ms look-ahead limiter run on core 1. Crossfeed for headphones in three strengths. With both off, the output is the decoded PCM bit for bit |
 | Clock | No clock on V137 | The clock chip sets the status bar's time. Settings sets the date, the time and 12 or 24-hour time |
@@ -22,6 +22,7 @@ CE also adds these, which stock V137 lacks:
 
 - **Resume.** At power-on the last track starts at the frame you last heard, with the same volume, EQ and queue.
 - **A queue.** OK held with Vol+ plays a track next, and OK held with Vol- queues it, up to 32 tracks.
+- **Favourites.** OK and Power held together mark a track. The marks and the play counts are kept on the card and survive a rescan.
 - **Jump by letter.** In a long list, OK held with the wheel jumps to the next or previous initial.
 - **Covers.** Baseline and progressive JPEG covers show with rounded corners. In theater mode the player takes its colour from the cover. Focus mode hides the controls and enlarges the cover after 5 s without input.
 - **Fast keys.** In emulation a volume step reaches the DAC within 1 ms, a pause starts to fade 7 to 9 ms after OK comes up, and a skip fades out and plays the next track 25 to 27 ms after the hold counts.
