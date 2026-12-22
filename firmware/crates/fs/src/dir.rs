@@ -224,11 +224,11 @@ impl<D: BlockDevice> Volume<D> {
                 .iter()
                 .position(|&u| u == 0 || u == 0xFFFF)
                 .unwrap_or(long.len());
-            let name = use_long
-                .then(|| Name::from_units(&long[..long_len]))
-                .flatten()
-                .filter(|name| !name.units().is_empty())
-                .unwrap_or_else(|| Name::from_short(&short, r[12] & 0x08 != 0, r[12] & 0x10 != 0));
+            // Built in place: a name is 512 bytes, which each move copies.
+            let mut name = Name::empty();
+            if !(use_long && long_len > 0 && name.set_units(&long[..long_len])) {
+                name.set_short(&short, r[12] & 0x08 != 0, r[12] & 0x10 != 0);
+            }
             let high = if self.is_fat32() {
                 u32::from(le16(&r, 20)) << 16
             } else {
