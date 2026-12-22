@@ -558,9 +558,9 @@ def main():
     # first track plays for. The walk is on a card that has it.
     first = Device(path.read_bytes(), volume)
     first.laps(600)
-    made, (block, total) = dict(first.board.sd.card.written), volume
+    made, (fresh, total) = dict(first.board.sd.card.written), volume
     assert any(b.startswith(b'NIX2') for b in made.values()), 'the first boot wrote no index'
-    volume = (lambda n: made.get(n) or block(n)), total
+    volume = (lambda n: made.get(n) or fresh(n)), total
     dev = Device(path.read_bytes(), volume)
     report = lambda: struct.unpack_from('<11I', bytes(dev.board.uc.mem_read(  # noqa: E731
         dev.board.bss[0], dev.board.bss[1] - dev.board.bss[0])), bytes(dev.board.uc.mem_read(
