@@ -244,6 +244,11 @@ EMMC_BLOCKS = 0x20000
 CORE1_BUILD = FIRMWARE / 'target' / 'core1'
 
 
+# One pair for each byte of each kind, shared: a long walk sends the panel
+# tens of millions, and a pair each took gigabytes.
+PANEL_BYTES = {kind: [(kind, b) for b in range(256)] for kind in 'cd'}
+
+
 class NoWfi(AssertionError):
     """Core 0 ran its budget without reaching a wfi."""
 
@@ -1149,7 +1154,7 @@ class Board:
     def _queue(self, kind, data):
         start = max(self.now(), self.vop_done)
         self.vop_done = start + len(data) * self.vop_byte
-        self.panel.extend((kind, b) for b in data)
+        self.panel.extend(map(PANEL_BYTES[kind].__getitem__, data))
 
     def _on_vop_write(self, address, value):
         fifo = address == VOP_DATA and not self.word(VOP_CON) & VOP_BYPASS

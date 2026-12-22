@@ -24,8 +24,9 @@ Cases, each on a card of FLAC tracks with a baseline JPEG cover made here:
    cover.
 5. More covers than slots: the oldest is evicted, the others stay.
 6. An index file of an older version is rebuilt, as this one with a cache.
-7. A card with room for the index but not the cache gets an index without
-   one, fsck.fat passes it, and the covers still decode and show.
+7. A card with room for the index but not the cache, or not the album
+   grid's covers, gets an index without them; fsck.fat passes it and it loads
+   again.
 
 With `--baseline IMAGE ELF` it runs case 1's measurement on an image from
 before the cache, where every view decodes, for the before numbers.
@@ -189,7 +190,10 @@ def idx_cache(blocks):
     head = blocks[lbas[0]]
     at, length = struct.unpack_from('<II', head, 56)
     assert head[:4] == b'NIX2' and struct.unpack_from('<I', head, 4)[0] == VERSION, f'not index version {VERSION}'
-    assert at % 512 == 0 and length == 973 * 512 and at + length == size, (at, length, size)
+    assert at % 512 == 0 and length == 973 * 512, (at, length)
+    # The album grid's covers follow it, and end the file.
+    tiles, bytes_ = struct.unpack_from('<II', head, 84)
+    assert tiles == at + length and tiles + bytes_ == size, (at, length, tiles, bytes_, size)
     return at, lbas
 
 
@@ -426,30 +430,33 @@ def case6(raw):
 
 
 def case7(raw):
-    print('case 7: no room for the cache')
+    print("case 7: no room for the cache, or for the grid's covers")
     blocks, total = tiny_card()
     board = tw.boot_on(raw, blocks, total)
     made = {**blocks, **dict(tw.writes(board))}
     at, _ = idx_cache(made)
     fat = tw.fat_entries(blocks)
     used = sum(1 for c in range(2, tp.CLUSTERS + 2) if fat[c] & 0x0FFFFFFF)
-    # Room for the index and a little more, not for its cache region.
-    room = at // 512 + 40
-    filler = bytes((tp.CLUSTERS - used - room) * 512)
-    blocks, total = tiny_card([('FILLER  BIN', filler)])
-    free = sum(1 for c in range(2, tp.CLUSTERS + 2) if tw.fat_entries(blocks)[c] & 0x0FFFFFFF == 0)
-    assert room - 8 <= free <= room + 8, (free, room)
-    board = tw.boot_on(raw, blocks, total)
-    assert test_boot.library_how(board) == (1, 2), 'the index was not written'
-    after = {**blocks, **dict(tw.writes(board))}
-    tw.check_clean(after, total, 'the index without its cache')
-    tw.check_reach(blocks, after, 'the index without its cache')
-    first, size = tw.root_files(after)['NEOCE   IDX']
-    assert size <= at and len(tw.chain(after, first)) == -(-size // 512), (size, at)
-    again = tw.boot_on(raw, after, total)
-    assert test_boot.library_how(again) == (1, 1), 'the index file loads'
-    print(f'  with {free} free clusters the index is {size:,} bytes, without the {at + 973 * 512 - size:,} '
-          f'its cache would add; fsck.fat passes it and it loads again')
+    # Room for the index and a little more, not for its cache region; then
+    # for that too, not for the album grid's covers.
+    end = at + 973 * 512
+    for what, room, low, high in (('its cache', at // 512 + 40, 0, at),
+                                  ("the grid's covers", end // 512 + 40, end, end)):
+        filler = bytes((tp.CLUSTERS - used - room) * 512)
+        blocks, total = tiny_card([('FILLER  BIN', filler)])
+        free = sum(1 for c in range(2, tp.CLUSTERS + 2) if tw.fat_entries(blocks)[c] & 0x0FFFFFFF == 0)
+        assert room - 8 <= free <= room + 8, (free, room)
+        board = tw.boot_on(raw, blocks, total)
+        assert test_boot.library_how(board) == (1, 2), 'the index was not written'
+        after = {**blocks, **dict(tw.writes(board))}
+        tw.check_clean(after, total, f'the index without {what}')
+        tw.check_reach(blocks, after, f'the index without {what}')
+        first, size = tw.root_files(after)['NEOCE   IDX']
+        assert low <= size <= high and len(tw.chain(after, first)) == -(-size // 512), (size, at)
+        again = tw.boot_on(raw, after, total)
+        assert test_boot.library_how(again) == (1, 1), 'the index file loads'
+        print(f'  with {free} free clusters the index is {size:,} bytes, without {what}; '
+              f'fsck.fat passes it and it loads again')
 
 
 def main():

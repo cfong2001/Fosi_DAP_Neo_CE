@@ -35,6 +35,7 @@ used.
 
 Usage: python3 firmware/tests/test_ui.py [--write] [image]
 """
+import itertools
 import struct
 import sys
 import time
@@ -535,7 +536,11 @@ class Device:
         self.laps(20)
 
     def frame(self):
-        return panel.Frame().feed(self.board.panel).pixels
+        # On from the frame before, not from the first byte sent.
+        shown, fed = getattr(self, 'shown', None) or (panel.Frame(), 0)
+        shown.feed(itertools.islice(self.board.panel, fed, None))
+        self.shown = shown, len(self.board.panel)
+        return list(shown.pixels)
 
 
 def main():
