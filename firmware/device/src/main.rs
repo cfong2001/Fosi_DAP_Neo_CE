@@ -562,6 +562,7 @@ fn run(mut bus: Board) -> ! {
         view.wireless(ms);
         view.follow(ms);
         let snap = Snap::take();
+        view.count_play(&snap);
         let transport = match snap.transport {
             Transport::Stopped => 0,
             Transport::Playing => 1,

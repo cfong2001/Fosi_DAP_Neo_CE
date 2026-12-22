@@ -365,6 +365,7 @@ impl<D: BlockDevice> Volume<D> {
             extent: self.g.root,
             size: 0,
             valid_size: 0,
+            created: 0,
         }
     }
 

@@ -32,8 +32,10 @@ use neo_hal::backlight;
 use neo_hal::dac::Filter;
 use neo_hal::panel::Panel;
 use neo_link::Codec;
+use neo_playback::catalog::{self, By};
 use neo_playback::dsp::Cross;
-use neo_playback::library::{Index, Item};
+use neo_playback::library::{Index, Item, Scope};
+use neo_playback::marks::{Auto, Heard};
 use neo_playback::{Queue, Repeat, Transport};
 use neo_tags::Location;
 use neo_ui::gfx::{Damage, Framebuffer, Rect};
@@ -43,19 +45,22 @@ use neo_ui::screens::EqPart;
 use neo_ui::state::Cover;
 use neo_ui::state::{
     AppState, BtAutoOff, BtLink, BtView, Command, Crossfeed, DacFilter, Entry, EntryKind, Folder,
-    Ground, Initial, Initials, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Rows,
-    SelfCheck, Settings,
+    Grid, Ground, Initial, Initials, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues,
+    Rows, SelfCheck, Settings, Tag,
 };
 use neo_ui::text::{Fonts, GlyphSource};
 use neo_ui::{Assets, Ui};
 
 use crate::assets::FontB;
 use crate::board::Board;
-use crate::library::Edit;
+use crate::library::{Change, Edit};
 use crate::{Play, Snap, bt, eq, input, library, lyrics};
 use neo_bt::{Bt, Link, event};
 use neo_eq::presets::Name;
 use neo_playback::settings::BtDevice;
+
+#[path = "grid.rs"]
+mod grid;
 
 /// The interface redraws at most this often without an input: 62.5 frames
 /// a second, at or above the panel's own 58 Hz refresh (`panel::INIT`).
@@ -138,6 +143,8 @@ struct CoverTable {
     load: fn(&mut View, u32),
     #[cfg(not(feature = "read-only"))]
     store: fn(&mut View),
+    /// Makes a row of blocks of an album grid's small cover.
+    tile: grid::Encode,
 }
 
 crate::overlay! {
@@ -149,6 +156,7 @@ crate::overlay! {
         load: View::load_cached,
         #[cfg(not(feature = "read-only"))]
         store: View::store_step,
+        tile: neo_core::tile::encode,
     };
 }
 
@@ -193,6 +201,12 @@ enum Job {
     /// Read back from the cover cache, a few sectors a slice. A slot that
     /// fails its checksum falls back to the decode.
     Loading(Load),
+    /// An album's cover decoded for the grid, `row` rows of its blocks made.
+    Tiling {
+        width: u16,
+        height: u16,
+        row: usize,
+    },
     /// Decoded, `row` rows of it fitted to the normal box.
     Fitting {
         width: u16,
@@ -235,12 +249,44 @@ struct Store {
 /// deepest paths. Filled and emptied within one `View::frame`.
 static SCENE: HighRam<Scene<'static>> = HighRam(UnsafeCell::new(MaybeUninit::uninit()));
 
-/// What the browser shows: a folder of the card, or the play order after
-/// a playlist was chosen.
+/// What the browser shows: a folder of the card, the play order after a
+/// playlist was chosen, a list that fills itself, or what the tags name.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
     Folder(u32),
-    Queue { playlist: u32, depth: u8 },
+    Queue {
+        playlist: u32,
+        depth: u8,
+    },
+    List(Auto),
+    /// The artists, albums or genres; once `group` is open, that artist's
+    /// or genre's albums; once `album` is, its tracks: rows of the
+    /// catalog's tables.
+    Tags {
+        by: By,
+        group: Option<u16>,
+        album: Option<u16>,
+    },
+}
+
+/// Where the interface's tags stand in the catalog, as `Tag::ALL`.
+const BY: [By; 3] = [By::Artist, By::Album, By::Genre];
+
+fn tag_of(by: By) -> Tag {
+    match by {
+        By::Artist => Tag::Artist,
+        By::Album => Tag::Album,
+        By::Genre => Tag::Genre,
+    }
+}
+
+/// The string of an album's texts that is its artist, name or genre.
+fn string_of(by: By) -> usize {
+    match by {
+        By::Artist => catalog::ARTIST,
+        By::Album => catalog::NAMES,
+        By::Genre => catalog::GENRE,
+    }
 }
 
 struct Browser {
@@ -295,13 +341,108 @@ impl Browser {
         match self.place {
             Place::Folder(_) => self.folders + self.lists + self.tracks.len(),
             Place::Queue { .. } => index.order_len(),
+            Place::List(_) | Place::Tags { album: Some(_), .. } => library::get().listed().len(),
+            Place::Tags { by, group, .. } => match library::get().catalog() {
+                Some(_) if group.is_some() => self.tracks.len(),
+                Some(c) if by == By::Album => c.albums.into(),
+                Some(c) => c.groups(by),
+                None => 0,
+            },
         }
     }
 
-    /// Entry `i`: a folder, a playlist, or a track's library position.
+    /// Opens the artist, the genre or the album of row `row`, or with
+    /// `None` the list `by` itself. An album's tracks are read after:
+    /// its id. Inside the engine lock.
+    fn tags(&mut self, by: By, row: Option<usize>) -> Option<u16> {
+        let (group, album) = match (self.place, row) {
+            (Place::Tags { group: None, .. }, Some(row)) if by != By::Album => {
+                let c = library::get().catalog()?;
+                let g = c.group(&mut library::IdxCard, by, row)?;
+                let first = usize::from(g.first);
+                self.tracks = first..first + usize::from(g.count);
+                (Some(row as u16), None)
+            }
+            (Place::Tags { group, .. }, Some(row)) => (group, Some(row as u16)),
+            _ => (None, None),
+        };
+        self.place = Place::Tags { by, group, album };
+        self.depth = u8::from(group.is_some()) + u8::from(album.is_some());
+        self.album_id()
+    }
+
+    /// It lists albums, which show as a grid of their covers.
+    fn albums(&self) -> bool {
+        matches!(self.place, Place::Tags { by, group, album: None }
+            if by == By::Album || group.is_some())
+    }
+
+    /// The first row the window holds with row `top` first on screen: the
+    /// one before it, except in the grid, which shows as many as fit.
+    fn window(&self, top: u16) -> usize {
+        usize::from(top).saturating_sub(usize::from(!self.albums()))
+    }
+
+    /// The id of the album open.
+    fn album_id(&self) -> Option<u16> {
+        let Place::Tags { album, .. } = self.place else {
+            return None;
+        };
+        Some(self.album_row(album?.into())?.id)
+    }
+
+    /// The album of row `row` of the albums listed.
+    fn album_row(&self, row: usize) -> Option<catalog::Album> {
+        let Place::Tags { by, group, .. } = self.place else {
+            return None;
+        };
+        let row = match group {
+            Some(_) => self.tracks.clone().nth(row)?,
+            None => row,
+        };
+        library::get()
+            .catalog()?
+            .album(&mut library::IdxCard, by, row)
+    }
+
+    /// The strings row `row`'s name and smaller line are, of an album's
+    /// texts; `None` for a row that is not the tags'.
+    fn strings(&self) -> Option<[Option<By>; 2]> {
+        match self.place {
+            Place::Tags { album: Some(_), .. } => None,
+            Place::Tags {
+                by, group: None, ..
+            } if by != By::Album => Some([Some(by), None]),
+            // An artist's albums do not each repeat the artist.
+            Place::Tags { by: By::Artist, .. } => Some([Some(By::Album), None]),
+            Place::Tags { .. } => Some([Some(By::Album), Some(By::Artist)]),
+            _ => None,
+        }
+    }
+
+    /// Entry `i`: a folder, a playlist, a track's library position, or an
+    /// album's texts for what the tags name. Those are read from the card:
+    /// inside the engine lock.
     fn entry(&self, index: &Index, i: usize) -> Option<(EntryKind, Item)> {
         if let Place::Queue { .. } = self.place {
             return Some((EntryKind::Track, Item::Track(index.order(i)?)));
+        }
+        if let Place::Tags {
+            by,
+            group,
+            album: None,
+        } = self.place
+        {
+            if by == By::Album || group.is_some() {
+                return Some((EntryKind::Album, Item::Album(self.album_row(i)?.text)));
+            }
+            let c = library::get().catalog()?;
+            let g = c.group(&mut library::IdxCard, by, i)?;
+            return Some((EntryKind::Folder, Item::Album(g.text)));
+        }
+        if let Place::List(_) | Place::Tags { .. } = self.place {
+            let position = usize::from(*library::get().listed().get(i)?);
+            return Some((EntryKind::Track, Item::Track(position)));
         }
         if i < self.folders {
             return Some((EntryKind::Folder, Item::Folder(self.subfolders[i])));
@@ -327,21 +468,34 @@ impl Browser {
         match self.place {
             Place::Folder(f) if self.depth == 0 => {
                 if f == 0 {
-                    "Music"
+                    "Folders"
                 } else {
                     ""
                 }
             }
+            Place::List(list) => neo_ui::state::Auto::ALL[list as usize].name(),
+            Place::Tags { by, .. } if self.depth == 0 => tag_of(by).name(),
             _ => utf8(window.title.get(0)),
         }
     }
 
-    /// What names the list: its folder or playlist.
-    fn named(&self) -> Option<Item> {
-        match self.place {
-            Place::Folder(f) => (self.depth > 0).then_some(Item::Folder(f)),
-            Place::Queue { playlist, .. } => Some(Item::Playlist(playlist)),
-        }
+    /// What names the list: its folder or playlist, or the album whose
+    /// texts say so and which of them. Inside the engine lock.
+    fn named(&self) -> Option<(Item, By)> {
+        let item = match self.place {
+            Place::Folder(f) => Item::Folder(f),
+            Place::Queue { playlist, .. } => Item::Playlist(playlist),
+            Place::List(_) => return None,
+            Place::Tags { album: Some(a), .. } => {
+                return Some((Item::Album(self.album_row(a.into())?.text), By::Album));
+            }
+            Place::Tags { by, group, .. } => {
+                let c = library::get().catalog()?;
+                let g = c.group(&mut library::IdxCard, by, group?.into())?;
+                return Some((Item::Album(g.text), by));
+            }
+        };
+        (self.depth > 0 || matches!(item, Item::Playlist(_))).then_some((item, By::Album))
     }
 }
 
@@ -356,8 +510,15 @@ impl Initials for Browser {
         neo_rt::engine(|| {
             let library = library::get();
             let mut name = [0u8; INITIAL_BYTES];
+            let which = match self.strings() {
+                Some([Some(by), _]) => string_of(by),
+                _ => 0,
+            };
             match self.entry(library.index(), row) {
-                Some((_, item)) => Initial::of_utf8(utf8(library.text(item, 0, &mut name))),
+                Some((_, item)) => match library.text(item, which, &mut name) {
+                    [] if matches!(item, Item::Album(_)) => Initial::LAST,
+                    text => Initial::of_utf8(utf8(text)),
+                },
                 None => Initial::default(),
             }
         })
@@ -392,6 +553,7 @@ impl<const N: usize, const L: usize> Texts<N, L> {
     /// only), a playlist's without its extension when `bare`.
     fn fill(&mut self, item: Item, bare: bool) {
         let library = library::get();
+        self.lens = [0; N];
         for i in 0..N {
             let mut n = library.text(item, i, &mut self.bytes[i]).len();
             if let (Item::Playlist(_), 0, true) = (item, i, bare) {
@@ -404,6 +566,19 @@ impl<const N: usize, const L: usize> Texts<N, L> {
             }
         }
     }
+
+    /// Reads into string `i` what an album's texts say of `by`, or what
+    /// stands for a name it does not have.
+    fn tag(&mut self, i: usize, item: Item, by: By) {
+        let out = &mut self.bytes[i];
+        let mut n = library::get().text(item, string_of(by), out).len();
+        if n == 0 {
+            let name = tag_of(by).unnamed().as_bytes();
+            out[..name.len()].copy_from_slice(name);
+            n = name.len();
+        }
+        self.lens[i] = n as u16;
+    }
 }
 
 /// What the screens show from the card, read through the index file's
@@ -415,7 +590,8 @@ struct Window {
     /// What the rows hold, 0 for nothing yet: the list, its depth, its
     /// first row and the count of changes it was read at.
     key: [u32; 5],
-    /// Each row's kind (`EntryKind` as 0, 1, 2) and strings.
+    /// Each row's kind (its place in [`KINDS`]) and strings: a track's title
+    /// or an album's artist is the second.
     rows: [(u8, Texts<2>); WINDOW],
     count: usize,
     title: Texts<1>,
@@ -427,6 +603,7 @@ struct Window {
     now: usize,
     now_text: Texts<4>,
     codec: u8,
+    favourite: bool,
 }
 
 struct WindowRam(UnsafeCell<Window>);
@@ -445,13 +622,23 @@ static WINDOW_RAM: WindowRam = WindowRam(UnsafeCell::new(Window {
     now: 0,
     now_text: Texts::EMPTY,
     codec: 0,
+    favourite: false,
 }));
 
-const KINDS: [EntryKind; 3] = [EntryKind::Folder, EntryKind::Track, EntryKind::Playlist];
+const KINDS: [EntryKind; 4] = [
+    EntryKind::Folder,
+    EntryKind::Track,
+    EntryKind::Playlist,
+    EntryKind::Album,
+];
 
 /// The window's key for the queue view's rows (a browser place is 1 for
-/// a folder, 2 and up for a playlist's order).
+/// a folder, 2 and up for a playlist's order), and for a list that fills
+/// itself.
 const QUEUE_ROWS: u32 = u32::MAX;
+const LIST_ROWS: u32 = u32::MAX - 1;
+/// For what the tags name, less the list (`By`).
+const TAG_ROWS: u32 = u32::MAX - 2;
 
 impl Window {
     fn forget(&mut self) {
@@ -465,7 +652,7 @@ impl Window {
     }
 
     fn kind(&self, row: usize) -> EntryKind {
-        KINDS[usize::from(self.rows[row].0) % 3]
+        KINDS[usize::from(self.rows[row].0) % KINDS.len()]
     }
 
     fn codec(&self) -> Codec {
@@ -487,11 +674,20 @@ impl Window {
         serial: u32,
         playing: Option<usize>,
     ) {
-        let first = usize::from(top).saturating_sub(1);
+        let first = if queue {
+            usize::from(top).saturating_sub(1)
+        } else {
+            browser.window(top)
+        };
         let (place, value) = match browser.place {
             _ if queue => (QUEUE_ROWS, 0),
             Place::Folder(f) => (1, f),
             Place::Queue { playlist, depth } => (2 + u32::from(depth), playlist),
+            Place::List(list) => (LIST_ROWS, list as u32),
+            Place::Tags { by, group, album } => {
+                let row = |r: Option<u16>| r.map_or(0, |r| u32::from(r) + 1);
+                (TAG_ROWS - by as u32, row(group) << 16 | row(album))
+            }
         };
         let key = [place, value, u32::from(browser.depth), first as u32, serial];
         let now = playing.map_or(0, |p| p + 1);
@@ -514,12 +710,24 @@ impl Window {
                         break;
                     };
                     row.0 = KINDS.iter().position(|&k| k == kind).unwrap_or(0) as u8;
-                    row.1.fill(item, false);
+                    match browser.strings().filter(|_| !queue) {
+                        Some(which) => {
+                            row.1.lens = [0; 2];
+                            for (i, by) in which.into_iter().enumerate() {
+                                if let Some(by) = by {
+                                    row.1.tag(i, item, by);
+                                }
+                            }
+                        }
+                        None => row.1.fill(item, false),
+                    }
                     self.count += 1;
                 }
                 self.title.lens = [0];
-                if let Some(item) = browser.named() {
-                    self.title.fill(item, true);
+                match browser.named() {
+                    Some((item @ Item::Album(_), by)) => self.title.tag(0, item, by),
+                    Some((item, _)) => self.title.fill(item, true),
+                    None => {}
                 }
             }
             if !self.lists_read {
@@ -533,6 +741,7 @@ impl Window {
             if self.now != now {
                 self.now = now;
                 self.now_text.lens = [0; 4];
+                self.favourite = false;
                 if playing == Some(library::RESUMED) {
                     let t = &mut self.now_text;
                     for i in 0..4 {
@@ -543,6 +752,7 @@ impl Window {
                     self.now_text.fill(Item::Track(p), false);
                     let entry = index.entry(&mut library::IdxCard, p);
                     self.codec = entry.map_or(0, |e| e.codec_index);
+                    self.favourite = library::get().mark_of(p).favourite;
                 }
             }
         });
@@ -599,6 +809,7 @@ impl<'a> Scratch<'a> {
                 kind: EntryKind::Track,
                 file_name: "",
                 title: None,
+                sub: None,
             }; WINDOW],
             eq_rows: [""; eq::ROWS],
             lists: [Playlist {
@@ -661,6 +872,8 @@ struct Model {
     /// The playlists' counts, once the Playlists screen asked for them.
     stats: [PlaylistStats; PLAYLISTS],
     counted: bool,
+    /// How much of the track was heard, for the play counts.
+    heard: Heard,
     /// The EQ screens' own state.
     eq: eq::Screens,
     /// The spectrum's bars.
@@ -694,6 +907,8 @@ struct Model {
     #[cfg(not(feature = "read-only"))]
     store: Option<Store>,
     serial: u32,
+    /// The album grid's covers, which take COVER while it shows.
+    tiles: grid::Tiles,
     /// What the screens show from the card, and the count of commands
     /// that may have changed it.
     window: &'static mut Window,
@@ -715,6 +930,7 @@ impl View {
                 now: None,
                 stats: [PlaylistStats::default(); PLAYLISTS],
                 counted: false,
+                heard: Heard::default(),
                 eq: eq::Screens::new(),
                 levels: neo_core::spectrum::Levels::REST,
                 bt: Bt::OFF,
@@ -733,6 +949,7 @@ impl View {
                 #[cfg(not(feature = "read-only"))]
                 store: None,
                 serial: 0,
+                tiles: grid::Tiles::OFF,
                 // SAFETY: made once, with the view; this is its only reference.
                 window: unsafe { &mut *WINDOW_RAM.0.get() },
                 changes: 0,
@@ -754,7 +971,7 @@ impl View {
     /// it: the clocks stay at the top.
     pub fn decoding(&self) -> bool {
         #[cfg(not(feature = "read-only"))]
-        if self.m.store.is_some() {
+        if self.m.store.is_some() || self.m.tiles.storing() {
             return true;
         }
         self.m.job.is_some()
@@ -774,6 +991,7 @@ impl View {
         self.m.browser.root(library.index());
         self.m.eq.card_changed();
         self.m.now = None;
+        self.m.tiles.forget();
         self.m.counted = false;
         self.m.window.forget();
         self.m.lyrics.forget();
@@ -815,15 +1033,22 @@ impl Model {
         let index = library.index();
         let s = &library.settings;
         let look = s.look;
-        let first = usize::from(top).saturating_sub(1);
+        let first = if queue {
+            usize::from(top).saturating_sub(1)
+        } else {
+            self.browser.window(top)
+        };
         let w = &*self.window;
         let n = if w.first() == Some(first) { w.count } else { 0 };
         for (i, (slot, (_, row))) in scratch.entries.iter_mut().zip(&w.rows[..n]).enumerate() {
-            let title = row.get(1);
+            let more = (!row.get(1).is_empty()).then(|| utf8(row.get(1)));
+            let kind = w.kind(i);
+            let album = kind == EntryKind::Album;
             *slot = Entry {
-                kind: w.kind(i),
+                kind,
                 file_name: utf8(row.get(0)),
-                title: (!title.is_empty()).then(|| utf8(title)),
+                title: more.filter(|_| !album),
+                sub: more.filter(|_| album),
             };
         }
         let eq_rows = self.eq.rows(s, &mut scratch.eq_rows);
@@ -894,9 +1119,11 @@ impl Model {
                 // A playlist's own order has no letter order to jump in.
                 split: match self.browser.place {
                     Place::Folder(_) => Some(self.browser.folders),
-                    Place::Queue { .. } => None,
+                    Place::Tags { album: None, .. } => Some(0),
+                    _ => None,
                 },
                 initials: Some(Rows(&self.browser)),
+                grid: self.browser.albums().then_some(Grid(&self.tiles)),
             },
             queue: Folder {
                 title: "Queue",
@@ -906,6 +1133,7 @@ impl Model {
                 entries: queued,
                 split: None,
                 initials: None,
+                grid: None,
             },
             playing: self.now_playing(snap),
             settings: Settings {
@@ -934,6 +1162,8 @@ impl Model {
             },
             eq: self.eq.view(s, &scratch.eq_rows[..eq_rows]),
             playlists: &scratch.lists[..lists],
+            favourites: library.favourites(),
+            tags: library.catalog().map(|c| [c.artists, c.albums, c.genres]),
             check: neo_ui::state::SelfCheck {
                 usb_audio: crate::usb::audio_counts(),
                 ..self.check
@@ -989,6 +1219,7 @@ impl Model {
                 .cover
                 .filter(|_| self.now.is_some_and(|n| n.position == position)),
             cover_pending: self.job.is_some() || self.now.is_none_or(|n| n.position != position),
+            favourite: w.favourite,
             lyrics: self.lyrics.shown(position, elapsed_ms, duration_ms),
         })
     }
@@ -1053,8 +1284,90 @@ impl View {
             crate::settings_changed();
             return;
         }
-        if !input::applied(cmd, now) {
-            crate::with_player(|player| self.apply(cmd, player));
+        // The marks and their lists read more of the card than one hold of
+        // the engine may last.
+        match cmd {
+            Command::OpenAuto(list) => {
+                let list = [Auto::Favourites, Auto::Recent, Auto::Most][list as usize];
+                library::open_list(list);
+                (self.m.browser.place, self.m.browser.depth) = (Place::List(list), 0);
+                self.m.changes = self.m.changes.wrapping_add(1);
+            }
+            Command::OpenTags(tag) => {
+                neo_rt::engine(|| self.m.browser.tags(BY[tag as usize], None));
+            }
+            Command::OpenEntry(i) if self.m.browser.strings().is_some() => {
+                self.open_tag(i);
+            }
+            Command::ParentFolder if matches!(self.m.browser.place, Place::Tags { .. }) => {
+                let Place::Tags { by, group, album } = self.m.browser.place else {
+                    return;
+                };
+                self.m.browser.place = Place::Tags {
+                    by,
+                    group: group.filter(|_| album.is_some()),
+                    album: None,
+                };
+                self.m.browser.depth = self.m.browser.depth.saturating_sub(1);
+            }
+            Command::Favourite(entry) => {
+                let track = match entry {
+                    // A list of tracks: no read of the card.
+                    _ if self.m.browser.strings().is_some() && entry.is_some() => None,
+                    Some(i) => match self.m.browser.entry(library::get().index(), i) {
+                        Some((_, Item::Track(p))) => Some(p),
+                        _ => None,
+                    },
+                    None => self.m.window.playing(),
+                };
+                let marked = track
+                    .filter(|&p| p != library::RESUMED)
+                    .and_then(|p| library::change_mark(p, Change::Turn));
+                if marked.is_some() && self.m.window.playing() == track {
+                    self.m.window.favourite = marked.is_some_and(|m| m.favourite);
+                }
+                self.ui.marked(now, marked.map(|m| m.favourite));
+            }
+            _ if input::applied(cmd, now) => {}
+            _ => crate::with_player(|player| self.apply(cmd, player)),
+        }
+        // A list that fills itself, put in order for a change of the play
+        // mode, was read where an album's tracks are.
+        if let (Command::SetPlayMode(_), Place::Tags { album: Some(_), .. }) =
+            (cmd, self.m.browser.place)
+        {
+            let row = neo_rt::engine(|| self.m.browser.album_id());
+            self.open_tracks(row);
+        }
+    }
+
+    /// Opens row `i` of what the tags name.
+    fn open_tag(&mut self, i: usize) {
+        let Place::Tags { by, .. } = self.m.browser.place else {
+            return;
+        };
+        let album = neo_rt::engine(|| self.m.browser.tags(by, Some(i)));
+        self.open_tracks(album);
+    }
+
+    /// Reads the tracks of the album opened.
+    fn open_tracks(&mut self, album: Option<u16>) {
+        if let Some(id) = album {
+            library::open_album(id);
+            self.m.changes = self.m.changes.wrapping_add(1);
+        }
+    }
+
+    /// Counts a play of the track heard, once enough of it was.
+    pub fn count_play(&mut self, snap: &Snap) {
+        let playing = snap.transport == Transport::Playing;
+        let library = library::get();
+        let Some(track) = library.position_at(snap.place).filter(|_| playing) else {
+            return;
+        };
+        let (elapsed, duration) = times(snap);
+        if track != library::RESUMED && self.m.heard.follow(track, elapsed, duration) {
+            library::change_mark(track, Change::Played);
         }
     }
 
@@ -1246,6 +1559,7 @@ impl View {
     #[inline(never)]
     fn count_playlists(&mut self) {
         self.m.counted = true;
+        library::count_favourites();
         for k in 0..PLAYLISTS {
             let Some(record) = library::get().index().playlists().nth(k) else {
                 break;
@@ -1361,7 +1675,13 @@ impl View {
         let snap = Snap::take();
         let library = library::get();
         let position = library.position_at(snap.place);
-        self.follow_cover(position);
+        // The grid has COVER while it shows, and the player's cover comes
+        // back after it.
+        if self.follow_grid() {
+            self.m.now = None;
+        } else {
+            self.follow_cover(position);
+        }
         // The resumed track has no place in the index yet, nor lyrics.
         let position = position.filter(|&p| p != library::RESUMED);
         let on = library.settings.look.lyrics;
@@ -1388,7 +1708,8 @@ impl View {
     /// EQ screens, whose frames need their own overlay. Whether it ran.
     #[inline(never)]
     fn slice(&mut self, pass: u32) -> bool {
-        if self.m.job.is_none() || self.urgent || self.ui.eq_shown().is_some() {
+        let grid = self.m.tiles.on();
+        if (self.m.job.is_none() && !grid) || self.urgent || self.ui.eq_shown().is_some() {
             return false;
         }
         let now = crate::board::now_ms();
@@ -1404,12 +1725,19 @@ impl View {
         if !before(now, until) {
             return false;
         }
+        if grid && !matches!(self.m.job, Some(Job::Decoding(_))) {
+            return self.tiles_step(until);
+        }
         let focus = library::get().settings.look.focus;
         match &mut self.m.job {
             Some(Job::Decoding(host)) => {
                 if host.until == 0 {
                     // SAFETY: DECODER's only borrow; zero bytes are idle.
-                    unsafe { &mut *(*DECODER.0.get()).as_mut_ptr() }.start(COVER_SIDE);
+                    unsafe { &mut *(*DECODER.0.get()).as_mut_ptr() }.start(if grid {
+                        neo_core::tile::SIDE as u16
+                    } else {
+                        COVER_SIDE
+                    });
                 }
                 host.until = until.max(1);
                 // SAFETY: the only borrows of DECODER, WORK and COVER
@@ -1422,6 +1750,12 @@ impl View {
                         &mut *(*COVER.0.get()).as_mut_ptr(),
                     )
                 };
+                // The grid's covers on show stay where they are.
+                let pixels = if grid {
+                    &mut pixels[grid::SPARE..]
+                } else {
+                    &mut pixels[..]
+                };
                 let from = crate::board::now_ms();
                 let stepped = DECODE.call(|t| (t.step)(decoder, host, work, pixels));
                 self.m.spent = self
@@ -1430,6 +1764,17 @@ impl View {
                     .saturating_add(crate::board::now_ms().wrapping_sub(from));
                 match stepped {
                     Some(Ok(None)) => {}
+                    Some(Ok(Some((width, height)))) if grid => {
+                        self.m.job = Some(Job::Tiling {
+                            width,
+                            height,
+                            row: 0,
+                        });
+                    }
+                    Some(Err(e)) if grid => {
+                        self.m.job = None;
+                        self.no_tile(e == neo_cover::Error::Unsupported);
+                    }
                     Some(Ok(Some((w, h)))) => {
                         COVERS[1].fetch_add(1, Ordering::Relaxed);
                         self.decoded(w, h, focus);
@@ -1481,7 +1826,7 @@ impl View {
                     }
                 }
             }
-            None => {}
+            Some(Job::Tiling { .. }) | None => {}
         }
         true
     }
@@ -1701,19 +2046,8 @@ impl View {
         let Some(location) = media.cover else {
             return;
         };
-        let (offset, len, unsync) = match location {
-            Location::Plain { offset, len } => (offset, len, false),
-            Location::Unsync { offset, raw_len } => (offset, raw_len, true),
-            // Base64 pictures (Vorbis comments) are not streamed yet.
-            _ => return,
-        };
-        let host = Picture {
-            file,
-            at: offset,
-            end: offset + len,
-            unsync,
-            ff: false,
-            until: 0,
+        let Some(host) = Picture::of(file, location) else {
+            return;
         };
         // The cover cache holds covers fitted to the normal box only.
         let id = if focus {
@@ -1806,10 +2140,19 @@ impl View {
                         self.m.browser.depth = depth;
                     }
                     (Item::Track(_), Place::Queue { .. }) => start(player, i),
-                    (Item::Track(position), Place::Folder(_)) => {
-                        let place = library::play_folder(position, seed);
+                    (Item::Track(_), Place::List(list)) => {
+                        let place = library::play_list(list, i, seed);
                         start(player, place);
                     }
+                    (Item::Track(position), Place::Folder(_)) => {
+                        let place = library::play_in(Scope::Folder, position, seed);
+                        start(player, place);
+                    }
+                    (Item::Track(position), Place::Tags { .. }) => {
+                        let place = library::play_in(Scope::Album, position, seed);
+                        start(player, place);
+                    }
+                    (Item::Album(_), _) => {}
                 }
                 let _ = kind;
             }
@@ -1824,8 +2167,11 @@ impl View {
                         Some(p) => self.m.browser.enter(index, p, self.m.browser.depth - 1),
                         None => self.m.browser.root(index),
                     },
+                    Place::List(_) | Place::Tags { .. } => self.m.browser.root(index),
                 }
             }
+            // `View::run`'s.
+            Command::OpenAuto(_) | Command::OpenTags(_) | Command::Favourite(_) => {}
             Command::BrowseRoot => self.m.browser.root(library::get().index()),
             Command::OpenPlaylist(i) => {
                 let record = library::get().index().playlists().take(PLAYLISTS).nth(i);
@@ -2025,6 +2371,26 @@ struct Picture {
     ff: bool,
     /// The millisecond the slice ends.
     until: u32,
+}
+
+impl Picture {
+    /// The picture at `location` of `file`, to be read from its start.
+    fn of(file: neo_fs::File, location: Location) -> Option<Self> {
+        let (offset, len, unsync) = match location {
+            Location::Plain { offset, len } => (offset, len, false),
+            Location::Unsync { offset, raw_len } => (offset, raw_len, true),
+            // Base64 pictures (Vorbis comments) are not streamed yet.
+            _ => return None,
+        };
+        Some(Self {
+            file,
+            at: offset,
+            end: offset + len,
+            unsync,
+            ff: false,
+            until: 0,
+        })
+    }
 }
 
 impl neo_cover::Host for Picture {

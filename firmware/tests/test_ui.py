@@ -35,6 +35,7 @@ used.
 
 Usage: python3 firmware/tests/test_ui.py [--write] [image]
 """
+import itertools
 import struct
 import sys
 import time
@@ -88,20 +89,45 @@ press power
 up ok
 wait 2000
 shot dev_lyrics_off
+down ok
+hold power 800
+up ok
+shot dev_favourite
+wait 2000
 hold ok 800
 hold ok 800
 shot dev_track_info
 press ok
 wheel 1
 press ok
+shot dev_music
+press ok
+shot dev_artists
+press ok
+shot dev_artist
+press ok
+shot dev_album
+hold ok 800
+hold ok 800
+hold ok 800
+wheel 1
+press ok
+shot dev_albums
+hold ok 800
+wheel 2
+press ok
 shot dev_browse_root
 press ok
 shot dev_browse_folder
 hold ok 800
 hold ok 800
+hold ok 800
 wheel 1
 press ok
 shot dev_playlists
+press ok
+shot dev_favourites
+hold ok 800
 hold ok 800
 wheel 3
 press ok
@@ -139,6 +165,7 @@ hold ok 800
 hold ok 800
 wheel -4
 press ok
+press ok
 wheel 1
 press ok
 down ok
@@ -159,6 +186,7 @@ down ok
 press voldown
 up ok
 wait 2000
+hold ok 800
 hold ok 800
 hold ok 800
 wheel -1
@@ -355,14 +383,14 @@ def card():
     """The FAT32 card and the simulator script describing it."""
     files, lines = {}, ['# Written by tests/test_ui.py --write: the card it gives the emulated',
                         '# player, as the device reads it, then the same key presses.',
-                        'world Music', 'clock off', 'battery off', 'bluetooth off',
+                        'world Folders', 'clock off', 'battery off', 'bluetooth off',
                         'headphones on', 'theme dark', 'theater on', 'focus off', 'mode once',
                         'autooff 10', 'eq off', 'dac 0', 'power 60 30 10', 'noart off']
     lines += ['folder Horizons', 'folder Letters']
     for path, vector, title, cover in TRACKS:
         comments = [f'TITLE={title}'] if title else []
         if path.startswith('Horizons/'):
-            comments += [f'ARTIST={ALBUM[0]}', f'ALBUM={ALBUM[1]}']
+            comments += [f'ARTIST={ALBUM[0]}', f'ALBUM={ALBUM[1]}', 'GENRE=Ambient']
         data = flac(vector, comments, cover)
         files[path] = data
         info = vector_info(vector)
@@ -477,6 +505,8 @@ class Device:
             self.key(rest[0], cmd == 'down')
         elif cmd == 'hold' and rest[0] == 'ok':
             self.ok(int(rest[1]))
+        elif cmd == 'hold' and rest[0] == 'power':
+            self.power(int(rest[1]))
         elif cmd == 'hold':
             self.board.ladder = LADDER[rest[0]]
             self.laps(int(rest[1]))
@@ -487,9 +517,9 @@ class Device:
         elif cmd == 'wait':
             self.laps(int(rest[0]))
 
-    def power(self):
+    def power(self, ms=60):
         self.board.pins[POWER_KEY] = 1
-        self.laps(60)
+        self.laps(ms)
         self.board.pins[POWER_KEY] = 0
         self.laps(20)
 
@@ -506,7 +536,11 @@ class Device:
         self.laps(20)
 
     def frame(self):
-        return panel.Frame().feed(self.board.panel).pixels
+        # On from the frame before, not from the first byte sent.
+        shown, fed = getattr(self, 'shown', None) or (panel.Frame(), 0)
+        shown.feed(itertools.islice(self.board.panel, fed, None))
+        self.shown = shown, len(self.board.panel)
+        return list(shown.pixels)
 
 
 def main():
@@ -520,6 +554,13 @@ def main():
         f'{SCRIPT.name} is stale: run tests/test_ui.py --write, then cargo run -p neo-ui-sim'
     path = Path(args[0]) if args else FIRMWARE / 'out' / 'neo.img'
     started = time.monotonic()
+    # The first boot makes the index file, which takes most of the second the
+    # first track plays for. The walk is on a card that has it.
+    first = Device(path.read_bytes(), volume)
+    first.laps(600)
+    made, (fresh, total) = dict(first.board.sd.card.written), volume
+    assert any(b.startswith(b'NIX2') for b in made.values()), 'the first boot wrote no index'
+    volume = (lambda n: made.get(n) or fresh(n)), total
     dev = Device(path.read_bytes(), volume)
     report = lambda: struct.unpack_from('<11I', bytes(dev.board.uc.mem_read(  # noqa: E731
         dev.board.bss[0], dev.board.bss[1] - dev.board.bss[0])), bytes(dev.board.uc.mem_read(

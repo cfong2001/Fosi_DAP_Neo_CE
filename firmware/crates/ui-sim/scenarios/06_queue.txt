@@ -4,6 +4,8 @@
 play 0
 wheel 1
 press ok                    # Music
+wheel 3
+press ok                    # Folders
 down ok
 wheel 4                     # Kind of Blue, Café, Dvořák, then Naïve
 shot letter_overlay
@@ -23,6 +25,7 @@ down ok
 press voldown               # add to queue
 up ok
 wait 2500
+hold ok 800
 hold ok 800                 # Home
 wheel -1
 press ok                    # Now Playing

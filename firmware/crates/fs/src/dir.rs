@@ -14,6 +14,7 @@ pub struct DirEntry {
     pub(crate) extent: Extent,
     pub(crate) size: u64,
     pub(crate) valid_size: u64,
+    pub(crate) created: u16,
 }
 
 impl DirEntry {
@@ -42,6 +43,12 @@ impl DirEntry {
     /// File size in bytes; 0 for directories.
     pub fn size(&self) -> u64 {
         self.size
+    }
+
+    /// The day it was put on the card, as FAT writes dates: its creation
+    /// date, or its last change where that is not kept.
+    pub fn created(&self) -> u16 {
+        self.created
     }
 
     /// The first cluster, 0 for an empty file. With the directory it sits
@@ -247,6 +254,10 @@ impl<D: BlockDevice> Volume<D> {
                 },
                 size,
                 valid_size: size,
+                created: match le16(&r, 16) {
+                    0 => le16(&r, 24),
+                    day => day,
+                },
             }));
         }
         Ok(None)
@@ -324,6 +335,11 @@ impl<D: BlockDevice> Volume<D> {
                 },
                 size: if is_dir { 0 } else { data_len },
                 valid_size: if is_dir { 0 } else { le64(&s, 8).min(data_len) },
+                // Its creation and change stamps: the date is the high half.
+                created: match le16(&file, 10) {
+                    0 => le16(&file, 14),
+                    day => day,
+                },
             }));
         }
         Ok(None)

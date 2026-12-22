@@ -276,3 +276,28 @@ fn luma_sampled_less_than_chroma() {
 fn a_table_may_use_the_code_of_all_ones() {
     matches_old_decoder("all_ones");
 }
+
+/// The output holds the last cover, which a progressive file's
+/// coefficients take the place of.
+#[test]
+fn a_used_buffer_gives_the_same_pixels() {
+    let mut scratch = Box::new(Scratch::new());
+    for name in [
+        "p420_100",
+        "p420_300",
+        "p444_200",
+        "pgray_120",
+        "q444_small",
+    ] {
+        let jpeg = data(&format!("{name}.jpg"));
+        for max in [72u16, 190] {
+            let mut run = |before: u16| {
+                let mut out = vec![before; 190 * 190];
+                let (w, h) = decode(&mut Bytes(&jpeg), &mut scratch, &mut out, max).unwrap();
+                out.truncate(usize::from(w) * usize::from(h));
+                out
+            };
+            assert!(run(0) == run(0xAAAA), "{name} in {max}");
+        }
+    }
+}

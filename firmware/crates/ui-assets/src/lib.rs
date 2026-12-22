@@ -286,8 +286,10 @@ mod tests {
             TILE_QUEUE,
             TILE_EQ,
             TILE_SETTINGS,
+            TILE_HEART,
+            TILE_RECENT,
+            TILE_MOST,
             BACK,
-            WAVE,
             SHADOW_CORNER,
             SHADOW_EDGE,
         ] {

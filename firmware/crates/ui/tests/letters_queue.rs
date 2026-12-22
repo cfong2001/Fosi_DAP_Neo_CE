@@ -9,9 +9,9 @@ use neo_ui::jump;
 use neo_ui::scene::{Paint, Scene};
 use neo_ui::screens::{self, initial_label};
 use neo_ui::state::{
-    AppState, BtAutoOff, BtView, Command, Crossfeed, DacFilter, Entry, EntryKind, EqView, Folder,
-    Ground, Initial, Initials, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE,
-    Rows, Settings,
+    AppState, BtAutoOff, BtView, Command, Covers, Crossfeed, DacFilter, Entry, EntryKind, EqView,
+    Folder, Grid, Ground, Initial, Initials, NowPlaying, PlayMode, Playlist, PlaylistStats,
+    PowerProfile, QUEUE, Rows, Settings, Small,
 };
 use neo_ui::text::Fonts;
 use neo_ui::ui::{Screen, Toast};
@@ -22,6 +22,7 @@ fn entry(kind: EntryKind, name: &str) -> Entry<'static> {
         kind,
         file_name: Box::leak(name.to_string().into_boxed_str()),
         title: None,
+        sub: None,
     }
 }
 
@@ -67,6 +68,7 @@ fn playing() -> NowPlaying<'static> {
         playing: true,
         cover: None,
         cover_pending: false,
+        favourite: false,
         lyrics: None,
     }
 }
@@ -104,6 +106,8 @@ fn state<'a>(
         },
         eq: EqView::EMPTY,
         playlists: lists,
+        favourites: Some(0),
+        tags: Some([3, 4, 2]),
         check: Default::default(),
         volume: 50,
         sleep_min: None,
@@ -116,9 +120,11 @@ fn press(ui: &mut Ui, b: Button, now: u32, s: &AppState) -> Option<Command> {
     ui.raw(Raw::Up(b), now, s)
 }
 
-/// Home, then Music.
+/// Home, Music, its folders.
 fn browse(ui: &mut Ui, s: &AppState) {
     ui.raw(Raw::Wheel(1), 0, s);
+    assert_eq!(press(ui, Button::Ok, 0, s), None);
+    ui.raw(Raw::Wheel(3), 0, s);
     assert_eq!(press(ui, Button::Ok, 0, s), Some(Command::BrowseRoot));
     assert_eq!(ui.screen(), Screen::Browse);
 }
@@ -263,6 +269,7 @@ fn a_jump_in_a_long_list_reads_a_few_rows_and_tops_the_list() {
         entries: &window,
         split: Some(0),
         initials: Some(Rows(&big)),
+        grid: None,
     };
     let s = state(folder, &[], &[]);
     let mut ui = Ui::new(0);
@@ -334,10 +341,12 @@ fn a_playlist_has_no_letter_order_and_the_playlists_screen_is_searched_whole() {
     assert_eq!(ui.level().cursor, 0);
     assert_eq!(ui.letter(), None);
     ui.raw(Raw::Up(Button::Ok), 0, &s);
-    // Playlists, unsorted: from Zydeco back to Motown, then Ambient.
-    ui.raw(Raw::Down(Button::Ok), 1000, &s);
-    ui.tick(1000 + LONG_PRESS_MS, &s);
-    ui.raw(Raw::Up(Button::Ok), 1000 + LONG_PRESS_MS, &s);
+    // Playlists, unsorted, after Favourites, Recently added and Most played.
+    for at in [1000, 2000] {
+        ui.raw(Raw::Down(Button::Ok), at, &s);
+        ui.tick(at + LONG_PRESS_MS, &s);
+        ui.raw(Raw::Up(Button::Ok), at + LONG_PRESS_MS, &s);
+    }
     ui.raw(Raw::Wheel(1), 0, &s);
     press(&mut ui, Button::Ok, 0, &s);
     assert_eq!(ui.screen(), Screen::Playlists);
@@ -347,11 +356,13 @@ fn a_playlist_has_no_letter_order_and_the_playlists_screen_is_searched_whole() {
     );
     ui.raw(Raw::Down(Button::Ok), 0, &s);
     ui.raw(Raw::Wheel(-1), 0, &s);
-    assert_eq!(ui.level().cursor, 2, "Zydeco back to Motown");
-    ui.raw(Raw::Wheel(-1), 0, &s);
-    assert_eq!(ui.level().cursor, 1, "then Ambient");
-    ui.raw(Raw::Wheel(2), 0, &s);
+    assert_eq!(ui.level().cursor, 4, "Favourites back to Ambient");
+    ui.raw(Raw::Wheel(1), 0, &s);
     assert_eq!(ui.level().cursor, 0);
+    ui.raw(Raw::Wheel(1), 0, &s);
+    assert_eq!(ui.level().cursor, 2, "Most played, before Motown");
+    ui.raw(Raw::Wheel(2), 0, &s);
+    assert_eq!(ui.level().cursor, 3, "past Recently added to Zydeco");
 }
 
 #[test]
@@ -458,12 +469,12 @@ fn ok_held_with_power_switches_lyrics_and_cover_on_now_playing() {
     press(&mut ui, Button::Ok, 0, &s);
     assert_eq!(ui.screen(), Screen::NowPlaying);
     assert_eq!(ui.raw(Raw::Down(Button::Ok), 10, &s), None);
+    assert_eq!(ui.raw(Raw::Down(Button::Power), 20, &s), None);
     assert_eq!(
-        ui.raw(Raw::Down(Button::Power), 20, &s),
+        ui.raw(Raw::Up(Button::Power), 40, &s),
         Some(Command::SetLyrics(true))
     );
-    assert_eq!(ui.toast(30), Some(Toast::Lyrics(true)));
-    assert_eq!(ui.raw(Raw::Up(Button::Power), 40, &s), None);
+    assert_eq!(ui.toast(40), Some(Toast::Lyrics(true)));
     assert_eq!(ui.raw(Raw::Up(Button::Ok), 50, &s), None);
     assert!(!ui.locked(), "Power under OK does not lock");
     assert_eq!(ui.screen(), Screen::NowPlaying);
@@ -471,12 +482,12 @@ fn ok_held_with_power_switches_lyrics_and_cover_on_now_playing() {
     let mut on = state(Folder::whole("Music", 0, &v), &[], &[]);
     on.settings.lyrics = true;
     ui.raw(Raw::Down(Button::Ok), 100, &on);
+    ui.raw(Raw::Down(Button::Power), 110, &on);
     assert_eq!(
-        ui.raw(Raw::Down(Button::Power), 110, &on),
+        ui.raw(Raw::Up(Button::Power), 130, &on),
         Some(Command::SetLyrics(false))
     );
-    assert_eq!(ui.toast(120), Some(Toast::Lyrics(false)));
-    ui.raw(Raw::Up(Button::Power), 130, &on);
+    assert_eq!(ui.toast(130), Some(Toast::Lyrics(false)));
     ui.raw(Raw::Up(Button::Ok), 140, &on);
     // Power alone still locks, and elsewhere the chord does nothing.
     assert_eq!(press(&mut ui, Button::Power, 200, &s), None);
@@ -489,4 +500,103 @@ fn ok_held_with_power_switches_lyrics_and_cover_on_now_playing() {
     ui.raw(Raw::Up(Button::Ok), 330, &s);
     assert_eq!(ui.screen(), Screen::Home);
     assert!(!ui.locked());
+}
+
+#[test]
+fn ok_and_power_held_mark_a_favourite_and_pressed_do_what_they_did() {
+    let mut g = Gestures::default();
+    let shift = |g: &mut Gestures, at| {
+        assert_eq!(g.raw(Raw::Down(Button::Ok), at), None);
+        assert_eq!(g.raw(Raw::Down(Button::Power), at + 50), None);
+    };
+    shift(&mut g, 0);
+    assert_eq!(g.tick(49 + LONG_PRESS_MS), None);
+    assert_eq!(g.tick(50 + LONG_PRESS_MS), Some(Input::HoldWithOk));
+    assert_eq!(g.tick(900), None, "once");
+    assert_eq!(g.raw(Raw::Up(Button::Power), 1000), None);
+    assert_eq!(g.raw(Raw::Up(Button::Ok), 1010), None);
+    // A press, whichever of the two is let go of first.
+    for (first, second) in [(Button::Power, Button::Ok), (Button::Ok, Button::Power)] {
+        shift(&mut g, 2000);
+        let press = Some(Input::WithOk(Button::Power));
+        assert_eq!(g.raw(Raw::Up(first), 2100), press);
+        assert_eq!(g.raw(Raw::Up(second), 2110), None);
+        assert_eq!(g.tick(4000), None);
+    }
+    // Neither key alone changed.
+    g.raw(Raw::Down(Button::Power), 5000);
+    let long = Some(Input::Long(Button::Power));
+    assert_eq!(g.tick(5000 + LONG_PRESS_MS), long);
+
+    let v = library();
+    let s = state(Folder::whole("Music", 0, &v), &[], &[]);
+    let hold = |ui: &mut Ui| {
+        ui.raw(Raw::Down(Button::Ok), 0, &s);
+        ui.raw(Raw::Down(Button::Power), 0, &s);
+        let cmd = ui.tick(LONG_PRESS_MS, &s);
+        ui.raw(Raw::Up(Button::Power), LONG_PRESS_MS, &s);
+        ui.raw(Raw::Up(Button::Ok), LONG_PRESS_MS, &s);
+        cmd
+    };
+    let mut ui = Ui::new(0);
+    assert_eq!(hold(&mut ui), None, "Home has no track to mark");
+    browse(&mut ui, &s);
+    let track = v.iter().position(|e| e.kind == EntryKind::Track).unwrap();
+    if track > 0 {
+        assert_eq!(hold(&mut ui), None, "a folder is no track");
+    }
+    ui.raw(Raw::Wheel(track as i8), 3000, &s);
+    assert_eq!(hold(&mut ui), Some(Command::Favourite(Some(track))));
+    ui.marked(5000, Some(true));
+    assert_eq!(ui.toast(5000), Some(Toast::Favourite(Some(true))));
+}
+
+struct NoCovers;
+
+impl Covers for NoCovers {
+    fn small(&self, _: usize) -> Small<'_> {
+        Small::None
+    }
+}
+
+/// The album grid: whole rows of three, three rows on screen.
+#[test]
+fn the_album_grid_scrolls_by_rows() {
+    let names: Vec<String> = (0..26)
+        .map(|i| format!("{}lbum", char::from(b'A' + i)))
+        .collect();
+    let albums: Vec<Entry> = names.iter().map(|n| entry(EntryKind::Album, n)).collect();
+    let mut folder = Folder::whole("Albums", 0, &albums);
+    folder.grid = Some(Grid(&NoCovers));
+    let s = state(folder, &[], &[]);
+    let mut ui = Ui::new(0);
+    browse(&mut ui, &s);
+    let mut now = 0;
+    let mut at = |ui: &mut Ui, detents: i32| {
+        // Slow turns, a cell each.
+        for _ in 0..detents.abs() {
+            now += 1000;
+            ui.raw(Raw::Wheel(detents.signum() as i8), now, &s);
+        }
+        (ui.level().top, ui.level().cursor)
+    };
+    assert_eq!(at(&mut ui, 8), (0, 8), "the last cell on screen");
+    assert_eq!(at(&mut ui, 1), (3, 9), "a row on");
+    assert_eq!(at(&mut ui, -6), (3, 3), "the first cell on screen");
+    assert_eq!(at(&mut ui, -1), (0, 2), "a row back");
+    assert_eq!(at(&mut ui, 40), (18, 25), "two albums in the last row");
+    // A jump puts its row at the top, or the last rows on screen.
+    ui.raw(Raw::Down(Button::Ok), 100_000, &s);
+    ui.raw(Raw::Wheel(-12), 100_010, &s);
+    assert_eq!((ui.level().top, ui.level().cursor), (12, 13));
+    assert!(ui.letter().is_some());
+    ui.raw(Raw::Wheel(9), 100_020, &s);
+    assert_eq!((ui.level().top, ui.level().cursor), (18, 22));
+    ui.raw(Raw::Up(Button::Ok), 100_030, &s);
+
+    // Nine cells and what is around them; none of the scene is dropped.
+    let mut scene = Scene::default();
+    screens::build(&ui, &s, 200_000, &Fonts::NONE, &mut scene);
+    let cell = |n: &&neo_ui::scene::Node| n.rect.w == 72 && n.rect.h == 72;
+    assert_eq!(scene.nodes().filter(cell).count(), 8);
 }

@@ -6,8 +6,8 @@ use crate::gfx::{HEIGHT, Rect, WIDTH};
 use crate::input::{Button, Gestures, Input, Raw, Speed, list_steps};
 use crate::screens::{Palette, player_palette};
 use crate::state::{
-    AppState, BtAutoOff, CHECKS, ClockSet, Command, DacFilter, EntryKind, EqEdit, Initial,
-    PlayMode, PowerProfile, QUEUE, next_sleep,
+    AppState, Auto, BtAutoOff, CHECKS, ClockSet, Command, DacFilter, EntryKind, EqEdit, Initial,
+    PlayMode, PowerProfile, QUEUE, Tag, next_sleep,
 };
 
 /// Idle time after which focus mode hides the player's controls.
@@ -59,6 +59,9 @@ pub fn scroll_offset(overflow: i16, elapsed_ms: u32) -> i16 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Screen {
     Home,
+    /// The ways into the card's music: its artists, albums, genres and
+    /// folders.
+    Music,
     Browse,
     Playlists,
     Settings,
@@ -92,6 +95,9 @@ pub enum HomeItem {
     Equalizer,
     Settings,
 }
+
+/// Music's rows: [`Tag::ALL`], then the folders.
+pub const MUSIC_ROWS: usize = Tag::ALL.len() + 1;
 
 /// Home's rows: the library's four, then, under Sound, the equalizer and
 /// Settings ([`HOME_SOUND`]).
@@ -298,6 +304,9 @@ pub enum Toast {
     Queue(Queued),
     /// Now Playing shows the lyrics (true) or the cover.
     Lyrics(bool),
+    /// A track became a favourite (true) or stopped being one; `None` when
+    /// the card cannot keep it.
+    Favourite(Option<bool>),
     /// The volume moved.
     Volume,
 }
@@ -372,6 +381,10 @@ pub struct Ui {
     depth: usize,
     /// Browse cursors of the folders above the one shown.
     folder_cursors: [u16; DEPTH],
+    /// The row of Music last opened, where it opens again.
+    way: u16,
+    /// The list browsed is a grid of covers, as of the last input.
+    grid: bool,
     gestures: Gestures,
     last_input: u32,
     hidden: bool,
@@ -462,6 +475,8 @@ impl Ui {
             stack: [Level::new(Screen::Home); DEPTH],
             depth: 1,
             folder_cursors: [0; DEPTH],
+            way: 0,
+            grid: false,
             gestures: Gestures::default(),
             last_input: now,
             hidden: false,
@@ -528,6 +543,7 @@ impl Ui {
         matches!(
             self.screen(),
             Screen::Home
+                | Screen::Music
                 | Screen::Browse
                 | Screen::Playlists
                 | Screen::Settings
@@ -632,6 +648,12 @@ impl Ui {
         self.toast = Some((toast, now + TOAST_MS, since));
     }
 
+    /// What became of [`Command::Favourite`]: the track is one now, is one
+    /// no more, or the card cannot keep it.
+    pub fn marked(&mut self, now: u32, favourite: Option<bool>) {
+        self.show(Toast::Favourite(favourite), now);
+    }
+
     /// How far above its place a toast still is, of `height` px.
     pub fn toast_drop(&self, now: u32, height: i16) -> i16 {
         match self.toast {
@@ -728,6 +750,7 @@ impl Ui {
             self.letter = None;
         }
         self.motion = state.settings.motion;
+        self.grid = state.library.grid.is_some();
         let input = self.gestures.raw(raw, now)?;
         self.input(input, now, state)
     }
@@ -757,6 +780,7 @@ impl Ui {
         if let Some(cmd) = self.audition(now) {
             return Some(cmd);
         }
+        self.grid = state.library.grid.is_some();
         let input = self.gestures.tick(now)?;
         self.input(input, now, state)
     }
@@ -880,6 +904,7 @@ impl Ui {
                 self.show(Toast::Lyrics(on), now);
                 return Some(Command::SetLyrics(on));
             }
+            Input::HoldWithOk => return self.favourite(state),
             Input::WithOk(button) if self.screen() == Screen::NowPlaying => {
                 return Some(Command::Seek(self.seek(button == Button::VolUp, now)));
             }
@@ -993,7 +1018,7 @@ impl Ui {
             Input::Wheel(steps) => {
                 let len = list_len(screen, state);
                 let speed = self.gestures.wheel_speed();
-                let rows = list_steps(steps, speed, len, usize::from(visible_rows(screen)));
+                let rows = list_steps(steps, speed, len, usize::from(self.shown_rows()));
                 self.move_cursor(rows, len, now);
                 if screen == Screen::Eq {
                     self.eq.rest = Some(now);
@@ -1072,8 +1097,9 @@ impl Ui {
                     None
                 }
                 HomeItem::Music => {
-                    self.push(Screen::Browse, now);
-                    Some(Command::BrowseRoot)
+                    self.push(Screen::Music, now);
+                    self.set_cursor(self.way, MUSIC_ROWS, now);
+                    None
                 }
                 HomeItem::Playlists => {
                     self.push(Screen::Playlists, now);
@@ -1092,6 +1118,14 @@ impl Ui {
                     None
                 }
             },
+            Screen::Music => {
+                self.way = cursor as u16;
+                self.push(Screen::Browse, now);
+                Some(match Tag::ALL.get(cursor) {
+                    Some(&tag) => Command::OpenTags(tag),
+                    None => Command::BrowseRoot,
+                })
+            }
             Screen::Browse => {
                 let entry = state.library.entry(cursor)?;
                 if entry.kind == EntryKind::Track {
@@ -1105,6 +1139,11 @@ impl Ui {
                 Some(Command::OpenEntry(cursor))
             }
             Screen::Playlists => {
+                if let Some(&list) = Auto::ALL.get(cursor) {
+                    self.push(Screen::Browse, now);
+                    return Some(Command::OpenAuto(list));
+                }
+                let cursor = cursor - Auto::ALL.len();
                 state.playlists.get(cursor)?;
                 self.push(Screen::Browse, now);
                 Some(Command::OpenPlaylist(cursor))
@@ -1296,6 +1335,19 @@ impl Ui {
         (shown != Queued::Full).then_some(Command::Enqueue { entry, next })
     }
 
+    /// OK and Power held: the track at the cursor, or the one playing.
+    fn favourite(&mut self, state: &AppState) -> Option<Command> {
+        match self.screen() {
+            Screen::NowPlaying => state.playing.map(|_| Command::Favourite(None)),
+            Screen::Browse => {
+                let cursor = usize::from(self.level().cursor);
+                let e = state.library.entry(cursor)?;
+                (e.kind == EntryKind::Track).then_some(Command::Favourite(Some(cursor)))
+            }
+            _ => None,
+        }
+    }
+
     /// The jump by letter, `steps` initials on from the cursor: the row it
     /// lands on goes to the top of the list.
     fn jump(&mut self, steps: i8, state: &AppState, now: u32) -> Option<Command> {
@@ -1310,17 +1362,25 @@ impl Ui {
                 crate::jump::sorted(len, split, cursor, steps, &mut |i| library.initial(i))
             }
             Screen::Playlists => crate::jump::any(len, cursor, steps, &mut |i| {
-                Initial::of_utf8(state.playlists[i].name)
+                Initial::of_utf8(playlist_name(state, i))
             }),
             _ => return None,
         };
         self.letter = Some(initial);
-        let rows = visible_rows(screen);
+        let rows = self.shown_rows();
         self.set_cursor(row as u16, len, now);
+        let grid = self.gridded();
         let level = &mut self.stack[self.depth - 1];
         level.top = level
             .cursor
             .min(len.saturating_sub(usize::from(rows)) as u16);
+        if grid {
+            // Whole rows, the last one's cells however few.
+            level.top = level.cursor.min((len - 1) as u16) / GRID * GRID;
+            level.top = level
+                .top
+                .min((len.div_ceil(3) * 3).saturating_sub(9) as u16);
+        }
         None
     }
 
@@ -1362,6 +1422,18 @@ impl Ui {
         // Both start where they are on the panel. A long way is cut to
         // the last row or two of it, so nothing scrolls past unread.
         let new = *self.level();
+        if self.gridded() {
+            // A cell is not a row down: the covers glide a row at a time,
+            // the selection steps.
+            let rows =
+                i32::from(rows) + (i32::from(new.top / GRID) - i32::from(old.top / GRID)) * 64;
+            self.glide = Glide {
+                pill: 0,
+                rows: rows.clamp(-64, 64) as i16,
+                since: now,
+            };
+            return;
+        }
         let by = |a: u16, b: u16| (i32::from(a) - i32::from(b)) * 64;
         let moved = i32::from(rows) + by(new.top, old.top);
         let shown = moved.clamp(-64, 64);
@@ -1374,8 +1446,23 @@ impl Ui {
         };
     }
 
+    /// The list browsed shows as a grid of covers.
+    fn gridded(&self) -> bool {
+        self.grid && self.screen() == Screen::Browse
+    }
+
+    /// Rows of the list, or cells of the grid, on screen.
+    fn shown_rows(&self) -> u16 {
+        if self.gridded() {
+            GRID * GRID
+        } else {
+            visible_rows(self.screen())
+        }
+    }
+
     fn set_cursor(&mut self, cursor: u16, len: usize, now: u32) {
-        let rows = visible_rows(self.screen());
+        let rows = self.shown_rows();
+        let grid = self.gridded();
         let level = &mut self.stack[self.depth - 1];
         let cursor = cursor.min(len.saturating_sub(1) as u16);
         if cursor != level.cursor {
@@ -1387,7 +1474,22 @@ impl Ui {
         } else if cursor >= level.top + rows {
             level.top = cursor + 1 - rows;
         }
+        if grid {
+            level.top = first_cell(level.top, cursor);
+        }
     }
+}
+
+/// Covers in a row of the album grid, and rows on screen.
+pub const GRID: u16 = 3;
+
+/// The first cell on screen for a grid whose list would start at `top` with
+/// the cursor on cell `cursor`: the start of a row, the cursor's row on
+/// screen.
+pub fn first_cell(top: u16, cursor: u16) -> u16 {
+    let row = cursor / GRID;
+    let top = (top / GRID).clamp((row + 1).saturating_sub(GRID), row);
+    top * GRID
 }
 
 /// Rows a list screen shows at once.
@@ -1398,11 +1500,20 @@ pub fn visible_rows(screen: Screen) -> u16 {
     }
 }
 
+/// Row `row` of Playlists: the lists that fill themselves, then the card's.
+pub(crate) fn playlist_name<'a>(state: &AppState<'a>, row: usize) -> &'a str {
+    match Auto::ALL.get(row) {
+        Some(list) => list.name(),
+        None => state.playlists[row - Auto::ALL.len()].name,
+    }
+}
+
 pub fn list_len(screen: Screen, state: &AppState) -> usize {
     match screen {
         Screen::Home => HOME.len(),
+        Screen::Music => MUSIC_ROWS,
         Screen::Browse => state.library.len,
-        Screen::Playlists => state.playlists.len(),
+        Screen::Playlists => Auto::ALL.len() + state.playlists.len(),
         Screen::Settings => SETTINGS.len(),
         Screen::Eq => state.eq.edit_row() + 1,
         Screen::EqEdit => Ui::eq_rows(state),

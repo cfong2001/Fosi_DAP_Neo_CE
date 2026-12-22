@@ -4,6 +4,9 @@ play 0
 shot home
 wheel 1
 press ok                    # Music
+shot music
+wheel 3
+press ok                    # Folders
 shot browse_root
 wheel 20
 shot browse_scripts         # Cyrillic and CJK through the fallback
@@ -21,8 +24,10 @@ press ok                    # Kind of Blue
 shot browse_kind_of_blue
 press back
 press back
+press back
 wheel 1
 press ok                    # Playlists
 shot playlists
+wheel 3
 press ok                    # Road trip
 shot playlist_road_trip

@@ -61,6 +61,11 @@ pub struct AppState<'a> {
     pub settings: Settings,
     pub eq: EqView<'a>,
     pub playlists: &'a [Playlist<'a>],
+    /// The favourites there are, when the card can keep them.
+    pub favourites: Option<u16>,
+    /// The artists, albums and genres the card's tags name ([`Tag::ALL`]);
+    /// `None` until the card is indexed.
+    pub tags: Option<[u16; 3]>,
     /// The Self-check screen's results.
     pub check: SelfCheck,
     /// The volume, 0 to [`VOLUME_MAX`].
@@ -291,6 +296,33 @@ pub struct Folder<'a> {
     /// Reads any row's initial for the jump by letter; `None` takes it
     /// from `entries`' labels, which must then hold every row.
     pub initials: Option<Rows<'a>>,
+    /// The list shows as a grid of these covers: albums.
+    pub grid: Option<Grid<'a>>,
+}
+
+/// An album's small cover, as far as it is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Small<'a> {
+    /// Not read yet.
+    Coming,
+    /// The album has none.
+    None,
+    /// Its pixels (`neo_core::tile`), and a number that changes with them.
+    Tile(&'a [u8], u32),
+}
+
+/// The small covers of a grid's rows (its cells), read as they show.
+pub trait Covers {
+    fn small(&self, row: usize) -> Small<'_>;
+}
+
+#[derive(Clone, Copy)]
+pub struct Grid<'a>(pub &'a dyn Covers);
+
+impl core::fmt::Debug for Grid<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Grid")
+    }
 }
 
 /// The initials of a windowed list's rows, read one at a time.
@@ -325,6 +357,7 @@ impl<'a> Folder<'a> {
                     .count(),
             ),
             initials: None,
+            grid: None,
         }
     }
 
@@ -349,6 +382,7 @@ pub enum EntryKind {
     Folder,
     Track,
     Playlist,
+    Album,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -357,6 +391,8 @@ pub struct Entry<'a> {
     pub file_name: &'a str,
     /// The title tag, when the file has one.
     pub title: Option<&'a str>,
+    /// A smaller line under it: an album's artist.
+    pub sub: Option<&'a str>,
 }
 
 impl<'a> Entry<'a> {
@@ -483,6 +519,8 @@ pub struct NowPlaying<'a> {
     pub cover: Option<Cover<'a>>,
     /// The track has a cover that is not ready yet.
     pub cover_pending: bool,
+    /// The listener marked it.
+    pub favourite: bool,
     /// The track's lyrics, when it has them and they were read.
     pub lyrics: Option<Lyrics<'a>>,
 }
@@ -786,6 +824,57 @@ pub struct Playlist<'a> {
     pub stats: PlaylistStats,
 }
 
+/// The lists that fill themselves, ahead of the card's playlists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Auto {
+    Favourites,
+    Recent,
+    Most,
+}
+
+impl Auto {
+    /// In `neo_playback::marks::Auto` order.
+    pub const ALL: [Auto; 3] = [Auto::Favourites, Auto::Recent, Auto::Most];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Auto::Favourites => "Favourites",
+            Auto::Recent => "Recently added",
+            Auto::Most => "Most played",
+        }
+    }
+}
+
+/// What Music lists the card by, besides its folders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tag {
+    Artist,
+    Album,
+    Genre,
+}
+
+impl Tag {
+    pub const ALL: [Tag; 3] = [Tag::Artist, Tag::Album, Tag::Genre];
+
+    /// The list's name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Tag::Artist => "Artists",
+            Tag::Album => "Albums",
+            Tag::Genre => "Genres",
+        }
+    }
+
+    /// What stands for the name of what has none.
+    pub fn unnamed(self) -> &'static str {
+        match self {
+            Tag::Artist => "Unknown artist",
+            Tag::Album => "Unknown album",
+            Tag::Genre => "No genre",
+        }
+    }
+}
+
 /// What the interface asks the firmware to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -795,7 +884,14 @@ pub enum Command {
     ParentFolder,
     /// Browse the music root.
     BrowseRoot,
+    /// Browse the artists, the albums or the genres.
+    OpenTags(Tag),
     OpenPlaylist(usize),
+    /// Browse a list that fills itself, playing nothing yet.
+    OpenAuto(Auto),
+    /// Mark `library.entries[index]`, or with `None` the track playing, as
+    /// a favourite, or take the mark off. [`crate::Ui::marked`] answers.
+    Favourite(Option<usize>),
     TogglePause,
     Next,
     Prev,

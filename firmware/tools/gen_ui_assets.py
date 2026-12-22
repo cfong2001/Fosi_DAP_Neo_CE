@@ -44,7 +44,8 @@ LATIN = [c for c in range(0x20, 0x7F)] + [c for c in range(0xA0, 0x180) if c != 
 LARGE = [ord(c) for c in ' 0123456789:/-.']
 # The large titles: only the letters of the fixed screen titles, as the
 # blob is read into RAM. A title with any other letter is drawn in BODY.
-TITLES = ['Library', 'Music', 'Playlists', 'Settings', 'Equalizer', 'Edit EQ', 'DAC filter',
+TITLES = ['Library', 'Music', 'Playlists', 'Favourites', 'Recently added', 'Most played',
+          'Artists', 'Albums', 'Genres', 'Folders', 'Settings', 'Equalizer', 'Edit EQ', 'DAC filter',
           'Power Profile', 'Balance', 'Now playing', 'Track info', 'Queue']
 TITLE = sorted({ord(c) for t in TITLES for c in t})
 # (name, size, code points): the line height is the face's ascent + descent.
@@ -71,8 +72,6 @@ ICONS = [
     ('HEADPHONES', 262, 0xFFFF, STATUS, None),
     ('SLEEP', 266, 0xFFFF, STATUS, None),
     ('BLUETOOTH', 283, 0xDEDB, 0x0000, None),
-    ('STATE_PAUSE', 143, 0xFFFF, 0x0000, None),
-    ('STATE_PLAY', 144, 0xFFFF, 0x0000, None),
     ('CARD', 264, 0xFFFF, STATUS, None),
     ('CHEVRON', 130, 0x738E, 0x0000, None),
 ]
@@ -218,19 +217,47 @@ def tile_settings(d, k):
     d.ellipse([c - 1.9 * k, c - 1.9 * k, c + 1.9 * k, c + 1.9 * k], fill=0)
 
 
+def tile_heart(d, k):
+    d.ellipse([0.8 * k, 1.6 * k, 6.4 * k, 7.2 * k], fill=255)
+    d.ellipse([5.6 * k, 1.6 * k, 11.2 * k, 7.2 * k], fill=255)
+    d.polygon([(1.35 * k, 6 * k), (6 * k, 11 * k), (10.65 * k, 6 * k), (6 * k, 4 * k)], fill=255)
+
+
+def tile_recent(d, k):
+    d.ellipse([0.8 * k, 0.8 * k, 11.2 * k, 11.2 * k], fill=255)
+    d.line([(6 * k, 3 * k), (6 * k, 6.3 * k), (8.4 * k, 7.8 * k)], fill=0, width=int(1.4 * k), joint='curve')
+
+
+def tile_most(d, k):
+    for x, top in ((1, 7), (5, 4), (9, 1)):
+        block(d, k, x, top, x + 2, 11)
+
+
+def tile_artist(d, k):
+    d.ellipse([3.4 * k, 0.8 * k, 8.6 * k, 6 * k], fill=255)
+    d.pieslice([1.2 * k, 6.8 * k, 10.8 * k, 16.4 * k], 180, 360, fill=255)
+
+
+def tile_album(d, k):
+    d.ellipse([0.6 * k, 0.6 * k, 11.4 * k, 11.4 * k], fill=255)
+    d.ellipse([4.2 * k, 4.2 * k, 7.8 * k, 7.8 * k], fill=0)
+    d.ellipse([5.3 * k, 5.3 * k, 6.7 * k, 6.7 * k], fill=255)
+
+
+def tile_genre(d, k):
+    # A label with its hole.
+    d.polygon([(0.9 * k, 0.9 * k), (6.2 * k, 0.9 * k), (11.4 * k, 6.1 * k), (6.1 * k, 11.4 * k), (0.9 * k, 6.2 * k)],
+              fill=255)
+    d.ellipse([2.4 * k, 2.4 * k, 4.6 * k, 4.6 * k], fill=0)
+
+
+def tile_folder(d, k):
+    d.rounded_rectangle([0.7 * k, 1.6 * k, 5.6 * k, 5 * k], radius=k, fill=255)
+    d.rounded_rectangle([0.7 * k, 3 * k, 11.3 * k, 10.4 * k], radius=k, fill=255)
+
+
 def back(d, k):
     d.line([(5.6 * k, 1 * k), (1.4 * k, 6 * k), (5.6 * k, 11 * k)], fill=255, width=int(1.7 * k), joint='curve')
-
-
-WAVE_PERIOD, WAVE_H = 16, 8
-
-
-def wave(d, k):
-    """One period of the played part of the progress line, 2 px thick."""
-    import math
-    pts = [(x / 4 * k, (WAVE_H / 2 + 2.3 * math.sin(2 * math.pi * x / 4 / WAVE_PERIOD)) * k)
-           for x in range(-8, WAVE_PERIOD * 4 + 9)]
-    d.line(pts, fill=255, width=2 * k, joint='curve')
 
 
 # The cover's shadow: a box blurred out SHADOW px past the cover, which is
@@ -265,7 +292,11 @@ DRAWN = [
     ('TILE_NOW', 12, 12, tile_now), ('TILE_MUSIC', 12, 12, tile_music),
     ('TILE_LISTS', 12, 12, tile_lists), ('TILE_QUEUE', 12, 12, tile_queue),
     ('TILE_EQ', 12, 12, tile_eq), ('TILE_SETTINGS', 12, 12, tile_settings),
-    ('BACK', 7, 12, back), ('WAVE', WAVE_PERIOD, WAVE_H, wave),
+    ('TILE_HEART', 12, 12, tile_heart), ('TILE_RECENT', 12, 12, tile_recent),
+    ('TILE_MOST', 12, 12, tile_most), ('TILE_ARTIST', 12, 12, tile_artist),
+    ('TILE_ALBUM', 12, 12, tile_album), ('TILE_GENRE', 12, 12, tile_genre),
+    ('TILE_FOLDER', 12, 12, tile_folder),
+    ('BACK', 7, 12, back),
 ]
 
 
@@ -273,7 +304,7 @@ def font(face, size, codes):
     ttf = ImageFont.truetype(str(face), size)
     ascent, descent = ttf.getmetrics()
     digits = max(round(ttf.getlength(str(d))) for d in range(10))
-    glyphs, data = [], bytearray()
+    glyphs, masks = [], []
     for code in sorted(set(codes)):
         ch = chr(code)
         advance = digits if ch.isdigit() else round(ttf.getlength(ch))
@@ -282,7 +313,8 @@ def font(face, size, codes):
         ImageDraw.Draw(image).text((pad, pad + ascent), ch, fill=255, font=ttf, anchor='ls')
         box = image.getbbox()
         if box is None:
-            glyphs.append((code, advance, 0, 0, 0, 0, len(data)))
+            glyphs.append((code, advance, 0, 0, 0, 0))
+            masks.append(b'')
             continue
         x0, y0, x1, y1 = box
         w, h = x1 - x0, y1 - y0
@@ -290,9 +322,15 @@ def font(face, size, codes):
         left = x0 - pad
         if ch.isdigit():
             left = (advance - w) // 2
-        glyphs.append((code, advance, left, y0 - pad, w, h, len(data)))
-        data += pack(levels, w, h)
-    return ascent, descent, glyphs, bytes(data)
+        glyphs.append((code, advance, left, y0 - pad, w, h))
+        masks.append(pack(levels, w, h))
+    # A mask found inside another is not stored again: the rows of most
+    # letters are the last ones of the same letter with an accent.
+    data = b''
+    for mask in sorted(masks, key=len, reverse=True):
+        if mask not in data:
+            data += mask
+    return ascent, descent, [(*g, data.index(m)) for g, m in zip(glyphs, masks)], data
 
 
 # The blob tools/pack.py stores in module 61 and the device reads at boot
@@ -363,10 +401,10 @@ def render():
     lines += ['', '/// The cover shadow\'s reach past the cover, its drop, and the cover\'s',
               '/// corner radius it was drawn for.',
               f'pub const SHADOW: u8 = {SHADOW};', f'pub const SHADOW_DROP: u8 = {SHADOW_DROP};',
-              f'pub const SHADOW_RADIUS: u8 = {SHADOW_R};',
-              '/// One period of the progress wave.',
-              f'pub const WAVE_PERIOD: u8 = {WAVE_PERIOD};']
+              f'pub const SHADOW_RADIUS: u8 = {SHADOW_R};']
     files['data/ui.blob'] = blob(faces, bytes(icon_data))
+    lines += ['/// Bytes of the blob, for the room the device keeps for it.',
+              f'pub const BLOB_LEN: usize = {len(files["data/ui.blob"])};']
     lines.append('')
     files['src/generated.rs'] = '\n'.join(lines).encode()
     return files

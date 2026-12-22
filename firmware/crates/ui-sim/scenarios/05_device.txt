@@ -1,6 +1,6 @@
 # Written by tests/test_ui.py --write: the card it gives the emulated
 # player, as the device reads it, then the same key presses.
-world Music
+world Folders
 clock off
 battery off
 bluetooth off
@@ -16,8 +16,8 @@ power 60 30 10
 noart off
 folder Horizons
 folder Letters
-track Horizons/01 Ember.flac | Ember | Demonstration Ensemble | Horizons | FLAC | 44100 16 339 42458 1000 | dawn.jpg | ember.lrc
-track Horizons/02 Tide.flac | Tide | Demonstration Ensemble | Horizons | FLAC | 44100 16 267 6827 204 | 
+track Horizons/01 Ember.flac | Ember | Demonstration Ensemble | Horizons | FLAC | 44100 16 339 42475 1000 | dawn.jpg | ember.lrc
+track Horizons/02 Tide.flac | Tide | Demonstration Ensemble | Horizons | FLAC | 44100 16 268 6844 204 | 
 track Untitled.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
 track Время.flac | Время |  |  | FLAC | 44100 16 216 5517 204 | 
 track 東京.flac | 東京の夜 |  |  | FLAC | 44100 16 216 5519 204 | 
@@ -54,6 +54,12 @@ up ok
 wait 2000
 wait 500
 shot dev_lyrics_off
+down ok
+hold power 800
+up ok
+wait 500
+shot dev_favourite
+wait 2000
 hold ok 800
 hold ok 800
 wait 500
@@ -62,16 +68,42 @@ press ok
 wheel 1
 press ok
 wait 500
+shot dev_music
+press ok
+wait 500
+shot dev_artists
+press ok
+wait 500
+shot dev_artist
+press ok
+wait 500
+shot dev_album
+hold ok 800
+hold ok 800
+hold ok 800
+wheel 1
+press ok
+wait 500
+shot dev_albums
+hold ok 800
+wheel 2
+press ok
+wait 500
 shot dev_browse_root
 press ok
 wait 500
 shot dev_browse_folder
 hold ok 800
 hold ok 800
+hold ok 800
 wheel 1
 press ok
 wait 500
 shot dev_playlists
+press ok
+wait 500
+shot dev_favourites
+hold ok 800
 hold ok 800
 wheel 3
 press ok
@@ -117,6 +149,7 @@ hold ok 800
 hold ok 800
 wheel -4
 press ok
+press ok
 wheel 1
 press ok
 down ok
@@ -140,6 +173,7 @@ down ok
 press voldown
 up ok
 wait 2000
+hold ok 800
 hold ok 800
 hold ok 800
 wheel -1

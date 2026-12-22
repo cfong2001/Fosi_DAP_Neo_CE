@@ -6,10 +6,10 @@ use neo_eq::presets::{self, Bank, Choice};
 use neo_eq::response;
 use neo_ui::scene::BARS;
 use neo_ui::state::{
-    AppState, Battery, BtAutoOff, BtLink, BtView, Command, Cover, Crossfeed, DacFilter, Entry,
-    EntryKind, EqEdit, EqView, Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying,
-    PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings, VOLUME_MAX,
-    sort_entries,
+    AppState, Auto, Battery, BtAutoOff, BtLink, BtView, Command, Cover, Crossfeed, DacFilter,
+    Entry, EntryKind, EqEdit, EqView, Folder, Grid, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics,
+    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings, Small,
+    Tag, VOLUME_MAX, natural, sort_entries,
 };
 use neo_ui::ui::EqShown;
 
@@ -214,11 +214,14 @@ impl SimLyrics {
     }
 }
 
+#[derive(Clone)]
 pub struct Item {
     pub kind: EntryKind,
     pub file: &'static str,
     pub title: Option<&'static str>,
-    /// A folder index for folders and playlists, a track index for tracks.
+    pub sub: Option<&'static str>,
+    /// A folder index for folders and playlists, a track index for tracks,
+    /// a place in its list for what the tags name.
     pub target: usize,
 }
 
@@ -251,6 +254,13 @@ pub struct Sim {
     pub covers: Vec<Cover<'static>>,
     pub folders: Vec<FolderData>,
     pub path: Vec<usize>,
+    /// The list that fills itself being browsed, instead of `path`'s folder.
+    pub auto: Option<Auto>,
+    /// The list of what the tags name being browsed, and the rows opened
+    /// in it.
+    pub tags: Option<(Tag, Vec<Item>)>,
+    /// The tracks marked, and whether the card can keep them.
+    pub favourites: Option<Vec<usize>>,
     pub playing: Option<usize>,
     pub paused: bool,
     pub elapsed_ms: u32,
@@ -265,6 +275,10 @@ pub struct Sim {
     /// The track of the play order the queue was put after; Next goes
     /// back to the order after it once the queue is played.
     pub base: usize,
+    /// Each cover as the album grid's tile, and the tiles of the rows
+    /// browsed, when those are albums.
+    tiles: Vec<Vec<u8>>,
+    grid: Option<Vec<Option<usize>>>,
     entries: Vec<Entry<'static>>,
     queued: Vec<Entry<'static>>,
 }
@@ -307,6 +321,7 @@ fn item(kind: EntryKind, file: &'static str, title: Option<&'static str>, target
         kind,
         file,
         title,
+        sub: None,
         target,
     }
 }
@@ -406,7 +421,7 @@ impl Sim {
         let blue = |n: &'static str, title| item(EntryKind::Track, n, title, 3);
         let folders = vec![
             FolderData {
-                title: "Music",
+                title: "Folders",
                 items: vec![
                     item(EntryKind::Folder, "Horizons", None, 1),
                     item(EntryKind::Folder, "Kind of Blue", None, 2),
@@ -539,6 +554,11 @@ impl Sim {
             playlist_folders: vec![3, 2],
             queue: Vec::new(),
             base: 0,
+            auto: None,
+            tags: None,
+            favourites: Some(Vec::new()),
+            tiles: Vec::new(),
+            grid: None,
             entries: Vec::new(),
             queued: Vec::new(),
             volume: 50,
@@ -548,19 +568,135 @@ impl Sim {
         for f in &mut sim.folders {
             sort_items(&mut f.items);
         }
+        sim.tiles = sim
+            .covers
+            .iter()
+            .map(|c| tile_of(c.pixels, c.width, c.height))
+            .collect();
         sim.refresh();
         sim
     }
 
+    /// The rows browsed: a folder's, or a list's tracks.
+    fn items(&self) -> Vec<Item> {
+        let of = |tracks: &mut dyn Iterator<Item = usize>| {
+            tracks
+                .map(|t| {
+                    let track = &self.tracks[t];
+                    item(EntryKind::Track, track.file, track.title, t)
+                })
+                .collect()
+        };
+        if let Some((tag, opened)) = &self.tags {
+            return self.tagged(*tag, opened);
+        }
+        match self.auto {
+            None => self.folders[*self.path.last().unwrap()].items.clone(),
+            Some(Auto::Favourites) => {
+                let mut marked = self.favourites.clone().unwrap_or_default();
+                marked.sort_unstable();
+                of(&mut marked.into_iter())
+            }
+            // The demo's last tracks came last, and its first play most.
+            Some(Auto::Recent) => of(&mut (0..self.tracks.len()).rev()),
+            Some(Auto::Most) => of(&mut (0..self.tracks.len().min(4))),
+        }
+    }
+
+    /// A track's artist, album and genre, as [`Tag::ALL`], empty for none:
+    /// the demo's one named album is its Ambient one.
+    fn names(&self, track: usize) -> [&'static str; 3] {
+        let t = &self.tracks[track];
+        let genre = t.album.map_or("", |_| "Ambient");
+        [t.artist.unwrap_or(""), t.album.unwrap_or(""), genre]
+    }
+
+    /// The rows of the artists, albums or genres once `opened` were, as
+    /// `neo_playback::catalog` lists them.
+    fn tagged(&self, tag: Tag, opened: &[Item]) -> Vec<Item> {
+        let shown = |t: Tag, name: &'static str| if name.is_empty() { t.unnamed() } else { name };
+        let last = |a: &str, b: &str| a.is_empty().cmp(&b.is_empty()).then_with(|| natural(a, b));
+        let group = opened.iter().find(|i| i.kind == EntryKind::Folder);
+        let within = |t: &usize| {
+            group.is_none_or(|g| self.names(*t)[tag as usize] == self.names(g.target)[tag as usize])
+        };
+        let mut tracks: Vec<usize> = (0..self.tracks.len()).filter(within).collect();
+        if let Some(album) = opened.iter().find(|i| i.kind == EntryKind::Album) {
+            let of = |t: usize| [self.names(t)[0], self.names(t)[1]];
+            tracks.retain(|&t| of(t) == of(album.target));
+            return tracks
+                .into_iter()
+                .map(|t| {
+                    item(
+                        EntryKind::Track,
+                        self.tracks[t].file,
+                        self.tracks[t].title,
+                        t,
+                    )
+                })
+                .collect();
+        }
+        let albums = tag == Tag::Album || group.is_some();
+        tracks.sort_by(|&a, &b| {
+            let (a, b) = (self.names(a), self.names(b));
+            let which = if albums { [1, 0] } else { [tag as usize; 2] };
+            last(a[which[0]], b[which[0]]).then_with(|| last(a[which[1]], b[which[1]]))
+        });
+        tracks.dedup_by_key(|t| {
+            let n = self.names(*t);
+            if albums {
+                [n[1], n[0]]
+            } else {
+                [n[tag as usize]; 2]
+            }
+        });
+        tracks
+            .into_iter()
+            .map(|t| {
+                let n = self.names(t);
+                if albums {
+                    Item {
+                        sub: Some(shown(Tag::Artist, n[0])),
+                        ..item(EntryKind::Album, shown(Tag::Album, n[1]), None, t)
+                    }
+                } else {
+                    item(EntryKind::Folder, shown(tag, n[tag as usize]), None, t)
+                }
+            })
+            .collect()
+    }
+
+    /// Marks a track, or takes its mark off: whether it has one now.
+    fn favour(&mut self, entry: Option<usize>) -> Option<bool> {
+        let track = match entry {
+            Some(i) => self.items().get(i).map(|it| it.target),
+            None => self.playing,
+        }?;
+        let marked = self.favourites.as_mut()?;
+        let on = !marked.contains(&track);
+        if on {
+            marked.push(track);
+        } else {
+            marked.retain(|&t| t != track);
+        }
+        Some(on)
+    }
+
     fn refresh(&mut self) {
-        let folder = &self.folders[*self.path.last().unwrap()];
-        self.entries = folder
-            .items
+        let items = self.items();
+        let albums = items.iter().any(|i| i.kind == EntryKind::Album);
+        self.grid = albums.then(|| {
+            let cover = |i: &Item| self.tracks[i.target].cover.filter(|_| !self.no_art);
+            items.iter().map(cover).collect()
+        });
+        self.entries = self
+            .items()
             .iter()
             .map(|i| Entry {
                 kind: i.kind,
                 file_name: i.file,
                 title: i.title,
+                sub: i.sub,
             })
             .collect();
         self.queued = self
@@ -570,6 +706,7 @@ impl Sim {
                 kind: EntryKind::Track,
                 file_name: self.tracks[t].file,
                 title: self.tracks[t].title,
+                sub: None,
             })
             .collect();
     }
@@ -593,6 +730,7 @@ impl Sim {
                 playing: !self.paused,
                 cover: t.cover.filter(|_| !self.no_art).map(|c| self.covers[c]),
                 cover_pending: false,
+                favourite: self.favourites.iter().flatten().any(|&f| f == i),
                 lyrics: t
                     .lyrics
                     .map(|k| self.lyrics[k].view(self.elapsed_ms, t.duration_ms)),
@@ -614,16 +752,36 @@ impl Sim {
                 found: &self.bt_found,
                 scanning: self.bt_scanning,
             },
-            library: Folder::whole(
-                self.folders[*self.path.last().unwrap()].title,
-                (self.path.len() - 1) as u8,
-                &self.entries,
-            ),
+            library: match (&self.tags, self.auto) {
+                (Some((tag, opened)), _) => Folder {
+                    grid: self.grid.is_some().then_some(Grid(self)),
+                    split: opened
+                        .iter()
+                        .all(|i| i.kind != EntryKind::Album)
+                        .then_some(0),
+                    ..Folder::whole(
+                        opened.last().map_or(tag.name(), |i| i.file),
+                        opened.len() as u8,
+                        &self.entries,
+                    )
+                },
+                (None, Some(list)) => Folder {
+                    split: None,
+                    ..Folder::whole(list.name(), 0, &self.entries)
+                },
+                (None, None) => Folder::whole(
+                    self.folders[*self.path.last().unwrap()].title,
+                    (self.path.len() - 1) as u8,
+                    &self.entries,
+                ),
+            },
             queue: Folder::whole("Queue", 0, &self.queued),
             playing,
             settings: self.settings,
             eq: self.eq.view(),
             playlists: &self.playlists,
+            favourites: self.favourites.as_ref().map(|f| f.len() as u16),
+            tags: Some(Tag::ALL.map(|t| self.tagged(t, &[]).len() as u16)),
             check: self.check,
             volume: self.volume,
             sleep_min: self.sleep,
@@ -631,13 +789,15 @@ impl Sim {
         }
     }
 
-    pub fn apply(&mut self, cmd: Command) {
+    /// Does what `cmd` asks; for a favourite, [`neo_ui::Ui::marked`]'s
+    /// answer.
+    pub fn apply(&mut self, cmd: Command) -> Option<Option<bool>> {
+        let mut answer = None;
+        let items = self.items();
         let s = &mut self.settings;
         match cmd {
             Command::OpenEntry(i) => {
-                let Some(it) = self.folders[*self.path.last().unwrap()].items.get(i) else {
-                    return;
-                };
+                let it = items.get(i)?;
                 match it.kind {
                     EntryKind::Track => {
                         self.base = it.target;
@@ -645,16 +805,28 @@ impl Sim {
                         self.paused = false;
                         self.elapsed_ms = 0;
                     }
-                    _ => self.path.push(it.target),
+                    _ => match &mut self.tags {
+                        Some((_, opened)) => opened.push(it.clone()),
+                        None => self.path.push(it.target),
+                    },
                 }
             }
             Command::ParentFolder => {
-                if self.path.len() > 1 {
+                if let Some((_, opened)) = &mut self.tags {
+                    opened.pop();
+                } else if self.path.len() > 1 {
                     self.path.pop();
                 }
             }
-            Command::BrowseRoot => self.path.truncate(1),
+            Command::BrowseRoot => {
+                (self.auto, self.tags) = (None, None);
+                self.path.truncate(1);
+            }
+            Command::OpenTags(tag) => self.tags = Some((tag, Vec::new())),
+            Command::OpenAuto(list) => (self.auto, self.tags) = (Some(list), None),
+            Command::Favourite(entry) => answer = Some(self.favour(entry)),
             Command::OpenPlaylist(i) => {
+                (self.auto, self.tags) = (None, None);
                 if let Some(&folder) = self.playlist_folders.get(i) {
                     self.path.truncate(1);
                     self.path.push(folder);
@@ -681,9 +853,7 @@ impl Sim {
                 }
             }
             Command::Enqueue { entry, next } => {
-                let folder = &self.folders[*self.path.last().unwrap()];
-                let track = folder
-                    .items
+                let track = items
                     .get(entry)
                     .filter(|it| it.kind == EntryKind::Track)
                     .map(|it| it.target);
@@ -754,6 +924,7 @@ impl Sim {
             }
         }
         self.refresh();
+        answer
     }
 }
 
@@ -773,6 +944,8 @@ impl Sim {
             items: Vec::new(),
         }];
         self.path = vec![0];
+        self.auto = None;
+        self.favourites = Some(Vec::new());
         self.playing = None;
         self.queue.clear();
         self.eq = SimEq::new();
@@ -883,6 +1056,11 @@ impl Sim {
             }
         }
         let mut scratch = Box::new(neo_cover::Scratch::new());
+        let side = neo_core::tile::SIDE;
+        let mut small = vec![0u16; side * side];
+        let (w, h) = neo_cover::decode(&mut Bytes(jpeg), &mut scratch, &mut small, side as u16)
+            .map_err(|e| format!("cover: {e:?}"))?;
+        self.tiles.push(tile_of(&small, w, h));
         let mut pixels = vec![0u16; 190 * 190];
         let (w, h) = neo_cover::decode(&mut Bytes(jpeg), &mut scratch, &mut pixels, 190)
             .map_err(|e| format!("cover: {e:?}"))?;
@@ -891,6 +1069,24 @@ impl Sim {
         self.covers.push(Cover::new(w, h, pixels.leak(), serial));
         Ok(self.covers.len() - 1)
     }
+}
+
+impl neo_ui::state::Covers for Sim {
+    fn small(&self, row: usize) -> Small<'_> {
+        match self.grid.as_ref().and_then(|g| *g.get(row)?) {
+            Some(cover) => Small::Tile(&self.tiles[cover], cover as u32),
+            None => Small::None,
+        }
+    }
+}
+
+/// A picture as the device keeps it for the album grid.
+fn tile_of(pixels: &[u16], w: u16, h: u16) -> Vec<u8> {
+    let mut out = Box::new([0u8; neo_core::tile::BYTES]);
+    for row in 0..neo_core::tile::ROWS {
+        neo_core::tile::encode(pixels, (w.into(), h.into()), row, &mut out);
+    }
+    out.to_vec()
 }
 
 impl Default for Sim {
@@ -907,6 +1103,7 @@ fn sort_items(items: &mut Vec<Item>) {
             kind: i.kind,
             file_name: i.file,
             title: i.title,
+            sub: i.sub,
         })
         .collect();
     sort_entries(&mut views);

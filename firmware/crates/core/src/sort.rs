@@ -181,6 +181,9 @@ pub struct Initial(u32);
 const INITIAL_UNITS: usize = 64;
 
 impl Initial {
+    /// After every name's: for the rows a list keeps for last.
+    pub const LAST: Initial = Initial(u32::MAX);
+
     pub fn of(name: &[u16]) -> Initial {
         let mut units = key(name);
         Initial(match units.next() {

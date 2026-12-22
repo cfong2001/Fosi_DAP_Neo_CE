@@ -11,9 +11,9 @@ CE is a firmware for the Fosi Audio DAP Neo, written in Rust, from scratch, and 
 | Track changes | Copies the decoder again and resets core 1 on every track, and silences the first three decoded buffers, up to about 279 ms for FLAC | Keeps the decoder loaded and joins tracks without a gap, even from FLAC to AAC |
 | Formats | No Opus | FLAC, WAV, ALAC, APE, DSD, MP3, AAC and HE-AAC, Ogg Vorbis, Opus and WMA, at seven rates from 32 to 192 kHz. Core 1 raises 8 to 24, 64 and 128 kHz files to one of those rates |
 | Ogg Vorbis | About 40 dB signal-to-noise against a reference decode | 85 dB or more, from Tremor at full precision |
-| Library | Lists file names, and case and accents split the sort | Shows title tags, with the file name as a fallback. Sorts in natural order, so `Disc 2` comes before `Disc 10`. Holds up to 65,534 tracks |
+| Library | Lists file names, and case and accents split the sort | Browses by artist, album, genre or folder. Shows title tags, with the file name as a fallback. Sorts in natural order, so `Disc 2` comes before `Disc 10`. Holds up to 65,534 tracks |
 | Text | 1-bit fonts | Barlow SemiBold with 16 grey levels. Cyrillic and CJK names draw |
-| Playlists | No `.m3u` support | `.m3u` and `.m3u8` files appear under Playlists |
+| Playlists | No `.m3u` support | `.m3u` and `.m3u8` files appear under Playlists, after Favourites, Recently added and Most played |
 | Starting a track | Powers the DAC up at each start and waits 80 ms | Powers the DAC up at boot, muted, so no start waits |
 | EQ | No ReplayGain | 31 bands, 16 built-in curves and 8 of your own. ReplayGain, an automatic preamp and a 2 ms look-ahead limiter run on core 1. Crossfeed for headphones in three strengths. With both off, the output is the decoded PCM bit for bit |
 | Clock | No clock on V137 | The clock chip sets the status bar's time. Settings sets the date, the time and 12 or 24-hour time |
@@ -22,6 +22,8 @@ CE also adds these, which stock V137 lacks:
 
 - **Resume.** At power-on the last track starts at the frame you last heard, with the same volume, EQ and queue.
 - **A queue.** OK held with Vol+ plays a track next, and OK held with Vol- queues it, up to 32 tracks.
+- **An album wall.** Albums show as a grid of their covers, kept on the card once made.
+- **Favourites.** OK and Power held together mark a track. The marks and the play counts are kept on the card and survive a rescan.
 - **Jump by letter.** In a long list, OK held with the wheel jumps to the next or previous initial.
 - **Covers.** Baseline and progressive JPEG covers show with rounded corners. In theater mode the player takes its colour from the cover. Focus mode hides the controls and enlarges the cover after 5 s without input.
 - **Fast keys.** In emulation a volume step reaches the DAC within 1 ms, a pause starts to fade 7 to 9 ms after OK comes up, and a skip fades out and plays the next track 25 to 27 ms after the hold counts.
@@ -56,7 +58,7 @@ The firmware replaces module 0 of the stock V137 update package, the code that r
 
 Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in 20 Rust crates. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
 
-The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `32d9c79986a76be546c273c5aa428485df44a2fb58d1921b3f114123306b4d99`. A clean build reproduces it byte for byte.
+The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `7b2d72f42e50c3aa0209bf27dadb15c8caa5b859d985439bd08899418ace7dc9`. A clean build reproduces it byte for byte.
 
 ## The Rust port
 
@@ -107,7 +109,7 @@ The project wrote its own FLAC, DSD and WAV decoders and its own MP4 and Ogg rea
 | --- | --- | --- |
 | Module 0 | The system core's firmware: drivers, library, interface, player | [`firmware/device`](firmware/device), [`firmware/crates`](firmware/crates) |
 | Decoder programs | 10 programs for core 1, in modules 71 to 80, with the shared EQ, gain and limiter | [`firmware/core1`](firmware/core1) |
-| Overlays | 13 overlays run from RAM: update, EQ, lyrics, cover, USB, power, setup, browse, library, order, save, boot and the USB chooser | [overlays](firmware/DESIGN.md#overlays) |
+| Overlays | 14 overlays run from RAM: update, EQ, lyrics, cover, USB, power, setup, browse, library, order, finish, save, boot and the USB chooser | [overlays](firmware/DESIGN.md#overlays) |
 | Interface assets | Fonts, icons and masks in an asset blob in module 61 | [`firmware/crates/ui-assets`](firmware/crates/ui-assets) |
 | Packer and gates | `pack.py`, `flash_gate.py`, `ram_map.py`, `overlay_link.py` | [`firmware/tools`](firmware/tools) |
 | Build inputs | The stock V137 image and the reverse-engineering notes the code cites | [`firmware/ref`](firmware/ref) |
@@ -132,8 +134,8 @@ All rows run in emulation. No row has run on a player.
 | --- | --- |
 | Image pin | `./build.sh --check` rebuilds the image and fails unless its hash equals [PINS.txt](firmware/PINS.txt) |
 | Flash gate | The image keeps every module outside 0, 39, 61 and 71 to 80 equal to stock ([flash_gate.py](firmware/tools/flash_gate.py)) |
-| RAM map | Each core 0 RAM region keeps its 1 KiB reserve, with 7,800 bytes free ([ram_map.py](firmware/tools/ram_map.py)) |
-| Host tests | 344 tests pass in `cargo test`, with `cargo fmt --check` and `clippy -D warnings` clean |
+| RAM map | Each core 0 RAM region keeps its 1 KiB reserve, with 7,680 bytes free ([ram_map.py](firmware/tools/ram_map.py)) |
+| Host tests | 420 tests pass in `cargo test`, with `cargo fmt --check` and `clippy -D warnings` clean |
 | Emulation suites | all scripts in [firmware/tests](firmware/tests) pass except one case in `test_flash_gate.py` (1 of 46), as on `dev`: one asset-blob case is not refused |
 | Stock oracle | 42 recorded stock routines replayed against the Rust drivers ([fixtures](firmware/crates/hal/tests/stock)) |
 | Fuzzing | 6 targets: covers, file systems, lyrics, paths, probe and tags ([fuzz](firmware/fuzz/fuzz_targets)) |
