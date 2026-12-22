@@ -220,7 +220,7 @@ def rebuilt(raw, blocks, total, was):
     p.do('press ok\nwait 2500\npress ok')
     assert p.settings()['last'] == '/MUSIC/C.FLA'
     p.shot('player')
-    colours = set(p.frame()[110 * 240 + 70:110 * 240 + 170])
+    colours = set(p.frame()[40 * 240 + 60:170 * 240 + 60:240])
     assert len(colours) > 8, 'the player shows no cover'
     # Artists, Quiet (its Blue is gone), as a grid.
     p.do('hold ok 800\nhold ok 800\nhold ok 800\nwheel -1\npress ok\nwheel 1\npress ok')
