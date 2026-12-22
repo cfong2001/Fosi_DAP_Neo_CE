@@ -123,10 +123,11 @@ pub enum SettingsItem {
     PlayMode,
     Gain,
     Balance,
+    Crossfeed,
     SelfCheck,
 }
 
-pub const SETTINGS: [SettingsItem; 15] = [
+pub const SETTINGS: [SettingsItem; 16] = [
     SettingsItem::Eq,
     SettingsItem::DacFilter,
     SettingsItem::Power,
@@ -141,6 +142,7 @@ pub const SETTINGS: [SettingsItem; 15] = [
     SettingsItem::PlayMode,
     SettingsItem::Gain,
     SettingsItem::Balance,
+    SettingsItem::Crossfeed,
     SettingsItem::SelfCheck,
 ];
 
@@ -1150,6 +1152,7 @@ impl Ui {
                     self.set_cursor((s.balance + 12) as u16, BALANCE_STEPS, now);
                     None
                 }
+                SettingsItem::Crossfeed => Some(Command::SetCrossfeed(s.crossfeed.next())),
                 SettingsItem::SelfCheck => {
                     self.push(Screen::SelfCheck, now);
                     Some(Command::SelfCheck)

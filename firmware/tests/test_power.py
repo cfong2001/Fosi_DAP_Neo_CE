@@ -145,13 +145,13 @@ def until_dark(p):
 
 def screen_off_checks(p, rows):
     """Headphones out pause within KEY_MS of the jack's window at this
-    clock; OK then wakes the screen, the light coming on within WAKE_MS.
+    clock, after the fade; OK then wakes the screen, the light coming on within WAKE_MS.
     Returns (silence, wake)."""
     b = p.board
     mark = len(b.played)
     b.jack_in = 0
     out = b.ms
-    p.run(REMOVAL_MS + 60)
+    p.run(REMOVAL_MS + tp.FADE_MS + 60)
     silence = p.silence_after(mark)
     assert silence is not None and tl.report(b)[0] == 2, f'{p.what}: the jack did not pause'
     b.jack_in = 1
@@ -162,7 +162,7 @@ def screen_off_checks(p, rows):
     p.until(lambda: lit_since(b, writes) is not None, 400, 'the light after a wake')
     b.pins[OK_KEY] = 1
     p.run(100)
-    return silence - out - REMOVAL_MS, lit_since(b, writes) - down
+    return silence - out - REMOVAL_MS - tp.FADE_MS, lit_since(b, writes) - down
 
 
 def lit_since(board, writes):

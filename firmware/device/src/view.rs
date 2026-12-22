@@ -32,6 +32,7 @@ use neo_hal::backlight;
 use neo_hal::dac::Filter;
 use neo_hal::panel::Panel;
 use neo_link::Codec;
+use neo_playback::dsp::Cross;
 use neo_playback::library::{Index, Item};
 use neo_playback::{Queue, Repeat, Transport};
 use neo_tags::Location;
@@ -41,9 +42,9 @@ use neo_ui::scene::{Retained, Scene, render};
 use neo_ui::screens::EqPart;
 use neo_ui::state::Cover;
 use neo_ui::state::{
-    AppState, BtAutoOff, BtLink, BtView, Command, DacFilter, Entry, EntryKind, Folder, Ground,
-    Initial, Initials, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Rows, SelfCheck,
-    Settings,
+    AppState, BtAutoOff, BtLink, BtView, Command, Crossfeed, DacFilter, Entry, EntryKind, Folder,
+    Ground, Initial, Initials, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerValues, Rows,
+    SelfCheck, Settings,
 };
 use neo_ui::text::{Fonts, GlyphSource};
 use neo_ui::{Assets, Ui};
@@ -920,6 +921,7 @@ impl Model {
                 lyrics: look.lyrics,
                 gain_high: look.dac_gain_high,
                 balance: look.balance,
+                crossfeed: Crossfeed::ALL[s.crossfeed as usize],
                 play_mode,
                 bt_auto_off: match look.bt_auto_off {
                     0 => BtAutoOff::Never,
@@ -1894,6 +1896,11 @@ impl View {
             Command::SetBalance(b) => {
                 library::get_mut().settings.look.balance = b;
                 player.sink_mut().set_balance(b);
+            }
+            Command::SetCrossfeed(c) => {
+                let cross = Cross::ALL[c as usize];
+                library::get_mut().settings.crossfeed = cross;
+                player.set_crossfeed(cross);
             }
             Command::SetBtAutoOff(v) => {
                 library::get_mut().settings.look.bt_auto_off = match v {

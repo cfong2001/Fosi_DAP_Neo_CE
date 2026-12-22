@@ -9,9 +9,9 @@ use neo_ui::jump;
 use neo_ui::scene::{Paint, Scene};
 use neo_ui::screens::{self, initial_label};
 use neo_ui::state::{
-    AppState, BtAutoOff, BtView, Command, DacFilter, Entry, EntryKind, EqView, Folder, Ground,
-    Initial, Initials, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, Rows,
-    Settings,
+    AppState, BtAutoOff, BtView, Command, Crossfeed, DacFilter, Entry, EntryKind, EqView, Folder,
+    Ground, Initial, Initials, NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE,
+    Rows, Settings,
 };
 use neo_ui::text::Fonts;
 use neo_ui::ui::{Screen, Toast};
@@ -97,6 +97,7 @@ fn state<'a>(
             lyrics: false,
             gain_high: false,
             balance: 0,
+            crossfeed: Crossfeed::Off,
             clock_24h: true,
             motion: false,
             visualizer: true,

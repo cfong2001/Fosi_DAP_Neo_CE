@@ -44,3 +44,7 @@ press ok                    # left 3 dB louder
 shot balance_left_3
 press back
 shot settings_balance
+wheel 1
+press ok
+press ok                    # Crossfeed, two steps on
+shot settings_crossfeed

@@ -255,6 +255,8 @@ pub struct Snap {
     pub tracks: usize,
     pub gain: i32,
     pub active: usize,
+    /// Core 1's filters, in EQ bands' worth of work.
+    pub filters: usize,
 }
 
 impl Snap {
@@ -273,6 +275,7 @@ impl Snap {
                 tracks: p.queue().tracks(),
                 gain,
                 active,
+                filters: p.filter_cost(),
             }
         })
     }
@@ -592,7 +595,7 @@ fn run(mut bus: Board) -> ! {
         let playing = snap.transport == Transport::Playing;
         let busy = library::get().coming_up() || view.decoding() || usb.waiting();
         let fast = !dark && (playing || idle_ms < power::FAST_MS) || busy;
-        let settled = power.step(&mut bus, &panel, &mut light, fast, playing, snap.active);
+        let settled = power.step(&mut bus, &panel, &mut light, fast, playing, snap.filters);
         ready = settled && fast && power.0 == clock::PROFILES.len() - 1;
         if !dark {
             view.tick(ms, plugged, &mut bus, &panel);
@@ -751,6 +754,7 @@ fn start_card(view: &mut View) {
         player.set_volume(settings.volume);
         player.set_eq(settings.eq);
         player.set_replay_gain(settings.rg);
+        player.set_crossfeed(settings.crossfeed);
         player.set_repeat(settings.repeat);
         player.sink_mut().set_look(&settings.look);
         if library::resume() {

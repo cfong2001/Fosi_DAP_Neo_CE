@@ -6,7 +6,7 @@ This workspace builds the Rust firmware for the Fosi Audio DAP Neo and packs it 
 
 The workspace replaces module 0 of the stock V137 package, the system core's resident code, and keeps every other stock byte except the decoders, the overlays and the asset blob. It holds 20 host-testable crates, the `device` binary for core 0, ten decoder programs for core 1, and the Python tools that pack and gate the image. The design is in [DESIGN.md](DESIGN.md).
 
-Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `6ee2bc322852f6a892c22ab6f606903c5e62c3dd7f8277917432e3e2390526e8`, pinned in [PINS.txt](PINS.txt). `build.sh` writes it to `out/neo.img`, and a clean build gives the same bytes.
+Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `32d9c79986a76be546c273c5aa428485df44a2fb58d1921b3f114123306b4d99`, pinned in [PINS.txt](PINS.txt). `build.sh` writes it to `out/neo.img`, and a clean build gives the same bytes.
 
 > **Not a release.** This image has not run on a player. Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release. Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM.
 
@@ -32,7 +32,8 @@ Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `
 | Library | Natural order, so `Disc 2` comes before `Disc 10`. RAM keeps 2 bytes a track. A changed card rebuilds its index in slices while the interface runs. |
 | Settings file | `/NEOCE.CFG` holds volume, EQ gains and presets, ReplayGain, scope, shuffle, repeat, `jack-pause`, the last track and frame, a queue of up to 32 tracks, backgrounds, lyrics, animations, visualizer, DAC filter, brightness and the screen-off, power-off and Bluetooth auto-off times. The format is in [`crates/playback/src/settings.rs`](crates/playback/src/settings.rs). The image writes it 3 s after a change and before it switches off. |
 | Equalizer | Settings, Equalizer lists Off, 16 built-in curves, your presets, "Card EQ" and "Edit current" under a graph of the realised curve. The row plays once the wheel has rested 100 ms, crossfaded in. The editor offers Tone (5 bands) or all 31 Bands, moves 0.5 dB a detent, and sets the preamp. |
-| Output | The limiter and the dither sit after the EQ on core 1. With the EQ, ReplayGain and preamp off, the output is the decoded PCM bit for bit. |
+| Crossfeed | Settings, Crossfeed: Off, Light, Medium or Strong. Each ear hears the other channel's low frequencies 9.5, 6 or 4.5 dB under its own. Mono and the middle of the mix do not change. |
+| Output | The limiter and the dither sit after the EQ on core 1. With the EQ, crossfeed, ReplayGain and preamp off, the output is the decoded PCM bit for bit. A pause fades out and a resume fades in over 80 ms; a skip fades out over 20 ms. |
 | Keys | The wheel moves lists and sets the volume. OK opens, pauses and resumes; OK held goes back. Vol+ and Vol- step the volume, and held for 0.7 s they skip. A Power tap locks, and held 0.7 s it switches Bluetooth. Volume keys and skips also work while focus mode hides the controls and while the screen is dark. OK held is a shift. On a list, the wheel jumps by initial, Vol+ plays the track next and Vol- queues it. On Now Playing, Vol+ and Vol- seek 10 s, or 30 s from the fourth press in a row, the wheel opens the queue, and Power flips lyrics and cover. [`crates/ui/src/input.rs`](crates/ui/src/input.rs) holds the map. |
 | Power | The screen darkens after the Power Profile's idle time. A 2 s hold of Power mutes, powers the DAC down, holds core 1 in reset and switches off on release. At 3.35 V or less for 10 s off USB it saves its place and switches off. Settings, Sleep timer does the same after 15 to 90 minutes. |
 | Bluetooth | Settings, Bluetooth scans, pairs and connects. The player reconnects to the saved headphones, their keys pause and skip, and the wired output is silent while they are linked. It switches off after 5 minutes without a link. |
@@ -99,7 +100,7 @@ Limits: the controller runs at full speed in DAC mode. The high-speed descriptor
 | [overlay_link.py](tools/overlay_link.py) | Module 0 enters an overlay only through its table, and no overlay or interrupt handler reaches the overlay loader | `./build.sh` |
 | [test_update.py](tests/test_update.py) | Stock's boot detection and module 8 install an update file and write none of the RAM this image took | `python3 tests/test_update.py` |
 | [test_settings_write.py](tests/test_settings_write.py) | `/NEOCE.IDX` and `/NEOCE.CFG` are created and grown, fsck.fat accepts the card after every block, and the `read-only` build writes nothing | `python3 tests/test_settings_write.py` |
-| [test_latency.py](tests/test_latency.py) | Both cores at 205.7 and 480 MHz: a volume step reaches the DAC within 1 ms, a pause is silent 6 to 8 ms after OK comes up, a skip plays 11 ms after the hold counts, no underrun | `python3 tests/test_latency.py` |
+| [test_latency.py](tests/test_latency.py) | Both cores at 205.7 and 480 MHz: a volume step reaches the DAC within 1 ms, a pause starts to fade 7 to 9 ms after OK comes up, a skip plays the next track 25 to 27 ms after the hold counts, no underrun | `python3 tests/test_latency.py` |
 | [`crates/playback/tests`](crates/playback/tests) | The DSP stays within 6 LSB RMS of an f64 model at 24 bits over 28 bands, and the library behaves over every `crates/fs` fixture volume | `cargo test` |
 
 ## Testing it on a player
@@ -125,6 +126,7 @@ Limits: the controller runs at full speed in DAC mode. The high-speed descriptor
    - Do pages slide and the selection glide without tearing or stutter, and does the ground change smoothly at a new cover? Is any banding visible in Now Playing's gradient? Do the bars in focus mode and on the lock screen move with the music?
    - With the screen dark, does Vol+ or Vol- change the volume and light the screen? Does OK held with Vol+ seek on Now Playing? Does the sleep timer switch the player off?
    - Under Settings, Equalizer: does the graph follow the wheel, and does each preset sound as its name says? With the EQ on, at 96 kHz, is there any dropout?
+   - Under Settings, Crossfeed: does an old stereo mix with instruments hard left and right sit closer to the middle on headphones at Strong? Do pause and resume fade without a click?
    - Do a `.lrc` file's lyrics scroll in time on Now Playing (OK held with Power)? Does the queue (OK held with the wheel on Now Playing) add, play and remove tracks?
    - Switch off and on: does it resume the same track at the same place, with the same volume, EQ and queue? Is `/NEOCE.CFG` on the card readable afterwards, and does a PC's disk check find no errors?
    - Does a progressive JPEG cover show?

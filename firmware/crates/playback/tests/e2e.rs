@@ -8,7 +8,7 @@ use neo_core1_emu::scenarios::File;
 use neo_core1_emu::{Build, Emu, build_dir};
 use neo_link::probe::probe;
 use neo_link::{Codec, Format, Link, Micros};
-use neo_playback::dsp::{Design, Dsp, EqSettings, LIM_ONE, Limiter, Preamp, UNITY, to_q28};
+use neo_playback::dsp::{Cross, Design, Dsp, EqSettings, LIM_ONE, Limiter, Preamp, UNITY, to_q28};
 use neo_playback::{Clock, Engine, Error, Images, Notice, Player, Queue, Sink, Transport};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -379,6 +379,32 @@ fn seek_pause_and_next_on_the_real_link() {
 #[test]
 #[ignore = "needs firmware/core1/build from `make check`"]
 fn core_1_filters_as_the_model_does() {
+    let mut gains = [0i16; 31];
+    for (i, g) in gains.iter_mut().enumerate() {
+        *g = if i % 3 == 2 { -120 } else { 120 };
+    }
+    let eq = EqSettings {
+        enabled: true,
+        gains,
+        preamp: Preamp::Fixed(60),
+    };
+    let lowest = filters_as_the_model(eq, Cross::Off);
+    assert!(lowest < LIM_ONE / 2, "the limiter never worked hard");
+    // The crossfeed after the EQ, driven as hard.
+    filters_as_the_model(eq, Cross::Strong);
+}
+
+/// The crossfeed with the EQ off, over the same queue: the stereo tracks
+/// cross as the model does, and the mono one passes as given.
+#[test]
+#[ignore = "needs firmware/core1/build from `make check`"]
+fn core_1_crosses_as_the_model_does() {
+    filters_as_the_model(EqSettings::FLAT, Cross::Medium);
+}
+
+/// Plays a queue through core 1 with `eq` and `cross` and checks every
+/// word against the model; the limiter's lowest gain.
+fn filters_as_the_model(eq: EqSettings, cross: Cross) -> i32 {
     let f = |rate, channels, bits| Format {
         rate,
         channels,
@@ -391,18 +417,10 @@ fn core_1_filters_as_the_model_does() {
         // Raised to 44.1 kHz on core 1, before the EQ: emu.py's raised PCM.
         ("aac_mono_22k05_1ch", f(44100, 1, 16)),
     ];
-    let mut gains = [0i16; 31];
-    for (i, g) in gains.iter_mut().enumerate() {
-        *g = if i % 3 == 2 { -120 } else { 120 };
-    }
-    let eq = EqSettings {
-        enabled: true,
-        gains,
-        preamp: Preamp::Fixed(60),
-    };
     let names: Vec<&str> = queue.iter().map(|q| q.0).collect();
     let (mut p, time) = player(&names, 32 * 1024);
     p.set_eq(eq);
+    p.set_crossfeed(cross);
     p.play();
     let mut notices = Vec::new();
     run(&mut p, &time, &mut notices, |_| false);
@@ -410,6 +428,7 @@ fn core_1_filters_as_the_model_does() {
 
     let mut want = Vec::new();
     let mut dsp = Dsp::new();
+    dsp.set_crossfeed(cross.level());
     let mut lim = Limiter::new();
     let mut last = None;
     let mut full_scale = 0;
@@ -450,11 +469,11 @@ fn core_1_filters_as_the_model_does() {
     // -1 - max is full scale; the dither may reach max itself.
     assert_eq!(full_scale, 0, "samples at full scale");
     assert_eq!(lim.clamped, 0, "the final saturation acted");
-    assert!(lim.lowest < LIM_ONE / 2, "the limiter never worked hard");
     eprintln!(
-        "{} bytes through the EQ and the limiter on core 1 equal the model; none at full \
+        "{} bytes through the EQ, the crossfeed ({cross:?}) and the limiter on core 1 equal the model; none at full \
          scale, the gain down to {:.1} dB",
         got.len(),
         20.0 * (f64::from(lim.lowest) / f64::from(LIM_ONE)).log10()
     );
+    lim.lowest
 }

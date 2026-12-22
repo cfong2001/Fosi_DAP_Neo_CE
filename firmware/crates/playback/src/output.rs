@@ -7,30 +7,38 @@
 //! queue by at most the two halves of the ring, and every change of gain
 //! is applied there, at the last moment.
 //!
-//! The ramps ([`RAMP_MS`], linear in Q15) are the only place the output
-//! differs from the PCM it is given:
+//! The ramps (linear, in Q24) are the only place the output differs from
+//! the PCM it is given:
 //!
-//! - A pause fades out over the next frames, then holds: silence, nothing
-//!   taken from the queue. A resume fades the held frames back in.
-//! - A flush (a skip, a seek, a stop) fades out what is queued, drops the
-//!   rest, and fades in whatever is pushed after it.
+//! - A pause fades out over the next [`FADE_MS`], then holds: silence,
+//!   nothing taken from the queue. A resume fades the held frames back in
+//!   over as long. A hold for a change at the DAC does both in
+//!   [`RAMP_MS`]. Either turns round where it stands.
+//! - A flush (a skip, a seek, a stop) fades out over what is queued,
+//!   [`SKIP_MS`] of it at most, drops the rest, and fades in whatever is
+//!   pushed after it over [`RAMP_MS`], short so a track keeps its attack.
 //! - An end ([`Staging::end_here`], before a change of format the output
 //!   cannot join without a gap) fades out the last frames queued before
-//!   it, plays every one of them, and plays what is pushed after it as
+//!   it over [`RAMP_MS`], plays every one of them, and plays what is pushed after it as
 //!   given. Running out after an end is no underrun.
 //! - Everything else, a start included, plays as given, bit for bit.
 //!
-//! Frame `k` of a fade-out (from 0) is scaled by `UNIT - (k + 1) * step`
-//! and frame `k` of a fade-in by `(k + 1) * step`, both clamped to
-//! `0..=UNIT`, where `step` is `UNIT` over the ramp's frames, rounded up.
+//! Frame `k` of a fade-out from full gain (from 0) is scaled by
+//! `UNIT - (k + 1) * step` and frame `k` of a fade-in by `(k + 1) * step`,
+//! both clamped to `0..=UNIT`, where `step` is `UNIT` over the ramp's
+//! frames, rounded up.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-/// The length of every ramp.
+/// The short ramp: long enough not to click.
 pub const RAMP_MS: u32 = 2;
-/// Full gain, Q15.
-pub const UNIT: i32 = 1 << 15;
+/// A pause's and a resume's fade, heard as one.
+pub const FADE_MS: u32 = 80;
+/// The most a skip's fade-out takes; the output keeps about as much queued.
+pub const SKIP_MS: u32 = 20;
+/// Full gain, Q24.
+pub const UNIT: i32 = 1 << 24;
 
 /// How a frame lies in I2S words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,50 +58,53 @@ impl Width {
     }
 }
 
-/// One I2S word scaled by `gain` (Q15), rounding toward minus infinity.
+/// One I2S word scaled by `gain` (Q24), rounding toward minus infinity.
 pub fn scale(word: u32, width: Width, gain: i32) -> u32 {
     match width {
         Width::Packed16 => {
-            let half = |h: u32| ((i32::from(h as u16 as i16) * gain) >> 15) as u16 as u32;
+            let gain = i64::from(gain);
+            let half = |h: u32| ((i64::from(h as u16 as i16) * gain) >> 24) as u16 as u32;
             half(word & 0xFFFF) | half(word >> 16) << 16
         }
-        Width::Word24 => (((i64::from(word as i32 >> 8) * i64::from(gain)) >> 15) as u32) << 8,
+        Width::Word24 => (((i64::from(word as i32 >> 8) * i64::from(gain)) >> 24) as u32) << 8,
     }
 }
 
-/// A gain that ramps between silence and full one frame at a time.
+/// What the output does with the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Want {
+    Play,
+    /// Fade out over [`FADE_MS`], then hold.
+    Pause,
+    /// Fade out over [`RAMP_MS`], then hold: around a change at the DAC.
+    Mute,
+}
+
+/// The step a frame that takes `gain` to 0 in `frames` frames.
+fn step_over(gain: i32, frames: u32) -> i32 {
+    (gain as u32).div_ceil(frames.max(1)) as i32
+}
+
+/// The steps of the ramps at one rate, a frame.
 #[derive(Clone, Copy, Debug)]
-pub struct Fader {
-    gain: i32,
-    step: i32,
+struct Steps {
+    ramp: i32,
+    fade: i32,
+    /// The frames of [`RAMP_MS`] and [`SKIP_MS`].
+    ramp_frames: u32,
+    skip_frames: u32,
 }
 
-impl Fader {
-    /// At full gain, with ramps of [`RAMP_MS`] at `rate`.
-    pub fn new(rate: u32) -> Self {
-        let frames = (rate * RAMP_MS / 1000).max(1) as i32;
-        Fader {
-            gain: UNIT,
-            step: (UNIT + frames - 1) / frames,
+impl Steps {
+    fn new(rate: u32) -> Self {
+        let frames = |ms: u32| (rate * ms / 1000).max(1);
+        Steps {
+            ramp: step_over(UNIT, frames(RAMP_MS)),
+            fade: step_over(UNIT, frames(FADE_MS)),
+            ramp_frames: frames(RAMP_MS),
+            skip_frames: frames(SKIP_MS),
         }
-    }
-
-    pub fn gain(&self) -> i32 {
-        self.gain
-    }
-
-    /// The frames a ramp takes.
-    pub fn frames(&self) -> u32 {
-        (UNIT / self.step + i32::from(UNIT % self.step != 0)) as u32
-    }
-
-    fn step(&mut self, up: bool) -> i32 {
-        self.gain = if up {
-            (self.gain + self.step).min(UNIT)
-        } else {
-            (self.gain - self.step).max(0)
-        };
-        self.gain
     }
 }
 
@@ -249,15 +260,30 @@ pub struct Filled {
     pub short: bool,
 }
 
+/// A flush under way.
+#[derive(Clone, Copy, Debug)]
+struct Flush {
+    /// What was queued when it came ends here: the fade-out ends by then.
+    until: u32,
+    /// Then everything before this drops: a later flush's mark, if one
+    /// came during the fade.
+    mark: u32,
+    step: i32,
+}
+
 /// The consumer: the interrupt's side of the output.
 #[derive(Clone, Copy, Debug)]
 pub struct Feed {
     width: Width,
-    fader: Fader,
+    steps: Steps,
+    /// The gain now, `0..=UNIT`.
+    gain: i32,
+    /// The step a frame it rises by while under [`UNIT`].
+    rise: i32,
     /// The producer's flush count last acted on.
     seen: u32,
-    /// Fading out up to this mark, then dropping to it.
-    flushing: Option<u32>,
+    /// Fading out, at most up to this mark.
+    flushing: Option<Flush>,
     /// Something was played since the last flush, end or start.
     primed: bool,
     /// The producer's end count last acted on.
@@ -272,7 +298,9 @@ impl Feed {
     pub fn new<const N: usize>(width: Width, rate: u32, staging: &Staging<N>) -> Self {
         Feed {
             width,
-            fader: Fader::new(rate),
+            steps: Steps::new(rate),
+            gain: UNIT,
+            rise: UNIT,
             seen: staging.flushes.load(Ordering::Acquire),
             flushing: None,
             primed: false,
@@ -281,22 +309,50 @@ impl Feed {
         }
     }
 
-    pub fn fader(&self) -> &Fader {
-        &self.fader
+    /// The gain step `up` or down by `step`, a frame.
+    fn step(&mut self, up: bool, step: i32) -> i32 {
+        self.gain = if up {
+            (self.gain + step).min(UNIT)
+        } else {
+            (self.gain - step).max(0)
+        };
+        self.gain
     }
 
-    /// Fills `half` (whole frames) from `staging`: playing, or with
-    /// `play` false, fading out to a hold.
+    /// Fills `half` (whole frames) from `staging`: playing, or fading out
+    /// to a hold.
     pub fn fill<const N: usize>(
         &mut self,
         half: &mut [u32],
         staging: &Staging<N>,
-        play: bool,
+        want: Want,
     ) -> Filled {
+        let play = want == Want::Play;
+        let fall = match want {
+            Want::Pause => self.steps.fade,
+            _ => self.steps.ramp,
+        };
+        // Back in as it went out; a skip while it holds has its own way in.
+        if !play && self.gain > 0 {
+            self.rise = fall;
+        }
+        let wpf = self.width.words_per_frame();
+        let mut tail = staging.tail.load(Ordering::Relaxed);
         let flushes = staging.flushes.load(Ordering::Acquire);
         if flushes != self.seen {
             self.seen = flushes;
-            self.flushing = Some(staging.mark.load(Ordering::Relaxed));
+            let mark = staging.mark.load(Ordering::Relaxed);
+            self.flushing = Some(match self.flushing {
+                Some(flush) => Flush { mark, ..flush },
+                None => {
+                    let queued = mark.wrapping_sub(tail) / wpf as u32;
+                    Flush {
+                        until: mark,
+                        mark,
+                        step: step_over(self.gain, queued.min(self.steps.skip_frames)),
+                    }
+                }
+            });
         }
         let ends = staging.ends.load(Ordering::Acquire);
         if ends != self.ends_seen {
@@ -304,10 +360,8 @@ impl Feed {
             self.ending = Some(staging.end.load(Ordering::Relaxed));
         }
         let head = staging.head.load(Ordering::Acquire);
-        let mut tail = staging.tail.load(Ordering::Relaxed);
-        let wpf = self.width.words_per_frame();
         let mut filled = Filled::default();
-        let ramp = self.fader.frames() as usize * wpf;
+        let ramp = self.steps.ramp_frames as usize * wpf;
         // The common case, as a copy: playing at full gain, enough queued,
         // no end within reach.
         if play
@@ -315,7 +369,7 @@ impl Feed {
             && self
                 .ending
                 .is_none_or(|end| end.wrapping_sub(tail) as usize >= half.len() + ramp)
-            && self.fader.gain == UNIT
+            && self.gain == UNIT
             && head.wrapping_sub(tail) as usize >= half.len()
         {
             for word in half.iter_mut() {
@@ -334,35 +388,35 @@ impl Feed {
                     // The stream ended: what follows plays as given.
                     self.ending = None;
                     self.primed = false;
-                    self.fader.gain = UNIT;
+                    self.gain = UNIT;
                 } else if play && self.flushing.is_none() && left as usize <= ramp {
-                    let gain = self.fader.step(false);
+                    let gain = self.step(false, self.steps.ramp);
                     self.take(frame, staging, &mut tail, gain, &mut filled);
                     continue;
                 }
             }
-            if let Some(mark) = self.flushing {
-                if self.fader.gain > 0 && mark.wrapping_sub(tail) as usize >= wpf {
-                    let gain = self.fader.step(false);
+            if let Some(flush) = self.flushing {
+                if self.gain > 0 && flush.until.wrapping_sub(tail) as usize >= wpf {
+                    let gain = self.step(false, flush.step);
                     self.take(frame, staging, &mut tail, gain, &mut filled);
                     continue;
                 }
-                tail = mark;
+                tail = flush.mark;
                 self.flushing = None;
-                self.fader.gain = 0;
+                (self.gain, self.rise) = (0, self.steps.ramp);
                 self.primed = false;
             }
             let queued = head.wrapping_sub(tail) as usize >= wpf;
             if !play {
-                if self.fader.gain > 0 && queued {
-                    let gain = self.fader.step(false);
+                if self.gain > 0 && queued {
+                    let gain = self.step(false, fall);
                     self.take(frame, staging, &mut tail, gain, &mut filled);
                 } else {
                     frame.fill(0);
                 }
             } else if queued {
-                let gain = if self.fader.gain < UNIT {
-                    self.fader.step(true)
+                let gain = if self.gain < UNIT {
+                    self.step(true, self.rise)
                 } else {
                     UNIT
                 };
@@ -427,13 +481,13 @@ mod tests {
         let mut out = [0; 40];
         let words: Vec<u32> = (1..=40).collect();
         push(&s, &words);
-        assert_eq!(feed.fill(&mut out, &s, true).words, 40);
+        assert_eq!(feed.fill(&mut out, &s, Want::Play).words, 40);
         let words: Vec<u32> = (41..=60).collect();
         push(&s, &words);
         // Taken up to 40: half before it, half still to come.
         assert_eq!(read(16), (33..=48).collect::<Vec<u32>>());
         // Fewer queued than half: the window ends at the last of them.
-        assert_eq!(feed.fill(&mut out[..18], &s, true).words, 18);
+        assert_eq!(feed.fill(&mut out[..18], &s, Want::Play).words, 18);
         assert_eq!(read(16), (45..=60).collect::<Vec<u32>>());
         // It is a look: the queue still plays what is left.
         assert_eq!(s.len(), 2);
@@ -445,14 +499,14 @@ mod tests {
         let mut feed = Feed::new(Width::Packed16, 48_000, &s);
         let mut half = [0u32; 4];
         assert_eq!(
-            feed.fill(&mut half, &s, true),
+            feed.fill(&mut half, &s, Want::Play),
             Filled::default(),
             "unprimed: no underrun"
         );
         push(&s, &[1, 2, 3, 4, 5, 6]);
-        assert_eq!(feed.fill(&mut half, &s, true).words, 4);
+        assert_eq!(feed.fill(&mut half, &s, Want::Play).words, 4);
         assert_eq!(half, [1, 2, 3, 4]);
-        let f = feed.fill(&mut half, &s, true);
+        let f = feed.fill(&mut half, &s, Want::Play);
         assert_eq!(
             (half, f),
             (
@@ -466,34 +520,99 @@ mod tests {
     }
 
     #[test]
-    fn pause_fades_out_holds_and_fades_back_in() {
+    fn a_mute_fades_out_holds_and_fades_back_in() {
         let s: Staging<64> = Staging::new();
-        // 1 kHz: a ramp of two frames, step UNIT / 2.
+        // 1 kHz: the short ramp is two frames, step UNIT / 2.
         let mut feed = Feed::new(Width::Word24, 1000, &s);
-        assert_eq!(feed.fader().frames(), 2);
         let w = 0x4000_0000;
         push(&s, &[w; 16]);
         let mut half = [0u32; 6];
-        feed.fill(&mut half, &s, false);
+        feed.fill(&mut half, &s, Want::Mute);
         assert_eq!(
             half,
             [0x2000_0000, 0x2000_0000, 0, 0, 0, 0],
             "a frame at 1/2, one at 0, then held"
         );
         assert_eq!(s.len(), 12, "held frames stay queued");
-        feed.fill(&mut half, &s, true);
+        feed.fill(&mut half, &s, Want::Play);
         assert_eq!(half, [0x2000_0000, 0x2000_0000, w, w, w, w]);
+    }
+
+    #[test]
+    fn a_pause_fades_over_its_whole_length_and_turns_round_where_it_stands() {
+        let s: Staging<1024> = Staging::new();
+        let w = 0x4000_0000;
+        s.push(1024, |_| w);
+        // 1 kHz: a frame a millisecond, 80 of them.
+        let mut feed = Feed::new(Width::Word24, 1000, &s);
+        let mut half = [0u32; 200];
+        feed.fill(&mut half, &s, Want::Pause);
+        let left: Vec<u32> = half.iter().step_by(2).copied().collect();
+        assert!(
+            left[..80].windows(2).all(|p| p[0] > p[1]),
+            "falls all the way"
+        );
+        assert!(left[78] > 0 && left[79..].iter().all(|&v| v == 0));
+        assert_eq!(left[39] >> 28, 1, "half way at 40 ms: {:#x}", left[39]);
+        assert_eq!(s.len(), 1024 - 160, "held frames stay queued");
+        let mut back = [0u32; 80];
+        feed.fill(&mut back, &s, Want::Play);
+        assert!(back.iter().step_by(2).is_sorted());
+        // The step rounds up, so equal to within a step or two of it.
+        let near = |a: u32, b: u32| a.abs_diff(b) < w >> 12;
+        assert!(near(back[78], left[39]), "as slowly back in");
+        // Paused again half way up: on from there, no jump.
+        let mut turn = [0u32; 160];
+        feed.fill(&mut turn, &s, Want::Pause);
+        assert!(near(turn[0], left[40]));
+        assert!(turn[80..].iter().all(|&v| v == 0), "silent 40 frames later");
+        // A skip while it holds: the new track comes in on the short ramp.
+        s.flush();
+        s.push(12, |_| w);
+        let mut half = [0u32; 6];
+        feed.fill(&mut half, &s, Want::Pause);
+        assert_eq!(half, [0; 6]);
+        feed.fill(&mut half, &s, Want::Play);
+        assert_eq!(half, [w / 2, w / 2, w, w, w, w]);
+    }
+
+    #[test]
+    fn a_skip_fades_over_what_is_queued_and_a_second_one_drops_the_first() {
+        let s: Staging<1024> = Staging::new();
+        let w = 0x4000_0000;
+        let mut feed = Feed::new(Width::Word24, 1000, &s);
+        // Eight frames queued: they fade to nothing, none is cut.
+        s.push(16, |_| w);
+        s.flush();
+        let mut half = [0u32; 8];
+        feed.fill(&mut half, &s, Want::Play);
+        assert_eq!(half[..2], [w / 8 * 7; 2]);
+        // Another skip meanwhile: the fade goes on, then both drop.
+        s.push(8, |_| 0x7000_0000);
+        s.flush();
+        s.push(8, |_| w);
+        let mut rest = [0u32; 12];
+        feed.fill(&mut rest, &s, Want::Play);
+        assert_eq!(rest[..2], [w / 8 * 3; 2]);
+        assert_eq!(rest[6..], [0, 0, w / 2, w / 2, w, w]);
+        // Much queued: SKIP_MS of it at most.
+        s.push(200, |_| w);
+        s.flush();
+        let mut long = [0u32; 60];
+        feed.fill(&mut long, &s, Want::Play);
+        assert!(long[36] > 0 && long[38..].iter().all(|&v| v == 0));
+        assert_eq!(s.len(), 0);
     }
 
     #[test]
     fn flush_fades_out_drops_and_fades_in_what_follows() {
         let s: Staging<64> = Staging::new();
         let mut feed = Feed::new(Width::Packed16, 1000, &s);
-        push(&s, &[0x4000_4000; 10]);
+        push(&s, &[0x4000_4000; 2]);
         s.flush();
         push(&s, &[0x2000_2000; 4]);
         let mut half = [0u32; 6];
-        let f = feed.fill(&mut half, &s, true);
+        let f = feed.fill(&mut half, &s, Want::Play);
         assert_eq!(
             half,
             [
@@ -504,7 +623,7 @@ mod tests {
                 0x2000_2000,
                 0x2000_2000
             ],
-            "two old frames fade out, the rest drop, the new fade in"
+            "the two old frames fade out, the new fade in"
         );
         assert_eq!((f.words, f.short, s.len()), (6, false, 0));
     }
@@ -519,10 +638,10 @@ mod tests {
         s.end_here();
         s.end_here();
         let mut half = [0u32; 6];
-        let f = feed.fill(&mut half, &s, true);
+        let f = feed.fill(&mut half, &s, Want::Play);
         assert_eq!(half, [w, w, w, w, 0x2000_0000, 0x2000_0000]);
         assert!(!f.short);
-        let f = feed.fill(&mut half, &s, true);
+        let f = feed.fill(&mut half, &s, Want::Play);
         assert_eq!(
             half,
             [0, 0, 0, 0, 0, 0],
@@ -530,7 +649,7 @@ mod tests {
         );
         assert!(!f.short, "running out after an end is no underrun");
         push(&s, &[w; 6]);
-        let f = feed.fill(&mut half, &s, true);
+        let f = feed.fill(&mut half, &s, Want::Play);
         assert_eq!((half, f.short), ([w; 6], false), "the next plays as given");
     }
 
@@ -542,7 +661,7 @@ mod tests {
         let mut half = [0u32; 24];
         for round in 0..10u32 {
             push(&s, &(0..24).map(|i| round * 100 + i).collect::<Vec<_>>());
-            feed.fill(&mut half, &s, true);
+            feed.fill(&mut half, &s, Want::Play);
             out.extend_from_slice(&half);
         }
         assert_eq!(

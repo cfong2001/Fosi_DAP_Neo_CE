@@ -15,7 +15,7 @@ CE is a firmware for the Fosi Audio DAP Neo, written in Rust, from scratch, and 
 | Text | 1-bit fonts | Barlow SemiBold with 16 grey levels. Cyrillic and CJK names draw |
 | Playlists | No `.m3u` support | `.m3u` and `.m3u8` files appear under Playlists |
 | Starting a track | Powers the DAC up at each start and waits 80 ms | Powers the DAC up at boot, muted, so no start waits |
-| EQ | No ReplayGain | 31 bands, 16 built-in curves and 8 of your own. ReplayGain, an automatic preamp and a 2 ms look-ahead limiter run on core 1. With the EQ off, the output is the decoded PCM bit for bit |
+| EQ | No ReplayGain | 31 bands, 16 built-in curves and 8 of your own. ReplayGain, an automatic preamp and a 2 ms look-ahead limiter run on core 1. Crossfeed for headphones in three strengths. With both off, the output is the decoded PCM bit for bit |
 | Clock | No clock on V137 | The clock chip sets the status bar's time. Settings sets the date, the time and 12 or 24-hour time |
 
 CE also adds these, which stock V137 lacks:
@@ -24,7 +24,7 @@ CE also adds these, which stock V137 lacks:
 - **A queue.** OK held with Vol+ plays a track next, and OK held with Vol- queues it, up to 32 tracks.
 - **Jump by letter.** In a long list, OK held with the wheel jumps to the next or previous initial.
 - **Covers.** Baseline and progressive JPEG covers show with rounded corners. In theater mode the player takes its colour from the cover. Focus mode hides the controls and enlarges the cover after 5 s without input.
-- **Fast keys.** In emulation a volume step reaches the DAC within 1 ms, a pause is silent 6 to 8 ms after OK comes up, and a skip plays its first sample 11 ms after the hold counts.
+- **Fast keys.** In emulation a volume step reaches the DAC within 1 ms, a pause starts to fade 7 to 9 ms after OK comes up, and a skip fades out and plays the next track 25 to 27 ms after the hold counts.
 - **Power profiles.** Settings, Power Profile offers three profiles that set brightness, screen-off and power-off together.
 - **A lock screen with the track.** With the player locked, the screen shows the title, artist and elapsed time.
 - **A self-check.** Settings, Self-check reads 8 hardware lines in about 2 s and shows one hex code that holds every result.
@@ -56,7 +56,7 @@ The firmware replaces module 0 of the stock V137 update package, the code that r
 
 Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in 20 Rust crates. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
 
-The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `6ee2bc322852f6a892c22ab6f606903c5e62c3dd7f8277917432e3e2390526e8`. A clean build reproduces it byte for byte.
+The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `32d9c79986a76be546c273c5aa428485df44a2fb58d1921b3f114123306b4d99`. A clean build reproduces it byte for byte.
 
 ## The Rust port
 
@@ -119,7 +119,7 @@ All rows run in emulation. No row has run on a player.
 | Workload | Result | Evidence |
 | --- | --- | --- |
 | Playback on both cores | Every word the DMA takes from the I2S ring equals the reference PCM: 81,506 words, no underruns, FLAC joined to AAC without a gap | [test_play.py](firmware/tests/test_play.py) |
-| Key latency | A volume step reaches the DAC within 1 ms; a pause is silent 6 to 8 ms after OK comes up; a skip plays its first sample 11 ms after the hold counts | [test_latency.py](firmware/tests/test_latency.py) |
+| Key latency | A volume step reaches the DAC within 1 ms; a pause starts to fade 7 to 9 ms after OK comes up; a skip fades out and plays the next track 25 to 27 ms after the hold counts | [test_latency.py](firmware/tests/test_latency.py) |
 | Library | A 20,000-track card rebuilds its index in about 51 s while the keys and the screen go on | [test_library.py](firmware/tests/test_library.py) |
 | Card writes | `fsck.fat` accepts the card after every block written | [test_settings_write.py](firmware/tests/test_settings_write.py) |
 | Update path | Stock's own module 8 installs an update file and writes both slots | [test_update.py](firmware/tests/test_update.py) |

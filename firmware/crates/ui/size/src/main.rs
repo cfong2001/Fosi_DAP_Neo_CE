@@ -8,7 +8,7 @@ use core::hint::black_box;
 
 use neo_ui::scene::{Retained, Scene, render};
 use neo_ui::state::{
-    AppState, Battery, BtAutoOff, BtView, DacFilter, Entry, EntryKind, EqView, Folder, Ground,
+    AppState, Battery, BtAutoOff, BtView, Crossfeed, DacFilter, Entry, EntryKind, EqView, Folder, Ground,
     NowPlaying, PlayMode, PowerProfile, Settings,
 };
 use neo_ui::text::{Fonts, StockFont};
@@ -64,6 +64,7 @@ pub extern "C" fn _start() -> ! {
             lyrics: false,
             gain_high: false,
             balance: 0,
+            crossfeed: Crossfeed::Off,
             clock_24h: true,
         },
         eq: black_box(EqView::EMPTY),

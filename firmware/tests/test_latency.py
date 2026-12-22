@@ -20,9 +20,8 @@ redraws of the cover and the theater ground) and presses keys:
 
 - a Vol+ tap and a wheel detent: from the key's release (or the phase
   change that completes the detent) to the DAC's volume write on I2C;
-- OK on Now Playing: from the release to silence (the 2 ms fade-out
-  ends there, so what is heard starts changing up to 2 ms earlier), and
-  again from the release to the first sound;
+- OK on Now Playing: from the release to the start of the 80 ms fade-out
+  (silence comes where it ends, and is found there), and again from the release to the first sound;
 - holding Vol+ for the interface's long press: from the moment the hold
   counts as long to the next track's first frame played, found by its
   words after the fade-in (emu.py's PCM, through test_play's EQ model when
@@ -421,8 +420,8 @@ def worst_44k(raw, cover, elf):
     def pause_resume(when):
         mark = len(p.board.played)
         up = p.tap(OK_KEY)
-        p.run(30)
-        results[f'OK (pause) to silence, {when}'] = p.silence_after(mark) - up
+        p.run(120)
+        results[f'OK (pause) to the fade, {when}'] = p.silence_after(mark) - tp.FADE_MS - up
         mark = len(p.board.played)
         up = p.tap(OK_KEY)
         p.run(30)

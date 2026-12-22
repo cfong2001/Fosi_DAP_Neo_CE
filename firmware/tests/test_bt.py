@@ -106,7 +106,7 @@ press ok
 press ok
 shot btdev_clock_set
 hold ok 800
-wheel 9
+wheel 10
 selfcheck 55AD 0000 74A6 0000 0000
 press ok
 wait 2500
@@ -278,7 +278,8 @@ def check_dark_link(raw):
     sent_at = board.ms
     dev.laps(400)
     last = max((ms for w, ms in board.played if w), default=0)
-    assert last < sent_at + 100, f'sound went on {last - sent_at} ms after the headphone key'
+    # The pause fades out first (test_play.FADE_MS).
+    assert last < sent_at + 100 + 80, f'sound went on {last - sent_at} ms after the headphone key'
     print(f'dark link: {more} queries answered in 12 s with the screen off, the stream stayed on, '
           f'CP paused within {max(0, last - sent_at)} ms')
 

@@ -29,6 +29,12 @@
  * if it had passed the signal all along, and the bypass keeps that
  * history current.
  *
+ * The crossfeed follows, on both channels at once: the side, half of left
+ * less right, through a one-pole low-pass, times the strength, off the left
+ * and onto the right. So each ear hears some of the other channel's low
+ * frequencies, a little late as the low-pass delays them, the sum of the
+ * channels is as it was, and mono passes as given.
+ *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include <string.h>
@@ -53,7 +59,14 @@ typedef struct eq_work {
 	int32_t coef[CE_EQ_BANDS_MAX][CE_EQ_COEFS]; /* b0 b1 b2 a2 a1 */
 } eq_work;
 
-_Static_assert(WORK_OFFSET >= CE_DSP_BYTES && WORK_OFFSET + sizeof(eq_work) <= BUF_OFFSET, "EQ work fits");
+typedef struct xf_state {
+	int32_t level; /* the strength in use, Q16 */
+	int32_t side;  /* the low-passed side, at 24-bit scale */
+	int32_t rest;  /* the remainder of its last shift */
+} xf_state;
+
+_Static_assert(WORK_OFFSET >= CE_DSP_BYTES && CE_DSP_BLOCK + WORK_OFFSET + sizeof(eq_work) <= CE_XF_STATE, "EQ work fits");
+_Static_assert(sizeof(xf_state) <= CE_XF_STATE_BYTES, "the crossfeed's state fits");
 _Static_assert(CE_DSP_BLOCK + BUF_OFFSET + 2 * BUF_BYTES <= CE_EQ_STATE, "EQ buffers fit");
 _Static_assert((2 * STATE_WORDS + 3) * 4 <= CE_EQ_STATE_BYTES, "the state keeps its band count and the limiter's two words");
 _Static_assert(BUF_BYTES == 1024 && BUF_OFFSET % 1024 == 0, "eq_band.S ends a block on a 1 KiB boundary");
@@ -67,6 +80,9 @@ static struct {
 	uint32_t fading; /* a crossfade runs */
 	uint32_t fade_at; /* its frames so far */
 	uint32_t warm; /* its frames before the output moves */
+	xf_state *xf;
+	int32_t xf_want; /* the strength core 0 asks for */
+	int32_t xf_corner; /* the low-pass's coefficient, Q16; 0 for mono */
 	uint32_t ran; /* the segment has passed audio */
 } eq;
 
@@ -92,10 +108,16 @@ void ce_eq_init(const volatile ce_host_block *host, volatile ce_dsp_block *page)
 	eq.work = (eq_work *)(void *)(base + WORK_OFFSET);
 	eq.buf = (int32_t(*)[CE_EQ_BLOCK])(void *)(base + BUF_OFFSET);
 	eq.state = (int32_t(*)[STATE_WORDS])(void *)(base + (CE_EQ_STATE - CE_DSP_BLOCK));
+	eq.xf = (xf_state *)(void *)(base + (CE_XF_STATE - CE_DSP_BLOCK));
 	eq.live = (uint32_t *)(void *)(eq.state[2]);
 	eq.fading = 0;
 	memset(eq.work, 0, sizeof *eq.work);
 	ce_lim_init(eq.live + 1);
+}
+
+void ce_eq_open(uint32_t rate, uint32_t channels)
+{
+	eq.xf_corner = channels == 2 ? (int32_t)(((uint32_t)CE_XF_CORNER << CE_XF_SHIFT) / (rate + CE_XF_CORNER)) : 0;
 }
 
 /* Bands `from` to `to` start running: their output history is the input
@@ -124,6 +146,7 @@ int ce_eq_take(uint32_t seg)
 	if (!ramp && seq != w->seq && (seq & 1) == 0) {
 		barrier();
 		uint32_t at = host->eq_seg, flags = host->eq_flags, bands = host->eq_bands, warm = host->eq_warm;
+		uint32_t level = host->xf_level;
 		int32_t gain = host->eq_gain;
 		int32_t coef[CE_EQ_BANDS_MAX][CE_EQ_COEFS];
 		bands = bands < CE_EQ_BANDS_MAX ? bands : CE_EQ_BANDS_MAX;
@@ -134,6 +157,7 @@ int ce_eq_take(uint32_t seg)
 		if (host->eq_seq == seq) {
 			/* A whole copy: install it. */
 			w->seq = seq;
+			eq.xf_want = level < 1u << CE_XF_SHIFT ? (int32_t)level : 1 << CE_XF_SHIFT;
 			/* The bands the state ran with, which a reload keeps. */
 			uint32_t had = *eq.live;
 			if (at != w->seg)
@@ -169,6 +193,7 @@ int ce_eq_take(uint32_t seg)
 					memset(eq.state, 0, 2 * sizeof eq.state[0]);
 					had = bands;
 					ce_lim_reset();
+					*eq.xf = (xf_state){eq.xf_want, 0, 0};
 				}
 			}
 			if (bands > had)
@@ -192,9 +217,15 @@ int ce_eq_take(uint32_t seg)
 	return w->seg == seg && seg != 0;
 }
 
+/* The crossfeed has nothing to do: mono, or none asked for and none left. */
+static int xf_idle(void)
+{
+	return eq.xf_corner == 0 || (eq.xf_want | eq.xf->level) == 0;
+}
+
 int ce_eq_bypass(void)
 {
-	return !eq.fading && eq.work->bands == 0 && eq.work->gain == UNITY && ce_lim_idle();
+	return !eq.fading && xf_idle() && eq.work->bands == 0 && eq.work->gain == UNITY && ce_lim_idle();
 }
 
 uint32_t ce_eq_held(void)
@@ -428,6 +459,29 @@ static uint32_t eq_out(uint32_t from, uint32_t frames, uint32_t bytes, uint32_t 
 	return (frames - from) * frame_bytes;
 }
 
+/* The crossfeed over `n` frames in place; dsp.rs's Crossfeed::frame. */
+static void xf_run(int32_t *x0, int32_t *x1, uint32_t n)
+{
+	const int32_t corner = eq.xf_corner, want = eq.xf_want;
+	int32_t level = eq.xf->level, side = eq.xf->side;
+	uint32_t rest = (uint32_t)eq.xf->rest;
+	for (uint32_t i = 0; i < n && (level | want) != 0; i++) {
+		int32_t left = x0[i], right = x1[i];
+		if (level != want) {
+			int32_t gap = want - level;
+			level += gap > CE_XF_STEP ? CE_XF_STEP : gap < -CE_XF_STEP ? -CE_XF_STEP : gap;
+		}
+		int64_t acc = (int64_t)(((left - right) >> 1) - side) * corner + rest;
+		side += (int32_t)(acc >> CE_XF_SHIFT);
+		rest = (uint32_t)acc & ((1u << CE_XF_SHIFT) - 1);
+		int32_t cross = (int32_t)(((int64_t)side * level) >> CE_XF_SHIFT);
+		x0[i] = SAT(left - cross, 30);
+		x1[i] = SAT(right + cross, 30);
+	}
+	/* Once off it forgets, so it starts again from silence. */
+	*eq.xf = (level | want) != 0 ? (xf_state){level, side, (int32_t)rest} : (xf_state){0, 0, 0};
+}
+
 uint32_t ce_eq_block(const uint8_t *src, uint32_t frames, uint32_t bytes, uint32_t channels, uint8_t *ring,
 		     uint32_t ring_mask, uint32_t at)
 {
@@ -460,6 +514,8 @@ uint32_t ce_eq_block(const uint8_t *src, uint32_t frames, uint32_t bytes, uint32
 		eq.fading = eq.fade_at < eq.warm + FADE_FRAMES;
 	}
 	int32_t *x0 = eq.buf[0] + CE_EQ_BLOCK - frames, *x1 = eq.buf[1] + CE_EQ_BLOCK - frames;
+	if (!xf_idle())
+		xf_run(x0, x1, frames);
 	uint32_t skip = ce_lim_run(x0, x1, frames, bytes, channels);
 	return eq_out(skip, frames, bytes, channels, ring, ring_mask, at);
 }

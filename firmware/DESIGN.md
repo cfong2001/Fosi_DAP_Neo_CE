@@ -334,6 +334,9 @@ Two overlays that both reach a function leave it in module 0, and so does everyt
 Three rules came out of that: an entry point is a function nothing else calls (`Library::step`, not a wrapper around the build's own `step`); the code a driver calls goes into the driver's overlay (so `Library::step` and the builder share one); and a view or a library function that calls an overlay cannot itself be inside one (`Watch::session` calls the EQ's overlay, so it stays).
 `tools/overlay_link.py check` refuses any build that breaks them.
 
+An overlay larger than the window leaves one function, with all that function reaches, in module 0: the one that frees enough with the fewest bytes.
+Only the `read-only` test build needs it. Without the code that writes, no second overlay reaches some of what the library's overlay calls, so that overlay grows past the window.
+
 Module 0's used CODE went from 155,192 bytes on dev to 130,732, with the USB DAC and the cover cache both in.
 Each of the two features alone leaves less than the other needs: the USB DAC leaves about 2,300 bytes of the room and the cover cache 2,936, so both together would have left about 680, under the 1,024 reserve.
 Now 29,012 bytes of the room are free.
@@ -690,6 +693,14 @@ Stock waits 80 ms between the DMA and the bit clock (mod33 0x03088fe8). No docum
 After its clocks start the DAC needs its clock switch (150 us) and its interpolation filter filled with the silence sent, at most 39.5 frames, 1.23 ms at 32 kHz. 4 ms covers both with margin, and the DAC stays muted throughout.
 A halt also mutes first. Power-off writes the same mute before stock's close.
 
+### Pause, resume and skip
+
+`crates/playback/src/output.rs` fades at the ring, so a key is heard as soon as the two halves there have played:
+
+- A pause fades out over 80 ms (`FADE_MS`) and holds; a resume fades the same way back in. Pressed again half way, it turns round where it stands. The player goes on staging PCM while the pause fades (`Sink::fading`), since the queue holds only 20 ms.
+- A skip, a seek or a stop fades out over what is queued, 20 ms of it at most (`SKIP_MS`), and drops any rest once silent. That time passes while the next track opens. What follows comes in over 2 ms, short so a track keeps its attack.
+- A change of output gain keeps the 2 ms ramp both ways.
+
 ### Clicks and times
 
 `tests/test_output.py` plays 1 kHz tones at -6 dBFS: three at 44.1 kHz (16-bit stereo, 24-bit stereo, 16-bit mono), then one at each rate from 8 to 192 kHz. It compares what the DAC plays (silence while muted) with an ideal: the tone fading out over 2 ms, silence, the next tone as given.
@@ -721,7 +732,7 @@ Unit 4m's settings: `dac-gain low|high` and `balance N` in `/NEOCE.CFG`, Output 
 
 - Output gain is stock's two values of analog output control 1 (0x080000): high is 0x31, OUT_FS 1.73 V with +1dB_EN, 2 Vrms with HV_EN set in 0x0B0000; low is 0x10, OUT_FS 01, which the CS43198 datasheet marks reserved (DS1156F2 7.5.1). Stock writes 0x10, so low stays 0x10; the CS43131's datasheet, for the same register, makes it 1 V.
 - The datasheet allows OUT_FS and +1dB_EN to change only with PDN_HP set. `dac::GAIN_CHANGE` sets PDN_HP and waits 8 ms (the external VCP_FILT power-down, 4.3), writes the gain, and powers the outputs up as `POWER_UP` ends (the pop-free power-up, 5.6.1: 0x010010 = 0x99 and 0x080032 = 0x20, PDN_HP cleared, 12 ms for the turn-on, both back to 0).
-- `Output::set_gain` holds the ring as a pause does, waits 8 ms for it to play silence, mutes, runs the change, unmutes and lets the ring ramp back. The 28 ms run on the thread; the staged PCM waits meanwhile, so nothing runs dry. The power-up writes the low gain and a high one follows before any start.
+- `Output::set_gain` fades the ring out over 2 ms and holds it (`Want::Mute`), waits 10 ms for it to play silence, mutes, runs the change, unmutes and lets the ring ramp back. The 28 ms run on the thread; the staged PCM waits meanwhile, so nothing runs dry. The power-up writes the low gain and a high one follows before any start.
 - Balance is stock's: -12 to 12, each step trimming the two volume registers half a dB the opposite ways (`Balance::trim`), so the rows read the difference between the channels in dB. Channel A (0x090002) is taken as the left one; no hardware check confirms it. Near full volume the louder channel cannot rise, as with stock. Volume changes are allowed with the outputs on, and soft ramp stays on, so a step needs no mute.
 
 `tests/test_quality.py` checks both on the emulated player: the registers after boot from the file, the change from the interface while a tone plays (silent from 2 ms before the mute to the unmute, PDN_HP 8 ms before the gain and 12 ms before the unmute), the file as written and a second boot. The emulation cannot hear the analog output, so whether the change pops is not measured.
@@ -751,6 +762,18 @@ The list plays the row under the cursor once the wheel has rested 100 ms (`AUDIT
 
 Every frame of the EQ screens runs the "eq" overlay, which stays in the window while they show (nothing else loads one then but a new track's lyrics). `Screens::prepare`, before the app state, computes the graph for the row under the cursor or for what plays, only when its gains or the rate changed; the frame's scene code runs inside the same overlay ("Overlays"). An edit runs in the overlay too, then `design_eq` redesigns the one band in the overlay from the last design, kept in a static (`DESIGNED`), outside the engine lock.
 What plays is matched to a preset only when a screen names it (Settings or the EQ screens), so a boot loads no overlay for it.
+
+### Crossfeed
+
+Settings, Crossfeed: Off, Light, Medium and Strong, `crossfeed` in `/NEOCE.CFG`, off by default. Headphones give each ear only its own channel; a crossfeed gives it some of the other's low frequencies too, a little late, as speakers do.
+
+- Core 1 runs it after the EQ and ahead of the limiter (ABI.md "Crossfeed"; the model is `neo_playback::dsp::Crossfeed`). It takes a share of the side signal, low-passed at 700 Hz, off the left channel and puts it on the right. The sum of the channels does not change, so a voice in the middle keeps its level and tone, and mono passes as given.
+- At low frequencies the other ear hears a channel 9.5, 6 or 4.5 dB under its own ear, 0.33 ms late at 200 Hz. At 8 kHz it is 30 dB under at Strong.
+- It costs about 35 instructions a frame and one word more in the core-0 block. With it on and the EQ off the limiter and the dither run too, so `Player::filter_cost` counts both when the clocks are picked, as it does for ReplayGain alone.
+- A change moves the strength 1/1024 a frame. What core 1 has decoded ahead plays first, so it is heard within about 370 ms.
+- A USB DAC session does not cross: its filter runs on core 0.
+
+`crates/playback/tests/crossfeed.rs` measures the levels and the delay, `tests/e2e.rs` compares core 1 with the model with the EQ on and off, and `tests/test_quality.py` does on the emulated player at 96 kHz, then switches it off while playing and finds the file's own bits again.
 
 ### Limiter and dither
 

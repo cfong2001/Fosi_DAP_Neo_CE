@@ -22,6 +22,9 @@
 //! each pair. ReplayGain's clip protection
 //! limits the gain so that the tagged peak stays at or below full scale.
 //!
+//! A [`Crossfeed`] may follow the bands on core 1: some of each channel's
+//! low frequencies reach the other ear.
+//!
 //! A flat EQ with no preamp and no ReplayGain gain is the identity, and
 //! [`Dsp::process`] then leaves the PCM untouched, bit for bit.
 //!
@@ -35,6 +38,7 @@ use neo_eq::{BANDS, Biquad, COEFF_SHIFT, design, fixed, response};
 use neo_link::Format;
 use neo_link::abi::{
     CE_LIM_CEILING_16, CE_LIM_CEILING_24, CE_LIM_FRAMES_MAX, CE_LIM_RATE_DIV, CE_LIM_SEED,
+    CE_XF_CORNER, CE_XF_SHIFT, CE_XF_STEP,
 };
 
 /// Gains are Q4.28: 1.0 is `1 << GAIN_SHIFT`, the largest just under 8.
@@ -331,6 +335,77 @@ impl Chain {
     }
 }
 
+/// How much of each channel the other ear hears.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cross {
+    #[default]
+    Off,
+    /// 9.5 dB under the channel itself at low frequencies.
+    Light,
+    /// 6 dB under.
+    Medium,
+    /// 4.5 dB under.
+    Strong,
+}
+
+impl Cross {
+    pub const ALL: [Cross; 4] = [Cross::Off, Cross::Light, Cross::Medium, Cross::Strong];
+
+    /// The strength core 1 takes, Q16: the share of the low-passed side
+    /// taken off. At low frequencies `k` leaves an ear `1 - k / 2` of its
+    /// own channel and `k / 2` of the other.
+    pub fn level(self) -> u32 {
+        match self {
+            Cross::Off => 0,
+            Cross::Light => 32_888,
+            Cross::Medium => 43_760,
+            Cross::Strong => 48_929,
+        }
+    }
+}
+
+/// The crossfeed core 1 runs after the bands (`core1/runtime/eq.c`, which
+/// must equal it bit for bit): the side, half of left less right, through
+/// a one-pole low-pass at 700 Hz, times the strength, off the left and
+/// onto the right. So the sum of the channels is as it was, mono passes as
+/// given, and what crosses is late by the low-pass's 0.2 ms, about what
+/// the way round a head takes. The strength moves a step a frame, so a
+/// change makes no click.
+#[derive(Clone, Copy, Default)]
+pub struct Crossfeed {
+    want: i32,
+    level: i32,
+    side: i32,
+    rest: i32,
+}
+
+impl Crossfeed {
+    /// Nothing asked for and nothing left of what was.
+    pub fn idle(&self) -> bool {
+        self.want | self.level == 0
+    }
+
+    /// The low-pass's coefficient at `rate`, Q16.
+    fn corner(rate: u32) -> i32 {
+        ((CE_XF_CORNER << CE_XF_SHIFT) / (rate + CE_XF_CORNER)) as i32
+    }
+
+    fn frame(&mut self, [left, right]: [i32; 2], corner: i32) -> [i32; 2] {
+        if self.idle() {
+            *self = Crossfeed::default();
+            return [left, right];
+        }
+        let step = CE_XF_STEP as i32;
+        self.level += (self.want - self.level).clamp(-step, step);
+        let gap = ((left - right) >> 1) - self.side;
+        let acc = i64::from(gap) * i64::from(corner) + i64::from(self.rest);
+        self.side += (acc >> CE_XF_SHIFT) as i32;
+        self.rest = (acc & ((1 << CE_XF_SHIFT) - 1)) as i32;
+        let cross = ((i64::from(self.side) * i64::from(self.level)) >> CE_XF_SHIFT) as i32;
+        [left - cross, right + cross].map(|v| v.clamp(-LIMIT, LIMIT - 1))
+    }
+}
+
 /// The filter chain and its state for two channels, and while a change
 /// crossfades, the chain it replaces.
 pub struct Dsp {
@@ -340,6 +415,9 @@ pub struct Dsp {
     fade: Option<u32>,
     /// The crossfade's frames before the output moves.
     warm: u32,
+    /// After the bands, in [`Dsp::filter`] only: core 0's own use of the
+    /// chain, a USB session, has none.
+    crossfeed: Crossfeed,
 }
 
 impl Default for Dsp {
@@ -355,6 +433,12 @@ impl Dsp {
             old: Chain::new(),
             fade: None,
             warm: FADE_WARM,
+            crossfeed: Crossfeed {
+                want: 0,
+                level: 0,
+                side: 0,
+                rest: 0,
+            },
         }
     }
 
@@ -380,6 +464,12 @@ impl Dsp {
         if self.chain.active > had {
             self.chain.warm(had, self.chain.active);
         }
+    }
+
+    /// The crossfeed's strength ([`Cross::level`]), which it moves to a
+    /// step a frame.
+    pub fn set_crossfeed(&mut self, level: u32) {
+        self.crossfeed.want = level.min(1 << CE_XF_SHIFT) as i32;
     }
 
     /// The gain stage, Q4.28.
@@ -437,10 +527,17 @@ impl Dsp {
         self.fade.is_none() && self.chain.active == 0 && self.chain.gain == UNITY
     }
 
-    /// Forgets the past signal, as after a seek or a new start.
+    /// Forgets the past signal, as after a seek or a new start; the
+    /// crossfeed starts at the strength last set.
     pub fn reset(&mut self) {
         self.chain.input = [[0; 2]; 2];
         self.chain.state = [[QUIET; BANDS_N]; 2];
+        let want = self.crossfeed.want;
+        self.crossfeed = Crossfeed {
+            want,
+            level: want,
+            ..Crossfeed::default()
+        };
     }
 
     /// Filters interleaved PCM in place: 16-bit or packed 24-bit little
@@ -523,6 +620,7 @@ impl Dsp {
     pub fn filter(&mut self, pcm: &[u8], format: Format, mut emit: impl FnMut([i32; 2])) {
         let channels = usize::from(format.channels.min(2));
         let bytes = usize::from(format.bits / 8);
+        let corner = Crossfeed::corner(format.rate);
         for frame in pcm.chunks_exact(bytes * usize::from(format.channels)) {
             let mut y = [0; 2];
             for (ch, sample) in frame.chunks_exact(bytes).take(channels).enumerate() {
@@ -539,6 +637,9 @@ impl Dsp {
             }
             if let Some(t) = self.fade {
                 self.fade = (t + 1 < self.warm + (1 << FADE_SHIFT)).then_some(t + 1);
+            }
+            if channels == 2 {
+                y = self.crossfeed.frame(y, corner);
             }
             emit(y);
         }
@@ -775,7 +876,8 @@ impl Limiter {
             }
             out(&b[..size * usize::from(format.channels)]);
         };
-        if dsp.is_identity() && self.idle() {
+        let crossfeed = format.channels == 2 && !dsp.crossfeed.idle();
+        if dsp.is_identity() && !crossfeed && self.idle() {
             self.flush(format, &mut put);
             // The bypass: the bytes as they are, the input history following.
             dsp.follow(pcm, format);

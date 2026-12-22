@@ -138,6 +138,23 @@ func use_b
     ol.check(final, planned)
 
 
+def test_an_overlay_too_large_leaves_a_function_in_module_0(tmp_path, monkeypatch):
+    whole, _ = plan_and_link(tmp_path, COMMON)
+    graph = link(tmp_path, COMMON, GRAPH, 'graph')
+    size = sum(n.size for n in graph.nodes if n.name in whole['a'])
+    monkeypatch.setattr(ol, 'SPARE', 0)
+    monkeypatch.setattr(ol, 'WINDOW_BYTES', size)
+    assert ol.plan(graph) == whole, 'an overlay that just fits stays whole'
+    monkeypatch.setattr(ol, 'WINDOW_BYTES', size - 1)
+    planned, final = plan_and_link(tmp_path, COMMON)
+    assert len(planned['a']) < len(whole['a']) and planned['a'][0] == '.overlay.a'
+    ol.check(final, planned)
+    # Its table alone is over: nothing to leave out helps.
+    monkeypatch.setattr(ol, 'WINDOW_BYTES', 0)
+    with pytest.raises(ol.Refused, match='overlay.a takes'):
+        ol.plan(graph)
+
+
 def test_overlay_referring_to_another_is_refused(tmp_path):
     source = COMMON + """
 .section .overlay.b,"a"

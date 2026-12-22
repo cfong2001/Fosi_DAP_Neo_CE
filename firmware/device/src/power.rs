@@ -54,7 +54,7 @@ pub struct Power(pub usize);
 impl Power {
     /// Moves to the profile for now, once core 1 holds for it; until
     /// then it asks again each pass. `fast`: the screen is in use.
-    /// `bands`: the EQ bands core 1 runs. True when the cores run at the
+    /// `bands`: what core 1's filters cost, in EQ bands. True when the cores run at the
     /// profile wanted.
     #[inline(never)]
     pub fn step(

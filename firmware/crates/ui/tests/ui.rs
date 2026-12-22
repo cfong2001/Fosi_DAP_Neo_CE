@@ -5,8 +5,8 @@ use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, Raw};
 use neo_ui::scene::{Paint, Retained, Scene, render};
 use neo_ui::screens::{self, ART, HEADER, ROW};
 use neo_ui::state::{
-    AppState, Battery, BtAutoOff, BtView, Command, Cover, DacFilter, Entry, EntryKind, EqEdit,
-    EqView, Folder, Ground, NowPlaying, PlayMode, PowerProfile, Settings, sort_entries,
+    AppState, Battery, BtAutoOff, BtView, Command, Cover, Crossfeed, DacFilter, Entry, EntryKind,
+    EqEdit, EqView, Folder, Ground, NowPlaying, PlayMode, PowerProfile, Settings, sort_entries,
 };
 use neo_ui::text::{Bitmap, Face, Fonts, GlyphImage, GlyphSource};
 use neo_ui::ui::{
@@ -92,6 +92,7 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
             lyrics: false,
             gain_high: false,
             balance: 0,
+            crossfeed: Crossfeed::Off,
             clock_24h: true,
             motion: false,
             visualizer: true,
@@ -431,6 +432,12 @@ fn settings_screens_open_on_the_current_choice_and_set_it() {
         press(&mut ui, Button::Ok, 0, &s),
         Some(Command::SetPlayer(Ground::Dark))
     );
+    ui.raw(Raw::Wheel(7), 0, &s); // Crossfeed, a step on each press
+    assert_eq!(
+        press(&mut ui, Button::Ok, 0, &s),
+        Some(Command::SetCrossfeed(Crossfeed::Light))
+    );
+    assert_eq!(Crossfeed::Strong.next(), Crossfeed::Off);
 }
 
 #[test]

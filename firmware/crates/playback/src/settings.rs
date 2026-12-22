@@ -11,7 +11,7 @@
 //! in place and never changes its size.
 
 use crate::Repeat;
-use crate::dsp::{EqSettings, Preamp, RgMode, RgSettings};
+use crate::dsp::{Cross, EqSettings, Preamp, RgMode, RgSettings};
 use neo_eq::presets::{Bank, Custom, Name, SLOTS};
 
 pub const VERSION: u32 = 1;
@@ -88,6 +88,8 @@ pub struct Settings {
     /// The listener's own presets.
     pub eq_bank: Bank,
     pub rg: RgSettings,
+    /// `crossfeed off|light|medium|strong`; off by default.
+    pub crossfeed: Cross,
     pub scope: ScopeKind,
     /// The playlist for [`ScopeKind::Playlist`].
     pub playlist: Path,
@@ -284,6 +286,7 @@ impl Default for Settings {
             eq_preset: Name::EMPTY,
             eq_bank: Bank::EMPTY,
             rg: RgSettings::OFF,
+            crossfeed: Cross::Off,
             scope: ScopeKind::All,
             playlist: Path::EMPTY,
             shuffle: false,
@@ -301,6 +304,9 @@ impl Default for Settings {
         }
     }
 }
+
+/// The crossfeed's names in the file, in `Cross::ALL` order.
+const CROSS: [&str; 4] = ["off", "light", "medium", "strong"];
 
 fn on_off(v: &str) -> Option<bool> {
     match v {
@@ -435,6 +441,11 @@ impl Settings {
                     }
                 }
                 "dac-gain" => s.look.dac_gain_high = value == "high",
+                "crossfeed" => {
+                    if let Some(i) = CROSS.iter().position(|&n| n == value) {
+                        s.crossfeed = Cross::ALL[i];
+                    }
+                }
                 "balance" => {
                     if let Some(b) = tenths().filter(|b| (-12..=12).contains(b)) {
                         s.look.balance = b as i8;
@@ -572,6 +583,7 @@ impl Settings {
                 Value::Text(if l.dac_gain_high { "high" } else { "low" }),
             ),
             ("balance", Value::Number(l.balance.into())),
+            ("crossfeed", Value::Text(CROSS[self.crossfeed as usize])),
             ("brightness", Value::Number(l.brightness.into())),
             ("screen-off", Value::Number(l.screen_off_s.into())),
             ("power-off", Value::Number(l.power_off_min.into())),

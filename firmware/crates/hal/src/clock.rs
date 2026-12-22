@@ -286,7 +286,7 @@ pub const HEADROOM_HALVES: u32 = 5;
 
 /// The core-1 clock a stream needs: the dearest codec its program
 /// carries (`codecs`, a mask of [`Codec::bit`]), at the stream's rate and
-/// channels, through `bands` EQ bands.
+/// channels, through filters worth `bands` EQ bands.
 pub fn calc_need_hz(codecs: u32, format: Format, bands: u32) -> u32 {
     let mut per = 0;
     for (bit, &cost) in COSTS.iter().enumerate() {

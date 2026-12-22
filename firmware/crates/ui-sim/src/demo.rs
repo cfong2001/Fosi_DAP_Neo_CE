@@ -6,9 +6,10 @@ use neo_eq::presets::{self, Bank, Choice};
 use neo_eq::response;
 use neo_ui::scene::BARS;
 use neo_ui::state::{
-    AppState, Battery, BtAutoOff, BtLink, BtView, Command, Cover, DacFilter, Entry, EntryKind,
-    EqEdit, EqView, Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying, PlayMode,
-    Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings, VOLUME_MAX, sort_entries,
+    AppState, Battery, BtAutoOff, BtLink, BtView, Command, Cover, Crossfeed, DacFilter, Entry,
+    EntryKind, EqEdit, EqView, Folder, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics, NowPlaying,
+    PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings, VOLUME_MAX,
+    sort_entries,
 };
 use neo_ui::ui::EqShown;
 
@@ -515,6 +516,7 @@ impl Sim {
                 lyrics: false,
                 gain_high: false,
                 balance: 0,
+                crossfeed: Crossfeed::Off,
                 clock_24h: true,
                 motion: false,
                 visualizer: true,
@@ -716,6 +718,7 @@ impl Sim {
             Command::SetVisualizer(on) => s.visualizer = on,
             Command::SetGain(high) => s.gain_high = high,
             Command::SetBalance(b) => s.balance = b,
+            Command::SetCrossfeed(c) => s.crossfeed = c,
             Command::SetPlayMode(m) => s.play_mode = m,
             Command::SetBtAutoOff(v) => s.bt_auto_off = v,
             Command::ToggleBluetooth => {
