@@ -268,7 +268,8 @@ def match_ramped(played, cursor, expected, bits, rate):
                 return False
         return True
 
-    fade_out = lambda k: max(0, UNIT - (k + 1) * pause_ramp[1])  # noqa: E731
+    def fade_out(kind):
+        return lambda k: max(0, UNIT - (k + 1) * kind[1])
 
     def fade_in_from(i, j, kind):
         """Where a fade-in of body[j:] ends, if one starts at or a little
@@ -300,10 +301,16 @@ def match_ramped(played, cursor, expected, bits, rate):
         # A fade-out starts here, or a few frames back (its first frames
         # may round to the samples as given).
         for back in range(frames + 1):
-            if j - back * wpf >= 0 and fits(i - back * wpf, j - back * wpf, frames, fade_out):
+            if j - back * wpf >= 0 and fits(i - back * wpf, j - back * wpf, frames, fade_out(pause_ramp)):
                 i, j = i + (frames - back) * wpf, j + (frames - back) * wpf
                 break
         else:
+            # The stream's last frames, faded out before a change of rate.
+            short = start_ramp[0]
+            for back in range(short + 1):
+                if j + (short - back) * wpf == len(body) and fits(
+                        i - back * wpf, j - back * wpf, short, fade_out(start_ramp)):
+                    return begin, i + (short - back) * wpf, None, ramps + 1
             return begin, None, (f'word {lead + j} is {played[i]:#010x}, reference {body[j]:#010x}, '
                                  'and no ramp explains it'), ramps
         if j >= len(body):

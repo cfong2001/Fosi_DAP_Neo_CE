@@ -100,7 +100,7 @@ Limits: the controller runs at full speed in DAC mode. The high-speed descriptor
 | [overlay_link.py](tools/overlay_link.py) | Module 0 enters an overlay only through its table, and no overlay or interrupt handler reaches the overlay loader | `./build.sh` |
 | [test_update.py](tests/test_update.py) | Stock's boot detection and module 8 install an update file and write none of the RAM this image took | `python3 tests/test_update.py` |
 | [test_settings_write.py](tests/test_settings_write.py) | `/NEOCE.IDX` and `/NEOCE.CFG` are created and grown, fsck.fat accepts the card after every block, and the `read-only` build writes nothing | `python3 tests/test_settings_write.py` |
-| [test_latency.py](tests/test_latency.py) | Both cores at 205.7 and 480 MHz: a volume step reaches the DAC within 1 ms, a pause is silent 6 to 8 ms after OK comes up, a skip plays 11 ms after the hold counts, no underrun | `python3 tests/test_latency.py` |
+| [test_latency.py](tests/test_latency.py) | Both cores at 205.7 and 480 MHz: a volume step reaches the DAC within 1 ms, a pause starts to fade 7 to 9 ms after OK comes up, a skip plays the next track 25 to 27 ms after the hold counts, no underrun | `python3 tests/test_latency.py` |
 | [`crates/playback/tests`](crates/playback/tests) | The DSP stays within 6 LSB RMS of an f64 model at 24 bits over 28 bands, and the library behaves over every `crates/fs` fixture volume | `cargo test` |
 
 ## Testing it on a player
