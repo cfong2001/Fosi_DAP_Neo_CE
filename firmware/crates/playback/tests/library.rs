@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 use common::{Planned, Sparse, VOLUMES, expected, manifest, pattern};
 use neo_fs::{DirEntry, Volume};
 use neo_link::Codec;
+use neo_playback::catalog::{ARTIST, By, Catalog, GENRE, Made, Making, NAMES, Shelf};
 use neo_playback::library::{self, Builder, Card, Census, Found, Index, Item, Out, Scope, Step};
 use neo_playback::marks::{self, Auto, Mark};
 use neo_tags::Tags;
@@ -37,20 +38,6 @@ fn inspect(_: &mut Volume<Sparse>, entry: &DirEntry, tags: &mut Tags) -> Found {
 }
 
 fn tags_for(name: &str) -> Tags {
-    let mut text = Vec::new();
-    text.extend_from_slice(b"fLaC");
-    let block = |text: &mut Vec<u8>, comments: &[String], last: bool| {
-        let mut body = Vec::new();
-        body.extend_from_slice(&0u32.to_le_bytes());
-        body.extend_from_slice(&(comments.len() as u32).to_le_bytes());
-        for c in comments {
-            body.extend_from_slice(&(c.len() as u32).to_le_bytes());
-            body.extend_from_slice(c.as_bytes());
-        }
-        text.push(4 | if last { 0x80 } else { 0 });
-        text.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
-        text.extend_from_slice(&body);
-    };
     let mut comments = vec![format!("TITLE={}", name.to_uppercase())];
     if name.starts_with("01 - ") || name.starts_with("02 - ") {
         let number = if name.starts_with("01") { 2 } else { 1 };
@@ -60,7 +47,21 @@ fn tags_for(name: &str) -> Tags {
         comments.push("REPLAYGAIN_TRACK_GAIN=-7.25 dB".into());
         comments.push("REPLAYGAIN_TRACK_PEAK=0.988".into());
     }
-    block(&mut text, &comments, true);
+    tags_of(&comments)
+}
+
+/// What the tag reader makes of a FLAC with these comments.
+fn tags_of(comments: &[String]) -> Tags {
+    let mut text = b"fLaC".to_vec();
+    let mut body = 0u32.to_le_bytes().to_vec();
+    body.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+    for c in comments {
+        body.extend_from_slice(&(c.len() as u32).to_le_bytes());
+        body.extend_from_slice(c.as_bytes());
+    }
+    text.push(0x84);
+    text.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+    text.extend_from_slice(&body);
     let mut tags = Tags::default();
     let mut scratch = [0u8; 512];
     neo_tags::read(&mut text.as_slice(), &mut scratch, &mut tags).unwrap();
@@ -284,9 +285,10 @@ fn folder_and_album_scopes_and_shuffle() {
         (rg.track_gain, rg.track_peak, rg.album_gain),
         (Some(-7250), Some(988_000), None)
     );
-    // A track without an album plays alone in album scope.
-    index.set_scope(&mut card, Scope::Album, Some(many));
-    assert_eq!(paths(&index), ["/many/file 007 with a long name.mp3"]);
+    // The tracks without an album are one, for each artist.
+    let place = index.set_scope(&mut card, Scope::Album, Some(many));
+    assert_eq!(place.and_then(|p| index.order(p)), Some(many));
+    assert_eq!(paths(&index).len(), index.tracks() - 2);
     assert_eq!(text(&index, &mut card, Item::Track(many), 3), "");
 
     index.set_scope(&mut card, Scope::All, None);
@@ -457,13 +459,16 @@ fn the_regions_follow_the_heap_and_are_checked() {
     let mut volume = mount(image);
     let mut arena = vec![0u16; 64 * 1024];
     let (index, card, built) = build_with(&mut volume, &mut arena, 16, REGION, marks::REGION);
-    let (at, len) = index.marks().expect("reserved");
-    assert_eq!((at % 512, len), (0, marks::REGION));
+    let (catalog, room) = index.catalog().expect("albums");
+    assert_eq!((index.albums(), room), (2, 6 * 512));
     let heap_end = card.0.len() as u64;
     assert!(
-        at >= heap_end && at - heap_end < 512,
-        "{at} after a heap of {heap_end}"
+        catalog >= heap_end && catalog - heap_end < 512,
+        "{catalog} after a heap of {heap_end}"
     );
+    let (at, len) = index.marks().expect("reserved");
+    assert_eq!((at % 512, len), (0, marks::REGION));
+    assert_eq!(at, catalog + room);
     let cache = Some((at + len, REGION));
     assert_eq!(index.cache(), cache);
     let head = card.0[..72].try_into().unwrap();
@@ -485,12 +490,14 @@ fn the_regions_follow_the_heap_and_are_checked() {
         (None, Some((at, len)))
     );
     assert_eq!(restored.restore(&mut card, None, at + 512), Some(built));
-    assert_eq!(restored.regions_end(), None);
-    // The index can give the cache up, or both, as when the card had no room.
+    assert_eq!(restored.regions_end(), Some(at));
+    // The index can give the regions up, the last one first, as when the card had no room.
     assert_eq!(restored.restore(&mut card, None, file), Some(built));
-    restored.drop_cache();
+    restored.drop_last();
     assert_eq!(restored.regions_end(), Some(at + len));
-    restored.drop_regions();
+    restored.drop_last();
+    assert_eq!(restored.regions_end(), Some(at));
+    restored.drop_last();
     assert_eq!(restored.regions_end(), None);
     // A region that starts inside the index's own parts is not believed.
     let mut bad = card.clone();
@@ -653,4 +660,155 @@ fn marks_find_their_tracks_by_path_and_outlive_a_rebuild() {
         sorted.truncate(marks::TOP);
         assert_eq!(recent, sorted, "{name}");
     }
+}
+
+impl Shelf for Mem {
+    fn write(&mut self, at: u64, sector: &[u8; 512]) -> bool {
+        self.put(0, at, sector)
+    }
+}
+
+/// Tags that make many albums: `file NNN` is album N / 7 of artist N / 21,
+/// its genre by the album, and the rest are as they were.
+fn many_albums(_: &mut Volume<Sparse>, entry: &DirEntry, tags: &mut Tags) -> Found {
+    let name = entry.name().to_string();
+    let found = inspect(&mut mount(VOLUMES[2].1), entry, tags);
+    if let Some(n) = name.strip_prefix("file ").and_then(|n| n[..3].parse().ok()) {
+        let n: u32 = n;
+        // Later albums sort earlier, "The" and case do not count.
+        let the = ["The Band", "band"][(n / 7 % 2) as usize];
+        let genre = ["Jazz", "", "Ambient"][(n / 7 % 3) as usize];
+        *tags = tags_of(&[
+            format!("ALBUM=Album {}", 99 - n / 7),
+            format!("ARTIST={the} {}", n / 21),
+            format!("GENRE={genre}"),
+            format!("TRACKNUMBER={}", 100 - n % 7),
+        ]);
+    }
+    found
+}
+
+fn catalogued(arena: &mut [u16], budget: usize) -> (Index<'_>, Mem, Made) {
+    let mut volume = mount(VOLUMES[2].1);
+    let census = census(&mut volume);
+    let mut index = Index::new(arena);
+    let mut builder = Builder::new(&volume, &census.counts(), &mut index);
+    let (mut file, mut tags) = (Mem::default(), Tags::default());
+    while !matches!(
+        builder.step(
+            &mut index,
+            &mut volume,
+            &mut tags,
+            &mut file,
+            16,
+            many_albums
+        ),
+        Step::Done(_)
+    ) {}
+    let mut making = Making::default();
+    loop {
+        match making.step(&mut index, &mut file, budget) {
+            Made::Working => {}
+            made => return (index, file, made),
+        }
+    }
+}
+
+#[test]
+fn the_catalog_lists_albums_artists_and_genres_by_name() {
+    let mut arena = vec![0u16; 64 * 1024];
+    let (mut index, mut card, made) = catalogued(&mut arena, 5);
+    assert_eq!(made, Made::Done);
+    let c = Catalog::open(&index, &mut card).unwrap();
+    // 300 files in 43 albums, the tagged pair, and what has no tags.
+    assert_eq!(usize::from(c.albums), 45);
+    assert_eq!(index.albums(), 45);
+    let names = |card: &mut Mem, index: &Index, by, which: [usize; 2]| -> Vec<[String; 2]> {
+        (0..45)
+            .map(|i| {
+                let a = c.album(card, by, i).unwrap();
+                which.map(|w| text(index, card, Item::Album(a.text), w))
+            })
+            .collect()
+    };
+    let sorted = |v: &[[String; 2]]| {
+        let key = |s: &String| (s.is_empty(), s.clone());
+        v.windows(2).all(|w| {
+            let one = |a: &String, b: &String| match (key(a).0, key(b).0) {
+                (false, false) => natural(a, b),
+                (x, y) => x.cmp(&y),
+            };
+            one(&w[0][0], &w[1][0])
+                .then(one(&w[0][1], &w[1][1]))
+                .is_le()
+        })
+    };
+    let albums = names(&mut card, &index, By::Album, [NAMES, ARTIST]);
+    assert!(sorted(&albums), "{albums:?}");
+    assert_eq!(albums[0][0], "Album 57");
+    assert_eq!(albums[44], ["", ""], "no name comes last");
+    let artists = names(&mut card, &index, By::Artist, [ARTIST, NAMES]);
+    assert!(sorted(&artists), "{artists:?}");
+    assert!(sorted(&names(&mut card, &index, By::Genre, [GENRE, NAMES])));
+    // An artist's albums are one run, whatever its case and "The".
+    assert_eq!(c.groups(By::Artist), 15 + 2);
+    let mut next = 0;
+    for g in 0..c.groups(By::Artist) {
+        let group = c.group(&mut card, By::Artist, g).unwrap();
+        assert_eq!(usize::from(group.first), next, "group {g}");
+        next += usize::from(group.count);
+    }
+    assert_eq!(next, 45);
+    let genres: Vec<_> = (0..c.groups(By::Genre))
+        .map(|g| c.group(&mut card, By::Genre, g).unwrap())
+        .collect();
+    let named = genres
+        .iter()
+        .map(|g| (text(&index, &mut card, Item::Album(g.text), GENRE), g.count))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        named,
+        [
+            ("Ambient".into(), 14),
+            ("Jazz".into(), 15),
+            (String::new(), 16)
+        ]
+    );
+    // An album's tracks come by number, which ran against the names.
+    let row = c.album(&mut card, By::Album, 0).unwrap();
+    let mut out = [0u16; 20];
+    let n = index.album_tracks(&mut card, row.id, &mut out);
+    let tracks: Vec<_> = out[..n]
+        .iter()
+        .map(|&p| text(&index, &mut card, Item::Track(p.into()), 0))
+        .collect();
+    let want: Vec<_> = (294..300)
+        .rev()
+        .map(|n| format!("file {n:03} with a long name.mp3"))
+        .collect();
+    assert_eq!(tracks, want);
+    assert_eq!(c.album(&mut card, By::Album, 45), None);
+    assert_eq!(c.group(&mut card, By::Genre, 3), None);
+    // Loaded again, the file still has it.
+    let mut other = vec![0u16; 64 * 1024];
+    let mut again = Index::new(&mut other);
+    let size = card.0.len() as u64;
+    again.restore(&mut card, None, size).unwrap();
+    assert_eq!(Catalog::open(&again, &mut card), Some(c));
+}
+
+#[test]
+fn a_catalog_without_room_fails_and_leaves_the_index() {
+    let mut arena = vec![0u16; 64 * 1024];
+    let (index, ..) = catalogued(&mut arena, 64);
+    let fixed = index.words_used();
+    // Enough for the walk's own scratch, short of a key an album.
+    let mut small = vec![0u16; fixed + 6 * 45 + 512 + 45 * 5];
+    let (mut index, mut card, made) = catalogued(&mut small, 64);
+    if index.albums() == 45 {
+        assert_eq!(made, Made::Failed);
+    }
+    index.drop_catalog();
+    assert_eq!(Catalog::open(&index, &mut card), None);
+    assert!(index.tracks() > 0);
 }

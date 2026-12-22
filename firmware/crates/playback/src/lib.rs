@@ -45,6 +45,7 @@
 
 #![no_std]
 
+pub mod catalog;
 pub mod dsp;
 pub mod library;
 pub mod marks;
