@@ -1,9 +1,9 @@
 # SHA-256 of build outputs. build.sh --check fails if a build differs.
 # Built by build.sh with the toolchain in rust-toolchain.toml and arm-none-eabi-gcc
 # 13.2.1 (the core-1 programs) from DP3_V137.img.
-neo.img 3fdbbc29a0b18b6101f1fd857097c5a1dd921780807542a0af5cc8c1892916e8
+neo.img 2ca2ac4bde5a07953846b863861663812e6c02a56c1d5627b7133769785b179d
 # The same with albums as a shelf (release/shelf/README.md), by build.sh --shelf.
-shelf/neo.img 86c05814fd3b2b09f68d9b1ced04c0115d4580837081f7bf741d5700481529ec
+shelf/neo.img 12b86bdf04fad04e7c8fd9711471020a28c78d551d3c6b1b6e5b246d12962fb5
 # The experiment with the panel's refresh (release/test-119hz/README.md), by
 # build.sh --test-119hz.
-test-119hz/neo.img beeaf13efd9784609a4af300a27cc4462c7bd0ee8258d06253a65400ceae89aa
+test-119hz/neo.img 08ae9dd43aa82d4a6cc056336b178357eece65e92fc42bbcc0410a3a68c52f59
