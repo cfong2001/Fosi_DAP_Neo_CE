@@ -70,6 +70,9 @@ impl Power {
         let (want, held) = with_player(|p| {
             let link = &mut p.core1_mut().link;
             let (calc_hz, least) = match link.decoding() {
+                // A resume from the crystal reads a track above 48 kHz too
+                // slowly for the light and the keys.
+                Some((_, format)) if !playing && format.rate > 48_000 => (0, least.max(1)),
                 _ if !playing => (0, least),
                 Some((codecs, format)) => {
                     (clock::calc_need_hz(codecs, format, bands as u32), least)

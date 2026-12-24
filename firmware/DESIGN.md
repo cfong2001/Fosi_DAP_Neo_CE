@@ -151,9 +151,10 @@ Between two streams the profile does not drop, and when nothing plays core 1 nee
 The thread takes `LOSSLESS` whatever the stream while the screen is in use: lit and playing, or lit with input in the last 2 s, and also while a cover decodes or the library builds, so frames, covers and builds run at the clocks the timing tests measure.
 A lit screen with nothing playing and no input for 2 s drops to the floor; the next input moves back up before the frame it causes is drawn.
 
-A player that is paused or idle rests once its screen is dark and the panel asleep, unless USB is plugged in: both cores, the buses and the card clocks run from the 24 MHz crystal and the PLL is off (`clock::REST`).
+A player that is paused or idle rests once its screen is dark and the panel asleep, unless USB is plugged in or the paused track runs above 48 kHz: both cores, the buses and the card clocks run from the 24 MHz crystal and the PLL is off (`clock::REST`).
 The card and the eMMC change to the crystal while the PLL still runs, and back only after it has locked.
 The next key moves to the top profile as from any other.
+A track above 48 kHz stays at `FLOOR`, because its first card reads at 24 MHz held the light for up to 89 ms after OK, against 35 ms.
 The emulator fails a core or a card clocked from a PLL that is off, and `tests/test_power.py` checks the clocks while it rests and the time to the light after OK.
 
 ### The sleep timer

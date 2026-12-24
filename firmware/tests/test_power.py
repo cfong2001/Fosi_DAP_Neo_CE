@@ -239,8 +239,12 @@ def main():
         silence, wake = screen_off_checks(p, rows)
         checks.append((what, hz, {'headphones out to silence': silence, 'OK to the light': wake}))
         if vector == 'flac_44k1_s16_2ch':
-            # Paused, then dark again.
+            # Paused, then dark again. The headphones stay out: plugged in
+            # again they would resume the track.
+            p.board.jack_in = 0
+            p.run(REMOVAL_MS + tp.FADE_MS + 60)
             until_dark(p)
+            assert tl.report(p.board)[0] == 2, 'the headphones coming out did not pause'
             rows.append(measure(p, 'paused, screen off'))
             b = p.board
             assert b.core0_hz == b.core1_hz == machine.CRYSTAL_HZ, 'the paused player left the crystal'
