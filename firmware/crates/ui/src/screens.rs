@@ -1874,12 +1874,11 @@ fn check_row<'a>(c: &SelfCheck, check: Check) -> Row<'a> {
 
 /// What the keys do, and under it what that is good for: the Shortcuts
 /// screen's rows. `crate::input` holds the map.
-pub(crate) const SHORTCUTS: [(&str, &str); 8] = [
-    ("Tap Power", "Find, then Add, then back"),
+pub(crate) const SHORTCUTS: [(&str, &str); 7] = [
+    ("Tap Power", "Find, Add, About, then back"),
     ("Turn in Find", "Next letter; in a song, seek"),
     ("Vol+ or Vol- in Add", "Choose where it goes"),
     ("Hold OK", "Go back; keep holding for the player"),
-    ("Hold OK on Home's player", "Track info: album, Up next"),
     ("Hold Vol+ or Vol-", "Next or previous track"),
     ("Hold Power, let go", "Lock"),
     ("Hold Power for 2 s", "Switch off"),
@@ -2794,25 +2793,24 @@ fn track_info<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, cursor: u16, p: &
         tenths % 10
     )));
     let queued = tracks(state.queue.len as u32);
+    // The two rows that lead on, then the facts.
     let rows: [(&str, Label<'a>); 7] = [
+        ("Up next", queued),
+        ("Album", unknown(np.album)),
         ("Title", Label::Str(np.label())),
         ("Artist", unknown(np.artist)),
-        ("Album", unknown(np.album)),
         ("Format", unknown(Some(np.format))),
         ("Resolution", resolution),
         ("Bitrate and size", size),
-        ("Up next", queued),
     ];
-    // The two rows that lead on, the one OK opens lit.
-    let lit = if cursor == 0 { 2 } else { 6 };
     for (i, (label, value)) in rows.into_iter().enumerate() {
         let y = BAR + BAR_ROW * i as i16;
-        if i == lit {
+        if i == usize::from(cursor) {
             let at = Rect::new(CARD_X, y, WIDTH - 2 * CARD_X, BAR_ROW - 1);
             let (color, radius) = (p.panel, 8);
             scene.push(at, Paint::RoundRect { color, radius });
         }
-        if i == 2 || i == 6 {
+        if i < 2 {
             scene.push(
                 Rect::new(WIDTH - PAD - 7, y + 14, 7, 12),
                 Paint::Icon {

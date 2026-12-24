@@ -4,12 +4,8 @@
 //! dearer unseen. `cargo test -p neo-ui-sim --test jobs -- --nocapture`
 //! prints the table.
 //!
-//! Modes cost what the held keys did not: Find is a press to start and one
-//! to end (0.4 s of a long job), and Up next and the playing song's album
-//! are by way of Home, 1.7 s and 2.4 s dearer than OK with the wheel was.
-//!
-//! The hand turns 16 detents a second when far and 8 when near, holds a
-//! press for 80 ms, and looks for 0.4 s at each new page.
+//! Find is a press to start and one to end. Up next and the playing song's
+//! album are three taps of Power away, on About.
 
 use neo_core::sort::Initial;
 use neo_ui::Screen;
@@ -229,7 +225,7 @@ fn everyday_jobs_keep_their_price() {
         mean(
             &mut hand,
             &format!("a known album ({how})"),
-            51,
+            50,
             &mut |hand, [_, album, _]| {
                 to_albums(hand);
                 hand.go_to(album);
@@ -240,7 +236,7 @@ fn everyday_jobs_keep_their_price() {
         mean(
             &mut hand,
             &format!("a known song of a known album ({how})"),
-            60,
+            58,
             &mut |hand, [_, album, song]| {
                 to_albums(hand);
                 hand.go_to(album);
@@ -253,7 +249,7 @@ fn everyday_jobs_keep_their_price() {
         mean(
             &mut hand,
             &format!("a known artist's album ({how})"),
-            52,
+            50,
             &mut |hand, [artist, album, _]| {
                 to_artists(hand);
                 hand.go_to(artist);
@@ -265,7 +261,7 @@ fn everyday_jobs_keep_their_price() {
             },
         );
     }
-    mean(&mut hand, "a known song by its title", 54, &mut |hand,
+    mean(&mut hand, "a known song by its title", 52, &mut |hand,
                                                            [
         _,
         _,
@@ -278,6 +274,12 @@ fn everyday_jobs_keep_their_price() {
         hand.go_to(song);
         hand.press(Button::Ok);
     });
+    let about = |hand: &mut Hand| {
+        for _ in 0..3 {
+            hand.press(Button::Power);
+        }
+        assert_eq!(hand.run.ui.screen(), Screen::TrackInfo);
+    };
     // From the songs of an album, two songs on.
     let opened = |hand: &mut Hand, album: &str| {
         to_albums(hand);
@@ -329,15 +331,13 @@ fn everyday_jobs_keep_their_price() {
     mean(
         &mut hand,
         "what plays three songs on, and play it",
-        35,
+        28,
         &mut |hand, [_, album, _]| {
             opened(hand, album);
             hand.press(Button::Ok);
             (hand.presses, hand.detents, hand.since) = (0, 0, hand.run.now);
-            // Held on to Home, whose Up next row leads there.
-            hand.hold(Button::Ok, 1050);
-            assert_eq!(hand.run.ui.screen(), Screen::Home);
-            hand.step_to(3);
+            // Find, Add, About, whose first row is Up next.
+            about(hand);
             hand.press(Button::Ok);
             assert_eq!(hand.run.ui.screen(), Screen::Queue);
             hand.step_to(2);
@@ -348,16 +348,14 @@ fn everyday_jobs_keep_their_price() {
     mean(
         &mut hand,
         "the album of the song playing, and another of its songs",
-        44,
+        33,
         &mut |hand, [_, album, _]| {
             opened(hand, album);
             hand.press(Button::Ok);
             (hand.presses, hand.detents, hand.since) = (0, 0, hand.run.now);
-            // Home, its player held for Track info, the Album row.
-            hand.hold(Button::Ok, 1050);
-            hand.step_to(0);
-            hand.hold(Button::Ok, 500);
-            assert_eq!(hand.run.ui.screen(), Screen::TrackInfo);
+            // Find, Add, About, whose second row is the album.
+            about(hand);
+            hand.step_to(1);
             hand.press(Button::Ok);
             assert_eq!(hand.run.ui.screen(), Screen::Browse);
             hand.step_to(3);

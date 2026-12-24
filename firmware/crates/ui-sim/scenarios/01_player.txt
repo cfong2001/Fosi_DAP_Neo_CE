@@ -34,10 +34,13 @@ shot np_title_end
 play 6
 shot np_cjk
 play 0
-press back                  # Home, the Now Playing row
-hold ok 800                 # held: the track's info
+press power                 # Find
+press power                 # Add
+press power                 # About: track info over the player
 shot track_info
-press back
+press power                 # and back to the player
 play 3
-hold ok 800
+press power
+press power
+press power
 shot track_info_untagged

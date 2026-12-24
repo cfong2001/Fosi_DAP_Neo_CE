@@ -472,7 +472,7 @@ fn play_next_and_up_next_take_a_track_or_an_album() {
 }
 
 #[test]
-fn the_queue_view_opens_from_track_info_and_ok_plays_a_track() {
+fn the_queue_view_opens_from_about_and_ok_plays_a_track() {
     let v = library();
     let queued = [
         entry(EntryKind::Track, "One"),
@@ -480,10 +480,10 @@ fn the_queue_view_opens_from_track_info_and_ok_plays_a_track() {
     ];
     let s = state(Folder::whole("Music", 0, &v), &queued, &[]);
     let mut ui = Ui::new(0);
-    // Home's Now Playing row held: Track info, whose "Up next" row leads on.
-    ui.input(Input::Long(Button::Ok), 10, &s);
+    // Now Playing, three taps: About, whose first row is Up next.
+    press(&mut ui, Button::Ok, 0, &s);
+    tap(&mut ui, 3, 10, &s);
     assert_eq!(ui.screen(), Screen::TrackInfo);
-    ui.raw(Raw::Wheel(1), 20, &s);
     press(&mut ui, Button::Ok, 30, &s);
     assert_eq!(ui.screen(), Screen::Queue);
     ui.raw(Raw::Wheel(1), 40, &s);

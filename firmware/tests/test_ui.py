@@ -94,9 +94,11 @@ press ok
 shot dev_favourite
 wait 2000
 hold ok 800
-hold ok 800
-hold ok 800
+press power
+press power
+press power
 shot dev_track_info
+hold ok 800
 hold ok 800
 wheel 1
 press ok

@@ -35,7 +35,8 @@ press power
 press power                 # Add, the track playing
 shot queue_np_add
 press ok
-press power
+press power                 # About
+press power                 # back to the player
 hold ok 800                 # Home
 wheel 3
 press ok                    # Up next

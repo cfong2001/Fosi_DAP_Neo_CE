@@ -644,8 +644,14 @@ impl Ui {
         }
     }
 
-    /// Power tapped: on to the next mode that means something here.
+    /// Power tapped: on to the next mode that means something here. Now
+    /// Playing has a fourth step, About: Track info over it, which the next
+    /// tap closes.
     fn cycle(&mut self, now: u32, state: &AppState) {
+        if self.screen() == Screen::TrackInfo {
+            self.pop(now);
+            return;
+        }
         let mut next = self.mode;
         loop {
             next = match next {
@@ -659,6 +665,11 @@ impl Ui {
         }
         if next == self.mode {
             self.show(Toast::Hold, now);
+            return;
+        }
+        if next == Mode::Play && self.mode == Mode::Add && self.screen() == Screen::NowPlaying {
+            self.leave(now, state);
+            self.push(Screen::TrackInfo, now);
             return;
         }
         self.enter(next, now, state);
@@ -1574,16 +1585,6 @@ impl Ui {
                 None
             }
             Input::Press(Button::Ok) => self.activate(state, now),
-            // On Home's Now Playing row, holding OK opens the track's info.
-            Input::Long(Button::Ok)
-                if screen == Screen::Home
-                    && HOME[usize::from(self.level().cursor)] == HomeItem::NowPlaying =>
-            {
-                if state.playing.is_some() {
-                    self.push(Screen::TrackInfo, now);
-                }
-                None
-            }
             // The Neo has no Back key: holding OK goes back.
             Input::Long(Button::Ok) => self.list_input(Input::Press(Button::Back), now, state),
             _ => None,
@@ -1832,8 +1833,12 @@ impl Ui {
                 self.open_player(now);
                 Some(Command::PlayAhead(cursor))
             }
-            // Its two rows that lead on.
+            // About's two rows that lead on: Up next, then the album.
             Screen::TrackInfo if cursor == 0 => {
+                self.push(Screen::Queue, now);
+                None
+            }
+            Screen::TrackInfo => {
                 state.playing?.album.filter(|a| !a.is_empty())?;
                 // The list the track was chosen from gives its place to
                 // the album: under the player is Home.
@@ -1842,10 +1847,6 @@ impl Ui {
                 self.push(Screen::Browse, now);
                 self.mixed = false;
                 Some(Command::OpenPlaying)
-            }
-            Screen::TrackInfo => {
-                self.push(Screen::Queue, now);
-                None
             }
             Screen::NowPlaying | Screen::Shortcuts => None,
         }
