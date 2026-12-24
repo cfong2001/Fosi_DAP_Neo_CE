@@ -56,3 +56,18 @@ wheel 1
 up ok
 wait 500
 hold ok 800                 # Now Playing
+# On one of the last rows on show the message stands above it.
+press back
+press back
+press back
+press back                  # Home
+wheel 1
+press ok                    # Music
+press ok                    # Folders, where Music was left
+wheel -20
+wheel 6
+down ok
+press volup
+up ok
+wait 400
+shot queue_low_row

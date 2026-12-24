@@ -374,7 +374,7 @@ const tours = {
     await h.tap(OK);
     await h.turn(-24, 15);
     for (let i = 0; i < 7; i++) await h.turn(1, 600);
-    await h.say('Let the wheel rest and the curve plays. OK keeps it.', 1500);
+    await h.say('Let the wheel rest and the curve plays. OK keeps it, and the list stays.', 1500);
     await h.tap(OK);
   },
 };

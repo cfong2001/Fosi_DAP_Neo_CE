@@ -7,7 +7,9 @@ press ok                    # Equalizer
 shot eq_off
 wheel 7                     # Acoustic: the graph shows its curve
 shot eq_acoustic_preview
-press ok                    # plays it and goes back
+press ok                    # plays it; the list stays
+shot eq_acoustic_chosen
+press back
 shot eq_acoustic_set
 wheel 3
 press ok                    # DAC filter

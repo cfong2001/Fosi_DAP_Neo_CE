@@ -1545,9 +1545,7 @@ fn list_screen<'a>(
                 SettingsItem::Focus => ("Focus mode", on_off(s.focus)),
                 SettingsItem::Visualizer => ("Visualizer", on_off(s.visualizer)),
                 SettingsItem::Motion => ("Animations", on_off(s.motion)),
-                SettingsItem::PlayMode => {
-                    ("Shuffle and repeat", Label::Str(mode_name(s.play_mode)))
-                }
+                SettingsItem::PlayMode => ("Play order", Label::Str(mode_name(s.play_mode))),
                 SettingsItem::Gain => (
                     "Output gain",
                     Label::Str(if s.gain_high { "High" } else { "Low" }),
@@ -2917,10 +2915,16 @@ fn long_date(year: u16, month: u8, day: u8) -> Buf {
 const HEART: u16 = rgb(0xf0355b);
 
 fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p: &Palette) {
-    // A toast comes up from under the screen, clear of the list's first
-    // rows and of the cover.
-    let still = Rect::new(40, 272, 160, 40);
-    let pill = Rect::new(40, still.y + ui.toast_drop(now, 60), 160, 40);
+    // A toast comes up from under the screen, clear of the cover and of
+    // the list's first rows, or above the selected row if that is one of
+    // the last two.
+    let level = ui.level();
+    let low = matches!(ui.screen(), Screen::Browse | Screen::Queue)
+        && !state.shelved()
+        && level.cursor + 2 >= level.top + ui.shown_rows();
+    let still = Rect::new(40, if low { 188 } else { 272 }, 160, 40);
+    let drop = ui.toast_drop(now, HEIGHT - still.y + 12);
+    let pill = Rect::new(40, still.y + drop, 160, 40);
     let player = ui.screen() == Screen::NowPlaying;
     if let Some(initial) = ui.letter() {
         let label = initial_label(initial);

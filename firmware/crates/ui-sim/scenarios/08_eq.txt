@@ -13,7 +13,8 @@ wait 150                    # the wheel rests: Bass boost plays
 wheel 16                    # past the built-ins, the card's own curve
 shot eq_list_card
 wheel -12                   # Vocal
-press ok                    # plays it and goes back
+press ok                    # plays it; the list stays
+press back
 shot eq_settings_vocal
 press ok                    # the list opens on what plays
 wheel 20                    # the last row

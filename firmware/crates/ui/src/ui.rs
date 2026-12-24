@@ -1716,10 +1716,8 @@ impl Ui {
                 };
                 Some(Command::RestoreEq)
             }
-            Screen::Eq => {
-                self.pop(now);
-                Some(Command::SetEq(cursor))
-            }
+            // The list stays, to compare with the next one.
+            Screen::Eq => Some(Command::SetEq(cursor)),
             Screen::EqEdit => match EQ_ROWS[cursor.min(EQ_ROWS.len() - 1)] {
                 EqRow::Tone => {
                     self.eq.mode = EqMode::Tone;

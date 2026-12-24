@@ -122,7 +122,6 @@ wait 300
 wait 500
 shot dev_eq_preview
 press ok
-press ok
 wheel 20
 press ok
 wait 500

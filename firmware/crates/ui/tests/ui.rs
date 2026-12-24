@@ -446,8 +446,10 @@ fn settings_screens_open_on_the_current_choice_and_set_it() {
     press(&mut ui, Button::Ok, 0, &s);
     assert_eq!((ui.screen(), ui.level().cursor), (Screen::Eq, 1));
     ui.raw(Raw::Wheel(-1), 0, &s);
-    // OK commits the row and goes back.
+    // OK commits the row; the list stays, to compare with another.
     assert_eq!(press(&mut ui, Button::Ok, 0, &s), Some(Command::SetEq(0)));
+    assert_eq!(ui.screen(), Screen::Eq);
+    press(&mut ui, Button::Back, 0, &s);
     assert_eq!(ui.screen(), Screen::Settings);
     ui.raw(Raw::Wheel(3), 0, &s);
     press(&mut ui, Button::Ok, 0, &s);
