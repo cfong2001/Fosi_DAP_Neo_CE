@@ -185,8 +185,8 @@ def gain_and_balance(raw):
     b, a = volumes(board)
     assert b - a == 10, f'volumes B {b:#04x}, A {a:#04x}: not 10 steps apart, A louder'
     boot_volumes = (b, a)
-    # Settings: Home's sixth row, then Output gain, its thirteenth.
-    for line in ('wheel 5', 'press ok', 'wheel 12'):
+    # Settings: Home's sixth row, then Output gain, its fourteenth.
+    for line in ('wheel 5', 'press ok', 'wheel 13'):
         dev.step(line)
     since, played_from = len(board.i2c), len(board.played)
     dev.step('press ok')
@@ -240,7 +240,7 @@ def crossfeed(raw):
     board = dev.board
     dev.until(lambda: any(w for w, _ in board.played), 4000, 'the tones')
     # Settings, then Crossfeed: strong, then off.
-    for line in ('wheel 5', 'press ok', 'wheel 14'):
+    for line in ('wheel 5', 'press ok', 'wheel 15'):
         dev.step(line)
     changed_at = len(board.played)
     dev.step('press ok')

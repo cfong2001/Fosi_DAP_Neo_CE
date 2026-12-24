@@ -71,9 +71,10 @@ class Walk:
     def __init__(self, image, elf, screen_off=0, volume=None):
         [entry] = [a & ~1 for name, a in symbols(elf).items() if name.endswith('4View5frame')]
         test_ui.CFG = (CFG + f'screen-off {screen_off}\n'.encode()).ljust(1024, b'\n')
-        # The first track is one whose sound changes from moment to moment.
-        first = test_ui.TRACKS[0]
-        test_ui.TRACKS[0] = (first[0], NOISE, *first[2:])
+        # The track that plays has a sound that changes from moment to moment.
+        [plays] = [i for i, t in enumerate(test_ui.TRACKS) if t[0].encode() in CFG]
+        track = test_ui.TRACKS[plays]
+        test_ui.TRACKS[plays] = (track[0], NOISE, *track[2:])
         volume = volume or test_ui.card()[0]
         self.dev = test_frame.Device(Path(image).read_bytes(), volume, entry)
         self.board = board = self.dev.board
