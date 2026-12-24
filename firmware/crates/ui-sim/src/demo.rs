@@ -5,7 +5,6 @@
 use neo_eq::presets::{self, Bank, Choice};
 use neo_eq::response;
 use neo_ui::scene::BARS;
-use neo_ui::ui::{FAVOURITES, LISTS};
 use neo_ui::state::{
     AppState, Auto, Battery, BtAutoOff, BtLink, BtView, Command, Cover, Crossfeed, DacFilter,
     Entry, EntryKind, EqEdit, EqView, Folder, Grid, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics,
@@ -13,6 +12,7 @@ use neo_ui::state::{
     Sleeve, Small, Tag, VOLUME_MAX, natural, sort_entries,
 };
 use neo_ui::ui::EqShown;
+use neo_ui::ui::{FAVOURITES, LISTS};
 
 /// The equalizer as the device keeps it (device/src/view.rs): what plays
 /// and its name, the listener's presets, and the card's own curve.

@@ -228,7 +228,15 @@ pub fn draw<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, covers: Gr
     if find {
         let small = Face::Small;
         let l = Label::Str("OK when done");
-        text(scene, Rect::new(PAD, 281, WIDTH - 2 * PAD, 15), l, small, p.dim, Align::Left, Overflow::Clip);
+        text(
+            scene,
+            Rect::new(PAD, 281, WIDTH - 2 * PAD, 15),
+            l,
+            small,
+            p.dim,
+            Align::Left,
+            Overflow::Clip,
+        );
     }
     // How far along the shelf this is.
     let track = Rect::new(PAD, 299, WIDTH - 2 * PAD, 2);

@@ -633,10 +633,7 @@ impl Ui {
             // In, it stays as the wheel passes what cannot be added.
             (Screen::Browse, Mode::Add) => {
                 library.len > 0
-                    && (self.mode == mode
-                        || library
-                            .entry(cursor)
-                            .is_some_and(|e| addable(e.kind)))
+                    && (self.mode == mode || library.entry(cursor).is_some_and(|e| addable(e.kind)))
             }
             // A queued track can be taken out.
             (Screen::Queue, Mode::Add) => {
@@ -703,7 +700,13 @@ impl Ui {
     /// screen in what is left of the list.
     fn fit(&mut self, state: &AppState, now: u32) {
         let len = list_len(self.screen(), state);
-        let last = len.saturating_sub(usize::from(self.shown_rows())) as u16;
+        // A grid scrolls whole rows, however few cells the last one has.
+        let whole = if self.gridded() {
+            len.next_multiple_of(usize::from(GRID))
+        } else {
+            len
+        };
+        let last = whole.saturating_sub(usize::from(self.shown_rows())) as u16;
         let level = &mut self.stack[self.depth - 1];
         level.top = level.top.min(last);
         let cursor = level.cursor;
@@ -1162,7 +1165,9 @@ impl Ui {
         if self.mode != Mode::Play {
             // Words to follow are not left alone while they play.
             let follows = self.seeking()
-                && state.playing.is_some_and(|p| p.playing && p.lyrics.is_some());
+                && state
+                    .playing
+                    .is_some_and(|p| p.playing && p.lyrics.is_some());
             let idle = !follows && now.wrapping_sub(self.last_input) >= MODE_MS;
             if idle || !self.has_mode(self.mode, state) {
                 self.leave(now, state);
@@ -2008,7 +2013,11 @@ impl Ui {
                 crate::shelf::TRACK_ROWS
             }
         } else if self.gridded() {
-            GRID * if self.mode == Mode::Add { GRID - 1 } else { GRID }
+            GRID * if self.mode == Mode::Add {
+                GRID - 1
+            } else {
+                GRID
+            }
         } else {
             match self.screen() {
                 Screen::Eq | Screen::EqEdit => 4,

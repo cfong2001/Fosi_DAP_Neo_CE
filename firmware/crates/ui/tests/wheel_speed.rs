@@ -54,12 +54,9 @@ fn inputs_are_unchanged_by_speed() {
     assert_eq!(detent(&mut g, 1, 100).0, Some(Input::Wheel(1)));
     assert_eq!(detent(&mut g, 1, 110).0, Some(Input::Wheel(1)));
     assert_eq!(g.wheel_speed(), Speed::Fast);
-    // Under OK's shift the speed is kept too.
+    // Under OK too, the wheel and its speed as ever.
     assert_eq!(g.raw(Raw::Down(Button::Ok), 120), None);
-    assert_eq!(
-        detent(&mut g, 1, 130),
-        (Some(Input::Letter(1)), Speed::Fast)
-    );
+    assert_eq!(detent(&mut g, 1, 130), (Some(Input::Wheel(1)), Speed::Fast));
 }
 
 #[test]

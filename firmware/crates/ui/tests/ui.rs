@@ -8,13 +8,13 @@ use neo_ui::scene::{Paint, Retained, Scene, render};
 use neo_ui::screens::{self, ART, ROW};
 use neo_ui::state::{
     AppState, Battery, BtAutoOff, BtView, Command, Cover, Crossfeed, DacFilter, Entry, EntryKind,
-    EqEdit, EqView, Folder, Ground, NowPlaying, PlayMode, PowerProfile, Settings, Tag,
-    sort_entries,
+    EqEdit, EqView, Folder, Ground, LYRIC_WINDOW, Lyrics, NowPlaying, PlayMode, PowerProfile,
+    Settings, Tag, sort_entries,
 };
 use neo_ui::text::{Bitmap, Face, Fonts, GlyphImage, GlyphSource};
 use neo_ui::ui::{
-    COVER_MS, DWELL_MS, FOCUS_HIDE_MS, GLIDE_MS, GROW_MS, MELT_MS, On, SCROLL_PX_PER_S, SLIDE_MS,
-    Screen, Toast, audible, scroll_offset,
+    COVER_MS, DWELL_MS, FAVOURITES, FOCUS_HIDE_MS, GLIDE_MS, GROW_MS, LISTS, MELT_MS, MODE_MS,
+    Mode, On, PLAY_NEXT, SCROLL_PX_PER_S, SLIDE_MS, Screen, Toast, UP_NEXT, audible, scroll_offset,
 };
 use neo_ui::{Band, Ui};
 
@@ -97,7 +97,6 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
             focus: true,
             play_mode: PlayMode::All,
             bt_auto_off: BtAutoOff::Min5,
-            lyrics: false,
             gain_high: false,
             balance: 0,
             crossfeed: Crossfeed::Off,
@@ -235,7 +234,7 @@ fn pages_lists_and_colours_move_and_come_to_rest() {
     press(&mut ui, Button::Back, 3_000, &s);
     assert!(ui.page(3_000).unwrap().1.0 < -150);
     // The lock drops from the top.
-    press(&mut ui, Button::Power, 4_000, &s);
+    ui.input(Input::Long(Button::Power), 4_000, &s);
     assert!(ui.page(4_000).unwrap().1.1 < -200);
     // The setting stops all of it at once.
     s.settings.motion = false;
@@ -267,27 +266,6 @@ fn the_ground_melts_once_the_next_cover_is_here() {
     let half = ui.look(2_000 + MELT_MS / 2, &s);
     assert!(half != red && half != end);
     assert_eq!(ui.look(2_000 + MELT_MS, &s), end);
-}
-
-#[test]
-fn ok_with_a_volume_key_seeks_further_in_a_run() {
-    let e = entries();
-    let s = state(&e, 0, None);
-    let mut ui = Ui::new(0);
-    open_player(&mut ui, 0, &s);
-    let mut seek = |button, now| {
-        ui.raw(Raw::Down(Button::Ok), now, &s);
-        let cmd = ui.raw(Raw::Down(button), now, &s);
-        ui.raw(Raw::Up(button), now, &s);
-        ui.raw(Raw::Up(Button::Ok), now, &s);
-        cmd
-    };
-    for now in [3_000, 3_300, 3_600] {
-        assert_eq!(seek(Button::VolUp, now), Some(Command::Seek(10)));
-    }
-    assert_eq!(seek(Button::VolUp, 3_900), Some(Command::Seek(30)));
-    assert_eq!(seek(Button::VolDown, 4_200), Some(Command::Seek(-30)));
-    assert_eq!(seek(Button::VolDown, 9_000), Some(Command::Seek(-10)));
 }
 
 #[test]
@@ -507,7 +485,6 @@ fn presses_are_short_until_held_long_enough() {
     );
     g.raw(Raw::Down(Button::Ok), 1_000);
     assert_eq!(g.tick(1_000 + OK_PRESS_MS - 1), None);
-    assert_eq!(g.holding(1_000 + 200), Some((Button::Ok, 200)));
     assert_eq!(g.tick(1_000 + OK_PRESS_MS), Some(Input::Long(Button::Ok)));
     assert_eq!(g.tick(1_000 + 2 * OK_PRESS_MS), None, "fires once");
     assert_eq!(g.raw(Raw::Up(Button::Ok), 3_000), None, "release is silent");
@@ -521,7 +498,7 @@ fn power_closes_and_the_keys_still_play_skip_and_set_the_volume() {
     let e = entries();
     let s = state(&e, 0, None);
     let mut ui = Ui::new(0);
-    press(&mut ui, Button::Power, 0, &s);
+    ui.input(Input::Long(Button::Power), 0, &s);
     assert!(ui.locked());
     let does = [
         (Input::Press(Button::Ok), Some(Command::TogglePause)),
@@ -531,10 +508,7 @@ fn power_closes_and_the_keys_still_play_skip_and_set_the_volume() {
         (Input::Long(Button::VolDown), Some(Command::Prev)),
         (Input::Wheel(1), None),
         (Input::Long(Button::Ok), None),
-        (Input::Letter(1), None),
-        (Input::WithOk(Button::VolUp), None),
-        (Input::WithOk(Button::Power), None),
-        (Input::HoldWithOk, None),
+        (Input::Far, None),
     ];
     for (input, does) in does {
         assert_eq!(ui.input(input, 100, &s), does, "{input:?}");
@@ -545,22 +519,18 @@ fn power_closes_and_the_keys_still_play_skip_and_set_the_volume() {
     assert!(!ui.locked(), "one press opens it");
 }
 
-/// Held, Power switches Bluetooth when it is let go. Held on, it switches
-/// the player off, and nothing else on the way.
+/// Held and let go, Power locks. Held on, it switches the player off, and
+/// nothing else on the way.
 #[test]
-fn power_held_switches_bluetooth_or_the_player_never_both() {
+fn power_held_locks_or_switches_off_never_both() {
     let e = entries();
     let s = state(&e, 0, None);
     let mut ui = Ui::new(0);
     ui.raw(Raw::Down(Button::Power), 1_000, &s);
-    assert_eq!(ui.power_hold(1_100), None, "a tap shows nothing");
-    assert_eq!(ui.power_hold(1_000 + POWER_PRESS_MS / 2), Some(500));
     assert_eq!(ui.tick(1_000 + POWER_PRESS_MS, &s), None);
-    assert_eq!(ui.power_hold(1_000 + POWER_PRESS_MS), Some(1_000));
     let up = ui.raw(Raw::Up(Button::Power), 1_000 + POWER_PRESS_MS, &s);
-    assert_eq!(up, Some(Command::ToggleBluetooth));
-    assert_eq!(ui.toast(1_800), Some(neo_ui::ui::Toast::Bluetooth(true)));
-    assert!(!ui.locked());
+    assert_eq!(up, None);
+    assert!(ui.locked());
 
     let mut ui = Ui::new(0);
     ui.raw(Raw::Down(Button::Power), 0, &s);
@@ -762,10 +732,10 @@ fn the_neo_keys_alone_reach_every_screen() {
         );
         cmd
     };
-    // Home's Now Playing row, held: the track info; OK closes it.
+    // Home's Now Playing row, held: the track info; held again, back.
     assert_eq!(hold(&mut ui, 0), None);
     assert_eq!(ui.screen(), Screen::TrackInfo);
-    press(&mut ui, Button::Ok, 1_000, &s);
+    assert_eq!(hold(&mut ui, 600), None);
     assert_eq!(ui.screen(), Screen::Home);
     // OK on Now Playing pauses; holding OK goes back.
     press(&mut ui, Button::Ok, 1_100, &s);
@@ -841,8 +811,6 @@ fn hidden_controls_come_back_with_what_the_key_does() {
     let s = state(&entries, 0, None);
     for input in [
         Input::Press(Button::Ok),
-        Input::WithOk(Button::VolUp),
-        Input::WithOk(Button::Power),
         Input::Wheel(1),
         Input::Long(Button::VolUp),
     ] {
@@ -1067,18 +1035,17 @@ fn the_editor_grabs_a_band_steps_half_db_and_compares() {
     press(&mut ui, Button::Ok, 2100, &s);
     assert_eq!(ui.raw(Raw::Wheel(2), 2200, &s), None);
     assert_eq!(ui.eq().band, 19);
-    // OK with Power turns the EQ off to compare, and back.
-    ui.raw(Raw::Down(Button::Ok), 3000, &s);
-    ui.raw(Raw::Down(Button::Power), 3010, &s);
+    // The editor's row turns the EQ off to compare.
+    press(&mut ui, Button::Back, 2300, &s);
+    assert_eq!(ui.eq().mode, EqMode::Rows);
+    ui.raw(Raw::Wheel(-10), 2400, &s);
+    ui.raw(Raw::Wheel(4), 2500, &s);
     assert_eq!(
-        ui.raw(Raw::Up(Button::Power), 3020, &s),
+        press(&mut ui, Button::Ok, 3000, &s),
         Some(Command::CompareEq(true))
     );
-    ui.raw(Raw::Up(Button::Ok), 3030, &s);
     assert!(ui.eq().compare);
-    // Back leaves the bands, then the editor, ending the comparison.
-    press(&mut ui, Button::Back, 4000, &s);
-    assert_eq!(ui.eq().mode, EqMode::Rows);
+    // Back leaves the editor, ending the comparison.
     assert_eq!(
         press(&mut ui, Button::Back, 4100, &s),
         Some(Command::CompareEq(false))
@@ -1124,7 +1091,7 @@ fn the_tone_controls_and_the_preamp_edit_in_steps() {
 fn delete_asks_twice_and_only_for_the_listeners_presets() {
     let e = entries();
     let mut s = state(&e, 0, None);
-    assert_eq!(neo_ui::ui::list_len(Screen::EqEdit, &s), 4);
+    assert_eq!(neo_ui::ui::list_len(Screen::EqEdit, &s), 5);
     s.eq.custom = true;
     s.eq.committed = 3;
     let mut ui = Ui::new(0);
@@ -1133,8 +1100,8 @@ fn delete_asks_twice_and_only_for_the_listeners_presets() {
     press(&mut ui, Button::Ok, 0, &s);
     ui.raw(Raw::Wheel(10), 0, &s);
     press(&mut ui, Button::Ok, 0, &s);
-    assert_eq!(neo_ui::ui::list_len(Screen::EqEdit, &s), 5);
-    ui.raw(Raw::Wheel(4), 0, &s);
+    assert_eq!(neo_ui::ui::list_len(Screen::EqEdit, &s), 6);
+    ui.raw(Raw::Wheel(5), 0, &s);
     assert_eq!(press(&mut ui, Button::Ok, 0, &s), None);
     assert!(ui.eq().armed);
     assert_eq!(
@@ -1272,35 +1239,18 @@ fn a_list_of_taller_rows_opens_with_its_row_on_screen() {
     assert_eq!(open(-1, true, 0, 20_000).0, 6); // Songs, where it was
 }
 
-/// Closed, as in a pocket, a hold of Power only opens the player.
+/// In Find the wheel seeks: further at a fast turn.
 #[test]
-fn a_hold_of_power_switches_bluetooth_only_when_open() {
-    let e = entries();
-    let s = state(&e, 0, None);
-    let mut ui = Ui::new(0);
-    let long = Input::Long(Button::Power);
-    assert_eq!(ui.input(long, 0, &s), Some(Command::ToggleBluetooth));
-    ui.input(Input::Press(Button::Power), 100, &s);
-    assert!(ui.locked());
-    assert_eq!(ui.input(long, 200, &s), None);
-    assert!(!ui.locked());
-}
-
-#[test]
-fn a_run_of_seeks_grows() {
+fn find_on_now_playing_seeks_further_on_a_fast_turn() {
     let e = entries();
     let s = state(&e, 0, None);
     let mut ui = Ui::new(0);
     open_player(&mut ui, 0, &s);
-    let steps: Vec<_> = (0..10)
-        .map(|i| ui.input(Input::WithOk(Button::VolUp), 5_000 + 300 * i, &s))
-        .collect();
-    let of = |s| Some(Command::Seek(s));
-    assert_eq!(steps[..3], [of(10); 3]);
-    assert_eq!(steps[3..8], [of(30); 5]);
-    assert_eq!(steps[8..], [of(60); 2]);
-    // Another run starts small.
-    assert_eq!(ui.input(Input::WithOk(Button::VolUp), 12_000, &s), of(10));
+    press(&mut ui, Button::Power, 100, &s);
+    assert_eq!(ui.mode(), Mode::Find);
+    assert_eq!(ui.raw(Raw::Wheel(1), 1_000, &s), Some(Command::Seek(10)));
+    assert_eq!(ui.raw(Raw::Wheel(1), 1_020, &s), Some(Command::Seek(30)));
+    assert_eq!(ui.raw(Raw::Wheel(-1), 3_000, &s), Some(Command::Seek(-10)));
 }
 
 #[test]
@@ -1336,7 +1286,13 @@ fn going_back_from_the_playing_album_never_meets_the_list_it_replaced() {
     ui.input(Input::Wheel(5), 1_500, &s);
     ui.input(Input::Press(Button::Ok), 2_000, &s);
     assert_eq!(ui.screen(), Screen::NowPlaying);
-    let opened = ui.input(Input::Letter(-1), 3_000, &s);
+    ui.input(Input::Long(Button::Ok), 2_500, &s); // the list
+    ui.input(Input::Long(Button::Ok), 2_600, &s); // Music
+    ui.input(Input::Long(Button::Ok), 2_700, &s); // Home
+    ui.input(Input::Wheel(-20), 2_800, &s);
+    ui.input(Input::Long(Button::Ok), 2_900, &s);
+    assert_eq!(ui.screen(), Screen::TrackInfo);
+    let opened = ui.input(Input::Press(Button::Ok), 3_000, &s);
     assert_eq!(opened, Some(Command::OpenPlaying));
     ui.land(4, 3_000);
     assert_eq!(ui.screen(), Screen::Browse);
@@ -1370,4 +1326,339 @@ fn shuffle_all_is_one_press_from_music() {
     let cmd = ui.input(Input::Press(Button::Ok), 2_000, &s);
     assert_eq!(cmd, Some(Command::ShuffleAll));
     assert_eq!(ui.screen(), Screen::NowPlaying);
+}
+
+/// Where each screen is from a fresh start, opened with its keys.
+fn at(screen: Screen, s: &AppState) -> Ui {
+    let mut ui = Ui::new(0);
+    let home = |ui: &mut Ui, row: i8| {
+        ui.input(Input::Wheel(row), 0, s);
+        ui.input(Input::Press(Button::Ok), 0, s);
+    };
+    match screen {
+        Screen::Home => {}
+        Screen::NowPlaying => home(&mut ui, 0),
+        Screen::TrackInfo => {
+            ui.input(Input::Long(Button::Ok), 0, s);
+        }
+        Screen::Music => home(&mut ui, 1),
+        Screen::Browse => {
+            home(&mut ui, 1);
+            ui.input(Input::Wheel(3), 0, s);
+            ui.input(Input::Press(Button::Ok), 0, s);
+        }
+        Screen::Playlists => home(&mut ui, 2),
+        Screen::Queue => home(&mut ui, 3),
+        Screen::Eq => home(&mut ui, 4),
+        Screen::Settings => home(&mut ui, 5),
+        _ => unreachable!(),
+    }
+    assert_eq!(ui.screen(), screen);
+    ui
+}
+
+fn tap_power(ui: &mut Ui, now: u32, s: &AppState) -> Mode {
+    assert_eq!(press(ui, Button::Power, now, s), None);
+    ui.mode()
+}
+
+#[test]
+fn now_playing_has_find_and_add() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = at(Screen::NowPlaying, &s);
+    assert_eq!(tap_power(&mut ui, 100, &s), Mode::Find);
+    assert_eq!(ui.raw(Raw::Wheel(1), 200, &s), Some(Command::Seek(10)));
+    assert_eq!(press(&mut ui, Button::Ok, 1_000, &s), None);
+    assert_eq!(ui.mode(), Mode::Play);
+    tap_power(&mut ui, 1_100, &s);
+    assert_eq!(tap_power(&mut ui, 1_200, &s), Mode::Add);
+    assert_eq!(ui.adding(), Some(PLAY_NEXT));
+    let next = |next| Some(Command::Enqueue { entry: None, next });
+    assert_eq!(press(&mut ui, Button::Ok, 1_300, &s), next(true));
+    assert_eq!(press(&mut ui, Button::VolUp, 1_400, &s), None);
+    assert_eq!(ui.adding(), Some(UP_NEXT));
+    assert_eq!(press(&mut ui, Button::Ok, 1_500, &s), next(false));
+    press(&mut ui, Button::VolUp, 1_600, &s);
+    assert_eq!(ui.adding(), Some(FAVOURITES));
+    assert_eq!(
+        press(&mut ui, Button::Ok, 1_700, &s),
+        Some(Command::Favourite(None))
+    );
+    press(&mut ui, Button::VolUp, 1_800, &s);
+    assert_eq!(ui.adding(), Some(LISTS), "a new list");
+    assert_eq!(
+        press(&mut ui, Button::Ok, 1_900, &s),
+        Some(Command::Keep {
+            list: 0,
+            entry: None
+        })
+    );
+    press(&mut ui, Button::VolDown, 2_000, &s);
+    assert_eq!(ui.adding(), Some(FAVOURITES));
+    // OK held leaves the mode and goes no further.
+    ui.raw(Raw::Down(Button::Ok), 3_000, &s);
+    ui.tick(3_000 + OK_PRESS_MS, &s);
+    ui.tick(3_000 + 3 * OK_PRESS_MS, &s);
+    ui.raw(Raw::Up(Button::Ok), 6_000, &s);
+    assert_eq!((ui.screen(), ui.mode()), (Screen::NowPlaying, Mode::Play));
+    // A third tap comes round.
+    for now in [6_100, 6_200, 6_300] {
+        tap_power(&mut ui, now, &s);
+    }
+    assert_eq!(ui.mode(), Mode::Play);
+    assert_eq!(
+        press(&mut ui, Button::VolUp, 6_400, &s),
+        Some(Command::Volume(1))
+    );
+}
+
+#[test]
+fn a_list_has_find_and_add_and_a_playlist_order_only_add() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    s.library.split = Some(1);
+    let mut ui = at(Screen::Browse, &s);
+    assert_eq!(tap_power(&mut ui, 100, &s), Mode::Find);
+    let row = ui.level().cursor;
+    assert_eq!(ui.raw(Raw::Wheel(1), 200, &s), None);
+    assert!(ui.level().cursor > row, "to the next initial");
+    press(&mut ui, Button::Ok, 1_000, &s);
+    assert_eq!((ui.screen(), ui.mode()), (Screen::Browse, Mode::Play));
+    tap_power(&mut ui, 1_100, &s);
+    assert_eq!(tap_power(&mut ui, 1_200, &s), Mode::Add);
+    let entry = Some(usize::from(ui.level().cursor));
+    assert_eq!(
+        press(&mut ui, Button::Ok, 1_300, &s),
+        Some(Command::Enqueue { entry, next: true })
+    );
+    assert_eq!(ui.mode(), Mode::Add, "it stays for the next one");
+    ui.raw(Raw::Wheel(-1), 1_400, &s);
+    assert_eq!(ui.mode(), Mode::Add);
+    press(&mut ui, Button::Back, 1_500, &s);
+    assert_eq!((ui.screen(), ui.mode()), (Screen::Browse, Mode::Play));
+
+    s.library.split = None;
+    let mut ui = at(Screen::Browse, &s);
+    ui.raw(Raw::Wheel(1), 50, &s); // past the folder, onto a track
+    assert_eq!(tap_power(&mut ui, 100, &s), Mode::Add);
+    assert_eq!(tap_power(&mut ui, 200, &s), Mode::Play);
+}
+
+#[test]
+fn playlists_has_find_only_and_up_next_add_only() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    let mut ui = at(Screen::Playlists, &s);
+    assert_eq!(tap_power(&mut ui, 100, &s), Mode::Find);
+    let row = ui.level().cursor;
+    ui.raw(Raw::Wheel(1), 200, &s);
+    assert_ne!(ui.level().cursor, row);
+    assert_eq!(tap_power(&mut ui, 300, &s), Mode::Play);
+
+    let mut ui = at(Screen::Queue, &s);
+    assert_eq!(tap_power(&mut ui, 100, &s), Mode::Add);
+    assert_eq!(press(&mut ui, Button::VolUp, 150, &s), None);
+    assert_eq!(ui.adding(), Some(UP_NEXT), "only out of the queue");
+    assert_eq!(
+        press(&mut ui, Button::Ok, 200, &s),
+        Some(Command::Unqueue(0))
+    );
+    press(&mut ui, Button::Ok, 300, &s);
+    s.queued = 0;
+    ui.tick(400, &s);
+    assert_eq!(ui.mode(), Mode::Play, "nothing left to take out");
+    assert_eq!(tap_power(&mut ui, 500, &s), Mode::Play);
+    assert_eq!(ui.toast(500), Some(Toast::Hold));
+}
+
+#[test]
+fn other_screens_have_no_mode_and_say_what_locks() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    for screen in [
+        Screen::Home,
+        Screen::Music,
+        Screen::Settings,
+        Screen::Eq,
+        Screen::TrackInfo,
+    ] {
+        let mut ui = at(screen, &s);
+        assert_eq!(tap_power(&mut ui, 100, &s), Mode::Play, "{screen:?}");
+        assert_eq!(ui.toast(100), Some(Toast::Hold), "{screen:?}");
+    }
+}
+
+#[test]
+fn a_mode_never_outlives_its_screen() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    s.library.split = Some(1);
+    let adding = |ui: &mut Ui, s: &AppState| {
+        if ui.screen() == Screen::Browse {
+            ui.input(Input::Wheel(1), 90, s); // past the folder
+        }
+        tap_power(ui, 100, s);
+        tap_power(ui, 110, s);
+        assert_eq!(ui.mode(), Mode::Add);
+    };
+    // Home, the lock, a skip of the screen's code, and the timeout.
+    for screen in [Screen::NowPlaying, Screen::Browse] {
+        let mut ui = at(screen, &s);
+        adding(&mut ui, &s);
+        for now in [200, 800] {
+            ui.input(Input::Long(Button::Back), now, &s);
+        }
+        assert_eq!((ui.screen(), ui.mode()), (Screen::Home, Mode::Play));
+        let mut ui = at(screen, &s);
+        adding(&mut ui, &s);
+        ui.input(Input::Long(Button::Power), 200, &s);
+        assert_eq!(ui.mode(), Mode::Play);
+        ui.input(Input::Press(Button::Power), 300, &s);
+        assert_eq!(ui.mode(), Mode::Play);
+        let mut ui = at(screen, &s);
+        adding(&mut ui, &s);
+        ui.tick(110 + MODE_MS - 1, &s);
+        assert_eq!(ui.mode(), Mode::Add, "{screen:?}");
+        ui.tick(110 + MODE_MS, &s);
+        assert_eq!(ui.mode(), Mode::Play, "{screen:?}");
+    }
+    // Nothing plays any more.
+    let mut ui = at(Screen::NowPlaying, &s);
+    adding(&mut ui, &s);
+    s.playing = None;
+    ui.tick(200, &s);
+    assert_eq!(ui.mode(), Mode::Play);
+}
+
+/// Words that play are followed: Find stays on them.
+#[test]
+fn find_times_out_unless_words_are_playing() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    s.playing.as_mut().unwrap().lyrics = Some(Lyrics {
+        len: 1,
+        current: Some(0),
+        first: 0,
+        lines: [""; LYRIC_WINDOW],
+    });
+    let mut ui = at(Screen::NowPlaying, &s);
+    tap_power(&mut ui, 100, &s);
+    assert_eq!(ui.raw(Raw::Wheel(1), 200, &s), Some(Command::SeekLine(1)));
+    ui.tick(200 + 3 * MODE_MS, &s);
+    assert_eq!(ui.mode(), Mode::Find);
+    s.playing.as_mut().unwrap().playing = false;
+    ui.tick(200 + 4 * MODE_MS, &s);
+    assert_eq!(ui.mode(), Mode::Play);
+}
+
+#[test]
+fn ok_held_reaches_home_from_anywhere() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    s.library.split = Some(1);
+    let screens = [
+        Screen::Home,
+        Screen::Music,
+        Screen::Browse,
+        Screen::Playlists,
+        Screen::Queue,
+        Screen::Eq,
+        Screen::Settings,
+        Screen::NowPlaying,
+        Screen::TrackInfo,
+    ];
+    for screen in screens {
+        for taps in 0..3 {
+            let mut ui = at(screen, &s);
+            for i in 0..taps {
+                press(&mut ui, Button::Power, 100 + i, &s);
+            }
+            let mut now = 1_000;
+            for _ in 0..4 {
+                if ui.screen() == Screen::Home && ui.mode() == Mode::Play {
+                    break;
+                }
+                ui.raw(Raw::Down(Button::Ok), now, &s);
+                ui.tick(now + OK_PRESS_MS, &s);
+                ui.raw(Raw::Up(Button::Ok), now + OK_PRESS_MS + 10, &s);
+                now += 2_000;
+            }
+            assert_eq!(
+                (ui.screen(), ui.mode()),
+                (Screen::Home, Mode::Play),
+                "{screen:?} after {taps} taps"
+            );
+        }
+    }
+}
+
+/// A few thousand keys at random, with the card changing under them: every
+/// frame draws, a mode stands only where the screen has it, a list's cursor
+/// stays on a row, and OK held still finds Home.
+#[test]
+fn random_keys_keep_the_interface_sound() {
+    let e = entries();
+    let mut seed = 0x2545_F491u32;
+    let mut random = move |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % n
+    };
+    let buttons = [Button::Ok, Button::Power, Button::VolUp, Button::VolDown];
+    let mut ui = Ui::new(0);
+    let mut s = state(&e, 0, None);
+    s.library.split = Some(1);
+    let mut scene = Scene::default();
+    let mut now = 0;
+    let mut modes = [0u32; 3];
+    for step in 0..6_000 {
+        now += 1 + random(400);
+        match random(40) {
+            0 => now += MODE_MS,
+            1 => s.queued = random(4) as usize,
+            2 => s.library.split = (random(2) == 0).then_some(1),
+            3 if random(4) == 0 => s.playing = None,
+            3 => s.playing = state(&e, 0, None).playing,
+            _ => {}
+        }
+        match random(8) {
+            0..=2 => {
+                let turn = random(7) as i8 - 3;
+                ui.raw(Raw::Wheel(turn), now, &s);
+            }
+            k => {
+                let b = buttons[random(4) as usize];
+                ui.raw(Raw::Down(b), now, &s);
+                // Now and then held.
+                now += if k == 7 { 750 } else { 40 };
+                ui.tick(now, &s);
+                ui.raw(Raw::Up(b), now, &s);
+            }
+        }
+        ui.tick(now, &s);
+        screens::build(&ui, &s, now, &Fonts::NONE, &mut scene);
+        let mode = ui.mode();
+        modes[mode as usize] += 1;
+        assert!(
+            ui.has_mode(mode, &s),
+            "step {step}: {mode:?} on {:?}",
+            ui.screen()
+        );
+        if ui.screen() == Screen::Browse {
+            assert!(usize::from(ui.level().cursor) < s.library.len, "{step}");
+        }
+    }
+    assert!(modes.iter().all(|&m| m > 50), "{modes:?}");
+    if ui.locked() {
+        ui.input(Input::Press(Button::Power), now, &s);
+    }
+    for _ in 0..12 {
+        now += 2_000;
+        if ui.screen() != Screen::Home || ui.mode() != Mode::Play {
+            ui.input(Input::Long(Button::Ok), now, &s);
+        }
+    }
+    assert_eq!((ui.screen(), ui.mode()), (Screen::Home, Mode::Play));
 }

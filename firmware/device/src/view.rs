@@ -38,7 +38,6 @@ use neo_playback::library::{Index, Item, Scope};
 use neo_playback::marks::{Auto, Heard};
 use neo_playback::{Queue, Repeat, Transport};
 use neo_tags::Location;
-use neo_ui::ui::{FAVOURITES, LISTS};
 use neo_ui::gfx::{Damage, Framebuffer, Rect};
 use neo_ui::input::{Button, Raw};
 use neo_ui::scene::{Retained, Scene, render};
@@ -50,6 +49,7 @@ use neo_ui::state::{
     Rows, SelfCheck, Settings, Tag,
 };
 use neo_ui::text::{Fonts, GlyphSource};
+use neo_ui::ui::{FAVOURITES, LISTS};
 use neo_ui::{Assets, Ui};
 
 use crate::assets::FontB;
@@ -2471,10 +2471,7 @@ impl View {
                         .1
                         .saturating_sub(player.sink().pending_frames());
                     let ms = |f: u64| (f * 1000 / per_s) as u32;
-                    let at = (
-                        ms(u64::from(heard)),
-                        frames.map_or(0, |f| ms(u64::from(f))),
-                    );
+                    let at = (ms(u64::from(heard)), frames.map_or(0, |f| ms(u64::from(f))));
                     if let Some(to) = self.m.lyrics.line_start(steps, at) {
                         player.seek((u64::from(to) * per_s).div_ceil(1000) as u32);
                     }
@@ -2550,9 +2547,7 @@ impl View {
                 let library = library::get_mut();
                 let item = match entry {
                     Some(entry) => self.m.browser.entry(library.index(), entry).map(|r| r.1),
-                    None => playing
-                        .filter(|&p| p != library::RESUMED)
-                        .map(Item::Track),
+                    None => playing.filter(|&p| p != library::RESUMED).map(Item::Track),
                 };
                 if let Some(Item::Track(p)) = item {
                     let position = p as u16;

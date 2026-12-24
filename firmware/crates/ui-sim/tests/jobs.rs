@@ -4,6 +4,10 @@
 //! dearer unseen. `cargo test -p neo-ui-sim --test jobs -- --nocapture`
 //! prints the table.
 //!
+//! Modes cost what the held keys did not: Find is a press to start and one
+//! to end (0.4 s of a long job), and Up next and the playing song's album
+//! are by way of Home, 1.7 s and 2.4 s dearer than OK with the wheel was.
+//!
 //! The hand turns 16 detents a second when far and 8 when near, holds a
 //! press for 80 ms, and looks for 0.4 s at each new page.
 
@@ -11,6 +15,7 @@ use neo_core::sort::Initial;
 use neo_ui::Screen;
 use neo_ui::input::{Button, Raw};
 use neo_ui::text::Fonts;
+use neo_ui::ui::Mode;
 use neo_ui_sim::Run;
 use neo_ui_sim::demo::Track;
 
@@ -122,22 +127,24 @@ impl Hand<'_> {
         self.wait(LOOK_MS / 2);
     }
 
-    /// To `label` in the list on show: by its letter with OK held, then by
+    /// To `label` in the list on show: by its letter in Find, then by
     /// pages, then by rows.
     fn go_to(&mut self, label: &str) {
         let (row, want) = (self.find(label), Initial::of_utf8(label));
         let here = |hand: &Self| Initial::of_utf8(&hand.label(hand.cursor()));
         if here(self) != want {
-            self.presses += 1;
-            self.run.feed(Raw::Down(Button::Ok));
-            self.wait(60);
-            while here(self) != want {
+            self.press(Button::Power);
+            assert_eq!(self.run.ui.mode(), Mode::Find);
+            for _ in 0..100 {
+                if here(self) == want {
+                    break;
+                }
                 let way = if self.cursor() < row { 1 } else { -1 };
                 self.turn(way, FAR_MS);
             }
+            assert!(here(self) == want, "Find did not reach {label}");
             self.wait(LOOK_MS / 2);
-            self.run.feed(Raw::Up(Button::Ok));
-            self.wait(LOOK_MS / 2);
+            self.press(Button::Ok);
         }
         for _ in 0..100 {
             let off = row as i32 - self.cursor() as i32;
@@ -222,7 +229,7 @@ fn everyday_jobs_keep_their_price() {
         mean(
             &mut hand,
             &format!("a known album ({how})"),
-            47,
+            51,
             &mut |hand, [_, album, _]| {
                 to_albums(hand);
                 hand.go_to(album);
@@ -233,7 +240,7 @@ fn everyday_jobs_keep_their_price() {
         mean(
             &mut hand,
             &format!("a known song of a known album ({how})"),
-            56,
+            60,
             &mut |hand, [_, album, song]| {
                 to_albums(hand);
                 hand.go_to(album);
@@ -246,7 +253,7 @@ fn everyday_jobs_keep_their_price() {
         mean(
             &mut hand,
             &format!("a known artist's album ({how})"),
-            51,
+            52,
             &mut |hand, [artist, album, _]| {
                 to_artists(hand);
                 hand.go_to(artist);
@@ -258,7 +265,7 @@ fn everyday_jobs_keep_their_price() {
             },
         );
     }
-    mean(&mut hand, "a known song by its title", 50, &mut |hand,
+    mean(&mut hand, "a known song by its title", 54, &mut |hand,
                                                            [
         _,
         _,
@@ -322,17 +329,16 @@ fn everyday_jobs_keep_their_price() {
     mean(
         &mut hand,
         "what plays three songs on, and play it",
-        16,
+        35,
         &mut |hand, [_, album, _]| {
             opened(hand, album);
             hand.press(Button::Ok);
             (hand.presses, hand.detents, hand.since) = (0, 0, hand.run.now);
-            hand.presses += 1;
-            hand.run.feed(Raw::Down(Button::Ok));
-            hand.wait(60);
-            hand.turn(1, 60);
-            hand.run.feed(Raw::Up(Button::Ok));
-            hand.wait(LOOK_MS);
+            // Held on to Home, whose Up next row leads there.
+            hand.hold(Button::Ok, 1050);
+            assert_eq!(hand.run.ui.screen(), Screen::Home);
+            hand.step_to(3);
+            hand.press(Button::Ok);
             assert_eq!(hand.run.ui.screen(), Screen::Queue);
             hand.step_to(2);
             hand.press(Button::Ok);
@@ -342,17 +348,17 @@ fn everyday_jobs_keep_their_price() {
     mean(
         &mut hand,
         "the album of the song playing, and another of its songs",
-        18,
+        44,
         &mut |hand, [_, album, _]| {
             opened(hand, album);
             hand.press(Button::Ok);
             (hand.presses, hand.detents, hand.since) = (0, 0, hand.run.now);
-            hand.presses += 1;
-            hand.run.feed(Raw::Down(Button::Ok));
-            hand.wait(60);
-            hand.turn(-1, 60);
-            hand.run.feed(Raw::Up(Button::Ok));
-            hand.wait(LOOK_MS);
+            // Home, its player held for Track info, the Album row.
+            hand.hold(Button::Ok, 1050);
+            hand.step_to(0);
+            hand.hold(Button::Ok, 500);
+            assert_eq!(hand.run.ui.screen(), Screen::TrackInfo);
+            hand.press(Button::Ok);
             assert_eq!(hand.run.ui.screen(), Screen::Browse);
             hand.step_to(3);
             hand.press(Button::Ok);

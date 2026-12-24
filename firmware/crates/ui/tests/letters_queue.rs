@@ -1,9 +1,9 @@
-//! The jump by letter and the queue: OK held as a shift, the binary
-//! search over a windowed list, the overlay, "Play next", "Add to queue"
-//! and the queue view.
+//! Find and Add in lists, and the queue: the binary search over a windowed
+//! list, the letter shown, what OK puts where, and the queue view.
 
 use std::cell::Cell;
 
+use neo_ui::Ui;
 use neo_ui::input::{
     Button, FAR_PRESS_MS, Gestures, Input, LONG_PRESS_MS, OK_PRESS_MS, POWER_PRESS_MS, Raw,
 };
@@ -16,8 +16,7 @@ use neo_ui::state::{
     PowerProfile, QUEUE, Rows, Settings, Small,
 };
 use neo_ui::text::Fonts;
-use neo_ui::ui::{Screen, Toast};
-use neo_ui::{Ui, ui::Queued};
+use neo_ui::ui::{FAVOURITES, LISTS, Mode, PLAY_NEXT, Screen, Toast, UP_NEXT};
 
 fn entry(kind: EntryKind, name: &str) -> Entry<'static> {
     Entry {
@@ -100,7 +99,6 @@ fn state<'a>(
             focus: false,
             play_mode: PlayMode::All,
             bt_auto_off: BtAutoOff::Never,
-            lyrics: false,
             gain_high: false,
             balance: 0,
             crossfeed: Crossfeed::Off,
@@ -136,54 +134,33 @@ fn browse(ui: &mut Ui, s: &AppState) {
     assert_eq!(ui.screen(), Screen::Browse);
 }
 
+/// Power tapped once for Find, twice for Add.
+fn tap(ui: &mut Ui, times: u32, now: u32, s: &AppState) {
+    for _ in 0..times {
+        assert_eq!(press(ui, Button::Power, now, s), None);
+    }
+}
+
 fn labels(v: &[Entry]) -> Vec<String> {
     v.iter().map(|e| e.label().to_string()).collect()
 }
 
+/// No key changes what another means: under OK the wheel is the wheel and
+/// the volume keys are the volume keys.
 #[test]
-fn ok_held_is_a_shift_for_the_wheel_and_the_volume_keys() {
+fn no_key_is_a_shift_for_another() {
     let mut g = Gestures::default();
     assert_eq!(g.raw(Raw::Down(Button::Ok), 0), None);
-    assert_eq!(g.raw(Raw::Wheel(2), 10), Some(Input::Letter(2)));
-    assert!(g.chord());
+    assert_eq!(g.raw(Raw::Wheel(2), 10), Some(Input::Wheel(2)));
+    assert_eq!(g.raw(Raw::Down(Button::VolUp), 20), None);
     assert_eq!(
-        g.tick(10 + OK_PRESS_MS),
-        None,
-        "no long press after a shift"
-    );
-    assert_eq!(g.raw(Raw::Wheel(-1), 900), Some(Input::Letter(-1)));
-    assert_eq!(
-        g.raw(Raw::Down(Button::VolUp), 950),
-        Some(Input::WithOk(Button::VolUp))
-    );
-    assert_eq!(g.raw(Raw::Up(Button::VolUp), 990), None);
-    assert!(g.chord(), "OK is still down");
-    assert_eq!(
-        g.raw(Raw::Up(Button::Ok), 1000),
-        None,
-        "the release is silent"
-    );
-    assert!(!g.chord());
-    // Each alone means what it did.
-    assert_eq!(g.raw(Raw::Wheel(1), 1100), Some(Input::Wheel(1)));
-    g.raw(Raw::Down(Button::Ok), 1200);
-    assert_eq!(
-        g.raw(Raw::Up(Button::Ok), 1300),
-        Some(Input::Press(Button::Ok))
-    );
-    g.raw(Raw::Down(Button::VolDown), 1400);
-    assert_eq!(
-        g.raw(Raw::Up(Button::VolDown), 1450),
-        Some(Input::Press(Button::VolDown))
-    );
-    // Once OK's long press has fired (Back), the wheel scrolls again.
-    g.raw(Raw::Down(Button::Ok), 2000);
-    assert_eq!(g.tick(2000 + OK_PRESS_MS), Some(Input::Long(Button::Ok)));
-    assert_eq!(g.raw(Raw::Wheel(1), 2800), Some(Input::Wheel(1)));
-    assert_eq!(g.raw(Raw::Down(Button::VolUp), 2850), None);
-    assert_eq!(
-        g.raw(Raw::Up(Button::VolUp), 2900),
+        g.raw(Raw::Up(Button::VolUp), 30),
         Some(Input::Press(Button::VolUp))
+    );
+    assert_eq!(g.raw(Raw::Down(Button::Power), 40), None);
+    assert_eq!(
+        g.raw(Raw::Up(Button::Power), 60),
+        Some(Input::Press(Button::Power))
     );
 }
 
@@ -283,7 +260,8 @@ fn a_jump_in_a_long_list_reads_a_few_rows_and_tops_the_list() {
     let s = state(folder, &[], &[]);
     let mut ui = Ui::new(0);
     browse(&mut ui, &s);
-    ui.raw(Raw::Down(Button::Ok), 100, &s);
+    tap(&mut ui, 1, 100, &s);
+    assert_eq!(ui.mode(), Mode::Find);
     let before = big.reads.get();
     assert_eq!(ui.raw(Raw::Wheel(1), 110, &s), None);
     let reads = big.reads.get() - before;
@@ -308,7 +286,7 @@ fn a_jump_in_a_long_list_reads_a_few_rows_and_tops_the_list() {
         first_of(b'Z'),
         "the last initial stays"
     );
-    // The overlay shows the letter while OK is held, and goes with it.
+    // The letter shows while Find does, and OK ends it.
     let big_text = |ui: &Ui| {
         let mut scene = Scene::default();
         screens::build(ui, &s, 200, &Fonts::NONE, &mut scene);
@@ -318,9 +296,9 @@ fn a_jump_in_a_long_list_reads_a_few_rows_and_tops_the_list() {
         })
     };
     assert_eq!(big_text(&ui).as_deref(), Some("Z"));
-    assert_eq!(ui.raw(Raw::Up(Button::Ok), 200, &s), None);
+    assert_eq!(press(&mut ui, Button::Ok, 200, &s), None);
     assert_eq!(big_text(&ui), None);
-    assert_eq!(ui.screen(), Screen::Browse, "the release did not go back");
+    assert_eq!(ui.screen(), Screen::Browse);
 }
 
 #[test]
@@ -345,11 +323,13 @@ fn a_playlist_has_no_letter_order_and_the_playlists_screen_is_searched_whole() {
     let s = state(folder, &[], &lists);
     let mut ui = Ui::new(0);
     browse(&mut ui, &s);
-    ui.raw(Raw::Down(Button::Ok), 0, &s);
-    ui.raw(Raw::Wheel(1), 0, &s);
-    assert_eq!(ui.level().cursor, 0);
+    tap(&mut ui, 1, 0, &s);
+    assert_eq!(
+        ui.mode(),
+        Mode::Play,
+        "no Find, and the folder is not added"
+    );
     assert_eq!(ui.letter(), None);
-    ui.raw(Raw::Up(Button::Ok), 0, &s);
     // Playlists, unsorted, after Favourites, Recently added and Most played.
     for at in [1000, 2000] {
         ui.raw(Raw::Down(Button::Ok), at, &s);
@@ -363,166 +343,136 @@ fn a_playlist_has_no_letter_order_and_the_playlists_screen_is_searched_whole() {
         jump::any(3, 0, -1, &mut |i| Initial::of_utf8(lists[i].name)).0,
         2
     );
-    ui.raw(Raw::Down(Button::Ok), 0, &s);
+    tap(&mut ui, 1, 0, &s);
     ui.raw(Raw::Wheel(-1), 0, &s);
-    assert_eq!(ui.level().cursor, 5, "Favourites back to Ambient");
+    assert_eq!(ui.level().cursor, 4, "Favourites back to Ambient");
     ui.raw(Raw::Wheel(1), 0, &s);
     assert_eq!(ui.level().cursor, 0);
     ui.raw(Raw::Wheel(1), 0, &s);
     assert_eq!(ui.level().cursor, 2, "Most played, before Motown");
-    ui.raw(Raw::Wheel(2), 0, &s);
-    assert_eq!(ui.level().cursor, 1, "past New playlist to Recently added");
     ui.raw(Raw::Wheel(1), 0, &s);
-    assert_eq!(ui.level().cursor, 4, "Zydeco");
+    assert_eq!(ui.level().cursor, 1, "on to Recently added");
+    ui.raw(Raw::Wheel(1), 0, &s);
+    assert_eq!(ui.level().cursor, 3, "Zydeco");
 }
 
-/// OK held and Power over a list: OK puts tracks into a made list, the
-/// volume keys choose which, and leaving the lists ends it.
+/// Add over a list: the panel takes rows, the volume keys choose where,
+/// OK puts in, and a close ends it.
 #[test]
-fn ok_and_power_add_tracks_to_a_made_list() {
+fn add_puts_tracks_where_the_volume_keys_say() {
     let v: Vec<Entry> = ["Ant", "Bee", "Cat", "Dog", "Elk"]
         .map(|n| entry(EntryKind::Track, n))
         .into();
     let s = state(Folder::whole("Music", 0, &v), &[], &[]);
     let mut ui = Ui::new(0);
     browse(&mut ui, &s);
-    let chord = |ui: &mut Ui| {
-        ui.raw(Raw::Down(Button::Ok), 0, &s);
-        assert_eq!(ui.raw(Raw::Down(Button::Power), 0, &s), None);
-        assert_eq!(ui.raw(Raw::Up(Button::Power), 0, &s), None);
-        assert_eq!(ui.raw(Raw::Up(Button::Ok), 0, &s), None);
-    };
     ui.raw(Raw::Wheel(4), 0, &s);
     assert_eq!(ui.level().top, 0);
-    chord(&mut ui);
-    assert_eq!(ui.adding(), Some(0));
+    tap(&mut ui, 2, 0, &s);
+    assert_eq!(ui.adding(), Some(PLAY_NEXT));
     assert_eq!(
         (ui.level().cursor, ui.level().top),
         (4, 1),
         "over the panel"
     );
     assert_eq!(ui.on(), None, "the keys are the interface's");
-    assert_eq!(press(&mut ui, Button::VolUp, 0, &s), None);
-    assert_eq!(press(&mut ui, Button::VolUp, 0, &s), None);
-    assert_eq!(press(&mut ui, Button::VolDown, 0, &s), None);
-    let keep = Command::Keep { list: 1, entry: 4 };
+    for _ in 0..3 {
+        assert_eq!(press(&mut ui, Button::VolUp, 0, &s), None);
+    }
+    assert_eq!(ui.adding(), Some(LISTS));
+    let keep = Command::Keep {
+        list: 0,
+        entry: Some(4),
+    };
     assert_eq!(press(&mut ui, Button::Ok, 0, &s), Some(keep));
     ui.kept(0, None);
     assert_eq!(ui.toast(0), Some(Toast::ListFull));
-    // Again, and OK plays.
-    chord(&mut ui);
+    // A third tap is Play again.
+    tap(&mut ui, 1, 0, &s);
     assert_eq!((ui.adding(), ui.level().top), (None, 0));
     assert_eq!(
         press(&mut ui, Button::VolUp, 0, &s),
         Some(Command::Volume(1))
     );
-    chord(&mut ui);
-    assert_eq!(ui.adding(), Some(1), "the list used last");
+    tap(&mut ui, 2, 0, &s);
+    assert_eq!(ui.adding(), Some(LISTS), "the list used last");
     ui.close(true);
     assert_eq!(
         press(&mut ui, Button::VolUp, 0, &s),
         Some(Command::Volume(1))
     );
-    ui.close(false);
-    for at in [1000, 2000] {
-        ui.raw(Raw::Down(Button::Ok), at, &s);
-        ui.tick(at + OK_PRESS_MS, &s);
-        ui.raw(Raw::Up(Button::Ok), at + OK_PRESS_MS, &s);
-    }
-    assert_eq!((ui.screen(), ui.adding()), (Screen::Home, None));
 }
 
 #[test]
-fn a_made_list_is_changed_and_deleted_from_its_name() {
-    let mut s = state(Folder::whole("Music", 0, &[]), &[], &[]);
-    s.made = [0, 0, 9, 0, 0, 0, 0, 0];
+fn a_made_list_is_deleted_from_its_last_row_pressed_twice() {
+    let v = [entry(EntryKind::Track, "Ant")];
+    let mut s = state(Folder::whole("Red", 1, &v), &[], &[]);
+    s.made = [0, 0, 1, 0, 0, 0, 0, 0];
+    s.opened = Some(2);
     let mut ui = Ui::new(0);
-    ui.raw(Raw::Wheel(2), 0, &s);
-    press(&mut ui, Button::Ok, 0, &s);
-    assert_eq!(ui.screen(), Screen::Playlists);
-    let with_ok = |ui: &mut Ui, b: Button, now: u32| {
-        ui.raw(Raw::Down(Button::Ok), now, &s);
-        let cmd = ui.raw(Raw::Down(b), now, &s);
-        let cmd = cmd.or(ui.raw(Raw::Up(b), now, &s));
-        ui.raw(Raw::Up(Button::Ok), now, &s);
-        cmd
-    };
-    // Favourites is not one to delete.
-    assert_eq!(with_ok(&mut ui, Button::VolDown, 0), None);
-    ui.raw(Raw::Wheel(3), 0, &s);
-    assert_eq!(with_ok(&mut ui, Button::VolDown, 0), None);
+    browse(&mut ui, &s);
+    ui.raw(Raw::Wheel(20), 0, &s);
+    assert_eq!(ui.level().cursor, 1, "the row under the tracks");
+    assert_eq!(press(&mut ui, Button::Ok, 0, &s), None);
     assert_eq!(ui.toast(0), Some(Toast::Sure(2)));
     // Too late, the question comes again.
-    assert_eq!(with_ok(&mut ui, Button::VolDown, 5000), None);
-    let again = with_ok(&mut ui, Button::VolDown, 6000);
-    assert_eq!(again, Some(Command::Clear(2)));
-    assert_eq!(ui.toast(6000), Some(Toast::ListGone));
-    with_ok(&mut ui, Button::Power, 9000);
-    assert_eq!((ui.screen(), ui.adding()), (Screen::Music, Some(2)));
+    assert_eq!(press(&mut ui, Button::Ok, 5_000, &s), None);
+    assert_eq!(
+        press(&mut ui, Button::Ok, 5_500, &s),
+        Some(Command::Clear(2))
+    );
+    assert_eq!(ui.toast(5_500), Some(Toast::ListGone));
 }
 
 #[test]
-fn play_next_and_add_to_queue_from_a_track_row_and_now_playing() {
+fn play_next_and_up_next_take_a_track_or_an_album() {
     let v = library();
     let queued = [entry(EntryKind::Track, "Banana")];
     let s = state(Folder::whole("Music", 0, &v), &queued, &[]);
     let mut ui = Ui::new(0);
     browse(&mut ui, &s);
-    let with_ok = |ui: &mut Ui, b: Button, now: u32| {
-        ui.raw(Raw::Down(Button::Ok), now, &s);
-        let cmd = ui.raw(Raw::Down(b), now, &s);
-        assert_eq!(ui.raw(Raw::Up(b), now, &s), None);
-        assert_eq!(ui.raw(Raw::Up(Button::Ok), now, &s), None);
-        cmd
-    };
-    // A folder row queues nothing.
-    assert_eq!(with_ok(&mut ui, Button::VolUp, 0), None);
-    assert_eq!(ui.toast(0), None);
+    // A folder row has nothing to add.
+    tap(&mut ui, 2, 0, &s);
+    assert_eq!(ui.mode(), Mode::Play);
     ui.raw(Raw::Wheel(3), 0, &s);
-    assert_eq!(
-        with_ok(&mut ui, Button::VolUp, 10),
+    tap(&mut ui, 2, 10, &s);
+    let queue = |next| {
         Some(Command::Enqueue {
-            entry: 3,
-            next: true
+            entry: Some(3),
+            next,
         })
-    );
-    assert_eq!(ui.toast(10), Some(Toast::Queue(Queued::Next)));
+    };
+    assert_eq!(press(&mut ui, Button::Ok, 10, &s), queue(true));
+    press(&mut ui, Button::VolUp, 20, &s);
+    assert_eq!(ui.adding(), Some(UP_NEXT));
+    assert_eq!(press(&mut ui, Button::Ok, 20, &s), queue(false));
+    press(&mut ui, Button::VolUp, 30, &s);
+    assert_eq!(ui.adding(), Some(FAVOURITES));
     assert_eq!(
-        with_ok(&mut ui, Button::VolDown, 20),
-        Some(Command::Enqueue {
-            entry: 3,
-            next: false
-        })
+        press(&mut ui, Button::Ok, 30, &s),
+        Some(Command::Favourite(Some(3)))
     );
-    assert_eq!(ui.toast(20), Some(Toast::Queue(Queued::Added)));
-    assert_eq!(ui.screen(), Screen::Browse);
     // An album goes in whole; an artist or a folder does not.
     for (kind, takes) in [(EntryKind::Album, true), (EntryKind::Folder, false)] {
         let v: Vec<Entry> = (0..5).map(|_| entry(kind, "x")).collect();
         let s = state(Folder::whole("Music", 0, &v), &[], &[]);
-        ui.raw(Raw::Down(Button::Ok), 40, &s);
-        let cmd = ui.raw(Raw::Down(Button::VolUp), 40, &s);
-        ui.raw(Raw::Up(Button::VolUp), 40, &s);
-        ui.raw(Raw::Up(Button::Ok), 40, &s);
-        assert_eq!(cmd.is_some(), takes, "{kind:?}");
+        let mut ui = Ui::new(0);
+        browse(&mut ui, &s);
+        tap(&mut ui, 2, 40, &s);
+        assert_eq!(ui.mode() == Mode::Add, takes, "{kind:?}");
     }
     // A full queue says so and asks for nothing.
     let full: Vec<Entry> = (0..QUEUE).map(|_| entry(EntryKind::Track, "x")).collect();
     let s = state(Folder::whole("Music", 0, &v), &full, &[]);
-    assert_eq!(with_ok_full(&mut ui, &s), None);
-    assert_eq!(ui.toast(50), Some(Toast::Queue(Queued::Full)));
-}
-
-fn with_ok_full(ui: &mut Ui, s: &AppState) -> Option<Command> {
-    ui.raw(Raw::Down(Button::Ok), 50, s);
-    let cmd = ui.raw(Raw::Down(Button::VolUp), 50, s);
-    ui.raw(Raw::Up(Button::VolUp), 50, s);
-    ui.raw(Raw::Up(Button::Ok), 50, s);
-    cmd
+    press(&mut ui, Button::VolDown, 40, &s);
+    press(&mut ui, Button::VolDown, 40, &s);
+    assert_eq!(ui.adding(), Some(PLAY_NEXT));
+    assert_eq!(press(&mut ui, Button::Ok, 50, &s), None);
+    assert_eq!(ui.toast(50), Some(Toast::QueueFull));
 }
 
 #[test]
-fn the_queue_view_opens_from_now_playing_and_ok_plays_a_track() {
+fn the_queue_view_opens_from_track_info_and_ok_plays_a_track() {
     let v = library();
     let queued = [
         entry(EntryKind::Track, "One"),
@@ -530,38 +480,35 @@ fn the_queue_view_opens_from_now_playing_and_ok_plays_a_track() {
     ];
     let s = state(Folder::whole("Music", 0, &v), &queued, &[]);
     let mut ui = Ui::new(0);
-    press(&mut ui, Button::Ok, 0, &s);
-    ui.raw(Raw::Down(Button::Ok), 10, &s);
-    assert_eq!(ui.raw(Raw::Wheel(1), 20, &s), None);
-    ui.raw(Raw::Up(Button::Ok), 30, &s);
+    // Home's Now Playing row held: Track info, whose "Up next" row leads on.
+    ui.input(Input::Long(Button::Ok), 10, &s);
+    assert_eq!(ui.screen(), Screen::TrackInfo);
+    ui.raw(Raw::Wheel(1), 20, &s);
+    press(&mut ui, Button::Ok, 30, &s);
     assert_eq!(ui.screen(), Screen::Queue);
     ui.raw(Raw::Wheel(1), 40, &s);
-    // OK plays the row, on the Now Playing the list was opened from.
+    // OK plays the row, on Now Playing.
     let mut played = ui.clone();
     assert_eq!(
         press(&mut played, Button::Ok, 50, &s),
         Some(Command::PlayAhead(1))
     );
     assert_eq!(played.screen(), Screen::NowPlaying);
-    let mut hold = |button, at, s: &AppState| {
-        ui.raw(Raw::Down(Button::Ok), at, s);
-        let cmd = ui.raw(Raw::Down(button), at + 1, s);
-        ui.raw(Raw::Up(button), at + 2, s);
-        ui.raw(Raw::Up(Button::Ok), at + 3, s);
-        (cmd, ui.level().cursor)
-    };
-    // OK and Vol- take a queued one out, and leave one that was not.
-    let out = Some(Command::Unqueue(1));
-    assert_eq!(hold(Button::VolDown, 50, &s), (out, 0), "on a row still");
-    assert_eq!(hold(Button::VolUp, 55, &s).0, None);
+    // Add takes a queued one out, and nothing else.
+    tap(&mut ui, 1, 55, &s);
+    assert_eq!(ui.mode(), Mode::Add);
+    assert_eq!(
+        press(&mut ui, Button::Ok, 60, &s),
+        Some(Command::Unqueue(1))
+    );
     let rest = AppState { queued: 0, ..s };
-    assert_eq!(hold(Button::VolDown, 60, &rest).0, None);
-    let s = state(Folder::whole("Music", 0, &v), &[], &[]);
-    assert_eq!(hold(Button::VolDown, 65, &s).0, None);
-    assert_eq!(press(&mut ui, Button::Ok, 70, &s), None);
+    assert_eq!(press(&mut ui, Button::Ok, 65, &rest), None);
+    ui.tick(70, &rest);
+    assert_eq!(ui.mode(), Mode::Play);
     // The empty view says how to queue.
+    let empty = state(Folder::whole("Music", 0, &v), &[], &[]);
     let mut scene = Scene::default();
-    screens::build(&ui, &s, 70, &Fonts::NONE, &mut scene);
+    screens::build(&ui, &empty, 70, &Fonts::NONE, &mut scene);
     let texts: Vec<String> = scene
         .nodes()
         .filter_map(|n| match n.paint {
@@ -573,130 +520,6 @@ fn the_queue_view_opens_from_now_playing_and_ok_plays_a_track() {
         texts.contains(&"Nothing after this".to_string()),
         "{texts:?}"
     );
-    // Holding OK goes back to Now Playing.
-    ui.raw(Raw::Down(Button::Ok), 100, &s);
-    ui.tick(100 + OK_PRESS_MS, &s);
-    ui.raw(Raw::Up(Button::Ok), 900, &s);
-    assert_eq!(ui.screen(), Screen::NowPlaying);
-}
-
-#[test]
-fn ok_held_with_power_switches_lyrics_and_cover_on_now_playing() {
-    let v = library();
-    let s = state(Folder::whole("Music", 0, &v), &[], &[]);
-    let mut ui = Ui::new(0);
-    press(&mut ui, Button::Ok, 0, &s);
-    assert_eq!(ui.screen(), Screen::NowPlaying);
-    assert_eq!(ui.raw(Raw::Down(Button::Ok), 10, &s), None);
-    assert_eq!(ui.raw(Raw::Down(Button::Power), 20, &s), None);
-    assert_eq!(
-        ui.raw(Raw::Up(Button::Power), 40, &s),
-        Some(Command::SetLyrics(true))
-    );
-    assert_eq!(ui.toast(40), Some(Toast::Lyrics(true)));
-    assert_eq!(ui.raw(Raw::Up(Button::Ok), 50, &s), None);
-    assert!(!ui.locked(), "Power under OK does not lock");
-    assert_eq!(ui.screen(), Screen::NowPlaying);
-    // With lyrics on, the same chord turns them off.
-    let mut on = state(Folder::whole("Music", 0, &v), &[], &[]);
-    on.settings.lyrics = true;
-    ui.raw(Raw::Down(Button::Ok), 100, &on);
-    ui.raw(Raw::Down(Button::Power), 110, &on);
-    assert_eq!(
-        ui.raw(Raw::Up(Button::Power), 130, &on),
-        Some(Command::SetLyrics(false))
-    );
-    assert_eq!(ui.toast(130), Some(Toast::Lyrics(false)));
-    ui.raw(Raw::Up(Button::Ok), 140, &on);
-    // Power alone still locks, and elsewhere the chord does nothing.
-    assert_eq!(press(&mut ui, Button::Power, 200, &s), None);
-    assert!(ui.locked());
-    assert_eq!(press(&mut ui, Button::Power, 210, &s), None);
-    let mut ui = Ui::new(0);
-    ui.raw(Raw::Down(Button::Ok), 300, &s);
-    assert_eq!(ui.raw(Raw::Down(Button::Power), 310, &s), None);
-    ui.raw(Raw::Up(Button::Power), 320, &s);
-    ui.raw(Raw::Up(Button::Ok), 330, &s);
-    assert_eq!(ui.screen(), Screen::Home);
-    assert!(!ui.locked());
-}
-
-#[test]
-fn ok_and_power_held_mark_a_favourite_and_pressed_do_what_they_did() {
-    let mut g = Gestures::default();
-    let shift = |g: &mut Gestures, at| {
-        assert_eq!(g.raw(Raw::Down(Button::Ok), at), None);
-        assert_eq!(g.raw(Raw::Down(Button::Power), at + 50), None);
-    };
-    shift(&mut g, 0);
-    assert_eq!(g.tick(49 + POWER_PRESS_MS), None);
-    assert_eq!(g.tick(50 + POWER_PRESS_MS), Some(Input::HoldWithOk));
-    assert_eq!(g.tick(900), None, "once");
-    assert_eq!(g.raw(Raw::Up(Button::Power), 1000), None);
-    assert_eq!(g.raw(Raw::Up(Button::Ok), 1010), None);
-    // A press, whichever of the two is let go of first.
-    for (first, second) in [(Button::Power, Button::Ok), (Button::Ok, Button::Power)] {
-        shift(&mut g, 2000);
-        let press = Some(Input::WithOk(Button::Power));
-        assert_eq!(g.raw(Raw::Up(first), 2100), press);
-        assert_eq!(g.raw(Raw::Up(second), 2110), None);
-        assert_eq!(g.tick(4000), None);
-    }
-    // Neither key alone changed.
-    g.raw(Raw::Down(Button::Power), 5000);
-    let long = Some(Input::Long(Button::Power));
-    assert_eq!(g.tick(5000 + POWER_PRESS_MS), None);
-    assert_eq!(g.raw(Raw::Up(Button::Power), 5000 + POWER_PRESS_MS), long);
-
-    let v = library();
-    let s = state(Folder::whole("Music", 0, &v), &[], &[]);
-    let hold = |ui: &mut Ui| {
-        ui.raw(Raw::Down(Button::Ok), 0, &s);
-        ui.raw(Raw::Down(Button::Power), 0, &s);
-        let cmd = ui.tick(POWER_PRESS_MS, &s);
-        ui.raw(Raw::Up(Button::Power), POWER_PRESS_MS, &s);
-        ui.raw(Raw::Up(Button::Ok), POWER_PRESS_MS, &s);
-        cmd
-    };
-    let mut ui = Ui::new(0);
-    assert_eq!(hold(&mut ui), None, "Home has no track to mark");
-    browse(&mut ui, &s);
-    let track = v.iter().position(|e| e.kind == EntryKind::Track).unwrap();
-    if track > 0 {
-        assert_eq!(hold(&mut ui), None, "a folder is no track");
-    }
-    ui.raw(Raw::Wheel(track as i8), 3000, &s);
-    assert_eq!(hold(&mut ui), Some(Command::Favourite(Some(track))));
-    ui.marked(5000, Some(true));
-    assert_eq!(ui.toast(5000), Some(Toast::Favourite(Some(true))));
-}
-
-/// OK and Power never land in the same millisecond: OK alone must not go
-/// back while the other finger is on its way, whichever comes first.
-#[test]
-fn a_chord_with_power_is_told_from_a_hold_of_ok() {
-    let mut g = Gestures::default();
-    // OK first, Power as late as OK's own hold allows.
-    g.raw(Raw::Down(Button::Ok), 0);
-    assert_eq!(g.tick(OK_PRESS_MS - 1), None);
-    let down = OK_PRESS_MS - 1;
-    assert_eq!(g.raw(Raw::Down(Button::Power), down), None);
-    for now in down..down + POWER_PRESS_MS {
-        assert_eq!(g.tick(now), None, "at {now}");
-    }
-    assert_eq!(g.tick(down + POWER_PRESS_MS), Some(Input::HoldWithOk));
-    // Power first: OK counts after Power's time, not its own.
-    let mut g = Gestures::default();
-    g.raw(Raw::Down(Button::Power), 0);
-    g.raw(Raw::Down(Button::Ok), 5);
-    assert_eq!(g.tick(5 + POWER_PRESS_MS - 1), None);
-    assert_eq!(g.tick(5 + POWER_PRESS_MS), Some(Input::Long(Button::Ok)));
-    // Vol+ under OK seeks when it goes down, and never skips after.
-    let mut g = Gestures::default();
-    g.raw(Raw::Down(Button::Ok), 0);
-    let seek = Some(Input::WithOk(Button::VolUp));
-    assert_eq!(g.raw(Raw::Down(Button::VolUp), OK_PRESS_MS - 1), seek);
-    assert_eq!(g.tick(5_000), None);
 }
 
 /// The release of a key held long enough is a long press too, when no
@@ -714,11 +537,6 @@ fn a_late_tick_reads_a_hold_as_a_hold() {
         let up = Raw::Up(button);
         assert_eq!(g.raw(up, 4_999 + hold), Some(Input::Press(button)));
     }
-    let mut g = Gestures::default();
-    g.raw(Raw::Down(Button::Ok), 0);
-    g.raw(Raw::Down(Button::Power), 10);
-    let up = Raw::Up(Button::Power);
-    assert_eq!(g.raw(up, 10 + POWER_PRESS_MS), Some(Input::HoldWithOk));
 }
 
 struct NoCovers;
@@ -756,13 +574,13 @@ fn the_album_grid_scrolls_by_rows() {
     assert_eq!(at(&mut ui, -1), (0, 2), "a row back");
     assert_eq!(at(&mut ui, 40), (18, 25), "two albums in the last row");
     // A jump puts its row at the top, or the last rows on screen.
-    ui.raw(Raw::Down(Button::Ok), 100_000, &s);
+    tap(&mut ui, 1, 100_000, &s);
     ui.raw(Raw::Wheel(-12), 100_010, &s);
     assert_eq!((ui.level().top, ui.level().cursor), (12, 13));
     assert!(ui.letter().is_some());
     ui.raw(Raw::Wheel(9), 100_020, &s);
     assert_eq!((ui.level().top, ui.level().cursor), (18, 22));
-    ui.raw(Raw::Up(Button::Ok), 100_030, &s);
+    press(&mut ui, Button::Ok, 100_030, &s);
 
     // Nine cells and what is around them; none of the scene is dropped.
     let mut scene = Scene::default();
@@ -809,10 +627,8 @@ fn the_cursor_stays_on_its_song_as_tracks_play() {
     s.queue = Folder::whole("Up next", 0, &v);
     s.playing = Some(playing());
     let mut ui = Ui::new(0);
-    press(&mut ui, Button::Ok, 0, &s);
-    ui.raw(Raw::Down(Button::Ok), 10, &s);
-    ui.raw(Raw::Wheel(1), 20, &s);
-    ui.raw(Raw::Up(Button::Ok), 30, &s);
+    ui.raw(Raw::Wheel(3), 0, &s);
+    press(&mut ui, Button::Ok, 30, &s);
     ui.raw(Raw::Wheel(1), 400, &s);
     ui.raw(Raw::Wheel(1), 800, &s);
     ui.tick(900, &s);

@@ -14,9 +14,10 @@ use crate::state::{
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
-    ADD_Y, BT_ROWS, BtRow, CLOCK_ROWS, ClockRow, EQ_ROWS, EqMode, EqRow, HOME, HOME_SOUND,
-    HomeItem, LYRIC_PITCH, PlaylistRow, SETTINGS, Screen, SettingsItem, Toast, Ui, FAVOURITES, LISTS, PLAY_NEXT, UP_NEXT, addable, new_list, offers,
-    first_cell, list_len, scroll_offset,
+    ADD_Y, BT_ROWS, BtRow, CLOCK_ROWS, ClockRow, EQ_ROWS, EqMode, EqRow, FAVOURITES, HOME,
+    HOME_SOUND, HomeItem, LISTS, LYRIC_PITCH, PLAY_NEXT, PlaylistRow, SETTINGS, Screen,
+    SettingsItem, Toast, UP_NEXT, Ui, addable, first_cell, list_len, new_list, offers,
+    scroll_offset,
 };
 
 /// Soft focus's colours for one background.
@@ -995,9 +996,7 @@ pub fn browse_screens<'a>(
     fonts: &Fonts,
 ) {
     match ui.screen() {
-        Screen::TrackInfo => {
-            track_info(scene, state, ui.level().cursor, &ui.look(now, state))
-        }
+        Screen::TrackInfo => track_info(scene, state, ui.level().cursor, &ui.look(now, state)),
         screen => lists(scene, ui, state, screen, now, &menu_palette(state), fonts),
     }
 }
@@ -1284,11 +1283,27 @@ fn add_panel<'a>(
         _ => "OK adds",
     };
     let w = fonts.measure(Face::Body, does);
-    line(y + 34, PAD, wide, Label::Str(does), Face::Body, p.fg, Align::Left);
+    line(
+        y + 34,
+        PAD,
+        wide,
+        Label::Str(does),
+        Face::Body,
+        p.fg,
+        Align::Left,
+    );
     if let Some(what) = what {
         let label = Label::Str(what);
         let x = PAD + w + 5;
-        line(y + 34, x, wide - w - 5, label, Face::Body, p.dim, Align::Left);
+        line(
+            y + 34,
+            x,
+            wide - w - 5,
+            label,
+            Face::Body,
+            p.dim,
+            Align::Left,
+        );
     }
     line(
         y + 62,
@@ -1440,12 +1455,7 @@ fn list_screen<'a>(
         }
         Screen::Queue => {
             if ctx.len == 0 {
-                hint(
-                    scene,
-                    p,
-                    "Nothing after this",
-                    Some(HOW),
-                );
+                hint(scene, p, "Nothing after this", Some(HOW));
             } else {
                 rows(scene, &ctx, p, &state.queue, state.queued);
             }
@@ -2441,7 +2451,15 @@ fn player<'a>(
             fonts,
         );
         let small = Face::Small;
-        text(scene, FOOT, Label::Str(DONE), small, ink, Align::Center, Overflow::Clip);
+        text(
+            scene,
+            FOOT,
+            Label::Str(DONE),
+            small,
+            ink,
+            Align::Center,
+            Overflow::Clip,
+        );
         return;
     }
     art(scene, (ui, now), np, (ground, ink), p);
@@ -2458,9 +2476,25 @@ fn player<'a>(
         // The place in the track, large, in the words' stead.
         let at = Rect::new(12, 217, box_w, Face::Large.line_height());
         let l = Label::Buf(time(np.elapsed_ms));
-        text(scene, at, l, Face::Large, ink, Align::Center, Overflow::Clip);
+        text(
+            scene,
+            at,
+            l,
+            Face::Large,
+            ink,
+            Align::Center,
+            Overflow::Clip,
+        );
         let small = Face::Small;
-        text(scene, FOOT, Label::Str(DONE), small, ink, Align::Center, Overflow::Clip);
+        text(
+            scene,
+            FOOT,
+            Label::Str(DONE),
+            small,
+            ink,
+            Align::Center,
+            Overflow::Clip,
+        );
         let at = Rect::new(20 - KNOB, 264, 200 + 2 * KNOB, 12);
         return progress(scene, ui, state, np, now, at, (ground, ink));
     }
@@ -2963,7 +2997,15 @@ fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p
         if !shelf {
             let line = Rect::new(tile.x, tile.bottom(), tile.w, 15);
             let small = Face::Small;
-            text(scene, line, Label::Str(DONE), small, p.dim, Align::Center, Overflow::Clip);
+            text(
+                scene,
+                line,
+                Label::Str(DONE),
+                small,
+                p.dim,
+                Align::Center,
+                Overflow::Clip,
+            );
         }
         scene.push(
             tile,

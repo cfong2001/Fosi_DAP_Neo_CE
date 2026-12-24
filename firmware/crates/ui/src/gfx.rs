@@ -418,7 +418,6 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
         }
     }
 
-
     /// A 4-bit coverage mask (high nibble first, rows padded to a byte)
     /// with its top-left at (x, y), inked in `color`.
     pub fn mask(&mut self, x: i16, y: i16, w: u8, h: u8, data: &[u8], color: u16) {
