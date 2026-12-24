@@ -7,7 +7,7 @@
 //! the [`Clocks`] that returns, as stock's take theirs from its clock
 //! record (0x030064e0).
 
-use neo_hal_regs::{Bus, cru, grf, masked_write, scb, syst};
+use neo_hal_regs::{Bus, Reg, cru, grf, masked_write, scb, syst};
 use neo_link::{Codec, Format};
 
 const CRYSTAL_HZ: u32 = 24_000_000;
@@ -27,6 +27,34 @@ pub const I2C0_RESET: Line = Line(0x1A);
 pub const I2S1_GATES: [Line; 2] = [Line(0x0E), Line(0x96)];
 pub const I2S1_BUS_GATES: [Line; 4] = [Line(0x10), Line(0x12), Line(0x13), Line(0x82)];
 pub const I2S1_RESET: Line = Line(0x04);
+
+/// The clock gates at boot, one word a register (write enables in the high
+/// half, a set bit is off). Stock's own words (module 1, 0x0307d442): they
+/// stop the clocks of what the player does not use, and of what a driver
+/// opens when it starts. Stock also stops core 1's memories, its bus and
+/// the mailbox there and opens them before each decoder (0x0306ccdc);
+/// here those stay open, so their write enables are left out.
+const BOOT_GATES: [u32; 10] = [
+    0x7FFB_1FA0,
+    0xFFFF_CF9F,
+    0x0007_0007,
+    0x0200_0200,
+    0x08F0_08F0,
+    0x07EF_0606,
+    0xFFFF_EC00,
+    0xFFFF_4000,
+    0xFFFF_FCFE,
+    0x01FB_0000,
+];
+
+/// Stops every clock the player does not use, before any driver starts.
+pub fn stop_unused(bus: &mut impl Bus) {
+    let mut at = cru::CLKGATE[0].address();
+    for word in &BOOT_GATES {
+        bus.write(Reg::at(at), *word);
+        at += 4;
+    }
+}
 
 /// A wait shorter than a millisecond, which [`Bus`] cannot express.
 pub trait MicroDelay: Bus {

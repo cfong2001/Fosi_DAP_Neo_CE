@@ -394,6 +394,7 @@ extern "C" fn keys() {
 fn run(mut bus: Board) -> ! {
     // Power hold is the first step: the player stays on from here.
     pins::run(&mut bus, pins::INIT);
+    clock::stop_unused(&mut bus);
     // Before anything that times itself from a clock: stock's own clocks
     // for lossless playback, which it also runs at its cap.
     let clocks = clock::apply(&mut bus, clock::LOSSLESS);

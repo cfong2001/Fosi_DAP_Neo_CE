@@ -213,6 +213,18 @@ HARD_FAULT = 3
 WDT_CR, WDT_TORR, WDT_CRR = 0x40120000, 0x40120004, 0x4012000C
 WDT_IRQ, WDT_RESTART = 24, 0x76
 CRU_CLKGATE8, CRU_SOFTRST1, WDT_LINE = 0x401800A0, 0x401800C4, 1 << 15
+# The clock gates each block's registers need open, as stock numbers them:
+# CRU_CLKGATE register `line >> 4`, bit `line & 15`, set for off.
+CLKGATE0 = 0x40180080
+GATES = {I2S1: (0x82,), I2C0: (0x83,), UART1: (0x1D, 0x89), SARADC_DATA: (0x0A, 0x93),
+         WDT_CR: (0x8F,), 0x400F0000: (0x90,), MBOX: (0x92,), 0x40160000: (0x94,),
+         GPIO2_DR: (0x54,), 0x50010000: (0x53,), SDMMC: (0x6B,), EMMC: (0x6C,),
+         VOP: (0x7F,), DMAC: (0x7D,)}
+USB_GATES = (0x07, 0x6A)
+# What core 1 needs: its clock, HDRAM, HIRAM, its buses and the mailbox.
+CORE1_GATES = (0x02, *range(0x30, 0x39), *range(0x40, 0x44), 0x48, 0x49, 0x4A, 0x4C, 0x92)
+# What the I2S output needs to run: its source, its clocks and the codec PLL's.
+I2S_GATES = (0x0E, 0x10, 0x12, 0x13, 0x96)
 FRAME_REGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R12, UC_ARM_REG_LR)
 CHANNEL5 = 1 << 5
 SARADC_DATA, SARADC_CTRL = 0x400D0000, 0x400D0008
@@ -977,6 +989,13 @@ class Board:
             self.faults.append(f'{kind} of {size} bytes at {address:#010x}, not a register')
         if self.first_register is None:
             self.first_register = (address, self.bss_is_cleared())
+        usb = usb_model.USB <= address < usb_model.END
+        self._need(USB_GATES if usb else GATES.get(address & ~0xFFF, ()), f'{kind} at {address:#010x}')
+
+    def _need(self, lines, what):
+        shut = [f'{n:#04x}' for n in lines if self.word(CLKGATE0 + (n >> 4) * 4) >> (n & 15) & 1]
+        if shut:
+            self.faults.append(f'{what} with clock gates {", ".join(shut)} off')
 
     def _read_register(self, uc, offset, size, page):
         address = page + offset
@@ -1053,6 +1072,8 @@ class Board:
         self._on_register_write(address, value)
         if address == I2S_XFER and (value ^ self.word(I2S_XFER)) & 1:
             on = value & 1
+            if on:
+                self._need(I2S_GATES, 'the I2S output starts')
             self.audio_events.append((len(self.played), self.ms, 'tx on' if on else 'tx off',
                                       self.lrck() if on else None, self.words_per_frame() if on else None))
         if page == VOP:
@@ -1109,15 +1130,18 @@ class Board:
             return
         elif address == SYST_CVR:
             self.systick_count, self.countflag = 0, False
-        elif address in (CRU_CLKGATE8, CRU_SOFTRST1) and value >> 16 & WDT_LINE:
-            if address == CRU_CLKGATE8:
+        elif CLKGATE0 <= address < CLKGATE0 + 40:
+            mask = value >> 16
+            self.regs[address] = self.word(address) & ~mask | value & mask
+            if address == CRU_CLKGATE8 and mask & WDT_LINE:
                 self.wdt_gate = not value & WDT_LINE
-            else:
-                self.wdt_held = bool(value & WDT_LINE)
-                if self.wdt_held:
-                    self.wdt_left, self.wdt_stage = None, 0
-                    self.regs[WDT_CR] = self.regs[WDT_TORR] = 0
-                    self.pending &= ~(1 << WDT_IRQ)
+            return
+        elif address == CRU_SOFTRST1 and value >> 16 & WDT_LINE:
+            self.wdt_held = bool(value & WDT_LINE)
+            if self.wdt_held:
+                self.wdt_left, self.wdt_stage = None, 0
+                self.regs[WDT_CR] = self.regs[WDT_TORR] = 0
+                self.pending &= ~(1 << WDT_IRQ)
         elif address == WDT_CR and value & 1 and self.wdt_left is None and self.wdt_gate:
             self.wdt_left, self.wdt_stage = self._wdt_period(), 0
         elif address == WDT_CRR and value == WDT_RESTART and self.wdt_left is not None:
@@ -1213,6 +1237,7 @@ class Board:
                 self.core1.hold()
                 self.core1_events.append('hold')
             elif value == CORE1_RELEASE:
+                self._need(CORE1_GATES, 'core 1 starts')
                 self.core1.release()
                 self.core1_events.append(f'release {self.core1.program}')
 
