@@ -5,3 +5,6 @@ __pycache__/
 
 # Local tooling state
 .claude/
+
+# Built by .github/workflows/pages.yml
+docs/player.wasm

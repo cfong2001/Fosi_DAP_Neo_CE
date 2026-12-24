@@ -8,7 +8,7 @@
 mod common;
 
 use common::{Sparse, VOLUMES};
-use neo_fs::{BlockDevice, DirEntry, Error, Volume};
+use neo_fs::{BlockDevice, BlockWrite, DirEntry, Error, Volume};
 
 fn volume(name: &str) -> Sparse {
     Sparse::new(VOLUMES.iter().find(|v| v.0 == name).unwrap().1)
@@ -386,4 +386,77 @@ fn device_reads_count() {
     let mut b = [0u8; 512];
     dev.read(0, &mut b).unwrap();
     assert_eq!(&b[510..], &[0x55, 0xAA]);
+}
+
+/// Counts the reads that go to the device.
+struct Counted(Sparse, std::rc::Rc<std::cell::Cell<usize>>);
+
+impl BlockDevice for Counted {
+    type Error = <Sparse as BlockDevice>::Error;
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Self::Error> {
+        self.1.set(self.1.get() + 1);
+        self.0.read(lba, buf)
+    }
+}
+
+impl BlockWrite for Counted {
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Self::Error> {
+        self.0.write(lba, buf)
+    }
+}
+
+/// A sort of the index reads near the file's start and writes near its end
+/// by turns: neither walks the chain between them.
+#[test]
+fn a_step_to_and_fro_in_a_long_chain_costs_a_few_reads() {
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut vol = Volume::mount(Counted(volume("fat32_mbr"), reads.clone())).unwrap();
+    let mut file = vol.create(NAME).unwrap();
+    let stamp = |i: u64| [(i * 7 % 251) as u8; 512];
+    const SECTORS: u64 = 5_000;
+    for i in 0..SECTORS {
+        vol.write_at(&mut file, i * 512, &stamp(i)).unwrap();
+    }
+    let before = reads.get();
+    let mut back = [0u8; 512];
+    for i in 0..500 {
+        for at in [i * 3, SECTORS - 1 - i, i * 2_654_435_761 % SECTORS] {
+            vol.read_back(&mut file, at * 512, &mut back).unwrap();
+            assert_eq!(back, stamp(at), "sector {at}");
+        }
+    }
+    let each = (reads.get() - before) as f32 / 1_500.0;
+    assert!(each < 1.1, "{each} reads for a sector");
+}
+
+/// The same where the free clusters lie in holes, and the last of them
+/// before the first.
+#[test]
+fn a_chain_through_holes_reads_back_what_was_written() {
+    let mut vol = Volume::mount(volume("fat16_mbr")).unwrap();
+    let block = |n: u64, i: u64| [(n * 31 + i * 7 % 251) as u8; 512];
+    let name = |n: u64| -> [u8; 11] { format!("HOLE{n:03} BIN").into_bytes().try_into().unwrap() };
+    let put = |vol: &mut Volume<_>, n: u64, sectors: u64| {
+        let mut file = vol.create(&name(n)).unwrap();
+        for i in 0..sectors {
+            vol.write_at(&mut file, i * 512, &block(n, i)).unwrap();
+        }
+        let mut back = [0u8; 512];
+        for i in 0..2 * sectors {
+            let at = i * 2_654_435_761 % sectors;
+            vol.read_back(&mut file, at * 512, &mut back).unwrap();
+            assert_eq!(back, block(n, at), "file {n}, sector {at}");
+        }
+        vol.commit(file, sectors * 512).unwrap();
+    };
+    for n in 0..40 {
+        put(&mut vol, n, 1 + n % 23);
+    }
+    // Each written again leaves a hole where it was.
+    for n in (0..40).step_by(3) {
+        put(&mut vol, n, 1);
+    }
+    for n in 100..110 {
+        put(&mut vol, n, 700);
+    }
 }

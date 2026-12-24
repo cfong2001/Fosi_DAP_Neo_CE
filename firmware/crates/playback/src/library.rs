@@ -57,7 +57,7 @@ use neo_link::Codec;
 use neo_link::probe::probe;
 use neo_tags::{Source, Tags};
 
-use crate::catalog::{self, ALBUM_WORDS};
+use crate::catalog::{self, ALBUM_WORDS, Catalog};
 use crate::dsp::ReplayGain;
 
 /// Folders deeper than this are not walked.
@@ -78,9 +78,10 @@ const MAGIC: u32 = u32::from_le_bytes(*b"NIX2");
 /// the cover cache: header words 14 and 15 say where its region is and how
 /// long. 5 since the marks: the track table's records, and header words 16
 /// and 17. 6 since the catalog and the small covers: header words 18 to 22.
-/// 7 since the kept covers are 176 px, in larger slots. An index of another
+/// 7 since the kept covers are 176 px, in larger slots. 8 since
+/// the catalog has the songs. An index of another
 /// version is rebuilt.
-const VERSION: u32 = 7;
+const VERSION: u32 = 10;
 /// Bytes of the track table per track: the heap offset, the identity, the
 /// day (a FAT date, 0 for none), and two spare.
 pub const STAMP_BYTES: usize = 12;
@@ -408,7 +409,7 @@ fn bytes(words: &[u16]) -> &[u8] {
     unsafe { core::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 2) }
 }
 
-fn bytes_mut(words: &mut [u16]) -> &mut [u8] {
+pub(crate) fn bytes_mut(words: &mut [u16]) -> &mut [u8] {
     // SAFETY: as in `bytes`; any bytes are valid u16s.
     unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast(), words.len() * 2) }
 }
@@ -421,6 +422,30 @@ pub(crate) struct Sort {
     /// The end of the heap once it is built.
     end: usize,
     built: bool,
+}
+
+/// Puts `words[root]` where it goes in the heap `words[..end]`, the highest
+/// on top.
+pub(crate) fn sift(
+    words: &mut [u16],
+    mut root: usize,
+    end: usize,
+    order: &mut dyn FnMut(u16, u16) -> Ordering,
+) {
+    loop {
+        let mut child = 2 * root + 1;
+        if child >= end {
+            return;
+        }
+        if child + 1 < end && order(words[child], words[child + 1]) == Ordering::Less {
+            child += 1;
+        }
+        if order(words[root], words[child]) != Ordering::Less {
+            return;
+        }
+        words.swap(root, child);
+        root = child;
+    }
 }
 
 impl Sort {
@@ -440,22 +465,6 @@ impl Sort {
         sifts: usize,
         order: &mut dyn FnMut(u16, u16) -> Ordering,
     ) -> bool {
-        let mut sift = |words: &mut [u16], mut root: usize, end: usize| {
-            loop {
-                let mut child = 2 * root + 1;
-                if child >= end {
-                    return;
-                }
-                if child + 1 < end && order(words[child], words[child + 1]) == Ordering::Less {
-                    child += 1;
-                }
-                if order(words[root], words[child]) != Ordering::Less {
-                    return;
-                }
-                words.swap(root, child);
-                root = child;
-            }
-        };
         for _ in 0..sifts {
             if !self.built {
                 if self.root == 0 {
@@ -463,11 +472,11 @@ impl Sort {
                     continue;
                 }
                 self.root -= 1;
-                sift(words, self.root, self.end);
+                sift(words, self.root, self.end, order);
             } else if self.end > 1 {
                 self.end -= 1;
                 words.swap(0, self.end);
-                sift(words, 0, self.end);
+                sift(words, 0, self.end, order);
             } else {
                 return true;
             }
@@ -594,6 +603,16 @@ impl<'a> Index<'a> {
         for &p in list {
             self.push_order(usize::from(p));
         }
+    }
+
+    /// The play order: every song by its title, as `catalog` lists them.
+    /// False if the file failed.
+    pub fn set_songs(&mut self, card: &mut dyn Card, catalog: &Catalog) -> bool {
+        self.order = 0;
+        let (_, spare) = self.with_spare();
+        let songs = catalog.songs(card, spare);
+        self.order = songs.unwrap_or(0);
+        songs.is_some()
     }
 
     /// Where the track table starts in the index file: the header and the
@@ -1545,6 +1564,12 @@ pub struct Builder {
     albums: usize,
     album_count: usize,
     last_album: Option<u16>,
+    /// The folder, by its first cluster, and the hash of the name of the last
+    /// file's album.
+    last_name: (u32, u64),
+    /// The numbers of that album's tracks so far, disc and track in one, a
+    /// bit each; `None` before the first of the folder.
+    seen: Option<[u32; 4]>,
     top: usize,
     /// Bytes of cover cache to reserve after the heap, and of marks.
     cache: u64,
@@ -1597,6 +1622,8 @@ impl Builder {
             albums: h.fixed(),
             album_count: 0,
             last_album: None,
+            last_name: (0, 0),
+            seen: None,
             top: len,
             cache: 0,
             marks: 0,
@@ -1638,11 +1665,28 @@ impl Builder {
     }
 
     /// The album of (name, artist), added if new, with its texts on the
-    /// heap; `NONE` when full.
-    fn album(&mut self, a: &mut [u16], out: &mut dyn Out, texts: [&[u8]; 3]) -> u16 {
+    /// heap; `NONE` when full. A new one whose artist is only a track's, whose
+    /// `number` comes then, is the album of the file before it, in the same
+    /// folder, if the name is the same: a compilation, or a song with a
+    /// guest. That album having the number says it is another of the name.
+    fn album(
+        &mut self,
+        a: &mut [u16],
+        out: &mut dyn Out,
+        texts: [&[u8]; 3],
+        number: Option<u32>,
+    ) -> u16 {
         let [name, artist, genre] = texts;
         let mut hash = 0xcbf2_9ce4_8422_2325;
         fnv(&mut hash, name);
+        let named = (self.dir.location().map_or(0, |l| l[0]), hash);
+        if core::mem::replace(&mut self.last_name, named) != named {
+            self.seen = None;
+        }
+        let n = number.unwrap_or(0) as usize;
+        let (word, bit) = (n / 32 % 4, u32::from(n > 0) << (n % 32));
+        let joins =
+            number.is_some() && self.seen.is_some_and(|s| s[word] & bit == 0) && !name.is_empty();
         fnv(&mut hash, &[0xFF]);
         fnv(&mut hash, artist);
         let words = [
@@ -1653,13 +1697,11 @@ impl Builder {
         ];
         let base = self.albums;
         let same = |a: &[u16], i: usize| a[base + ALBUM_WORDS * i..][..4] == words;
-        if let Some(last) = self.last_album
-            && same(a, usize::from(last))
-        {
-            return last;
-        }
-        let id = match (0..self.album_count).rev().find(|&i| same(a, i)) {
+        let last = self.last_album.map(usize::from);
+        let mut known = last.into_iter().chain((0..self.album_count).rev());
+        let id = match known.find(|&i| same(a, i)) {
             Some(i) => i,
+            None if joins => self.last_album.unwrap_or(NONE).into(),
             None => {
                 let i = self.album_count;
                 let at = base + ALBUM_WORDS * i;
@@ -1679,7 +1721,10 @@ impl Builder {
                 i
             }
         } as u16;
-        self.last_album = Some(id);
+        if self.last_album.replace(id) != Some(id) {
+            self.seen = None;
+        }
+        self.seen.get_or_insert_default()[word] |= bit;
         id
     }
 
@@ -1871,7 +1916,16 @@ impl Builder {
                 };
                 let (title, album_name) = (tags.title.as_str(), tags.album.as_str());
                 let texts = [album_name, artist, tags.genre.as_str()].map(str::as_bytes);
-                let album = self.album(index.a, out, texts);
+                let number = tags
+                    .album_artist
+                    .is_empty()
+                    .then(|| match (tags.disc, tags.track) {
+                        (_, None | Some(0)) => 0,
+                        (disc, Some(track)) => {
+                            disc.unwrap_or(1).wrapping_mul(40).wrapping_add(track)
+                        }
+                    });
+                let album = self.album(index.a, out, texts, number);
                 let codec_index = Codec::ALL.iter().position(|&c| c == codec).unwrap_or(0);
                 let dir = self.dir.location().unwrap_or([0, 0]);
                 let key = match self.from.take() {
@@ -2076,8 +2130,9 @@ impl Builder {
         let mut at = align(index.h.heap + self.heap);
         index.h.albums = self.album_count;
         // What matters more comes first: a card short of room keeps that.
-        let catalog = if self.album_count > 0 {
-            catalog::region(self.album_count)
+        let songs = index.h.built.tracks as usize;
+        let catalog = if songs > 0 {
+            catalog::region(self.album_count, songs)
         } else {
             0
         };
@@ -2103,12 +2158,13 @@ impl Builder {
     }
 }
 
-/// Where the marks are in an index file whose first bytes are `head`, if
-/// it is of a version that keeps them there.
-pub fn marks_in(head: &[u8; HEAD_BYTES]) -> Option<u64> {
+/// Where the marks are in an index file whose first bytes are `head`, and
+/// their bytes, if it is of a version that keeps them there.
+pub fn marks_in(head: &[u8; HEAD_BYTES]) -> Option<(u64, u64)> {
     let w = |i: usize| word_of(head, i);
-    (w(0) == MAGIC && (5..=VERSION).contains(&w(1)) && u64::from(w(17)) == crate::marks::REGION)
-        .then(|| u64::from(w(16)))
+    let sizes = [crate::marks::REGION, crate::marks::REGION_BEFORE];
+    (w(0) == MAGIC && (5..=VERSION).contains(&w(1)) && sizes.contains(&w(17).into()))
+        .then(|| (w(16).into(), w(17).into()))
 }
 
 /// Where the small covers are in it, and their bytes, the same way.

@@ -252,7 +252,7 @@ def main():
                                               'OK (resume) to sound': resume}))
     p.settle()
     p.board.pins[OK_KEY] = 0        # held: back to Home's list
-    p.run(tl.LONG_PRESS_MS + 20)
+    p.run(tl.tp.OK_PRESS_MS + 20)
     p.board.pins[OK_KEY] = 1
     p.run(200)
     browse(p.board, 600)

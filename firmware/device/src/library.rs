@@ -41,7 +41,7 @@ use neo_hal::card::{self, Detect, Drive, SdCard};
 use neo_hal::mmc::Source;
 use neo_link::{Codec, Reader};
 use neo_playback::Queue;
-use neo_playback::catalog::{Catalog, Made, Making, Shelf};
+use neo_playback::catalog::{By, Catalog, Made, Making, Shelf};
 use neo_playback::dsp::ReplayGain;
 use neo_playback::library::{
     self, Builder, Card, Census, Counts, Found, Index, Item, Out, Scope, Step,
@@ -70,6 +70,8 @@ const CENSUS_STEP: usize = 96;
 const BUILD_STEP: usize = 4;
 /// Sectors of a directory read at once, through one multiple-block read.
 const DIR_SECTORS: usize = 8;
+/// Tracks put into a made list at a time.
+const KEEP: usize = 32;
 
 /// The buffer's tag, written at boot so a reader can find it in RAM.
 pub const MAGIC: [u8; 8] = *b"NEOLIST1";
@@ -480,6 +482,8 @@ struct Order {
     play_in: fn(&mut Library, Scope, usize, u32) -> usize,
     /// [`Library::open_album`].
     open_album: fn(&mut Library, u16),
+    /// [`Library::open_album_of`].
+    open_album_of: fn(&mut Library, usize) -> Option<(u16, u16)>,
     /// [`Library::play_playlist`].
     play_playlist: fn(&mut Library, u32, u32) -> Option<usize>,
     /// [`Library::playlist_stats`].
@@ -488,12 +492,18 @@ struct Order {
     reorder: fn(&mut Library, usize, u32) -> usize,
     /// [`Library::open_list`].
     open_list: fn(&mut Library, Auto),
+    /// [`Library::play_songs`].
+    play_songs: fn(&mut Library, usize, u32) -> usize,
     /// [`Library::play_list`].
     play_list: fn(&mut Library, Auto, usize, u32) -> usize,
     /// [`Library::count_favourites`].
     count_favourites: fn(&mut Library),
     /// [`Library::change_mark`].
     change_mark: fn(&mut Library, usize, Change) -> Option<Mark>,
+    /// [`Library::made_list`].
+    made_list: fn(&mut Library, u8, Option<usize>, bool) -> Option<bool>,
+    /// [`Library::clear_list`].
+    clear_list: fn(&mut Library, u8),
 }
 
 /// A change to a track's mark.
@@ -550,13 +560,17 @@ crate::overlay! {
         arrange: Library::arrange,
         play_in: Library::play_in,
         open_album: Library::open_album,
+        open_album_of: Library::open_album_of,
         play_playlist: Library::play_playlist,
         playlist_stats: Library::playlist_stats,
         reorder: Library::reorder,
         open_list: Library::open_list,
         play_list: Library::play_list,
+        play_songs: Library::play_songs,
         count_favourites: Library::count_favourites,
         change_mark: Library::change_mark,
+        made_list: Library::made_list,
+        clear_list: Library::clear_list,
     };
 }
 
@@ -662,6 +676,15 @@ pub fn open_album(id: u16) {
     ORDER.call(|t| (t.open_album)(library, id));
 }
 
+/// [`Library::open_album_of`] in the "order" overlay: outside the engine
+/// lock.
+pub fn open_album_of(position: usize) -> Option<(u16, u16)> {
+    let library = get_mut();
+    ORDER
+        .call(|t| (t.open_album_of)(library, position))
+        .flatten()
+}
+
 /// [`Library::play_in`] in the "order" overlay.
 pub fn play_in(scope: Scope, position: usize, seed: u32) -> usize {
     let library = get_mut();
@@ -710,6 +733,14 @@ pub fn play_list(list: Auto, row: usize, seed: u32) -> usize {
         .unwrap_or(0)
 }
 
+/// [`Library::play_songs`] in the "order" overlay.
+pub fn play_songs(position: usize, seed: u32) -> usize {
+    let library = get_mut();
+    ORDER
+        .call(|t| (t.play_songs)(library, position, seed))
+        .unwrap_or(0)
+}
+
 /// [`Library::count_favourites`] in the "order" overlay: outside the
 /// engine lock.
 pub fn count_favourites() {
@@ -724,6 +755,20 @@ pub fn change_mark(position: usize, change: Change) -> Option<Mark> {
     ORDER
         .call(|t| (t.change_mark)(library, position, change))
         .flatten()
+}
+
+/// [`Library::made_list`] in the "order" overlay: outside the engine lock.
+pub fn made_list(list: u8, track: Option<usize>, turn: bool) -> Option<bool> {
+    let library = get_mut();
+    ORDER
+        .call(|t| (t.made_list)(library, list, track, turn))
+        .flatten()
+}
+
+/// [`Library::clear_list`] in the "order" overlay: outside the engine lock.
+pub fn clear_list(list: u8) {
+    let library = get_mut();
+    ORDER.call(|t| (t.clear_list)(library, list));
 }
 
 /// The track that plays while the library comes up: the settings' last
@@ -830,7 +875,7 @@ enum Job {
 struct Carry {
     done: usize,
     from: Option<File>,
-    marks: Option<u64>,
+    marks: Option<(u64, u64)>,
     /// Where the old file's small covers are and how many slots they have,
     /// the slot being looked at, and the sectors of it copied and the slot
     /// they go to.
@@ -853,7 +898,10 @@ struct Staged {
     #[cfg(not(feature = "read-only"))]
     file: Option<neo_fs::NewFile>,
     stage: [(u64, [u8; 512]); 3],
-    /// A sector did not go to the card: the file is not committed.
+    /// The stage read last.
+    recent: usize,
+    /// A sector did not go to the card or did not come back from it, which
+    /// may have put names out of order: the file is not committed.
     failed: bool,
     /// The file's bytes once all of the build is written: the stages then
     /// hold sectors read back ([`Card`]).
@@ -865,6 +913,18 @@ impl Card for Staged {
         if let Store::Ram(_) = idx().store {
             return IdxCard.read(at, buf);
         }
+        // Whole sectors, which only the catalog reads, go past the stages.
+        #[cfg(not(feature = "read-only"))]
+        if at.is_multiple_of(512) && buf.len() >= 512 && buf.len().is_multiple_of(512) {
+            return match (self.file.as_mut(), volume()) {
+                (Some(file), Some(vol)) => {
+                    let read = vol.read_back(file, at, buf).is_ok();
+                    self.failed |= !read;
+                    read
+                }
+                _ => false,
+            };
+        }
         let mut done = 0;
         while done < buf.len() {
             let pos = at + done as u64;
@@ -872,7 +932,9 @@ impl Card for Staged {
             let slot = match self.stage.iter().position(|s| s.0 == sector) {
                 Some(slot) => slot,
                 None => {
-                    let slot = (sector % 3) as usize;
+                    // Not the one read last: a list and the names it
+                    // points at are read by turns.
+                    let slot = (self.recent + 1) % 3;
                     self.stage[slot].0 = 0;
                     #[cfg(not(feature = "read-only"))]
                     if let (Some(file), Some(vol)) = (self.file.as_mut(), volume()) {
@@ -882,11 +944,13 @@ impl Card for Staged {
                         }
                     }
                     if self.stage[slot].0 == 0 {
+                        self.failed = true;
                         return false;
                     }
                     slot
                 }
             };
+            self.recent = slot;
             let within = (pos % 512) as usize;
             let n = (512 - within).min(buf.len() - done);
             buf[done..done + n].copy_from_slice(&self.stage[slot].1[within..within + n]);
@@ -992,9 +1056,10 @@ pub enum Edit {
     Remove(u8),
 }
 
-/// Queue changes waiting for the player to settle: more than a listener
-/// makes between two passes of the main loop.
-const EDITS: usize = 4;
+/// Queue changes waiting for the player to settle: an album that fills the
+/// queue, and more besides than a listener makes between two passes of the
+/// main loop.
+const EDITS: usize = QUEUE + 4;
 
 const _: () = assert!(
     neo_ui::state::QUEUE == QUEUE,
@@ -1045,6 +1110,8 @@ pub struct Library {
     listed: usize,
     /// The favourites on the card, as last counted.
     favourites: u16,
+    /// The tracks of each made list, counted then too.
+    pub made: [u16; marks::MADE],
     catalog: Option<Catalog>,
 }
 
@@ -1082,6 +1149,7 @@ impl Library {
                 #[cfg(not(feature = "read-only"))]
                 file: None,
                 stage: [(0, [0; 512]); 3],
+                recent: 0,
                 failed: false,
                 sealed: None,
             },
@@ -1099,6 +1167,7 @@ impl Library {
             queue_serial: 0,
             listed: 0,
             favourites: 0,
+            made: [0; marks::MADE],
             catalog: None,
         });
     }
@@ -1440,7 +1509,7 @@ impl Library {
         ) else {
             return false;
         };
-        if carry.done == marks::SECTORS || file.allocated(vol) < at + len {
+        if carry.done == marks::ALL || file.allocated(vol) < at + len {
             return false;
         }
         if carry.done == 0 {
@@ -1461,7 +1530,9 @@ impl Library {
         }
         let within = 512 * carry.done as u64;
         let mut sector = [0u8; 512];
-        if let (Some(old), Some(from)) = (&mut carry.from, carry.marks) {
+        if let (Some(old), Some((from, len))) = (&mut carry.from, carry.marks)
+            && within < len
+        {
             old.seek(from + within);
             if vol.read(old, &mut sector).ok() != Some(512) {
                 sector.fill(0);
@@ -1733,6 +1804,7 @@ impl Library {
             (ScopeKind::Folder, ..) => self.index.set_scope(card, Scope::Folder, last),
             (ScopeKind::Album, ..) => self.index.set_scope(card, Scope::Album, last),
             (ScopeKind::Auto(list), ..) => self.order_list(list, last),
+            (ScopeKind::Songs, ..) => self.order_songs(last),
             _ => self.index.set_scope(card, Scope::All, last),
         };
         let s = &self.settings;
@@ -1969,11 +2041,15 @@ impl Library {
         self.marks_at().map(|_| self.favourites)
     }
 
-    /// Counts the favourites, 64 sectors, each in its own engine lock.
+    /// Counts the favourites and the made lists' tracks, 96 sectors, each in
+    /// its own engine lock.
     #[inline(never)]
     pub fn count_favourites(&mut self) {
         if let Some(at) = self.marks_at() {
             self.favourites = marks::favourites(&mut Shy, at);
+            for (list, n) in (0..).zip(&mut self.made) {
+                *n = marks::made(&mut Shy, at, list, &[]).0;
+            }
         }
     }
 
@@ -2000,6 +2076,26 @@ impl Library {
         // SAFETY: as in `listed`.
         let out = unsafe { &mut *LIST.0.get() };
         self.listed = self.index.album_tracks(&mut Shy, id, out);
+    }
+
+    /// Lists the album the track at `position` is on: its row among the
+    /// albums by name, and the track's among its own.
+    #[inline(never)]
+    pub fn open_album_of(&mut self, position: usize) -> Option<(u16, u16)> {
+        let (id, c) = (self.index.album_of(position)?, self.catalog?);
+        self.open_album(id);
+        let row = (0..c.albums).find(|&row| {
+            c.album(&mut Shy, By::Album, row.into())
+                .is_some_and(|a| a.id == id)
+        })?;
+        let mut tracks = self.listed().iter();
+        let at = tracks.position(|&p| position == p.into())?;
+        Some((row, at as u16))
+    }
+
+    /// The index is whole, and its arena free for a play order.
+    pub fn ready(&self) -> bool {
+        self.ready
     }
 
     /// The albums, artists and genres, if the index has them.
@@ -2034,6 +2130,28 @@ impl Library {
         (0..order.order_len())
             .find(|&i| order.order(i) == current)
             .or_else(|| self.index.set_scope(&mut IdxCard, Scope::Folder, current))
+    }
+
+    /// Plays every song by its title from the one at `position`.
+    #[inline(never)]
+    pub fn play_songs(&mut self, position: usize, seed: u32) -> usize {
+        self.settings.scope = ScopeKind::Songs;
+        let place = self.order_songs(Some(position));
+        let place = self.shuffled(place, seed);
+        self.splice(place)
+    }
+
+    /// The play order is every song by its title, or in library order from
+    /// an index without that: where `current` is in it.
+    fn order_songs(&mut self, current: Option<usize>) -> Option<usize> {
+        let songs = self
+            .catalog
+            .is_some_and(|c| self.index.set_songs(&mut Shy, &c));
+        if !songs {
+            return self.index.set_scope(&mut Shy, Scope::All, current);
+        }
+        let order = &self.index;
+        (0..order.order_len()).find(|&i| current.is_some() && order.order(i) == current)
     }
 
     /// What is kept of the track at `position`: inside the engine lock.
@@ -2089,6 +2207,85 @@ impl Library {
         None
     }
 
+    /// Queues the album listed, at the queue's head when `next`: its tracks
+    /// by themselves, since another list may be on show once the player
+    /// settles. False when the queue has no room for them all.
+    pub fn queue_listed(&mut self, next: bool) -> bool {
+        let waiting = self.edits.iter().flatten();
+        let puts = waiting.filter(|e| matches!(e, Edit::Put { .. })).count();
+        let room = QUEUE.saturating_sub(self.settings.queue.len() + puts);
+        let n = self.listed.min(room);
+        for i in 0..n {
+            // The next one goes in last.
+            let i = if next { n - 1 - i } else { i };
+            let position = self.listed()[i];
+            self.edit_queue(Edit::Put { position, next });
+        }
+        n == self.listed
+    }
+
+    /// Whether made list `list` has the track at library position `track`,
+    /// or with `None` every track of the album listed last. With `turn` it
+    /// first takes them in, or gives them up if it had them all. `None`
+    /// when the card cannot keep them or the list has no room for them all.
+    #[inline(never)]
+    pub fn made_list(&mut self, list: u8, track: Option<usize>, turn: bool) -> Option<bool> {
+        let region = self.marks_at()?;
+        let one = [track.unwrap_or(0) as u16];
+        let tracks = if track.is_some() {
+            &one[..]
+        } else {
+            self.listed()
+        };
+        let idents = |tracks: &[u16], out: &mut [u32; KEEP]| {
+            for (p, ident) in tracks.iter().zip(out) {
+                *ident = neo_rt::engine(|| self.index.ident(&mut IdxCard, usize::from(*p)))?;
+            }
+            Some(tracks.len())
+        };
+        let mut ids = [0; KEEP];
+        let mut found = 0;
+        for some in tracks.chunks(KEEP) {
+            let n = idents(some, &mut ids)?;
+            found += marks::made(&mut Shy, region, list, &ids[..n]).1;
+        }
+        let all = !tracks.is_empty() && found == tracks.len();
+        #[cfg(not(feature = "read-only"))]
+        if turn {
+            let held = usize::from(marks::made(&mut Shy, region, list, &[]).0);
+            if !all && held + tracks.len() - found > marks::PARTS * marks::SONGS {
+                return None;
+            }
+            let mut write = |at: u64, b: &[u8; 512]| neo_rt::engine(|| rewrite(at, b));
+            let mut kept = true;
+            for some in tracks.chunks(KEEP) {
+                let n = idents(some, &mut ids)?;
+                kept &= marks::change(&mut Shy, &mut write, region, list, &mut ids[..n], !all);
+            }
+            let n = marks::made(&mut Shy, region, list, &[]).0;
+            self.made[usize::from(list)] = n;
+            return kept.then_some(!all);
+        }
+        #[cfg(feature = "read-only")]
+        if turn {
+            return None;
+        }
+        Some(all)
+    }
+
+    /// Takes every track out of made list `list`: it is gone.
+    #[inline(never)]
+    pub fn clear_list(&mut self, list: u8) {
+        #[cfg(not(feature = "read-only"))]
+        if let Some(region) = self.marks_at() {
+            let mut write = |at: u64, b: &[u8; 512]| neo_rt::engine(|| rewrite(at, b));
+            marks::clear(&mut write, region, list);
+            self.made[usize::from(list)] = marks::made(&mut Shy, region, list, &[]).0;
+        }
+        #[cfg(feature = "read-only")]
+        let _ = list;
+    }
+
     /// What playlist `playlist` resolves to, leaving the order alone.
     #[inline(never)]
     pub fn playlist_stats(&mut self, playlist: u32) -> neo_playlist::Stats {
@@ -2119,6 +2316,7 @@ impl Library {
             ScopeKind::Folder => self.index.set_scope(card, Scope::Folder, Some(position)),
             ScopeKind::Album => self.index.set_scope(card, Scope::Album, Some(position)),
             ScopeKind::Auto(list) => self.order_list(list, Some(position)),
+            ScopeKind::Songs => self.order_songs(Some(position)),
             ScopeKind::All => self.index.set_scope(card, Scope::All, Some(position)),
         };
         let place = self.shuffled(place, seed);

@@ -63,7 +63,7 @@ BARS = (12, 268, 216, 44)
 # before it was 11 and 1.
 FRAME_MS, SLIDE_MS = 16, 120
 SLIDE_FRAMES = sum(240 * (1 - t / SLIDE_MS) ** 3 >= 1 for t in range(FRAME_MS, SLIDE_MS, FRAME_MS)) + 1
-HOLD_MS = test_play.LONG_PRESS_MS + 20
+HOLD_MS = test_play.OK_PRESS_MS + 20
 WITH_CARD = 20.0                    # ms, a frame with the card's waits in it
 
 
@@ -151,7 +151,7 @@ def lists(image, elf):
     dev = w.dev
     w.during('selection glides', lambda: dev.wheel(1))
     w.page('Music slides in', lambda: dev.ok(60))
-    w.during('to the folders', lambda: dev.wheel(3))
+    w.during('to the folders', lambda: dev.wheel(4))
     w.page('the folders slide in', lambda: dev.ok(60))
     w.during('to the folder', lambda: dev.wheel(1))
     w.page('a folder slides in', lambda: dev.ok(60))

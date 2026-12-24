@@ -312,7 +312,7 @@ class Player:
         frames, the cover and its theater ground included."""
         b = self.board
         b.pins[OK_KEY] = 0
-        self.run(LONG_PRESS_MS + 20)
+        self.run(tp.OK_PRESS_MS + 20)
         b.pins[OK_KEY] = 1
         self.run(40)
         self.tap(OK_KEY)

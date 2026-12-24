@@ -169,8 +169,15 @@ impl<'f> Run<'f> {
     }
 
     fn apply(&mut self, cmd: Command) {
-        if let Some(marked) = self.sim.apply(cmd) {
-            self.ui.marked(self.now, marked);
+        if let Some(answer) = self.sim.apply(cmd) {
+            match cmd {
+                Command::Keep { .. } => self.ui.kept(self.now, answer),
+                _ => self.ui.marked(self.now, answer),
+            }
+        }
+        if cmd == Command::OpenPlaying {
+            let row = self.sim.playing_row().unwrap_or(0);
+            self.ui.land(row as u16, self.now);
         }
     }
 
@@ -193,6 +200,7 @@ impl<'f> Run<'f> {
     /// Repaints what changed, as the device does, and gives the panel.
     pub fn frame(&mut self) -> &[u16] {
         self.sim.prepare(self.ui.eq_shown());
+        self.sim.look(&self.ui);
         let scene = Self::scene(
             &self.sim,
             &self.ui,

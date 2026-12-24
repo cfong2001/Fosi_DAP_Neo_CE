@@ -1,5 +1,7 @@
 # Flash review and recovery plan
 
+> This review is about the earlier build, byte patches on the stock V137 image, which ran on a player. The Rust firmware in this repository is different code and has not run on a player yet. The backup and recovery steps apply to both.
+
 **Status: first physical flash, full slot readback, boot and music playback pass.**
 Standard CE has booted on a physical DAP Neo, played music, displayed embedded
 album artwork and exposed the custom settings. Both written 13 MiB slot regions

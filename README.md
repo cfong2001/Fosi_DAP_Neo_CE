@@ -1,21 +1,48 @@
 # Fosi DAP Neo CE
 
-CE is a firmware for the Fosi Audio DAP Neo, written in Rust, from scratch, and from the register level up. It replaces the player's resident system image entirely. ~79,750 lines of new code was written for this project, with ~53,000 being Rust running as the system core. There are many benefits to this open source, ground up design, from performance to customizability to theming.
+CE is replacement software for the Fosi Audio DAP Neo, a small music player with a click wheel.
+It takes the place of the software Fosi ships, which this page calls stock.
+It plays more formats without a gap between songs, finds your music by artist, album, song, genre or folder, and lets you make playlists on the player itself.
 
-> **This image has not run on a player yet.** Flash it only to test it, on a unit whose recovery you have already proven. The steps are in [Testing it on a player](firmware/README.md#testing-it-on-a-player).
+> **Not ready to install.** This version has run only in emulation, on a computer that imitates the player's chips. It has never run on a real player. The photos further down show an older build, which was different code. If you are not a developer, wait for a release: installing needs a full backup of the player and a way back that you have tried, and there is no beginner's method yet. Developers find the steps in [Testing it on a player](firmware/README.md#testing-it-on-a-player).
+
+**Try it in your browser.** The [web page](https://cfong2001.github.io/Fosi_DAP_Neo_CE/) runs the player's own interface code, with made-up music and no sound. Turn the wheel with the mouse, a finger or the arrow keys.
+
+## How you use it
+
+| To | Do this |
+| --- | --- |
+| Move through a list | Turn the wheel |
+| Open something, or play and pause | Press OK |
+| Go back | Hold OK. Keep holding for Now Playing. Let go and hold again for Home, the main menu |
+| Change the volume | Press Vol+ or Vol-, or turn the wheel on Now Playing |
+| Skip a song | Hold Vol+ or Vol- |
+| Jump to the next letter of a list | Hold OK and turn the wheel |
+| Play a song next, or after those waiting | On the song, hold OK and tap Vol+, or Vol- |
+| See what plays next | On Now Playing, hold OK and turn right |
+| Make a playlist | Playlists, New playlist, then press OK on each album or song you want. OK on a cover adds the whole album. For one song, choose it under Songs, or hold OK and tap Vol+ on the cover to open the album. Hold OK and tap Power when you are done |
+| Change a playlist | In Playlists, on its name, hold OK and tap Power. OK adds what is selected, or takes it out if it is there |
+| Delete a playlist | In Playlists, on its name, hold OK and tap Vol-, twice. The songs stay on the card |
+| Mark a favourite | On the song, hold OK and Power together |
+| Lock the keys in a pocket | Tap Power |
+| Switch off | Hold Power for 2 seconds |
+
+Settings, Shortcuts shows these on the player.
+
+There are two versions, and you choose one when you install. The standard one, [`neo.img`](firmware/release/neo.img), shows albums as a grid of covers. The [album shelf](firmware/release/shelf/README.md) shows them as a row of spines that you turn through. All else is the same.
 
 ## What it gives you over stock
 
-| Area | Stock V137 | CE |
+| | Stock V137 | CE |
 | --- | --- | --- |
-| Track changes | Copies the decoder again and resets core 1 on every track, and silences the first three decoded buffers, up to about 279 ms for FLAC | Keeps the decoder loaded and joins tracks without a gap, even from FLAC to AAC |
-| Formats | No Opus | FLAC, WAV, ALAC, APE, DSD, MP3, AAC and HE-AAC, Ogg Vorbis, Opus and WMA, at seven rates from 32 to 192 kHz. Core 1 raises 8 to 24, 64 and 128 kHz files to one of those rates |
-| Ogg Vorbis | About 40 dB signal-to-noise against a reference decode | 85 dB or more, from Tremor at full precision |
 | Library | Lists file names, and case and accents split the sort | Browses by artist, album, genre or folder. Shows title tags, with the file name as a fallback. Sorts in natural order, so `Disc 2` comes before `Disc 10`. Holds up to 65,534 tracks |
-| Text | 1-bit fonts | Barlow SemiBold with 16 grey levels. Cyrillic and CJK names draw |
-| Playlists | No `.m3u` support | `.m3u` and `.m3u8` files appear under Playlists, after Favourites, Recently added and Most played |
-| Starting a track | Powers the DAC up at each start and waits 80 ms | Powers the DAC up at boot, muted, so no start waits |
-| EQ | No ReplayGain | 31 bands, 16 built-in curves and 8 of your own. ReplayGain, an automatic preamp and a 2 ms look-ahead limiter run on core 1. Crossfeed for headphones in three strengths. With both off, the output is the decoded PCM bit for bit |
+| Playlists | No `.m3u` support | Eight you make on the player, `.m3u` and `.m3u8` files from the card, and Favourites, Recently added and Most played |
+| Between songs | A gap of up to about 0.3 s | No gap, even from one format to another |
+| Starting a song | Waits 80 ms for the DAC to power up | Starts without that wait |
+| Formats | No Opus | FLAC, WAV, ALAC, APE, DSD, MP3, AAC and HE-AAC, Ogg Vorbis, Opus and WMA, from 8 to 192 kHz |
+| Sound | No levelling between songs | 31-band equalizer with 16 curves and 8 of your own, ReplayGain to level songs, and crossfeed for headphones. With all of them off, the music reaches the DAC unchanged |
+| Ogg Vorbis sound | About 40 dB signal-to-noise | 85 dB or more |
+| Text | Letters with jagged edges | Smooth letters. Cyrillic and Chinese, Japanese and Korean names draw |
 | Clock | No clock on V137 | The clock chip sets the status bar's time. Settings sets the date, the time and 12 or 24-hour time |
 
 CE also adds these, which stock V137 lacks:
@@ -23,7 +50,8 @@ CE also adds these, which stock V137 lacks:
 - **Resume.** At power-on the last track starts at the frame you last heard, with the same volume, EQ and queue.
 - **Up next.** OK held with the wheel on Now Playing shows every track still to come, the queued ones first. OK plays one now. In any list, OK held with Vol+ plays a track next, and OK held with Vol- queues it, up to 32 tracks.
 - **An album wall, or a shelf.** Albums show as a grid of their covers, kept on the card once made. A [second image](firmware/release/shelf/README.md) shows them as a shelf of spines that you turn through, for those who choose it when they flash.
-- **One hold to the player.** OK held goes back, and held on for a second it goes to Now Playing from anywhere. Artists, Albums, Genres and Folders open where you left them.
+- **One hold to the player.** OK held goes back, and held on for a second it goes to Now Playing from anywhere. Artists, Albums, Songs, Genres and Folders open where you left them.
+- **From the player to its album.** On Now Playing, hold OK and turn left for the album of the song, or right for what plays next.
 - **Favourites.** OK and Power held together mark a track. The marks and the play counts are kept on the card and survive a rescan.
 - **Jump by letter.** In a long list, OK held with the wheel jumps to the next or previous initial.
 - **Covers.** Baseline and progressive JPEG covers show with rounded corners. In theater mode the player takes its colour from the cover. Focus mode hides the controls after 5 s without input and shows the spectrum in their place, and the first key press already does what it says.
@@ -55,17 +83,19 @@ These photos show the Neo running the earlier binary-patch build:
 
 ## How it works
 
+CE is written in Rust from the register level up. The player's chip has two processor cores: core 0 is the system core, which runs CE itself, and core 1 decodes the music. A module is one numbered part of the update file.
+
 The firmware replaces module 0 of the stock V137 update package, the code that runs on the Neo's system core. It reuses the stock boot chain, the stock installer and stock's contract for the decoder core. Every byte outside modules 0, 39, 61 and 71 to 80 equals the stock image, and a gate checks that on every build.
 
-Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in 20 Rust crates. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
+Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in Rust. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
 
-The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `204d6426a873e0f75039fb6961efe249fc9c87b0372f8f785562c26918c21db2`. A clean build reproduces it byte for byte.
+The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `0923965d5d24d1a6f7bdb99e4e3305925d4c0e06b8fd0e27a00720a7013c08f3`. A clean build reproduces it byte for byte.
 
 ## The Rust port
 
 CE began as a set of byte patches on the stock V137 image. That build is retired. The Rust port replaces stock's system-core code with new code written from the register level up, so every feature is source you can read, test and change. The old patch build stays in commit [a790264](https://github.com/cfong2001/Fosi_DAP_Neo_CE/commit/a790264).
 
-Rust gives the port bounds-checked memory and no heap. The device binary is `no_std` and uses no crates from crates.io. All 20 crates build and test on a PC, so most of the firmware runs under `cargo test` before it reaches the emulator.
+Rust gives the port bounds-checked memory and no heap. The device binary is `no_std` and uses no crates from crates.io. All 21 crates build and test on a PC, so most of the firmware runs under `cargo test` before it reaches the emulator.
 
 ## Code size
 
@@ -110,7 +140,7 @@ The project wrote its own FLAC, DSD and WAV decoders and its own MP4 and Ogg rea
 | --- | --- | --- |
 | Module 0 | The system core's firmware: drivers, library, interface, player | [`firmware/device`](firmware/device), [`firmware/crates`](firmware/crates) |
 | Decoder programs | 10 programs for core 1, in modules 71 to 80, with the shared EQ, gain and limiter | [`firmware/core1`](firmware/core1) |
-| Overlays | 14 overlays run from RAM: update, EQ, lyrics, cover, USB, power, setup, browse, library, order, finish, save, boot and the USB chooser | [overlays](firmware/DESIGN.md#overlays) |
+| Overlays | 15 overlays run from RAM: player, update, EQ, lyrics, cover, USB, power, setup, browse, library, order, finish, save, boot and the USB chooser | [overlays](firmware/DESIGN.md#overlays) |
 | Interface assets | Fonts, icons and masks in an asset blob in module 61 | [`firmware/crates/ui-assets`](firmware/crates/ui-assets) |
 | Packer and gates | `pack.py`, `flash_gate.py`, `ram_map.py`, `overlay_link.py` | [`firmware/tools`](firmware/tools) |
 | Build inputs | The stock V137 image and the reverse-engineering notes the code cites | [`firmware/ref`](firmware/ref) |
@@ -135,8 +165,8 @@ All rows run in emulation. No row has run on a player.
 | --- | --- |
 | Image pin | `./build.sh --check` rebuilds the image and fails unless its hash equals [PINS.txt](firmware/PINS.txt) |
 | Flash gate | The image keeps every module outside 0, 39, 61 and 71 to 80 equal to stock ([flash_gate.py](firmware/tools/flash_gate.py)) |
-| RAM map | Each core 0 RAM region keeps its 1 KiB reserve, with 7,560 bytes free ([ram_map.py](firmware/tools/ram_map.py)) |
-| Host tests | 420 tests pass in `cargo test`, with `cargo fmt --check` and `clippy -D warnings` clean |
+| RAM map | Each core 0 RAM region keeps its 1 KiB reserve, with 6,432 bytes free ([ram_map.py](firmware/tools/ram_map.py)) |
+| Host tests | 458 tests pass in `cargo test`, with `cargo fmt --check` and `clippy -D warnings` clean |
 | Emulation suites | all scripts in [firmware/tests](firmware/tests) pass except one case in `test_flash_gate.py` (1 of 46), as on `dev`: one asset-blob case is not refused |
 | Stock oracle | 42 recorded stock routines replayed against the Rust drivers ([fixtures](firmware/crates/hal/tests/stock)) |
 | Fuzzing | 6 targets: covers, file systems, lyrics, paths, probe and tags ([fuzz](firmware/fuzz/fuzz_targets)) |

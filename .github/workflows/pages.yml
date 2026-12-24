@@ -1,0 +1,69 @@
+name: Web page
+
+# Compiles the player's interface to WebAssembly for docs/, drives it without
+# a browser, and publishes docs/ on a push to main. A pull request only builds
+# and checks it. See "Web page" in firmware/DESIGN.md.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - "docs/**"
+      - "firmware/crates/ui*/**"
+      - "firmware/tools/web_check.mjs"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build the player
+        working-directory: firmware
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --release --target wasm32-unknown-unknown -p neo-ui-web
+          cp target/wasm32-unknown-unknown/release/neo_ui_web.wasm ../docs/player.wasm
+
+      - name: Drive it
+        run: node firmware/tools/web_check.mjs
+
+      - name: No firmware image goes out with the page
+        run: test -z "$(find docs -type f -iname '*.img')"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    name: Publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v5
+      - id: deployment
+        uses: actions/deploy-pages@v4

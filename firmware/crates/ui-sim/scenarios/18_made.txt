@@ -1,0 +1,85 @@
+# A list made on the player: albums and songs put into it from the shelf, the
+# lists to choose from, and its place on Playlists.
+world Folders
+track Amber Rooms/01 Track.flac | Track 1 | Demonstration Ensemble | Amber Rooms | FLAC | 44100 16 900 27000000 240000 | 0
+track Blue Hour/01 Track.flac | Track 2 | The Long Quiet | Blue Hour | FLAC | 44100 16 900 27000000 240000 | 1
+track Cold Harbour/01 Track.flac | Track 3 | Ансамбль | Cold Harbour | FLAC | 44100 16 900 27000000 240000 | dawn.jpg
+track Drift/01 Track.flac | Track 4 | Demonstration Ensemble | Drift | FLAC | 44100 16 900 27000000 240000 | 
+track Ember Skyline/01 Track.flac | Track 5 | The Long Quiet | Ember Skyline | FLAC | 44100 16 900 27000000 240000 | 0
+track Far Shore/01 Track.flac | Track 6 | Ансамбль | Far Shore | FLAC | 44100 16 900 27000000 240000 | 1
+track Glass Garden/01 Track.flac | Track 7 | Demonstration Ensemble | Glass Garden | FLAC | 44100 16 900 27000000 240000 | 2
+track Half Light/01 Track.flac | Track 8 | The Long Quiet | Half Light | FLAC | 44100 16 900 27000000 240000 | dawn.jpg
+track Inland Sea/01 Track.flac | Track 9 | Ансамбль | Inland Sea | FLAC | 44100 16 900 27000000 240000 | 
+track Juniper/01 Track.flac | Track 10 | Demonstration Ensemble | Juniper | FLAC | 44100 16 900 27000000 240000 | 1
+track Kestrel/01 Track.flac | Track 11 | The Long Quiet | Kestrel | FLAC | 44100 16 900 27000000 240000 | 2
+track Low Tide/01 Track.flac | Track 12 | Ансамбль | Low Tide | FLAC | 44100 16 900 27000000 240000 | 3
+track Morning Static/01 Track.flac | Track 13 | Demonstration Ensemble | Morning Static | FLAC | 44100 16 900 27000000 240000 | dawn.jpg
+track Night Ferry/01 Track.flac | Track 14 | The Long Quiet | Night Ferry | FLAC | 44100 16 900 27000000 240000 | 1
+track Low Tide/02 Track.flac | Slack Water | Ансамбль | Low Tide | FLAC | 44100 16 900 27000000 240000 | 3
+shelf on
+motion on
+menu theater
+play 0
+wheel 2
+press ok                    # Playlists
+wheel 3
+shot made_new
+press ok                    # New playlist: Music
+wait 400
+shot made_music
+wheel 1
+press ok                    # Albums
+wheel 4
+wait 60
+shot made_rising
+wait 400
+shot made_shelf
+press ok                    # adds the album
+wait 60
+shot made_added
+wait 500
+shot made_has
+wheel 7
+wait 400
+press ok
+wait 500
+press volup
+press volup
+wait 100
+shot made_other
+press ok
+wait 500
+down ok
+press power
+up ok
+wait 400
+press ok
+wait 500
+down ok
+press power
+up ok
+wait 400
+shot made_album
+hold ok 500
+hold ok 500
+hold ok 500
+wait 400
+shot made_lists
+press ok
+wait 500
+shot made_open
+hold ok 500
+wait 3300
+shot made_change
+wait 3000
+shot made_delete
+down ok
+press voldown
+up ok
+wait 300
+shot made_sure
+down ok
+press voldown
+up ok
+wait 300
+shot made_deleted

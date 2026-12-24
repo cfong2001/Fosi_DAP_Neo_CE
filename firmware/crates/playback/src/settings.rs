@@ -23,11 +23,23 @@ pub const PATH: usize = 384;
 /// custom presets of at most 192, the queue and the rest.
 pub const MAX_BYTES: usize = 4096;
 
+/// The made lists ([`Auto::Made`]) as the file names them.
+const LISTS: [&str; crate::marks::MADE] = [
+    "list-1", "list-2", "list-3", "list-4", "list-5", "list-6", "list-7", "list-8",
+];
+
+fn made(value: &str) -> Option<ScopeKind> {
+    let n = LISTS.iter().position(|&l| l == value)?;
+    Some(ScopeKind::Auto(Auto::Made(n as u8)))
+}
+
 /// What the play order holds; [`crate::library::Scope`] without the
 /// index's record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopeKind {
     All,
+    /// Every song by its title.
+    Songs,
     Folder,
     Album,
     Playlist,
@@ -344,17 +356,17 @@ impl Settings {
         let version = lines
             .next()
             .and_then(|l| l.strip_prefix(MAGIC))
-            .and_then(|v| v.trim().parse::<u32>().ok());
+            .and_then(|v| int::<u32>(v.trim()));
         if version != Some(VERSION) {
             return;
         }
         for line in lines {
             let (key, value) = line.split_once(' ').unwrap_or((line, ""));
             let value = value.trim();
-            let tenths = || value.parse::<i16>().ok();
+            let tenths = || int::<i16>(value);
             match key {
                 "volume" | "bt-volume" => {
-                    if let Some(v) = value.parse::<u8>().ok().filter(|&v| v <= 120) {
+                    if let Some(v) = int::<u8>(value).filter(|&v| v <= 120) {
                         let own = key.len() > "volume".len();
                         *(if own { &mut s.bt_volume } else { &mut s.volume }) = v;
                     }
@@ -385,13 +397,14 @@ impl Settings {
                 "scope" => {
                     s.scope = match value {
                         "all" => ScopeKind::All,
+                        "songs" => ScopeKind::Songs,
                         "folder" => ScopeKind::Folder,
                         "album" => ScopeKind::Album,
                         "playlist" => ScopeKind::Playlist,
                         "favourites" => ScopeKind::Auto(Auto::Favourites),
                         "recent" => ScopeKind::Auto(Auto::Recent),
                         "most-played" => ScopeKind::Auto(Auto::Most),
-                        _ => s.scope,
+                        _ => made(value).unwrap_or(s.scope),
                     }
                 }
                 "playlist" => s.playlist = Path::new(value),
@@ -414,8 +427,8 @@ impl Settings {
                 }
                 "usb-eq" => s.usb_eq = on_off(value).unwrap_or(s.usb_eq),
                 "last" => s.last = Path::new(value),
-                "last-frame" => s.last_frame = value.parse().unwrap_or(0),
-                "order-seed" => s.order_seed = value.parse::<u64>().unwrap_or(0) as u32,
+                "last-frame" => s.last_frame = int(value).unwrap_or(0),
+                "order-seed" => s.order_seed = int::<i64>(value).unwrap_or(0) as u32,
                 "order-first" => s.order_first = Path::new(value),
                 "menu" | "player" => {
                     if let Some(i) = GROUNDS.iter().position(|&n| n == value) {
@@ -446,7 +459,7 @@ impl Settings {
                 "visualizer" => s.look.visualizer = on_off(value).unwrap_or(s.look.visualizer),
                 "lyrics" => s.look.lyrics = on_off(value).unwrap_or(s.look.lyrics),
                 "dac-filter" => {
-                    if let Some(f) = value.parse::<u8>().ok().filter(|&f| f < 5) {
+                    if let Some(f) = int::<u8>(value).filter(|&f| f < 5) {
                         s.look.dac_filter = f;
                     }
                 }
@@ -462,16 +475,16 @@ impl Settings {
                     }
                 }
                 "brightness" => {
-                    if let Some(b) = value.parse::<u8>().ok().filter(|b| (1..=100).contains(b)) {
+                    if let Some(b) = int::<u8>(value).filter(|b| (1..=100).contains(b)) {
                         s.look.brightness = b;
                     }
                 }
-                "screen-off" => s.look.screen_off_s = value.parse().unwrap_or(s.look.screen_off_s),
-                "power-off" => s.look.power_off_min = value.parse().unwrap_or(s.look.power_off_min),
+                "screen-off" => s.look.screen_off_s = int(value).unwrap_or(s.look.screen_off_s),
+                "power-off" => s.look.power_off_min = int(value).unwrap_or(s.look.power_off_min),
                 "bt-auto-off" => {
                     s.look.bt_auto_off = match value {
                         "never" => 0,
-                        v => v.parse().unwrap_or(s.look.bt_auto_off),
+                        v => int(v).unwrap_or(s.look.bt_auto_off),
                     }
                 }
                 "bluetooth" => s.look.bluetooth = on_off(value).unwrap_or(s.look.bluetooth),
@@ -480,10 +493,10 @@ impl Settings {
                 "queue" => {
                     let mut words = value.split_whitespace();
                     let mut q = Queued::EMPTY;
-                    q.index = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
+                    q.index = words.next().and_then(int).unwrap_or(0);
                     for w in words {
-                        match w.parse::<u16>() {
-                            Ok(p) if q.insert(q.len(), p) => {}
+                        match int(w) {
+                            Some(p) if q.insert(q.len(), p) => {}
                             _ => break,
                         }
                     }
@@ -552,12 +565,14 @@ impl Settings {
         };
         let scope = match self.scope {
             ScopeKind::All => "all",
+            ScopeKind::Songs => "songs",
             ScopeKind::Folder => "folder",
             ScopeKind::Album => "album",
             ScopeKind::Playlist => "playlist",
             ScopeKind::Auto(Auto::Favourites) => "favourites",
             ScopeKind::Auto(Auto::Recent) => "recent",
             ScopeKind::Auto(Auto::Most) => "most-played",
+            ScopeKind::Auto(Auto::Made(n)) => LISTS[usize::from(n) % LISTS.len()],
         };
         let repeat = match self.repeat {
             Repeat::Off => "off",
@@ -652,12 +667,36 @@ impl Settings {
     }
 }
 
+/// A whole number that fits a `T`: one parser for them all, where the core
+/// library's is code again for each. The digits wrap at 64 bits.
+fn int<T: TryFrom<i64>>(text: &str) -> Option<T> {
+    fn digits(text: &str) -> Option<i64> {
+        let (minus, digits) = match text.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        if digits.is_empty() {
+            return None;
+        }
+        let mut n = 0i64;
+        for b in digits.bytes() {
+            let d = b.wrapping_sub(b'0');
+            if d > 9 {
+                return None;
+            }
+            n = n.wrapping_mul(10).wrapping_add(d.into());
+        }
+        Some(if minus { n.wrapping_neg() } else { n })
+    }
+    T::try_from(digits(text)?).ok()
+}
+
 /// 31 gains in tenths of a dB, clamped; `None` unless all 31 are there.
 fn gains(value: &str) -> Option<[i16; 31]> {
     let mut gains = [0i16; 31];
     let mut words = value.split_whitespace();
     for g in gains.iter_mut() {
-        let v = words.next()?.parse::<i16>().ok()?;
+        let v = int::<i16>(words.next()?)?;
         *g = v.clamp(-neo_eq::MAX_GAIN, neo_eq::MAX_GAIN);
     }
     Some(gains)
@@ -665,7 +704,7 @@ fn gains(value: &str) -> Option<[i16; 31]> {
 
 /// `eq-custom-N name: gains`, N from 1 to [`SLOTS`]: the slot and preset.
 fn custom(key: &str, value: &str) -> Option<(usize, Custom)> {
-    let n = key.strip_prefix("eq-custom-")?.parse::<usize>().ok()?;
+    let n = int::<usize>(key.strip_prefix("eq-custom-")?)?;
     let slot = n.checked_sub(1).filter(|&s| s < SLOTS)?;
     let (name, rest) = value.split_once(':')?;
     let name = Name::new(name);

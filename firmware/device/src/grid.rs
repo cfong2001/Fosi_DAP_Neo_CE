@@ -1,6 +1,6 @@
 //! The album grid's covers: twelve small ones (`neo_core::tile`) in COVER,
-//! the nine on screen and a row more. The player's cover gives COVER up
-//! while the grid shows and is read again after.
+//! the nine on screen and a row more, or the one of the album opened. The
+//! player's cover gives COVER up while they show and is read again after.
 //!
 //! A cover comes from its slot in the index file (`neo_cover::thumb`), or
 //! the first time from the album's first track: decoded into the part of
@@ -70,6 +70,8 @@ pub struct Tiles {
     list: (super::Place, u32),
     /// The row each place holds, and what is known of its cover.
     held: [(usize, State); HELD],
+    /// The row of the album opened.
+    only: Option<usize>,
     /// The first row on screen, and whether the last move went up.
     first: usize,
     up: bool,
@@ -84,6 +86,7 @@ impl Tiles {
         on: false,
         list: (super::Place::Folder(0), 0),
         held: [(usize::MAX, State::Coming); HELD],
+        only: None,
         first: 0,
         up: false,
         serial: 0,
@@ -115,8 +118,13 @@ impl Tiles {
     /// The rows wanted, those on screen first; the row of the grid the last
     /// move went toward after them.
     fn wanted(&self, len: usize) -> impl Iterator<Item = usize> + use<> {
-        let shown = self.first..self.first + SHOWN;
-        let next = if self.up {
+        let (shown, len) = match self.only {
+            Some(row) => (row..row + 1, row + 1),
+            None => (self.first..self.first + SHOWN, len),
+        };
+        let next = if self.only.is_some() {
+            0..0
+        } else if self.up {
             self.first.saturating_sub(ACROSS)..self.first
         } else {
             shown.end..shown.end + ACROSS
@@ -177,12 +185,12 @@ unsafe fn slot_of(row: usize) -> &'static mut [u8; SLOT] {
 }
 
 impl View {
-    /// Whether the album grid shows. As it comes up it takes COVER from the
+    /// Whether the album grid shows, or an album from it. As it comes up it takes COVER from the
     /// player's cover; as it goes it drops what it had under way.
     pub(super) fn follow_grid(&mut self) -> bool {
-        let on = self.ui.screen() == neo_ui::Screen::Browse
-            && !self.ui.locked()
-            && self.m.browser.albums();
+        let album = super::albums_of(self.m.browser.place)
+            .filter(|_| self.ui.screen() == neo_ui::Screen::Browse && !self.ui.locked());
+        let on = album.is_some();
         let list = (self.m.browser.place, self.m.changes);
         if on != self.m.tiles.on || on && list != self.m.tiles.list {
             self.m.job = None;
@@ -200,7 +208,8 @@ impl View {
         if on {
             let first = usize::from(self.ui.level().top);
             let tiles = &mut self.m.tiles;
-            if first != tiles.first {
+            tiles.only = album.and_then(|(_, row)| Some(row?.into()));
+            if tiles.only.is_none() && first != tiles.first {
                 (tiles.up, tiles.first) = (first < tiles.first, first);
             }
             // A cover that left the screen as it was made waits for its

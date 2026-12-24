@@ -15,7 +15,7 @@ pub const BODY: Metrics = Metrics { ascent: 16, line_height: 20 };
 /// Barlow SemiBold 34 px: 15 glyphs, 2199 bytes of coverage.
 pub const LARGE: Metrics = Metrics { ascent: 34, line_height: 41 };
 
-/// Barlow SemiBold 22 px: 39 glyphs, 3160 bytes of coverage.
+/// Barlow SemiBold 22 px: 44 glyphs, 3648 bytes of coverage.
 pub const TITLE: Metrics = Metrics { ascent: 22, line_height: 27 };
 
 /// Resource 155 (CE), 11x22.
@@ -76,12 +76,16 @@ pub const TILE_ALBUM: Icon = Icon { width: 12, height: 12, offset: 2640 };
 pub const TILE_GENRE: Icon = Icon { width: 12, height: 12, offset: 2712 };
 /// Drawn by tools/gen_ui_assets.py, 12x12.
 pub const TILE_FOLDER: Icon = Icon { width: 12, height: 12, offset: 2784 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_SHUFFLE: Icon = Icon { width: 12, height: 12, offset: 2856 };
+/// Drawn by tools/gen_ui_assets.py, 12x12.
+pub const TILE_ADD: Icon = Icon { width: 12, height: 12, offset: 2928 };
 /// Drawn by tools/gen_ui_assets.py, 7x12.
-pub const BACK: Icon = Icon { width: 7, height: 12, offset: 2856 };
+pub const BACK: Icon = Icon { width: 7, height: 12, offset: 3000 };
 /// Drawn by tools/gen_ui_assets.py, 22x22.
-pub const SHADOW_CORNER: Icon = Icon { width: 22, height: 22, offset: 2904 };
+pub const SHADOW_CORNER: Icon = Icon { width: 22, height: 22, offset: 3048 };
 /// Drawn by tools/gen_ui_assets.py, 12x1.
-pub const SHADOW_EDGE: Icon = Icon { width: 12, height: 1, offset: 3146 };
+pub const SHADOW_EDGE: Icon = Icon { width: 12, height: 1, offset: 3290 };
 
 /// The cover shadow's reach past the cover, its drop, and the cover's
 /// corner radius it was drawn for.
@@ -89,4 +93,4 @@ pub const SHADOW: u8 = 12;
 pub const SHADOW_DROP: u8 = 4;
 pub const SHADOW_RADIUS: u8 = 10;
 /// Bytes of the blob, for the room the device keeps for it.
-pub const BLOB_LEN: usize = 38736;
+pub const BLOB_LEN: usize = 39416;

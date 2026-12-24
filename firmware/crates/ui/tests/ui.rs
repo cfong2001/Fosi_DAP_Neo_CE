@@ -1,7 +1,9 @@
 //! Navigation, focus-mode and scroll timing, long presses, the lock,
 //! theater colours and the retained model, through the public API.
 
-use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, POWER_OFF_MS, POWER_PRESS_MS, Raw};
+use neo_ui::input::{
+    Button, Gestures, Input, LONG_PRESS_MS, OK_PRESS_MS, POWER_OFF_MS, POWER_PRESS_MS, Raw,
+};
 use neo_ui::scene::{Paint, Retained, Scene, render};
 use neo_ui::screens::{self, ART, ROW};
 use neo_ui::state::{
@@ -106,7 +108,10 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
         eq: EQ,
         playlists: &[],
         favourites: Some(0),
-        tags: Some([3, 4, 2]),
+        made: [0; 8],
+        opened: None,
+        has: None,
+        tags: Some([3, 4, 12, 2]),
         check: Default::default(),
         volume: 50,
         sleep_min: None,
@@ -343,7 +348,7 @@ fn wheel_moves_the_cursor_within_the_list_and_keeps_it_visible() {
     assert_eq!(ui.screen(), Screen::Home);
     ui.raw(Raw::Wheel(1), 0, &s);
     press(&mut ui, Button::Ok, 0, &s);
-    ui.raw(Raw::Wheel(3), 0, &s);
+    ui.raw(Raw::Wheel(4), 0, &s);
     assert_eq!(press(&mut ui, Button::Ok, 0, &s), Some(Command::BrowseRoot));
     assert_eq!(ui.screen(), Screen::Browse);
     ui.raw(Raw::Wheel(-3), 0, &s);
@@ -444,7 +449,7 @@ fn settings_screens_open_on_the_current_choice_and_set_it() {
     // OK commits the row and goes back.
     assert_eq!(press(&mut ui, Button::Ok, 0, &s), Some(Command::SetEq(0)));
     assert_eq!(ui.screen(), Screen::Settings);
-    ui.raw(Raw::Wheel(1), 0, &s);
+    ui.raw(Raw::Wheel(3), 0, &s);
     press(&mut ui, Button::Ok, 0, &s);
     assert_eq!((ui.screen(), ui.level().cursor), (Screen::DacFilter, 2));
     ui.raw(Raw::Wheel(2), 0, &s);
@@ -470,7 +475,7 @@ fn settings_screens_open_on_the_current_choice_and_set_it() {
         press(&mut ui, Button::Ok, 0, &s),
         Some(Command::SetPlayer(Ground::Dark))
     );
-    ui.raw(Raw::Wheel(7), 0, &s); // Crossfeed, a step on each press
+    ui.raw(Raw::Wheel(6), 0, &s); // Crossfeed, a step on each press
     assert_eq!(
         press(&mut ui, Button::Ok, 0, &s),
         Some(Command::SetCrossfeed(Crossfeed::Light))
@@ -495,14 +500,14 @@ fn presses_are_short_until_held_long_enough() {
     let mut g = Gestures::default();
     assert_eq!(g.raw(Raw::Down(Button::Ok), 0), None);
     assert_eq!(
-        g.raw(Raw::Up(Button::Ok), LONG_PRESS_MS - 1),
+        g.raw(Raw::Up(Button::Ok), OK_PRESS_MS - 1),
         Some(Input::Press(Button::Ok))
     );
     g.raw(Raw::Down(Button::Ok), 1_000);
-    assert_eq!(g.tick(1_000 + LONG_PRESS_MS - 1), None);
+    assert_eq!(g.tick(1_000 + OK_PRESS_MS - 1), None);
     assert_eq!(g.holding(1_000 + 200), Some((Button::Ok, 200)));
-    assert_eq!(g.tick(1_000 + LONG_PRESS_MS), Some(Input::Long(Button::Ok)));
-    assert_eq!(g.tick(1_000 + 2 * LONG_PRESS_MS), None, "fires once");
+    assert_eq!(g.tick(1_000 + OK_PRESS_MS), Some(Input::Long(Button::Ok)));
+    assert_eq!(g.tick(1_000 + 2 * OK_PRESS_MS), None, "fires once");
     assert_eq!(g.raw(Raw::Up(Button::Ok), 3_000), None, "release is silent");
     assert_eq!(g.raw(Raw::Wheel(-2), 3_000), Some(Input::Wheel(-2)));
 }
@@ -748,9 +753,9 @@ fn the_neo_keys_alone_reach_every_screen() {
     let mut ui = Ui::new(0);
     let hold = |ui: &mut Ui, now: u32| {
         assert_eq!(ui.raw(Raw::Down(Button::Ok), now, &s), None);
-        let cmd = ui.tick(now + LONG_PRESS_MS, &s);
+        let cmd = ui.tick(now + OK_PRESS_MS, &s);
         assert_eq!(
-            ui.raw(Raw::Up(Button::Ok), now + LONG_PRESS_MS + 10, &s),
+            ui.raw(Raw::Up(Button::Ok), now + OK_PRESS_MS + 10, &s),
             None
         );
         cmd
@@ -1019,7 +1024,7 @@ fn the_preset_list_auditions_the_row_at_rest_and_restores_on_back() {
     // A long OK does the same.
     press(&mut ui, Button::Ok, 3000, &s);
     ui.raw(Raw::Down(Button::Ok), 3100, &s);
-    assert_eq!(ui.tick(3100 + LONG_PRESS_MS, &s), Some(Command::RestoreEq));
+    assert_eq!(ui.tick(3100 + OK_PRESS_MS, &s), Some(Command::RestoreEq));
     ui.raw(Raw::Up(Button::Ok), 4000, &s);
     assert_eq!(ui.screen(), Screen::Settings);
 }
@@ -1233,4 +1238,134 @@ fn self_check_code_packs_verdicts_battery_clock_bluetooth_dac_and_restart() {
     let code = c.code();
     assert_eq!(code, [0x657A, 3_912, 0x3C81, 0x4190, 0x5A3C]);
     assert_eq!(SelfCheck::from_code(code), c);
+}
+
+#[test]
+fn a_list_of_taller_rows_opens_with_its_row_on_screen() {
+    let many: Vec<Entry> = (0..30).map(|_| entries()[0]).collect();
+    let mut s = state(&many, 0, None);
+    let mut ui = Ui::new(0);
+    ui.raw(Raw::Wheel(1), 0, &s);
+    press(&mut ui, Button::Ok, 0, &s); // Music
+    let mut open = |wheel: i8, mixed: bool, down: i8, now: u32| {
+        s.library.mixed = !mixed; // the list before, until the command ran
+        ui.raw(Raw::Wheel(wheel), now, &s);
+        press(&mut ui, Button::Ok, now, &s);
+        s.library.mixed = mixed;
+        ui.tick(now + 20, &s);
+        let level = *ui.level();
+        assert!(
+            level.cursor < level.top + if mixed { 6 } else { 7 },
+            "{level:?}"
+        );
+        for i in 0..down {
+            ui.raw(Raw::Wheel(1), now + 1000 + 400 * i as u32, &s);
+        }
+        let row = ui.level().cursor;
+        press(&mut ui, Button::Back, now + 9000, &s);
+        (level.cursor, row)
+    };
+    assert_eq!(open(2, true, 6, 0), (0, 6)); // Songs
+    assert_eq!(open(1, false, 0, 10_000), (0, 0)); // Genres
+    assert_eq!(open(-1, true, 0, 20_000).0, 6); // Songs, where it was
+}
+
+/// Closed, as in a pocket, a hold of Power only opens the player.
+#[test]
+fn a_hold_of_power_switches_bluetooth_only_when_open() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    let long = Input::Long(Button::Power);
+    assert_eq!(ui.input(long, 0, &s), Some(Command::ToggleBluetooth));
+    ui.input(Input::Press(Button::Power), 100, &s);
+    assert!(ui.locked());
+    assert_eq!(ui.input(long, 200, &s), None);
+    assert!(!ui.locked());
+}
+
+#[test]
+fn a_run_of_seeks_grows() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    open_player(&mut ui, 0, &s);
+    let steps: Vec<_> = (0..10)
+        .map(|i| ui.input(Input::WithOk(Button::VolUp), 5_000 + 300 * i, &s))
+        .collect();
+    let of = |s| Some(Command::Seek(s));
+    assert_eq!(steps[..3], [of(10); 3]);
+    assert_eq!(steps[3..8], [of(30); 5]);
+    assert_eq!(steps[8..], [of(60); 2]);
+    // Another run starts small.
+    assert_eq!(ui.input(Input::WithOk(Button::VolUp), 12_000, &s), of(10));
+}
+
+#[test]
+fn a_low_battery_is_said_once_at_each_level() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    let mut said = |percent, charging, now| {
+        s.battery = Some(Battery { percent, charging });
+        ui.input(Input::Wheel(1), now, &s);
+        ui.toast(now) == Some(Toast::Battery)
+    };
+    assert!(!said(16, false, 0));
+    assert!(said(15, false, 10_000));
+    assert!(!said(14, false, 20_000));
+    assert!(said(5, false, 30_000));
+    assert!(!said(5, true, 40_000));
+    assert!(said(15, false, 50_000));
+}
+
+#[test]
+fn going_back_from_the_playing_album_never_meets_the_list_it_replaced() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    if let Some(p) = &mut s.playing {
+        p.album = Some("Zebra");
+    }
+    let mut ui = Ui::new(0);
+    ui.input(Input::Wheel(1), 0, &s);
+    ui.input(Input::Press(Button::Ok), 500, &s);
+    ui.input(Input::Press(Button::Ok), 1_000, &s);
+    assert_eq!(ui.screen(), Screen::Browse);
+    ui.input(Input::Wheel(5), 1_500, &s);
+    ui.input(Input::Press(Button::Ok), 2_000, &s);
+    assert_eq!(ui.screen(), Screen::NowPlaying);
+    let opened = ui.input(Input::Letter(-1), 3_000, &s);
+    assert_eq!(opened, Some(Command::OpenPlaying));
+    ui.land(4, 3_000);
+    assert_eq!(ui.screen(), Screen::Browse);
+    ui.input(Input::Long(Button::Ok), 4_000, &s);
+    assert_eq!(ui.screen(), Screen::NowPlaying);
+    ui.input(Input::Long(Button::Ok), 5_000, &s);
+    assert_eq!(ui.screen(), Screen::Home);
+}
+
+#[test]
+fn what_the_input_did_does_not_hide_a_low_battery() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    s.battery = Some(Battery {
+        percent: 15,
+        charging: false,
+    });
+    let mut ui = Ui::new(0);
+    ui.input(Input::Press(Button::VolUp), 0, &s);
+    assert_eq!(ui.toast(0), Some(Toast::Battery));
+}
+
+#[test]
+fn shuffle_all_is_one_press_from_music() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
+    ui.input(Input::Wheel(1), 0, &s);
+    ui.input(Input::Press(Button::Ok), 500, &s);
+    ui.input(Input::Wheel(127), 1_000, &s);
+    let cmd = ui.input(Input::Press(Button::Ok), 2_000, &s);
+    assert_eq!(cmd, Some(Command::ShuffleAll));
+    assert_eq!(ui.screen(), Screen::NowPlaying);
 }

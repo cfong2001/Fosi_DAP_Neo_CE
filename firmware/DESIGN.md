@@ -310,26 +310,27 @@ At boot `overlay::open` reads the directory from the package the image booted fr
 
 ### What runs as an overlay
 
-Fourteen overlays carry the code that runs rarely, or on screens where a load of 0.1 to 2 ms goes unseen.
+Fifteen overlays carry the code that runs rarely, or on screens where a load of 0.1 to 2 ms goes unseen.
 The directory is format version 2 and lists up to 24; the first format listed 8, which two features outgrew.
 Sizes are bytes in the pinned image, from the build's check.
 
 - `update`, 7,457: the whole update path (`device/src/update.rs` and `neo_update`, the DAP Sys walk, the checks, module 8's linking and its imports). It runs once at each boot.
-- `boot`, 9,460: what boot builds once after the overlays open, the interface and the player in their statics (`make_view`, the asset load, `make_player`, `Library::start`). 6,364 of it are the empty scene, which is copied into place with no copy on the stack.
-- `eq`, 15,576: the EQ design (`neo_playback::dsp::Design::update` and the band design under it), the graph, matching what plays to a preset, a preset's gains, an edit (`device/src/eq.rs`) and the scene code of the EQ screens and of the lists Settings opens, DAC filter, Power Profile and Balance (`neo_ui::screens::eq_screens`). The thread runs it when the EQ or the stream's rate changes, and on every frame of those screens. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat, and its screens show only their header.
-- `browse`, 13,324: the library's lists, Settings, the queue, Playlists and Track info (`neo_ui::screens::browse_screens`: the rows, the cover tiles of Home, the initials, the Settings rows) and the inputs of those lists and the jump by letter (`Ui::lists_input`, through a hook the interface keeps, `Ui::set_lists`). The thread runs it on every frame of those screens and on each wheel step or key they take. Now playing, its lyrics, the volume and the lock screen stay in module 0, since they draw on every frame of playback.
-- `setup`, 8,457: the Bluetooth link (`neo_bt::Bt`'s step and commands, through `device/src/bt.rs`), the clock chip's read and write (`neo_hal::rtc`) and the Bluetooth, device scan, Clock and Self-check screens (`neo_ui::screens::setup_screens`). The thread runs it about once a second while Bluetooth is on, at once when the module sent bytes or playback started or stopped, on a Bluetooth or clock command, on each frame of those screens, and once at boot to read the clock. Nothing of it runs while Bluetooth is off.
-- `library`, 17,648: what a card's coming up runs (`device/src/library.rs`): opening and listing the card (`mount`, `follow_card`), the settings parser (`Settings::read`), the resumed track (`resume`), the census and the index's build a slice at a time (`step`, with `neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it) and the hand-over to a rebuild (`give_way`). A build's last part, taking the index file's room and swapping it in, is `order`'s. The thread runs it at boot, when a card goes in and for each build slice. A build whose overlay does not load fails, and the library comes up empty. A track start or a frame that loads another overlay meanwhile displaces it, and the next slice loads it again (about 2 ms).
-- `order`, 11,827: what makes the play order (`Library::arrange`, `play_folder`, `play_playlist`, `reorder`, `playlist_stats`, `Index::find`, `set_scope`, the shuffle and the playlists' import, `Index::import` with the M3U reading under it). It also holds the lists that fill themselves (`open_list`, `play_list`, `change_mark`, `count_favourites`). The thread runs it once when a library is up, when the listener chooses a folder, a playlist, a list or the shuffle, when a mark changes and when a track counts as played. An import whose overlay does not load fails as a missing playlist does.
-- `finish`, 5,284: the end of an index's build (`Library::save_index`): the regions' clusters, the marks and the grid's covers of the index it replaces, the catalog, and the file's commit. It runs once after a card's files changed.
-- `save`, 3,132: the settings' writer (`Settings::write`), which runs once a save.
+- `boot`, 3,164: what boot builds once after the overlays open, the interface and the player in their statics (`make_view`, the asset load, `make_player`, `Library::start`). The empty scene is made in place a node at a time (`Scene::make`), with no copy of it on the stack or in the image.
+- `eq`, 15,696: the EQ design (`neo_playback::dsp::Design::update` and the band design under it), the graph, matching what plays to a preset, a preset's gains, an edit (`device/src/eq.rs`) and the scene code of the EQ screens and of the lists Settings opens, DAC filter, Power Profile and Balance (`neo_ui::screens::eq_screens`). The thread runs it when the EQ or the stream's rate changes, and on every frame of those screens. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat, and its screens show only their header.
+- `browse`, 16,060: the library's lists, Settings, the queue, Playlists and Track info (`neo_ui::screens::browse_screens`: the rows, the cover tiles of Home, the initials, the Settings rows) and the inputs of those lists, the jump by letter and the clock being set (`Ui::lists_input`, through a hook the interface keeps, `Ui::set_lists`), and the way through the artists, albums and genres (`Browser::follow`). The thread runs it on every frame of those screens and on each wheel step or key they take. The lock screen, the volume and the toasts stay in module 0, since they draw over every screen.
+- `player`, 2,609: Now playing (`neo_ui::screens::player_screen`: the cover, the lyrics, the times and the bars). The thread runs it on every frame of that screen. While a cover decodes, a pass that draws loads it and then the decoder again.
+- `setup`, 8,469: the Bluetooth link (`neo_bt::Bt`'s step and commands, through `device/src/bt.rs`), the clock chip's read and write (`neo_hal::rtc`) and the Bluetooth, device scan, Clock and Self-check screens (`neo_ui::screens::setup_screens`). The thread runs it about once a second while Bluetooth is on, at once when the module sent bytes or playback started or stopped, on a Bluetooth or clock command, on each frame of those screens, and once at boot to read the clock. Nothing of it runs while Bluetooth is off.
+- `library`, 17,712: what a card's coming up runs (`device/src/library.rs`): opening and listing the card (`mount`, `follow_card`), the settings parser (`Settings::read`), the resumed track (`resume`), the census and the index's build a slice at a time (`step`, with `neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it) and the hand-over to a rebuild (`give_way`). A build's last part, taking the index file's room and swapping it in, is `order`'s. The thread runs it at boot, when a card goes in and for each build slice. A build whose overlay does not load fails, and the library comes up empty. A track start or a frame that loads another overlay meanwhile displaces it, and the next slice loads it again (about 2 ms).
+- `order`, 14,571: what makes the play order (`Library::arrange`, `play_folder`, `play_playlist`, `reorder`, `playlist_stats`, `Index::find`, `set_scope`, the shuffle and the playlists' import, `Index::import` with the M3U reading under it). It also holds the lists that fill themselves (`open_list`, `play_list`, `change_mark`, `count_favourites`) and the lists made on the player (`made_list`). The thread runs it once when a library is up, when the listener chooses a folder, a playlist, a list or the shuffle, when a mark changes and when a track counts as played. An import whose overlay does not load fails as a missing playlist does.
+- `finish`, 7,292: the end of an index's build (`Library::save_index`): the regions' clusters, the marks and the grid's covers of the index it replaces, the catalog, and the file's commit. It runs once after a card's files changed.
+- `save`, 3,160: the settings' writer (`Settings::write`), which runs once a save.
 - `lyrics`, 3,946: finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`). The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
-- `power`, 1,348: a change of clock profile (`device/src/power.rs` `change`, `clock::apply` and the retiming under it). The thread runs it only when the profile changes, inside the engine lock.
-- `cover`, 16,164: the JPEG decoder (`neo_cover::Decoder::step` and all under it: the Huffman and marker reading, the 8, 4, 2 and 1-point IDCTs, the progressive scans, the box filter), the reading of the picture through `neo_tags::Stream`, the cover cache's lookup, its reads back from the card and its writes (`neo_cover::cache`, `View::load_cached`, `View::store_step`), and the making of the album grid's covers (`neo_core::tile::encode`). The thread runs it a slice a pass while a cover decodes; its state lives in module 0 (`DECODER`, 1,932 bytes of `.bss`), so the window can hold another overlay between slices and the next slice loads it again.
-- `usb`, 17,232: the USB controller's power-up and power-down, a mass storage session and a DAC session (`device/src/usb.rs`, `neo_usb`). Module 0 keeps `Watch`, which follows VBUS each pass, and the setup of a session, which calls the EQ's overlay and so cannot be inside one. The isochronous data path of the DAC session runs inside the overlay for the whole session, so nothing replaces it while it runs.
-- `usbchoice`, 1,408: the question that asks whether the player is a USB disk or a USB DAC, which runs before the session's overlay loads.
+- `power`, 1,356: a change of clock profile (`device/src/power.rs` `change`, `clock::apply` and the retiming under it). The thread runs it only when the profile changes, inside the engine lock.
+- `cover`, 16,160: the JPEG decoder (`neo_cover::Decoder::step` and all under it: the Huffman and marker reading, the 8, 4, 2 and 1-point IDCTs, the progressive scans, the box filter), the reading of the picture through `neo_tags::Stream`, the cover cache's lookup, its reads back from the card and its writes (`neo_cover::cache`, `View::load_cached`, `View::store_step`), and the making of the album grid's covers (`neo_core::tile::encode`). The thread runs it a slice a pass while a cover decodes; its state lives in module 0 (`DECODER`, 1,932 bytes of `.bss`), so the window can hold another overlay between slices and the next slice loads it again.
+- `usb`, 16,956: the USB controller's power-up and power-down, a mass storage session and a DAC session (`device/src/usb.rs`, `neo_usb`). Module 0 keeps `Watch`, which follows VBUS each pass, and the setup of a session, which calls the EQ's overlay and so cannot be inside one. The isochronous data path of the DAC session runs inside the overlay for the whole session, so nothing replaces it while it runs.
+- `usbchoice`, 1,420: the question that asks whether the player is a USB disk or a USB DAC, which runs before the session's overlay loads.
 
-The screens' scene holds strings from the window, so `View::frame` builds the scene, paints it and clears it inside one `Overlay::call` for every screen but Now playing: no node outlives the call.
+The screens' scene holds strings from the window, so `View::frame` builds the scene, paints it and clears it inside one `Overlay::call` for every screen but the closed player's: no node outlives the call.
 Nothing else of the frame needs another overlay meanwhile.
 A screen whose overlay does not load shows its header.
 
@@ -341,7 +342,7 @@ Three rules came out of that: an entry point is a function nothing else calls (`
 An overlay larger than the window leaves one function, with all that function reaches, in module 0: the one that frees enough with the fewest bytes.
 Only the `read-only` test build needs it. Without the code that writes, no second overlay reaches some of what the library's overlay calls, so that overlay grows past the window.
 
-Module 0's used CODE is 156,144 bytes, and 3,600 bytes of the room are free.
+Module 0's used CODE is 156,712 bytes, and 3,032 bytes of the room are free.
 The directory takes 1,184 bytes of `.bss`, 768 more than the 8-entry directory did; HIGH_RAM is unchanged.
 Loading costs about 22.7 core-0 instructions a byte from the eMMC, CRC included (emulation, core 0 at an assumed 200 MHz, the card model never busy): the library overlay, the largest that module 0 runs from the thread, loads in about 2 ms, the browse overlay in about 1.5 ms and the boot overlay in 0.3 ms.
 
@@ -531,14 +532,14 @@ Used and free in bytes, from `out/neo.img.ram-map.txt` for the pinned image.
 | Region | Range | Size | Used | Free | Reserve | What |
 | --- | --- | --- | --- | --- | --- | --- |
 | STACK | `0x03000000` to `0x03004000` | 16,384 | 16,384 | | | the thread stack, fixed by the boot contract |
-| RAM | `0x03004000` to `0x03050000` | 311,296 | 309,232 | 2,064 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,560, RING 8,316, WINDOW_RAM 8,080, VIEW 7,600, LIBRARY 6,696, SCENE 6,364, HANDLER_STACK 6,144, the rest under 6 KB each |
-| CODE | `0x03050000` to `0x03077000` | 159,744 | 156,144 | 3,600 | 1,024 | module 0's code room, which module 1 loads |
+| RAM | `0x03004000` to `0x03050000` | 311,296 | 309,808 | 1,488 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,560, RING 8,316, WINDOW_RAM 8,080, VIEW 7,600, LIBRARY 6,696, SCENE 6,364, HANDLER_STACK 6,144, the rest under 6 KB each |
+| CODE | `0x03050000` to `0x03077000` | 159,744 | 156,712 | 3,032 | 1,024 | module 0's code room, which module 1 loads |
 | TAIL_RAM | `0x03077000` to `0x0307A000` | 12,288 | 10,252 | 2,036 | 1,024 | the lyrics' line table, the read-ahead, the FAT cache and the guard's 12-byte note |
-| OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 17,648 | 76 | | one overlay at a time; the library's is the largest |
+| OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 17,712 | 12 | | one overlay at a time; the library's is the largest |
 | MODULE8 | `0x0307E53C` to `0x0307E95C` | 1,056 | 1,056 | | | stock module 8 and two context words, only while it installs |
-| HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 130,536 | 3,428 | 1,024 | COVER 72,200, the asset BLOB 38,912, WORK 19,424 |
+| HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 131,048 | 2,916 | 1,024 | COVER 72,200, the asset BLOB 38,912, WORK 19,424 |
 
-Free RAM is 7,528 bytes: 2,064 in RAM, 2,036 in TAIL_RAM and 3,428 in HIGH_RAM.
+Free RAM is 6,440 bytes: 1,488 in RAM, 2,036 in TAIL_RAM and 2,916 in HIGH_RAM.
 The thread stack's peak is 15,768 of 16,384 bytes, while a build of the index inspects a file. It is the same for FLAC, MP3, MP4, Ogg and Opus files and for folders inside folders, so 616 bytes stay free.
 The handlers' stack (MSP) is painted at boot; its peak is 3,868 of 6,144 bytes in `tests/test_latency.py`, which requires 1,024 left.
 
@@ -617,7 +618,7 @@ A track is its library position: folders by path, then files by name, both in na
 So a track costs 2 bytes of RAM and 2 more per place in the play order, whatever its names and tags; the device's 160 KiB arena holds about 36,000 tracks.
 Tracks, folders and playlists are counted in 16 bits, so a card holds at most 65,534 of each.
 
-Names, tags and where each file is live in `/NEOCE.IDX`: a header with its version (7), the card's fingerprint, the RAM image, a table of each position's entry, a heap of entries, the catalog of albums, the marks, the cover cache's region and the album grid's covers. A track's record in the table is 12 bytes: where its entry is, the hash of its path and the date its file came to the card.
+Names, tags and where each file is live in `/NEOCE.IDX`: a header with its version (10), the card's fingerprint, the RAM image, a table of each position's entry, a heap of entries, the catalog of albums, the marks, the cover cache's region and the album grid's covers. A track's record in the table is 12 bytes: where its entry is, the hash of its path and the date its file came to the card.
 A track's entry holds its first cluster, size, codec, disc and track number, ReplayGain, file name, title, album and artist, and where its directory records are: its folder's first cluster, the record's position in the folder, and a key over its records.
 The player opens a track from its entry, with no directory walk.
 The interface reads names through a cache of four sectors of the file, inside the engine lock, only when the visible rows or the playing track change; a frame draws from RAM (`device/src/view.rs`, `Window`).
@@ -644,7 +645,7 @@ Unit 4l moved the reads that play and show a track to multiple-block reads too, 
 - **Covers.** The JPEG decoder takes its input 4 KiB at a time (`neo_cover`'s `INPUT`), and `Picture` ends each read on a sector boundary, so a cover is one CMD18 per eight sectors.
 - **Deep staging.** While the library comes up, the player offers the output all of STAGED, not 20 ms (`Player::stage_deep`). The build's last slice, which flushes the index file, finds free clusters and writes the FAT, held the engine lock 25 ms on the timed card, so the output ran dry once at a re-index.
 
-An index of an older version fails the header check and is rebuilt: version 3 added the record words, so a version 2 file is never read with the new layout, and version 4 added the cover cache's place (header words 14 and 15), so a version 3 file is rebuilt. Version 5 added the path hash and the date to the table, and the marks' place (header words 16 and 17). Version 6 added the catalog and the album grid's covers (header words 18 to 22). Version 7 keeps covers of 176 px, in larger slots.
+An index of an older version fails the header check and is rebuilt: version 3 added the record words, so a version 2 file is never read with the new layout, and version 4 added the cover cache's place (header words 14 and 15), so a version 3 file is rebuilt. Version 5 added the path hash and the date to the table, and the marks' place (header words 16 and 17). Version 6 added the catalog and the album grid's covers (header words 18 to 22). Version 7 keeps covers of 176 px, in larger slots. Version 10 added the songs by title to the catalog and the lists made on the player to the marks. 8 and 9 were never released.
 
 Then the play order is arranged as the settings say, the shuffle made again from its saved seed and first track, and the player renumbers the resumed track into it (`Player::requeue`): the sound goes on without a break, and what follows comes from the new order.
 
@@ -663,7 +664,7 @@ The row landed on goes to the top of the list, and a tile shows the initial, the
 The page shows the places after the player's cursor: the queued tracks, marked, then the rest of the play order. It reads eight rows at a time like any list (`Library::after`).
 OK on a row moves that track to before the rest of the queue (`UpNext::ahead`) and jumps to it, so what was queued still plays after it.
 
-"Play next" and "Add to queue" put a track into the play order itself, right after the track playing, as 2 bytes a place like any other (`crates/playback/src/upnext.rs`).
+"Play next" and "Add to queue" put a track, or the tracks of an album chosen in the grid or on the shelf, into the play order itself, right after the track playing, as 2 bytes a place like any other (`crates/playback/src/upnext.rs`).
 The queued tracks stay one run of places just after the cursor: a queued track the cursor reaches or passes leaves the queue, and when the cursor goes back (a previous track, a repeat starting over) the run moves to stay after it.
 A new play order (another folder, a playlist, a shuffle) gets the run again after its first place.
 The player then opens the new successor of its track (`Player::requeue`), so the sound is not touched and the gapless join goes to the queued track.
@@ -673,19 +674,34 @@ The queue holds at most 32 tracks by library position, kept in `/NEOCE.CFG` as i
 The line is written only while the 2 KiB file has room after every other setting; a queue that does not fit keeps its head.
 No other file is written for it.
 
-### Artists, albums and genres
+### Artists, albums, songs and genres
 
-Music opens on four rows: Artists, Albums, Genres and Folders.
-The first three come from the tags (`crates/playback/src/catalog.rs`), so an album split over folders is one album.
+Music opens on six rows: Artists, Albums, Songs, Genres, Folders, and Shuffle all, which plays every song from any one of them and sets the play mode to Shuffle.
+All but the folders come from the tags (`crates/playback/src/catalog.rs`), so an album split over folders is one album.
+On the grid's image and the shelf's, an opened album shows its cover, artist and track numbers.
 
-- An album is a name and an artist: its album artist tag, or without one each track's own artist. An album whose tracks name several artists and no album artist therefore shows once for each.
+- An album is a name and an artist: its album artist tag, or without one each track's own artist. Files that follow each other in one folder with one album name are one album, whoever sings them, until a track number comes twice: a compilation goes under its first track's artist, and two albums called Greatest Hits in one folder stay two.
 - An album's genre is its first track's. Its tracks play by disc and track number.
 - Tracks without an album are one nameless album for each artist. What has no name comes last in a list.
+- Songs is every track by its title. A track without a title goes by its file's name.
 
 The build writes each album's names to the heap once, and uses the album number that RAM keeps for each track.
-After the walk the `finish` overlay sorts the albums by name, by artist and by genre, a few a step, and writes the tables to `/NEOCE.IDX`: 8 bytes a row, whole sectors.
+After the walk the `finish` overlay sorts the albums by name, by artist and by genre, then the songs by title, a few a step.
+It writes the tables to `/NEOCE.IDX` in whole sectors: 8 bytes a row, and 2 bytes a song.
 RAM holds the counts alone, and a list reads the rows it shows.
-Playing a track of an album makes the album the play order, with the scope `album`, which comes back at power-on.
+
+The sort works in the arena the play order takes later.
+A pass reads every name and keeps the lowest that fit, then writes them in order, and the next pass keeps the lowest above those.
+The first pass over the songs writes their sort keys to the index file, 64 bytes each, and the others read them back 4 KiB at a time instead of the names.
+A key holds the start of its name; names alike that far are read again and compared whole. A song's key also holds a 32-bit hash of its title, so songs of one title, however long, need no reading.
+`neo_fs::NewFile` keeps 32 places of the index file's chain. Two of them as far apart on the card as in the file have all between them in a row, so finding a sector there reads no FAT; else a step back walks from the place before it, not from the start.
+A sector that does not read back while the tables are made gives the file up, and the build is made again in RAM.
+A small library takes one pass for each table. A large one takes more passes, and the order is the same.
+
+Playing a track of an album makes the album the play order, with the scope `album`.
+On Now Playing, OK held and the wheel turned left opens the album the track is on, at that track; going back returns to the player, and then to Home.
+Playing one from Songs makes every song by title the play order, with the scope `songs`.
+Both come back at power-on.
 
 `crates/playback/tests/library.rs` checks the tables, and `tests/test_albums.py` opens them on the emulated player.
 
@@ -706,13 +722,33 @@ A power cut that tears a sector fails its checksum and that sector reads as empt
 A rebuild writes a new index file, so `Library::save_index` copies the marks from the old one first, a sector a step.
 The marks outlive new tags, a changed card and a rescan.
 They are lost for a file that is renamed or moved, or whose folder is, and for all files if `/NEOCE.IDX` is deleted.
-Without a writable FAT16 or FAT32 card, Favourites says "Needs a FAT32 card", Most played is empty and Recently added still works.
+#### Lists made on the player
+
+Eight lists more are the listener's own, each known by its colour (`neo_ui::state::MADE`), so none needs a name typed with a wheel.
+They follow the marks, four sectors a list: a magic word, a checksum and up to 126 path hashes, in the order the tracks went in.
+A list holds 504 tracks and a track once.
+An addition or a removal rewrites the sectors it changes, one for a track, and a rebuild copies them with the marks.
+Version 10 of the index gave the region its 96 sectors; `marks_in` still finds the 64 of an older file, so nothing marked is lost on the way.
+
+Playlists, New playlist starts one, OK held with a tap of Power on a list's name adds to it again (`Ui::fill`), and so does OK held with a tap of Power on any list of tracks or albums (`Ui::adding`).
+OK held with Vol- on its name asks, and pressed again within 3 s it deletes the list: `marks::clear` empties the list's sectors from the last to the first, and the other lists stay where they are. A power cut part way leaves the list with its first songs.
+The list then stands in a panel under what is browsed: its tracks as spines, the place the next one takes, its name, what OK does, and a dot for each of the eight.
+OK puts in the track or the whole album selected, or takes it out when all of it is there, and the panel is bright for 0.3 s when something went in.
+Vol+ and Vol- go to another list, so the keys' handler leaves them to the interface meanwhile (`Ui::on` gives none).
+OK held with Vol+ opens an album, for one of its tracks.
+OK and Power again end it, and so does leaving the lists.
+The panel says what OK does, and after 3 s at rest the other keys in turn.
+Whether the list has what is selected takes a read of the card, so `View::look` asks once the wheel has rested for 120 ms.
+
+#### Where the lists work
+
+Without a writable FAT16 or FAT32 card, Favourites says "Needs a FAT32 card", Most played is empty, no list can be made and Recently added still works.
 
 A list opens in the `order` overlay (`Library::open_list`): it reads the 64 sectors, or the table's dates, with one engine lock a sector, and keeps library positions in `LIST` (1 KiB).
-Playing a row makes the list the play order, with the scope `favourites`, `recent` or `most-played` in `/NEOCE.CFG`, so the same list comes back at power-on.
+Playing a row makes the list the play order, with the scope `favourites`, `recent`, `most-played` or `list-1` to `list-8` in `/NEOCE.CFG`, so the same list comes back at power-on.
 If the last track has left its list by then, its folder plays on instead.
 
-`crates/playback/tests/marks.rs` checks the sectors and the lists, and `tests/test_lists.py` the marks, the counts, a rebuild, the three lists and the resume on the emulated player, with fsck.fat on the card after each block written.
+`crates/playback/tests/marks.rs` checks the sectors and the lists, and `tests/test_lists.py` the marks, the counts, a rebuild, the three lists, a made list and the resume on the emulated player, with fsck.fat on the card after each block written.
 
 ### Lyrics
 
@@ -905,3 +941,10 @@ These come from the reverse engineering, from NeoPod and from building this firm
 - **A sector of the FAT goes to every copy before the next is read.** The writer keeps one changed FAT sector in the volume's FAT cache; reading another one through the cache first would drop the change (`crates/fs/src/write.rs`, `fat_sector`).
 - **Unicorn 2.1.4 rejects `yield` in M-profile mode.** `core::hint::spin_loop` emits `yield`, and `halt` uses it. A stop at `halt` under emulation therefore ends with an invalid-instruction error, not a spin; the guard's last loop is a plain branch, since the emulator now takes an invalid instruction as a HardFault.
 - **Unicorn does not move xPSR's exception number on the model's exception entries.** `machine.py` enters exceptions itself, so it stacks the number of the exception it is in, as hardware does, for the guard to read.
+
+## Web page
+
+`docs/` is the project's web page. `crates/ui-web` compiles the simulator, and with it `crates/ui`, to WebAssembly, so the page runs the firmware's own drawing and key code.
+The page feeds it keys and wheel steps, 60 times a second at most, and copies the panel's pixels to a canvas. The music in `docs/music.json` and the covers in `docs/covers.bin` are made up. There is no sound, and the bars of focus mode are computed from the clock.
+`.github/workflows/pages.yml` builds `docs/player.wasm`, which git ignores, and `tools/web_check.mjs` drives it without a browser: it opens the shelf, makes a playlist and plays a song. A push to main publishes the page.
+Build it with `cargo build --release --target wasm32-unknown-unknown -p neo-ui-web`, copy the result to `docs/player.wasm` and serve `docs/` with any static server.

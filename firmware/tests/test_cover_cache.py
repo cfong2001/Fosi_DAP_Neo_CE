@@ -57,7 +57,7 @@ import test_settings_write as tw  # noqa: E402
 from machine import OK_KEY  # noqa: E402
 
 HZ = 205.7e6
-VERSION = 7                         # crates/playback/src/library.rs
+VERSION = 8                         # crates/playback/src/library.rs
 HIT_LIMIT = 30_000_000              # instructions to the screen on a hit
 ART = tc.ART
 GROUND = (0, 70, 8, 240)            # x, y, w, h of the left margin: the theater ground

@@ -4,7 +4,7 @@
 play 0
 wheel 1
 press ok                    # Music
-wheel 3
+wheel 4
 press ok                    # Folders
 down ok
 wheel 4                     # Kind of Blue, Café, Dvořák, then Naïve

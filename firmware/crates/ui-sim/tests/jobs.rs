@@ -152,7 +152,7 @@ impl Hand<'_> {
 
     fn home(&mut self) {
         while self.run.ui.screen() != Screen::Home {
-            self.hold(Button::Ok, 400);
+            self.hold(Button::Ok, 500);
         }
         self.step_to(0);
     }
@@ -203,7 +203,7 @@ fn everyday_jobs_keep_their_price() {
         since: 0,
     };
     library(&mut hand.run);
-    // Home's rows: Now Playing, Music, Playlists. Music's: Artists, Albums.
+    // Home's rows: Now Playing, Music, Playlists. Music's: Artists, Albums, Songs.
     let to_albums = |hand: &mut Hand| {
         for row in [1, 1] {
             hand.step_to(row);
@@ -258,6 +258,19 @@ fn everyday_jobs_keep_their_price() {
             },
         );
     }
+    mean(&mut hand, "a known song by its title", 50, &mut |hand,
+                                                           [
+        _,
+        _,
+        song,
+    ]| {
+        for row in [1, 2] {
+            hand.step_to(row);
+            hand.press(Button::Ok);
+        }
+        hand.go_to(song);
+        hand.press(Button::Ok);
+    });
     // From the songs of an album, two songs on.
     let opened = |hand: &mut Hand, album: &str| {
         to_albums(hand);
@@ -283,7 +296,7 @@ fn everyday_jobs_keep_their_price() {
             opened(hand, album);
             hand.press(Button::Ok);
             (hand.presses, hand.detents, hand.since) = (0, 0, hand.run.now);
-            hand.hold(Button::Ok, 400);
+            hand.hold(Button::Ok, 500);
             hand.step_to(3);
             hand.press(Button::Ok);
             assert_eq!(hand.run.ui.screen(), Screen::NowPlaying);
@@ -322,6 +335,26 @@ fn everyday_jobs_keep_their_price() {
             hand.wait(LOOK_MS);
             assert_eq!(hand.run.ui.screen(), Screen::Queue);
             hand.step_to(2);
+            hand.press(Button::Ok);
+            assert_eq!(hand.run.ui.screen(), Screen::NowPlaying);
+        },
+    );
+    mean(
+        &mut hand,
+        "the album of the song playing, and another of its songs",
+        18,
+        &mut |hand, [_, album, _]| {
+            opened(hand, album);
+            hand.press(Button::Ok);
+            (hand.presses, hand.detents, hand.since) = (0, 0, hand.run.now);
+            hand.presses += 1;
+            hand.run.feed(Raw::Down(Button::Ok));
+            hand.wait(60);
+            hand.turn(-1, 60);
+            hand.run.feed(Raw::Up(Button::Ok));
+            hand.wait(LOOK_MS);
+            assert_eq!(hand.run.ui.screen(), Screen::Browse);
+            hand.step_to(3);
             hand.press(Button::Ok);
             assert_eq!(hand.run.ui.screen(), Screen::NowPlaying);
         },

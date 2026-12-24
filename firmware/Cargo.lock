@@ -191,6 +191,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "neo-ui-web"
+version = "0.0.0"
+dependencies = [
+ "neo-ui",
+ "neo-ui-assets",
+ "neo-ui-sim",
+]
+
+[[package]]
 name = "neo-update"
 version = "0.0.0"
 dependencies = [

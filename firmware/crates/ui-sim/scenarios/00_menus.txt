@@ -5,7 +5,7 @@ shot home
 wheel 1
 press ok                    # Music
 shot music
-wheel 3
+wheel 4
 press ok                    # Folders
 shot browse_root
 wheel 20
@@ -28,6 +28,6 @@ press back
 wheel 1
 press ok                    # Playlists
 shot playlists
-wheel 3
+wheel 4
 press ok                    # Road trip
 shot playlist_road_trip

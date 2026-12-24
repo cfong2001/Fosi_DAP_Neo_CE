@@ -460,7 +460,9 @@ fn the_regions_follow_the_heap_and_are_checked() {
     let mut arena = vec![0u16; 64 * 1024];
     let (index, card, built) = build_with(&mut volume, &mut arena, 16, REGION, marks::REGION);
     let (catalog, room) = index.catalog().expect("albums");
-    assert_eq!((index.albums(), room), (2, 6 * 512));
+    // The header, five tables, the songs and their keys.
+    let keys = (64 * index.tracks() as u64).next_multiple_of(512);
+    assert_eq!((index.albums(), room), (2, 8 * 512 + keys));
     let heap_end = card.0.len() as u64;
     assert!(
         catalog >= heap_end && catalog - heap_end < 512,
@@ -472,7 +474,7 @@ fn the_regions_follow_the_heap_and_are_checked() {
     let cache = Some((at + len, REGION));
     assert_eq!(index.cache(), cache);
     let head = card.0[..library::HEAD_BYTES].try_into().unwrap();
-    assert_eq!(library::marks_in(&head), Some(at));
+    assert_eq!(library::marks_in(&head), Some((at, len)));
     let file = at + len + REGION;
     assert_eq!(index.regions_end(), Some(file));
     let mut card = card;
@@ -648,6 +650,30 @@ fn marks_find_their_tracks_by_path_and_outlive_a_rebuild() {
         assert!(mark(&mut card, at, &want[0].0, Mark::default()));
         assert_eq!(listed(&mut index, &mut card, Auto::Favourites), [last]);
 
+        // A made list keeps its own order, takes a track once, and drops
+        // what is taken out.
+        let ident = |n: usize| marks::path_ident(&want[n].0);
+        let change = |card: &mut Mem, tracks: &[usize], put| {
+            let mut idents: Vec<u32> = tracks.iter().map(|&n| ident(n)).collect();
+            let mut out = Mem(card.0.clone());
+            let mut write = |at: u64, b: &[u8; 512]| {
+                out.0[at as usize..][..512].copy_from_slice(b);
+                true
+            };
+            let done = marks::change(card, &mut write, at, 7, &mut idents, put);
+            *card = out;
+            done
+        };
+        assert!(listed(&mut index, &mut card, Auto::Made(7)).is_empty());
+        assert!(change(&mut card, &[last], true));
+        assert!(change(&mut card, &[1, last, 0], true));
+        assert_eq!(listed(&mut index, &mut card, Auto::Made(7)), [last, 1, 0]);
+        assert_eq!(marks::made(&mut card, at, 7, &[ident(0), 5]), (3, 1));
+        assert!(change(&mut card, &[1], false));
+        assert_eq!(listed(&mut index, &mut card, Auto::Made(7)), [last, 0]);
+        assert!(listed(&mut index, &mut card, Auto::Made(6)).is_empty());
+        assert_eq!(listed(&mut index, &mut card, Auto::Favourites), [last]);
+
         // Every track is there, newest day first, and within a day in order.
         let recent = listed(&mut index, &mut card, Auto::Recent);
         assert_eq!(recent.len(), want.len().min(marks::TOP));
@@ -669,7 +695,8 @@ impl Shelf for Mem {
 }
 
 /// Tags that make many albums: `file NNN` is album N / 7 of artist N / 21,
-/// its genre by the album, and the rest are as they were.
+/// its genre by the album, and the rest are as they were. Its title is one
+/// of five, alike for longer than a sort key.
 fn many_albums(_: &mut Volume<Sparse>, entry: &DirEntry, tags: &mut Tags) -> Found {
     let name = entry.name().to_string();
     let found = inspect(&mut mount(VOLUMES[2].1), entry, tags);
@@ -679,7 +706,11 @@ fn many_albums(_: &mut Volume<Sparse>, entry: &DirEntry, tags: &mut Tags) -> Fou
         let the = ["The Band", "band"][(n / 7 % 2) as usize];
         let genre = ["Jazz", "", "Ambient"][(n / 7 % 3) as usize];
         *tags = tags_of(&[
-            format!("ALBUM=Album {}", 99 - n / 7),
+            format!("ALBUM=The Collected Works, Volume {}", 99 - n / 7),
+            format!(
+                "TITLE=Symphony in Several Keys for Large Orchestra No. {}",
+                9 - n % 5
+            ),
             format!("ARTIST={the} {}", n / 21),
             format!("GENRE={genre}"),
             format!("TRACKNUMBER={}", 100 - n % 7),
@@ -688,28 +719,32 @@ fn many_albums(_: &mut Volume<Sparse>, entry: &DirEntry, tags: &mut Tags) -> Fou
     found
 }
 
+type Inspect = fn(&mut Volume<Sparse>, &DirEntry, &mut Tags) -> Found;
+
 fn catalogued(arena: &mut [u16], budget: usize) -> (Index<'_>, Mem, Made) {
+    catalogued_as(arena, budget, many_albums)
+}
+
+fn catalogued_as(arena: &mut [u16], budget: usize, inspect: Inspect) -> (Index<'_>, Mem, Made) {
     let mut volume = mount(VOLUMES[2].1);
     let census = census(&mut volume);
     let mut index = Index::new(arena);
     let mut builder = Builder::new(&volume, &census.counts(), &mut index);
     let (mut file, mut tags) = (Mem::default(), Tags::default());
     while !matches!(
-        builder.step(
-            &mut index,
-            &mut volume,
-            &mut tags,
-            &mut file,
-            16,
-            many_albums
-        ),
+        builder.step(&mut index, &mut volume, &mut tags, &mut file, 16, inspect),
         Step::Done(_)
     ) {}
     let mut making = Making::default();
     loop {
         match making.step(&mut index, &mut file, budget) {
             Made::Working => {}
-            made => return (index, file, made),
+            made => {
+                // The device's file has its regions whole.
+                let end = index.regions_end().unwrap_or(0) as usize;
+                file.0.resize(end.max(file.0.len()), 0);
+                return (index, file, made);
+            }
         }
     }
 }
@@ -745,7 +780,7 @@ fn the_catalog_lists_albums_artists_and_genres_by_name() {
     };
     let albums = names(&mut card, &index, By::Album, [NAMES, ARTIST]);
     assert!(sorted(&albums), "{albums:?}");
-    assert_eq!(albums[0][0], "Album 57");
+    assert_eq!(albums[0][0], "The Collected Works, Volume 57");
     assert_eq!(albums[44], ["", ""], "no name comes last");
     let artists = names(&mut card, &index, By::Artist, [ARTIST, NAMES]);
     assert!(sorted(&artists), "{artists:?}");
@@ -795,6 +830,146 @@ fn the_catalog_lists_albums_artists_and_genres_by_name() {
     let size = card.0.len() as u64;
     again.restore(&mut card, None, size).unwrap();
     assert_eq!(Catalog::open(&again, &mut card), Some(c));
+}
+
+/// `file NNN` is a song by artist N of the album "Mix".
+fn compilation(_: &mut Volume<Sparse>, entry: &DirEntry, tags: &mut Tags) -> Found {
+    let name = entry.name().to_string();
+    let found = inspect(&mut mount(VOLUMES[2].1), entry, tags);
+    if let Some(n) = name.strip_prefix("file ") {
+        *tags = tags_of(&["ALBUM=Mix".into(), format!("ARTIST=Singer {}", &n[..3])]);
+    }
+    found
+}
+
+#[test]
+fn a_folder_s_album_by_many_artists_is_one_album() {
+    let mut arena = vec![0u16; 64 * 1024];
+    let (index, _, made) = catalogued_as(&mut arena, 5, compilation);
+    assert_eq!(made, Made::Done);
+    // The mix, the tagged pair, and what has no tags.
+    assert_eq!(index.albums(), 3);
+}
+
+/// [`VOLUMES`]' third again: two singers' albums of one name in a folder,
+/// each numbered from 1.
+fn same_name(_: &mut Volume<Sparse>, entry: &DirEntry, tags: &mut Tags) -> Found {
+    let name = entry.name().to_string();
+    let found = inspect(&mut mount(VOLUMES[2].1), entry, tags);
+    if let Some(n) = name.strip_prefix("file ") {
+        let n: u32 = n[..3].parse().unwrap();
+        *tags = tags_of(&[
+            "ALBUM=Greatest Hits".into(),
+            format!("ARTIST=Singer {}", n / 40),
+            format!("TRACKNUMBER={}", n % 40 + 1),
+        ]);
+    }
+    found
+}
+
+#[test]
+fn two_albums_of_one_name_in_a_folder_stay_two() {
+    let mut arena = vec![0u16; 64 * 1024];
+    let (index, _, made) = catalogued_as(&mut arena, 5, same_name);
+    assert_eq!(made, Made::Done);
+    // Eight singers, the tagged pair, and what has no tags.
+    assert_eq!(index.albums(), 10);
+}
+
+/// The names of the songs, in the catalog's order.
+fn songs(index: &Index, card: &mut Mem) -> Vec<String> {
+    let c = Catalog::open(index, card).unwrap();
+    let mut out = vec![0u16; usize::from(c.songs)];
+    assert_eq!(c.songs(card, &mut out), Some(out.len()));
+    assert_eq!(c.song(card, out.len()), None);
+    out.iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            assert_eq!(c.song(card, i), Some(p.into()));
+            let title = text(index, card, Item::Track(p.into()), 1);
+            if title.is_empty() {
+                text(index, card, Item::Track(p.into()), 0)
+            } else {
+                title
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn the_catalog_lists_every_song_by_title() {
+    let mut arena = vec![0u16; 64 * 1024];
+    let (index, mut card, made) = catalogued(&mut arena, 5);
+    assert_eq!(made, Made::Done);
+    let c = Catalog::open(&index, &mut card).unwrap();
+    assert_eq!(usize::from(c.songs), index.tracks());
+    let mut all = vec![0u16; index.tracks()];
+    c.songs(&mut card, &mut all);
+    all.sort_unstable();
+    assert!(all.iter().copied().eq(0..index.tracks() as u16));
+    let names = songs(&index, &mut card);
+    assert!(names.windows(2).all(|w| natural(&w[0], &w[1]).is_le()));
+}
+
+/// A card whose read number `fails` does not come through.
+struct Flaky(Mem, usize);
+
+impl Card for Flaky {
+    fn read(&mut self, at: u64, buf: &mut [u8]) -> bool {
+        self.1 = self.1.wrapping_sub(1);
+        self.1 != 0 && self.0.read(at, buf)
+    }
+}
+
+impl Shelf for Flaky {
+    fn write(&mut self, at: u64, sector: &[u8; 512]) -> bool {
+        self.0.write(at, sector)
+    }
+}
+
+#[test]
+fn a_catalog_made_in_many_passes_is_the_one_made_in_one() {
+    let mut arena = vec![0u16; 64 * 1024];
+    let (index, card, made) = catalogued(&mut arena, 64);
+    assert_eq!(made, Made::Done);
+    let (at, len) = index.catalog().unwrap();
+    let region = at as usize..(at + len) as usize;
+    let (fixed, songs) = (index.words_used(), 2 * index.tracks());
+    let mut blank = card.clone();
+    blank.0[region.clone()].fill(0xa5);
+    blank.0.resize(region.end + 512, 0x5a);
+    // The same index with room for 24 songs a pass.
+    let again = |fails: usize| {
+        let mut small = arena[..fixed + 6 * 45 + 512 + 48 + 64 * 32 + 16 * 49].to_vec();
+        let mut index = Index::new(&mut small);
+        let size = card.0.len() as u64;
+        index.restore(&mut blank.clone(), None, size).unwrap();
+        let mut file = Flaky(blank.clone(), fails);
+        let mut making = Making::default();
+        for steps in 0..20_000 {
+            match making.step(&mut index, &mut file, 7) {
+                Made::Working => {}
+                made => return (made, file.0, steps, file.1.wrapping_neg()),
+            }
+        }
+        panic!("no end with read {fails} failed");
+    };
+    let (made, other, steps, reads) = again(0);
+    assert_eq!(made, Made::Done);
+    // Titles alike to the end are told by their hash, without the card.
+    assert!(reads < 45_000, "{reads} reads");
+    // The names once, then 12 passes over the songs' keys.
+    assert!(steps > 12 * (1 + songs / 2 / 64), "{steps} steps");
+    let keys = (32 * songs).next_multiple_of(512);
+    let last = region.end - keys - songs.next_multiple_of(512) + songs;
+    // Its rows are the same, and nothing before it changed.
+    assert!(card.0[..last] == other.0[..last]);
+    // A read that fails ends it all the same, inside its region.
+    for fails in (1..20_000).step_by(171) {
+        let (_, other, ..) = again(fails);
+        assert!(other.0[region.end..] == [0x5a; 512], "read {fails}");
+        assert!(other.0[..region.start] == card.0[..region.start]);
+    }
 }
 
 #[test]

@@ -9,7 +9,7 @@ wheel 7                     # Acoustic: the graph shows its curve
 shot eq_acoustic_preview
 press ok                    # plays it and goes back
 shot eq_acoustic_set
-wheel 1
+wheel 3
 press ok                    # DAC filter
 shot dac_filter
 wheel 3
@@ -34,7 +34,7 @@ shot settings_bt_on
 theme light
 shot settings_light
 theme dark
-wheel 10                    # Output gain, then Balance, at the end
+wheel 9                     # Output gain, then Balance, at the end
 press ok                    # high
 shot settings_gain_high
 wheel 1
@@ -49,7 +49,7 @@ wheel 1
 press ok
 press ok                    # Crossfeed, two steps on
 shot settings_crossfeed
-wheel 5
+wheel -13
 shot settings_shortcuts_row
 press ok                    # Shortcuts
 shot shortcuts

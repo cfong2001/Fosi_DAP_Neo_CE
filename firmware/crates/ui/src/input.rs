@@ -36,7 +36,7 @@
 //! Input::Wheel(steps) => {
 //!     let len = list_len(screen, state);
 //!     let speed = self.gestures.wheel_speed();
-//!     let rows = list_steps(steps, speed, len, usize::from(visible_rows(screen)));
+//!     let rows = list_steps(steps, speed, len, usize::from(self.shown_rows()));
 //!     self.move_cursor(rows, len, now);
 //! }
 //! ```
@@ -56,6 +56,9 @@
 
 /// Hold time that makes a press long.
 pub const LONG_PRESS_MS: u32 = 350;
+/// OK's, which is also the time a wheel turn or a second key has to come
+/// in while it is held.
+pub const OK_PRESS_MS: u32 = 450;
 /// OK held this long goes on, from back to the player ([`Input::Far`]).
 pub const FAR_PRESS_MS: u32 = 1000;
 /// The same for Power, and for a press that has Power in it.
@@ -197,7 +200,11 @@ impl Gestures {
                 self.held = Held {
                     button: Some(button),
                     since: now,
-                    long: if power { POWER_PRESS_MS } else { LONG_PRESS_MS },
+                    long: match button {
+                        _ if power => POWER_PRESS_MS,
+                        Button::Ok => OK_PRESS_MS,
+                        _ => LONG_PRESS_MS,
+                    },
                     fired: false,
                     far: false,
                     chord: false,

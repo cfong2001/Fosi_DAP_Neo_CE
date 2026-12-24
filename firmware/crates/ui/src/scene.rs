@@ -9,6 +9,7 @@
 
 use core::fmt;
 use core::hash::{Hash, Hasher};
+use core::mem::MaybeUninit;
 
 use neo_ui_assets::Icon;
 
@@ -358,21 +359,36 @@ pub struct Scene<'a> {
 
 impl Default for Scene<'_> {
     fn default() -> Self {
-        Self::EMPTY
+        Self {
+            nodes: [None; NODES],
+            len: 0,
+            window: Rect::SCREEN,
+            clip: Rect::SCREEN,
+            shift: (0, 0),
+            moving: false,
+        }
     }
 }
 
 impl<'a> Scene<'a> {
-    /// Nothing, as a constant: the device copies it into place, with no copy
-    /// on its stack.
-    pub const EMPTY: Self = Self {
-        nodes: [None; NODES],
-        len: 0,
-        window: Rect::SCREEN,
-        clip: Rect::SCREEN,
-        shift: (0, 0),
-        moving: false,
-    };
+    /// Makes an empty scene in `place`, a node at a time: no copy of it on
+    /// the device's stack, nor in its image.
+    pub fn make(place: &mut MaybeUninit<Self>) -> &mut Self {
+        let at = place.as_mut_ptr();
+        // SAFETY: `at` points at a whole scene, whose every field is written
+        // here, none of them read before.
+        unsafe {
+            for i in 0..NODES {
+                (&raw mut (*at).nodes[i]).write(None);
+            }
+            (&raw mut (*at).len).write(0);
+            (&raw mut (*at).window).write(Rect::SCREEN);
+            (&raw mut (*at).clip).write(Rect::SCREEN);
+            (&raw mut (*at).shift).write((0, 0));
+            (&raw mut (*at).moving).write(false);
+            place.assume_init_mut()
+        }
+    }
 
     pub fn clear(&mut self) {
         self.len = 0;

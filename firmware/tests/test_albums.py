@@ -14,6 +14,8 @@ crates/playback/src/catalog.rs, crates/cover/src/thumb.rs).
    goes to the card. An album opens and plays, and the player's own cover
    comes back.
 3. An artist's albums are a grid too, by name.
+4. A song played from Songs is followed by the next title, and is after a
+   power cut too.
 
 No case has an underrun.
 
@@ -82,7 +84,8 @@ def small(n):
 
 
 def track(n):
-    tags = [f'TITLE=Song {n}', f'ALBUM={NAMES[n]}', f'ARTIST={ARTISTS[n % 3]}', 'GENRE=Ambient']
+    # Their titles run against their names.
+    tags = [f'TITLE=Song {99 - n}', f'ALBUM={NAMES[n]}', f'ARTIST={ARTISTS[n % 3]}', 'GENRE=Ambient']
     if n in OGG:
         name, segments = OGG[n]
         data = (tp.VECTORS / tu.vector_info(name)['file']).read_bytes()
@@ -113,7 +116,7 @@ def region(blocks):
     lbas = [tp.DATA + c - 2 for c in tw.chain(blocks, first)]
     version = struct.unpack_from('<I', blocks[lbas[0]], 4)[0]
     at, length = struct.unpack_from('<II', blocks[lbas[0]], 84)
-    assert version == 7 and at % 512 == 0 and length and at + length <= size, (version, at, length)
+    assert version == 10 and at % 512 == 0 and length and at + length <= size, (version, at, length)
     return lbas[at // 512:(at + length) // 512]
 
 
@@ -153,11 +156,11 @@ class Player(tl.Player):
         return out
 
     def shows(self, k, n):
-        """Cell `k` shows album `n`: its cover, or an initial on one plain
-        colour."""
+        """Cell `k` shows album `n`: its cover, or an initial and a
+        name on one plain colour."""
         got = self.cell(k)
         if n in (BARE, PNG):
-            return max(got.count(c) for c in set(got)) > len(got) * 9 // 10
+            return max(got.count(c) for c in set(got)) > len(got) * 3 // 4
         off = sum(abs(a - b) for g, w in zip(got, small(n)) for a, b in zip(g, w))
         return off < CLOSE * 3 * len(got)
 
@@ -236,10 +239,46 @@ def rebuilt(raw, blocks, total, was):
     p.until(quiet, 1500)
     p.shot('artist')
     tw.check_clean(p.card(), total, 'the index built anew')
+    # Songs, by title: Night's is first, Low's third, then Kestrel's.
+    p.do('hold ok 800\nhold ok 800\nwheel 2\npress ok')
+    p.shot('songs')
+    p.do('wheel 2\npress ok\nwait 1500\npress ok')
+    keys = p.settings()
+    assert (keys['scope'], keys['last']) == ('songs', '/MUSIC/L.FLA'), keys
+    p.do('press ok\nhold volup 800\nwait 1500\npress ok')
+    assert p.settings()['last'] == '/MUSIC/K.FLA', 'not the next title'
+    tw.check_clean(p.card(), total, 'the index built anew')
     assert p.underruns() == 0
     print(f'rebuilt: with Blue deleted the index was built anew with the covers; the grid was '
           f'full {ms} ms after it opened, with no write; Cold played with its cover; '
           f'{len(quiet)} albums by Quiet; 0 underruns')
+    return p.card()
+
+
+def songs(raw, blocks, total):
+    p = Player(raw, blocks, total)
+    p.laps(1500)
+    p.do('press ok\nhold volup 800\nwait 1500\npress ok')
+    keys = p.settings()
+    assert (keys['scope'], keys['last']) == ('songs', '/MUSIC/J.FLA'), keys
+    # OK held and the wheel left: the album J is on, which then plays.
+    p.do('down ok\nwheel -1\nup ok\nwait 500')
+    p.shot('its_album')
+    p.do('press ok\nwait 1500\npress ok')
+    keys = p.settings()
+    assert (keys['scope'], keys['last']) == ('album', '/MUSIC/J.FLA'), keys
+    # Two albums of the grid queued whole.
+    p.do('hold ok 1400\nwheel 1\npress ok\nwheel 1\npress ok\nwait 500')
+    p.do('down ok\npress voldown\nup ok\nwheel 2\ndown ok\npress voldown\nup ok\nwait 500')
+    queue = p.settings()['queue'].split()
+    assert len(queue) == 3 and queue[1] != queue[2], queue
+    p.do('hold ok 1200\nwait 300\npress ok\nhold volup 800\nwait 1500\npress ok')
+    keys = p.settings()
+    assert keys['last'] != '/MUSIC/J.FLA' and len(keys['queue'].split()) == 2, keys
+    assert p.underruns() == 0
+    print('songs: by title they played on from Low to Kestrel, and after a power cut to Juniper, '
+          'whose album opened from the player and played; two albums queued, and the first of '
+          'them played next; 0 underruns')
 
 
 def main():
@@ -248,7 +287,7 @@ def main():
         Player.shots = sys.argv[1]
     raw = (FIRMWARE / 'out' / 'neo.img').read_bytes()
     blocks, total, slots = first_time(raw)
-    rebuilt(raw, blocks, total, slots)
+    songs(raw, rebuilt(raw, blocks, total, slots), total)
     print(f'test_albums: passed; {time.monotonic() - started:.0f} s')
 
 
