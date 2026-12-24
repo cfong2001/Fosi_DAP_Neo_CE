@@ -233,6 +233,11 @@ impl Gestures {
         self.held.chord
     }
 
+    /// How long Power has been held under OK, until that fires.
+    pub fn power_with_ok(&self, now: u32) -> Option<u32> {
+        self.held.power.map(|since| now.wrapping_sub(since))
+    }
+
     /// The button held and for how long, until its long press fires.
     pub fn holding(&self, now: u32) -> Option<(Button, u32)> {
         let held = &self.held;

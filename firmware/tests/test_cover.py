@@ -48,8 +48,8 @@ import test_play as tp  # noqa: E402
 from machine import OK_KEY  # noqa: E402
 
 VECTOR = 'flac_44k1_s16_2ch'
-# Focus mode off: the normal art box (crates/ui screens.rs ART).
-ART = (48, 36, 144, 144)
+# The player's art box (crates/ui screens.rs ART).
+ART = (32, 34, 176, 176)
 PASS_MS = 8.5                       # the longest pass without a frame
 FRAME_MS = 1000 / 60
 KEY_MS = 10

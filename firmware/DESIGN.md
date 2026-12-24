@@ -382,7 +382,12 @@ A chip that lost its time gets stock's default, 2026-06-26 12:00, and its oscill
 
 Theater's ground is a gradient. RGB565 has too few steps for a smooth one, so `Canvas::gradient` dithers it with a 4 x 4 ordered pattern. A row of it repeats every four pixels, so `Framebuffer::fill_pattern` writes it as fast as a plain colour, eight pixels a store.
 
-With focus mode on the cover stays as decoded, since the two boxes it shows in need different sizes. `gfx::scale_row` then scales it in every frame that draws it. It steps through the columns without dividing and adds up to four pixels with their components side by side in a word. A full Now Playing frame takes 14.5 ms with it. The version before divided for each pixel and took 30 ms. A sliding page, and the frame in which it comes to rest, take the nearest pixel instead (`gfx::nearest_row`). The next frame draws the cover alone again, averaged. The longest frame of that slide went from 20.1 ms to 14.1 ms.
+The cover has one box, 176 px, with focus mode on or off, so the pixels in COVER are always the pixels the panel shows, and a frame at rest copies them. While the cover moves at another size, each frame takes the nearest pixel (`gfx::nearest_row`).
+
+- **The cover grows.** Home's first card shows what plays. Opening it grows the cover from the card into the player over 200 ms, and going back shrinks it into the card (`Side::Grow`, `Ui::growing`). The two boxes are blended by `screens::between`, and the rest of the page rises into place under it. With lyrics showing or no cover ready, the page slides as every other.
+- **A skip.** The new cover comes in from the side skipped to over 180 ms, once it is decoded (`Ui::cover_shift`).
+- **A favourite.** A heart grows over the cover (`Canvas::heart`: a square on its corner and two discs). On a list the message at the bottom says it.
+- **The volume** takes the progress line's place on Now Playing. Nothing covers the picture.
 
 The spectrum reads the queue between the engine and the DMA without taking from it (`Staging::around`): the samples just played stay there until the engine comes round. `output::spectrum` averages them down to 22 to 24 kHz, `neo_core::spectrum::analyse` runs a 512-point fixed-point FFT, and `Levels` moves the bars. It runs only while a screen shows the bars, every second frame, and takes about 75,000 instructions a frame.
 
@@ -390,7 +395,7 @@ The spectrum reads the queue between the engine and the DMA without taking from 
 
 The thread decodes the playing track's cover in slices (`View::slice`, unit 4o). `follow_cover` only notes the picture's place in the file; each pass then runs the decoder from the `cover` overlay until 5 ms after the pass started (at least 3 ms while the library comes up) and a millisecond before the next frame is due, then the frame, if one is due, draws with what WORK has left. A pass that ran a slice draws no frame, and no slice runs while a frame must be drawn at once (`urgent`) or on the EQ screens, whose frames need the window. The decoder checks the time through `Host::more` after each MCU, each marker segment and each MCU row it restores; a segment it skips whole (an AC refinement scan of a kept file) and the reduction of an MCU row run on past the deadline, which is where the longest passes come from.
 
-Until the cover is ready Now Playing shows the track's text and the no-art tile; the cover then replaces the tile in one frame. Covers that fit Now Playing's 144 px box are reduced to it in place, 8 rows a slice (`gfx::fit_cover_rows`), before they show, so the box never shows a half-reduced cover.
+Until the cover is ready Now Playing shows the track's text and the no-art tile; the cover then replaces the tile in one frame. Every cover is fitted to Now Playing's 176 px box in place, 8 rows a slice (`gfx::fit_cover_rows`), before it shows, so the box never shows a half-reduced cover.
 
 The JPEG decoder (`crates/cover`, T.81) reduces in the IDCT: an image at least 2, 4 or 8 times the 190 px target side decodes at 1/2, 1/4 or 1/8 scale (4-point, 2-point or DC-only IDCTs), so no cover runs a full 8-point IDCT unless it is under 380 px. A box filter then takes it to at most 190 px.
 
@@ -401,24 +406,24 @@ Progressive files decode within COVER's 72,200 bytes, with no other RAM:
 
 So every progressive cover from Pillow or libjpeg's defaults shows; one written with a component-by-component DC scan above about 1,240 px (4:2:0) shows the tile. There is no PNG decoder: a PNG cover shows the tile, as before.
 
-The decoded cover stays in COVER for the playing track: leaving and coming back to Now Playing draws it again without a decode. A new track, a card change or focus mode's larger box decodes again.
+The decoded cover stays in COVER for the playing track: leaving and coming back to Now Playing draws it again without a decode. A new track or a card change decodes again.
 
 ### The cover cache
 
 Entropy decoding cannot be skipped, so a large cover is decoded once and kept. The next select of that track reads the decoded cover back from `/NEOCE.IDX`. On the emulated player a 1400 x 1400 baseline JPEG costs 178 M thread instructions to decode (864 ms at 205.7 MHz) and 4.0 M to read back (19 ms).
 
-**What is kept.** The cover as Now Playing draws it: scaled and contrasted for the normal 144 x 144 box (`gfx::fit_cover`), as RGB565 in the order the screen takes it, with the theater frame colour sampled from the picture as decoded. A hit shows the same pixels and the same ground as a decode, which `tests/test_cover_cache.py` compares on the panel. Only the normal box is cached. Focus mode's 190 px box would need 72,200 bytes an entry, so with focus on every cover decodes as before. A cover is stored only if its decode took at least 300 ms (`STORE_MIN_MS`), since a small one decodes about as fast as the card gives it back and is not worth the 41 KB of card writes. A 500 x 500 cover reaches the screen in about 250 ms and is not stored; a 1000 x 1000 one takes over 300 ms to decode and is.
+**What is kept.** The cover as Now Playing draws it: scaled and contrasted for the 176 x 176 box (`gfx::fit_cover`), as RGB565 in the order the screen takes it, with the theater frame colour sampled from the picture as decoded. A hit shows the same pixels and the same ground as a decode, which `tests/test_cover_cache.py` compares on the panel. A cover is stored only if its decode took at least 300 ms (`STORE_MIN_MS`), since a small one decodes about as fast as the card gives it back and is not worth the 62 KB of card writes. A 500 x 500 cover reaches the screen in about 250 ms and is not stored; a 1000 x 1000 one takes over 300 ms to decode and is.
 
 **The key.** A track's identity: the three location words and the records key of its index entry (`Index::entry`, `Entry::key`). The key hashes the long name, the 8.3 record, the first cluster, the size and the times, so a cover that is replaced, a file that is rewritten or one that moves misses. The resumed track at power-on has no index entry while the library builds, so it is not cached.
 
-**The layout.** The index file holds the cache after its heap, and the marks ("Lists that fill themselves"), as a region of 973 sectors (498,176 bytes). Header words 14 and 15 give its byte offset and length. The loader believes them only if the whole region lies inside the file, so a file that is too short for it has no cache.
+**The layout.** The index file holds the cache after its heap, and the marks ("Lists that fill themselves"), as a region of 1,453 sectors (743,936 bytes). Header words 14 and 15 give its byte offset and length. The loader believes them only if the whole region lies inside the file, so a file that is too short for it has no cache.
 
 ```text
 sector 0               the directory
-sector 1 + 81 * s      slot s, 12 slots, 81 sectors (41,472 bytes, 144 x 144 x 2) each
+sector 1 + 121 * s     slot s, 12 slots, 121 sectors (61,952 bytes, 176 x 176 x 2) each
 
 directory (one sector)
-  0    "NCV1"
+  0    "NCV2"
   4    the box the pixels were made for, width << 16 | height
   8    12, the slots
   12   the sequence number the next store takes
@@ -427,7 +432,7 @@ directory (one sector)
   508  CRC-32 of bytes 0 to 507
 ```
 
-**The size budget.** The card pays 498,176 bytes, fixed, whatever the cache holds. RAM pays 112 bytes of `.bss` in `VIEW` and a 512-byte buffer on the stack while a sector moves. Module 0's code grew by 1,616 bytes and the cover overlay by 2,556, of the window's 17,724. The pixels move through COVER, which the decoder already owns. `crates/cover/src/cache.rs` is the layout and `neo_playback::library::Builder::with_cache` reserves the room.
+**The size budget.** The card pays 743,936 bytes, fixed, whatever the cache holds. RAM pays 112 bytes of `.bss` in `VIEW` and a 512-byte buffer on the stack while a sector moves. Module 0's code grew by 1,616 bytes and the cover overlay by 2,556, of the window's 17,724. The pixels move through COVER, which the decoder already owns. `crates/cover/src/cache.rs` is the layout and `neo_playback::library::Builder::with_cache` reserves the room.
 
 **Eviction.** A ring. A store takes the slot of the same identity, else an empty slot, else the oldest. A hit does not move an entry, and 12 covers fill it: a 13th evicts the first. A playlist of more than 12 large covers played in order therefore misses each time. Each file is its own identity, so tracks of one album with the same picture each take a slot.
 
@@ -590,7 +595,7 @@ A track is its library position: folders by path, then files by name, both in na
 So a track costs 2 bytes of RAM and 2 more per place in the play order, whatever its names and tags; the device's 160 KiB arena holds about 36,000 tracks.
 Tracks, folders and playlists are counted in 16 bits, so a card holds at most 65,534 of each.
 
-Names, tags and where each file is live in `/NEOCE.IDX`: a header with its version (6), the card's fingerprint, the RAM image, a table of each position's entry, a heap of entries, the catalog of albums, the marks, the cover cache's region and the album grid's covers. A track's record in the table is 12 bytes: where its entry is, the hash of its path and the date its file came to the card.
+Names, tags and where each file is live in `/NEOCE.IDX`: a header with its version (7), the card's fingerprint, the RAM image, a table of each position's entry, a heap of entries, the catalog of albums, the marks, the cover cache's region and the album grid's covers. A track's record in the table is 12 bytes: where its entry is, the hash of its path and the date its file came to the card.
 A track's entry holds its first cluster, size, codec, disc and track number, ReplayGain, file name, title, album and artist, and where its directory records are: its folder's first cluster, the record's position in the folder, and a key over its records.
 The player opens a track from its entry, with no directory walk.
 The interface reads names through a cache of four sectors of the file, inside the engine lock, only when the visible rows or the playing track change; a frame draws from RAM (`device/src/view.rs`, `Window`).
@@ -617,7 +622,7 @@ Unit 4l moved the reads that play and show a track to multiple-block reads too, 
 - **Covers.** The JPEG decoder takes its input 4 KiB at a time (`neo_cover`'s `INPUT`), and `Picture` ends each read on a sector boundary, so a cover is one CMD18 per eight sectors.
 - **Deep staging.** While the library comes up, the player offers the output all of STAGED, not 20 ms (`Player::stage_deep`). The build's last slice, which flushes the index file, finds free clusters and writes the FAT, held the engine lock 25 ms on the timed card, so the output ran dry once at a re-index.
 
-An index of an older version fails the header check and is rebuilt: version 3 added the record words, so a version 2 file is never read with the new layout, and version 4 added the cover cache's place (header words 14 and 15), so a version 3 file is rebuilt. Version 5 added the path hash and the date to the table, and the marks' place (header words 16 and 17). Version 6 added the catalog and the album grid's covers (header words 18 to 22).
+An index of an older version fails the header check and is rebuilt: version 3 added the record words, so a version 2 file is never read with the new layout, and version 4 added the cover cache's place (header words 14 and 15), so a version 3 file is rebuilt. Version 5 added the path hash and the date to the table, and the marks' place (header words 16 and 17). Version 6 added the catalog and the album grid's covers (header words 18 to 22). Version 7 keeps covers of 176 px, in larger slots.
 
 Then the play order is arranged as the settings say, the shuffle made again from its saved seed and first track, and the player renumbers the resumed track into it (`Player::requeue`): the sound goes on without a break, and what follows comes from the new order.
 

@@ -48,7 +48,7 @@ pub const SECTOR: usize = 512;
 /// Covers kept.
 pub const SLOTS: usize = 12;
 /// Now Playing's box, which the pixels fit: `neo_ui::screens::ART`.
-pub const BOX: (u16, u16) = (144, 144);
+pub const BOX: (u16, u16) = (176, 176);
 /// The most pixels a slot holds.
 pub const MAX_PIXELS: usize = BOX.0 as usize * BOX.1 as usize;
 /// Sectors of a slot.
@@ -61,7 +61,7 @@ pub const REGION_BYTES: u64 = (REGION_SECTORS * SECTOR) as u64;
 const _: () = assert!((MAX_PIXELS * 2).is_multiple_of(SECTOR));
 const _: () = assert!(32 + SLOTS * 32 <= SECTOR - 4);
 
-const MAGIC: &[u8; 4] = b"NCV1";
+const MAGIC: &[u8; 4] = b"NCV2";
 const USED: u8 = 1;
 const FITTED: u8 = 2;
 const FRAME: u8 = 4;

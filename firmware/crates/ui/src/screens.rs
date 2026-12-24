@@ -223,13 +223,16 @@ pub const ROW: i16 = 36;
 const BAR: i16 = 40;
 const BAR_ROW: i16 = 40;
 const PAD: i16 = 14;
-/// The player's art boxes: CE's normal box and focus mode's.
-pub const ART: Rect = Rect::new(48, 36, 144, 144);
-pub const ART_FOCUS: Rect = Rect::new(25, 8, 190, 190);
-/// Where the lyrics show instead: the art box's band, full width.
-pub const LYRICS: Rect = Rect::new(8, 34, 224, 150);
-pub const LYRICS_FOCUS: Rect = Rect::new(8, 8, 224, 212);
-/// Transport glyph centres (CE's row, y 275..307).
+/// The player's art box, in focus mode too: the cover never moves when the
+/// controls go. A cover is kept fitted to it (`neo_cover::cache::BOX`).
+pub const ART: Rect = Rect::new(32, 34, 176, 176);
+/// Where the lyrics show instead: the art box's band, full width, and in
+/// focus mode the status row's too.
+pub const LYRICS: Rect = Rect::new(8, 34, 224, 176);
+pub const LYRICS_FOCUS: Rect = Rect::new(8, 8, 224, 202);
+/// Home's cover, on its first card.
+pub const ART_HOME: Rect = Rect::new(18, 40, 60, 60);
+const HERO: Rect = Rect::new(8, 30, 224, 80);
 /// The cover shadow's strength (255 full black).
 const SHADOW: u8 = 110;
 
@@ -672,12 +675,15 @@ fn list<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, row: &dyn Fn(usiz
     }
 }
 
-/// The label over Home's second card.
-const LABEL_H: i16 = 22;
-
-/// Home: the library's rows on one card, then the Sound group's on
-/// another under its label, each row with its tile.
-fn home<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, ctx: &ListCtx, p: &Palette) {
+/// Home: what plays on the first card, the library's rows on the next and
+/// the sound's on the last, each row with its tile.
+fn home<'a>(
+    scene: &mut Scene<'a>,
+    (ui, now): (&Ui, u32),
+    state: &AppState<'a>,
+    ctx: &ListCtx,
+    p: &Palette,
+) {
     let colours = tiles(p);
     let row = |i: usize| {
         let item = HOME[i];
@@ -693,9 +699,6 @@ fn home<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, ctx: &ListCtx, p: &Pale
         r.badge = Some(Badge::Tile(icon, colours[i]));
         r.chevron = true;
         r.value = match item {
-            HomeItem::NowPlaying => Some(Label::Str(
-                state.playing.map_or("Nothing playing", |n| n.label()),
-            )),
             HomeItem::Playlists => Some(Label::Buf(Buf::format(format_args!(
                 "{}",
                 list_len(Screen::Playlists, state)
@@ -725,25 +728,104 @@ fn home<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, ctx: &ListCtx, p: &Pale
         row: ROW,
         card: true,
     };
-    list(scene, &part(HEADER, HOME_SOUND, 0), p, &row);
-    let label_y = HEADER + ROW * HOME_SOUND as i16;
-    scene.push(Rect::new(0, label_y, WIDTH, LABEL_H), Paint::Fill(p.bg));
+    scene.push(Rect::SCREEN, Paint::Fill(p.bg));
+    if let Some(c) = clock(state) {
+        text(
+            scene,
+            Rect::new(PAD, 6, 72, 15),
+            Label::Buf(c),
+            Face::Small,
+            p.fg,
+            Align::Left,
+            Overflow::Clip,
+        );
+    }
+    status_icons(scene, state, 3, p.fg, p.bg);
+    let gap = 8;
+    let music = HERO.bottom() + gap;
+    list(scene, &part(music, HOME_SOUND - 1, 1), p, &|i| row(i + 1));
+    let sound = music + ROW * (HOME_SOUND as i16 - 1) + gap;
+    list(
+        scene,
+        &part(sound, HOME.len() - HOME_SOUND, HOME_SOUND),
+        p,
+        &|i| row(i + HOME_SOUND),
+    );
+    let (card, ink) = if cursor == 0 {
+        (p.sel, p.on_sel)
+    } else {
+        (p.surf, p.fg)
+    };
+    scene.push(
+        HERO,
+        Paint::RoundRect {
+            color: card,
+            radius: 14,
+        },
+    );
+    let x = ART_HOME.right() + 12;
+    let w = HERO.right() - x - 12;
+    let (title, artist) = state
+        .playing
+        .map_or(("Nothing playing", "Pick something below"), |n| {
+            (n.label(), n.artist_name())
+        });
+    let overflow = if cursor == 0 {
+        let over = ctx.fonts.measure(Face::Body, title) - w;
+        Overflow::Scroll(scroll_offset(over, ctx.scroll_ms))
+    } else {
+        Overflow::Ellipsis
+    };
     text(
         scene,
-        Rect::new(CARD_X + PAD, label_y + 5, 120, 15),
-        Label::Str("Sound"),
-        Face::Small,
-        p.dim,
+        Rect::new(x, 40, w, 20),
+        Label::Str(title),
+        Face::Body,
+        ink,
         Align::Left,
-        Overflow::Clip,
+        overflow,
     );
-    let sound = HOME.len() - HOME_SOUND;
-    let top = label_y + LABEL_H;
-    list(scene, &part(top, sound, HOME_SOUND), p, &|i| {
-        row(i + HOME_SOUND)
-    });
-    let end = top + ROW * sound as i16;
-    scene.push(Rect::new(0, end, WIDTH, HEIGHT - end), Paint::Fill(p.bg));
+    text(
+        scene,
+        Rect::new(x, 61, w, 15),
+        Label::Str(artist),
+        Face::Small,
+        dim(card, ink, 190),
+        Align::Left,
+        Overflow::Ellipsis,
+    );
+    if let Some(np) = &state.playing {
+        let at = Rect::new(x - KNOB, 83, w + 2 * KNOB, 12);
+        progress(scene, ui, state, np, now, at, (card, ink));
+    }
+    // The cover last: it may still be on its way back from the player.
+    let art = between(ART_HOME, ART, ui.growing(now));
+    if let Some(cover) = state.playing.and_then(|n| n.cover) {
+        scene.push(
+            art,
+            Paint::Cover {
+                cover,
+                ground: card,
+                radius: 8,
+                shadow: 0,
+            },
+        );
+    } else {
+        scene.push(
+            art,
+            Paint::RoundRect {
+                color: colours[0],
+                radius: 8,
+            },
+        );
+        scene.push(
+            art,
+            Paint::Icon {
+                icon: icons::TILE_NOW,
+                color: 0xFFFF,
+            },
+        );
+    }
 }
 
 fn on_off(v: bool) -> Label<'static> {
@@ -793,7 +875,7 @@ fn power_note(p: PowerProfile) -> Buf {
 
 fn title_of(screen: Screen) -> &'static str {
     match screen {
-        Screen::Home => "Library",
+        Screen::Home => "Home",
         Screen::Music => "Music",
         Screen::Browse => "Folders",
         Screen::Playlists => "Playlists",
@@ -810,6 +892,7 @@ fn title_of(screen: Screen) -> &'static str {
         Screen::BtScan => "Pair new device",
         Screen::Clock => "Clock",
         Screen::SelfCheck => "Self-check",
+        Screen::Shortcuts => "Shortcuts",
     }
 }
 
@@ -872,6 +955,12 @@ pub fn build_with<'a>(
     scene.clear();
     let menu = menu_palette(state);
     let player_p = ui.look(now, state);
+    // The grounds melt into each other while the cover goes between them.
+    let left = (ui.growing(now) * 255 / 256) as u8;
+    let (menu, player_p) = (
+        Palette::between(&menu, &player_p, left),
+        Palette::between(&player_p, &menu, left),
+    );
     let on_player = ui.locked() || matches!(ui.screen(), Screen::NowPlaying | Screen::TrackInfo);
     scene.moving = ui.arriving(now);
     if let Some((window, shift)) = ui.page(now) {
@@ -1063,7 +1152,7 @@ fn lists<'a>(
     };
     let s = state.settings;
     match screen {
-        Screen::Home => home(scene, state, &ctx, p),
+        Screen::Home => home(scene, (ui, now), state, &ctx, p),
         Screen::Music => {
             let colours = tiles(p);
             list(scene, &ctx, p, &|i| {
@@ -1188,6 +1277,7 @@ fn lists<'a>(
                 SettingsItem::Balance => ("Balance", balance_name(s.balance)),
                 SettingsItem::Crossfeed => ("Crossfeed", Label::Str(s.crossfeed.name())),
                 SettingsItem::SelfCheck => ("Self-check", Label::Str("")),
+                SettingsItem::Shortcuts => ("Shortcuts", Label::Str("")),
             };
             let mut r = Row::new(Label::Str(label));
             r.value = Some(value);
@@ -1200,6 +1290,7 @@ fn lists<'a>(
                     | SettingsItem::Clock
                     | SettingsItem::Balance
                     | SettingsItem::SelfCheck
+                    | SettingsItem::Shortcuts
             );
             r
         }),
@@ -1213,7 +1304,8 @@ fn lists<'a>(
         | Screen::Bluetooth
         | Screen::BtScan
         | Screen::Clock
-        | Screen::SelfCheck => {}
+        | Screen::SelfCheck
+        | Screen::Shortcuts => {}
     }
 }
 
@@ -1504,6 +1596,22 @@ fn check_row<'a>(c: &SelfCheck, check: Check) -> Row<'a> {
     r
 }
 
+/// What a held key does, and under it what that is good for: the Shortcuts
+/// screen's rows. `crate::input` holds the map.
+pub(crate) const SHORTCUTS: [(&str, &str); 8] = [
+    ("Hold OK", "Go back"),
+    ("Hold Vol+ or Vol-", "Next or previous track"),
+    ("Hold OK and Power", "Mark a favourite"),
+    ("Hold OK, tap Power", "Now Playing: lyrics or cover"),
+    ("Hold OK, tap Vol+/-", "Seek; in a list, play next or queue"),
+    (
+        "Hold OK, turn wheel",
+        "Open the queue; in a list, next letter",
+    ),
+    ("Hold Power", "Bluetooth on or off"),
+    ("Hold Power for 2 s", "Switch off"),
+];
+
 /// The EQ screens: the preset list under its graph, or the editor. And
 /// the lists Settings opens but the equalizer's, which the device keeps in
 /// the same overlay to spare module 0.
@@ -1596,6 +1704,12 @@ fn settings_lists<'a>(
             let mut r = Row::new(Label::Str(f.name()));
             r.sub = Some(Label::Str(f.note()));
             r.radio = Some(f == s.dac_filter);
+            r
+        }),
+        Screen::Shortcuts => list(scene, &ctx, p, &|i| {
+            let (keys, does) = SHORTCUTS[i];
+            let mut r = Row::new(Label::Str(keys));
+            r.sub = Some(Label::Str(does));
             r
         }),
         Screen::Power => {
@@ -2054,16 +2168,17 @@ fn player<'a>(
             fonts,
         );
     } else {
-        art(scene, np, hidden, (ground, ink), p, fonts);
+        art(scene, (ui, now), np, (ground, ink), p);
     }
-    let (title_y, artist_y) = if hidden { (226, 248) } else { (190, 211) };
+    // The words come up into place while the cover grows.
+    let up = (ui.growing(now) * 24 / 256) as i16;
     let box_w = WIDTH - 2 * 12;
     let title = np.label();
     let over = fonts.measure(Face::Body, title) - box_w;
     let scroll = Overflow::Scroll(scroll_offset(over, ui.scroll_elapsed(now)));
     text(
         scene,
-        Rect::new(12, title_y, box_w, 20),
+        Rect::new(12, 219 + up, box_w, 20),
         Label::Str(title),
         Face::Body,
         ink,
@@ -2072,39 +2187,72 @@ fn player<'a>(
     );
     text(
         scene,
-        Rect::new(12, artist_y, box_w, 15),
+        Rect::new(12, 240 + up, box_w, 15),
         Label::Str(np.artist_name()),
         Face::Small,
         dim(ground, ink, 200),
         Align::Center,
         Overflow::Ellipsis,
     );
+    let side = |scene: &mut Scene<'a>, label: Label<'a>, align: Align| {
+        text(
+            scene,
+            Rect::new(
+                if align == Align::Left { 20 } else { 150 },
+                282 + up,
+                70,
+                20,
+            ),
+            label,
+            Face::Body,
+            ink,
+            align,
+            Overflow::Clip,
+        );
+    };
+    // The volume takes the progress line's place while it moves, so it
+    // covers nothing.
+    if let Some(Toast::Volume) = ui.toast(now) {
+        scene.push(
+            Rect::new(20, 267, 200, 6),
+            Paint::Meter {
+                fraction: (u32::from(state.volume) * 1000 / u32::from(VOLUME_MAX)) as u16,
+                fill: ink,
+                track: dim(ground, ink, 60),
+            },
+        );
+        side(scene, Label::Str("Volume"), Align::Left);
+        side(
+            scene,
+            Label::Buf(Buf::format(format_args!("{}", state.volume))),
+            Align::Right,
+        );
+        return;
+    }
     if hidden {
         if state.settings.visualizer {
             scene.push(SPECTRUM, spectrum(state, ink));
         }
         return;
     }
-    text(
-        scene,
-        Rect::new(20, 232, 90, 20),
-        Label::Buf(time(np.elapsed_ms)),
-        Face::Body,
-        ink,
-        Align::Left,
-        Overflow::Clip,
-    );
-    text(
-        scene,
-        Rect::new(130, 232, 90, 20),
-        Label::Buf(time(np.duration_ms)),
-        Face::Body,
-        ink,
-        Align::Right,
-        Overflow::Clip,
-    );
-    // The played part is a wave, which moves on with the sound and lies
-    // down in a pause; the rest is a quiet line.
+    side(scene, Label::Buf(time(np.elapsed_ms)), Align::Left);
+    side(scene, Label::Buf(time(np.duration_ms)), Align::Right);
+    quality(scene, np, 284 + up, (ground, ink), p, fonts);
+    let at = Rect::new(20 - KNOB, 264 + up, 200 + 2 * KNOB, 12);
+    progress(scene, ui, state, np, now, at, (ground, ink));
+}
+
+/// The progress line in `at`. The played part is a wave, which moves on
+/// with the sound and lies down in a pause; the rest is a quiet line.
+fn progress<'a>(
+    scene: &mut Scene<'a>,
+    ui: &Ui,
+    state: &AppState,
+    np: &NowPlaying,
+    now: u32,
+    at: Rect,
+    (ground, ink): (u16, u16),
+) {
     let swell = ui.swell(now);
     let phase = if state.settings.motion {
         (np.elapsed_ms / WAVE_MS_PER_PX % WAVE_PERIOD as u32) as u8
@@ -2112,7 +2260,7 @@ fn player<'a>(
         0
     };
     scene.push(
-        Rect::new(20 - KNOB, 252, 200 + 2 * KNOB, 12),
+        at,
         Paint::Wave {
             fraction: np.fraction(),
             phase: if swell == 0 { 0 } else { phase },
@@ -2121,29 +2269,54 @@ fn player<'a>(
             unplayed: dim(ground, ink, 80),
         },
     );
-    let glyphs = [
-        icons::CHEV_LEFT,
-        icons::PREV,
-        if np.playing {
-            icons::PAUSE
-        } else {
-            icons::PLAY
-        },
-        icons::NEXT,
-        icons::CHEV_RIGHT,
-    ];
-    // Play or pause on a pill of the accent.
-    scene.push(
-        Rect::new(TRANSPORT_X[2] - 26, 275, 52, 32),
-        Paint::RoundRect {
-            color: p.accent,
-            radius: 16,
-        },
-    );
-    for (i, (x, icon)) in TRANSPORT_X.into_iter().zip(glyphs).enumerate() {
-        let color = if i == 2 { p.on_accent } else { ink };
-        scene.push(Rect::new(x - 16, 275, 32, 32), Paint::Icon { icon, color });
+}
+
+/// The format between the times, with a lossless track's bits and rate:
+/// "FLAC 16/44.1". Finer than a CD, it stands on a pill.
+fn quality<'a>(
+    scene: &mut Scene<'a>,
+    np: &NowPlaying<'a>,
+    y: i16,
+    (ground, ink): (u16, u16),
+    p: &Palette,
+    fonts: &Fonts,
+) {
+    if np.format.is_empty() {
+        return;
     }
+    let (khz, tenth) = (np.sample_rate / 1000, np.sample_rate % 1000 / 100);
+    let label = match (np.bits >= 16, tenth) {
+        (false, _) => Label::Str(np.format),
+        (_, 0) => Label::Buf(Buf::format(format_args!(
+            "{}  {}/{khz}",
+            np.format, np.bits
+        ))),
+        _ => Label::Buf(Buf::format(format_args!(
+            "{}  {}/{khz}.{tenth}",
+            np.format, np.bits
+        ))),
+    };
+    let fine = np.bits > 16 || np.bits > 0 && np.sample_rate > 48_000;
+    let w = (fonts.measure(Face::Small, label.as_str()) + 16).min(112);
+    let at = Rect::new((WIDTH - w) / 2, y - 1, w, 18);
+    if fine {
+        scene.push(
+            at,
+            Paint::RoundRect {
+                color: p.panel,
+                radius: 9,
+            },
+        );
+    }
+    text(
+        scene,
+        Rect::new(at.x, y + 1, w, 15),
+        label,
+        Face::Small,
+        if fine { ink } else { dim(ground, ink, 170) },
+        Align::Center,
+        Overflow::Clip,
+    );
 }
 
 /// The spectrum's place under focus mode's art and the lock screen's text.
@@ -2202,17 +2375,19 @@ fn lyric_lines<'a>(
     }
 }
 
-/// The cover, or the no-art tile, with the format's badge.
+/// The cover, or the no-art tile.
 fn art<'a>(
     scene: &mut Scene<'a>,
+    (ui, now): (&Ui, u32),
     np: &NowPlaying<'a>,
-    hidden: bool,
     (ground, ink): (u16, u16),
     p: &Palette,
-    fonts: &Fonts,
 ) {
-    let art = if hidden { ART_FOCUS } else { ART };
+    let mut art = between(ART, ART_HOME, ui.growing(now));
+    art.x += ui.cover_shift(now);
     match np.cover {
+        // Its place stays free until it is there.
+        None if np.cover_pending => return,
         // The cover lifted off its ground by a soft shadow.
         Some(cover) => scene.push(
             crate::scene::shadow_box(art),
@@ -2235,34 +2410,30 @@ fn art<'a>(
             scene.push(art, Paint::Note { color: ink });
         }
     }
-    if !np.format.is_empty() {
-        let w = fonts.measure(Face::Small, np.format) + 14;
-        let image = np
-            .cover
-            .map_or(art, |c| crate::gfx::fit(art, c.width, c.height));
-        let badge = Rect::new(image.right() - 5 - w, image.bottom() - 5 - 18, w, 18);
-        let tile = if np.cover.is_some() {
-            dim(p.contrast, p.bg, 220)
-        } else {
-            ground
-        };
+    // At rest, what OK does next: seen from across a table.
+    if !np.playing && ui.growing(now) == 0 {
+        let at = Rect::new(art.x + art.w / 2 - 28, art.y + art.h / 2 - 28, 56, 56);
         scene.push(
-            badge,
+            at,
             Paint::RoundRect {
-                color: tile,
-                radius: 9,
+                color: p.accent,
+                radius: 28,
             },
         );
-        text(
-            scene,
-            Rect::new(badge.x, badge.y + 2, badge.w, 15),
-            Label::Str(np.format),
-            Face::Small,
-            ink,
-            Align::Center,
-            Overflow::Clip,
+        scene.push(
+            Rect::new(at.x + 2, at.y, at.w, at.h),
+            Paint::Icon {
+                icon: icons::PLAY,
+                color: p.on_accent,
+            },
         );
     }
+}
+
+/// `a` with `left` 256ths of the way to `b`.
+fn between(a: Rect, b: Rect, left: i32) -> Rect {
+    let at = |a: i16, b: i16| a + (i32::from(b - a) * left / 256) as i16;
+    Rect::new(at(a.x, b.x), at(a.y, b.y), at(a.w, b.w), at(a.h, b.h))
 }
 
 fn unknown(v: Option<&str>) -> Label<'_> {
@@ -2449,10 +2620,15 @@ fn long_date(year: u16, month: u8, day: u8) -> Buf {
 }
 
 /// The Bluetooth hold indicator and toast, over any screen.
+/// A new favourite's heart: red, whatever the cover's colours.
+const HEART: u16 = rgb(0xf0355b);
+
 fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) {
-    // A toast drops in from over the screen.
-    let pill = Rect::new(40, 46 - ui.toast_drop(now, 90), 160, 40);
-    let still = Rect::new(40, 46, 160, 40);
+    // A toast comes up from under the screen, clear of the list's first
+    // rows and of the cover.
+    let still = Rect::new(40, 272, 160, 40);
+    let pill = Rect::new(40, still.y + ui.toast_drop(now, 60), 160, 40);
+    let player = ui.screen() == Screen::NowPlaying;
     if let Some(initial) = ui.letter() {
         let label = initial_label(initial);
         // A letter or two digits in a square-ish tile; "10000+" across.
@@ -2475,7 +2651,11 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
                 color: p.fg,
             },
         );
-    } else if let Some(progress) = ui.power_hold(now) {
+    } else if let Some((progress, marks)) = ui
+        .power_hold(now)
+        .map(|held| (held, false))
+        .or_else(|| Some((ui.favourite_hold(now, state)?, true)))
+    {
         scene.push(
             still,
             Paint::RoundRect {
@@ -2486,11 +2666,17 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
         scene.push(
             Rect::new(still.x + 12, still.y + 10, 12, 20),
             Paint::Icon {
-                icon: icons::BLUETOOTH,
+                icon: if marks {
+                    icons::TILE_HEART
+                } else {
+                    icons::BLUETOOTH
+                },
                 color: p.fg,
             },
         );
-        let label = if state.bluetooth {
+        let label = if marks {
+            "Hold: favourite"
+        } else if state.bluetooth {
             "Hold: Bluetooth off"
         } else {
             "Hold: Bluetooth on"
@@ -2512,7 +2698,7 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
                 track: dim(p.panel, p.fg, 60),
             },
         );
-    } else if let Some(Toast::Volume) = ui.toast(now) {
+    } else if let Some(Toast::Volume) = ui.toast(now).filter(|_| !player) {
         scene.push(
             pill,
             Paint::RoundRect {
@@ -2571,6 +2757,13 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
             Align::Left,
             Overflow::Clip,
         );
+    } else if let Some(Toast::Favourite(Some(true))) = ui.toast(now).filter(|_| player) {
+        // A heart over the cover, edged so it shows on any.
+        for (size, color) in [(92, 0xFFFF), (78, HEART)] {
+            let size = (size * ui.heart(now) / 256) as i16;
+            let at = Rect::new(120 - size / 2, 122 - size / 2, size, size);
+            scene.push(at, Paint::Heart { color });
+        }
     } else if let Some(toast @ (Toast::Queue(_) | Toast::Lyrics(_) | Toast::Favourite(_))) =
         ui.toast(now)
     {

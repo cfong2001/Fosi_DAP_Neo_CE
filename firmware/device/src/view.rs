@@ -93,7 +93,7 @@ static WORK: HighRam<[u32; WORK_WORDS]> = HighRam(UnsafeCell::new(MaybeUninit::u
 /// decoder. Thread only.
 static DECODER: HighRam<neo_cover::Decoder> = HighRam(UnsafeCell::new(MaybeUninit::zeroed()));
 
-/// The playing track's cover, decoded to focus mode's art box. A
+/// The playing track's cover, decoded to a box a little over the player's. A
 /// progressive file keeps its coefficients here while it decodes.
 const COVER_SIDE: u16 = 190;
 #[unsafe(link_section = ".high_ram")]
@@ -916,10 +916,16 @@ struct Model {
     lyrics: &'static mut lyrics::Lyrics,
 }
 
+/// Not inlined, so its copy on the stack is gone before the view's is made.
+#[inline(never)]
+fn make_scene() {
+    // SAFETY: called once, by `View::new`, before any frame borrows SCENE.
+    unsafe { (*SCENE.0.get()).write(Scene::EMPTY) };
+}
+
 impl View {
     pub fn new(assets: Option<Assets<'static>>, font_b: Option<FontB>) -> Self {
-        // SAFETY: called once, before any frame borrows SCENE.
-        unsafe { (*SCENE.0.get()).write(Scene::default()) };
+        make_scene();
         Self {
             ui: Ui::with_lists(0, no_lists),
             retained: Retained::default(),
@@ -1512,12 +1518,10 @@ impl View {
     /// before it does.
     pub fn publish(&self, dark: bool, seen: u32) {
         let s = &library::get().settings;
-        let hides_at = self.ui.hides_at(s.look.focus);
         input::publish(input::Mode {
-            open: !dark && !self.ui.locked() && !self.ui.focus_hidden(),
+            open: !dark && !self.ui.locked(),
             now_playing: self.ui.screen() == neo_ui::Screen::NowPlaying,
             jack_pause: s.jack_pause,
-            hides_at,
             seen,
         });
     }
@@ -1728,7 +1732,6 @@ impl View {
         if grid && !matches!(self.m.job, Some(Job::Decoding(_))) {
             return self.tiles_step(until);
         }
-        let focus = library::get().settings.look.focus;
         match &mut self.m.job {
             Some(Job::Decoding(host)) => {
                 if host.until == 0 {
@@ -1777,7 +1780,7 @@ impl View {
                     }
                     Some(Ok(Some((w, h)))) => {
                         COVERS[1].fetch_add(1, Ordering::Relaxed);
-                        self.decoded(w, h, focus);
+                        self.decoded(w, h);
                     }
                     // The no-art tile stays.
                     _ => self.m.job = None,
@@ -1795,12 +1798,6 @@ impl View {
                 row,
             }) => {
                 let (width, height, top) = (*width, *height, *top);
-                if focus {
-                    // Focus mode's box needs the decoded pixels again.
-                    self.m.job = None;
-                    self.m.now = None;
-                    return true;
-                }
                 // SAFETY: COVER's only borrow: no frame is being drawn and
                 // no cover shows from it while it fits.
                 let pixels = unsafe { &mut *(*COVER.0.get()).as_mut_ptr() };
@@ -1831,24 +1828,19 @@ impl View {
         true
     }
 
-    /// A cover decoded to `w` x `h` in COVER: shown as it is in focus
-    /// mode; fitted to the normal box first otherwise (`slice`), larger or
-    /// smaller, so no frame scales it.
-    fn decoded(&mut self, w: u16, h: u16, focus: bool) {
+    /// A cover decoded to `w` x `h` in COVER: fitted to the player's box
+    /// first (`slice`), larger or smaller, so no frame at rest scales it.
+    fn decoded(&mut self, w: u16, h: u16) {
         let n = usize::from(w) * usize::from(h);
         // SAFETY: written by the decode; read here only.
         let pixels: &[u16] = unsafe { &(&*(*COVER.0.get()).as_ptr())[..n] };
         let top = Cover::new(w, h, pixels, 0).frame;
-        if focus {
-            self.show(w, h, top, None, true);
-        } else {
-            self.m.job = Some(Job::Fitting {
-                width: w,
-                height: h,
-                top,
-                row: 0,
-            });
-        }
+        self.m.job = Some(Job::Fitting {
+            width: w,
+            height: h,
+            top,
+            row: 0,
+        });
     }
 
     /// Reads the cover being loaded from the cache into COVER, as many
@@ -2008,21 +2000,12 @@ impl View {
     #[inline(never)]
     fn follow_cover(&mut self, position: Option<usize>) {
         let library = library::get();
-        let focus = library.settings.look.focus;
-        // A cover fitted to the normal box has lost the pixels focus mode's
-        // larger box needs: decode it again.
-        if focus && self.m.cover.is_some_and(|c| c.fitted.is_some()) {
-            self.m.now = None;
-        }
         let Some(position) = position else {
             self.m.now = None;
             self.m.job = None;
             return;
         };
         if self.m.now.is_some_and(|n| n.position == position) {
-            if !focus {
-                self.fit_cover();
-            }
             return;
         }
         self.m.now = Some(Now {
@@ -2049,12 +2032,7 @@ impl View {
         let Some(host) = Picture::of(file, location) else {
             return;
         };
-        // The cover cache holds covers fitted to the normal box only.
-        let id = if focus {
-            None
-        } else {
-            neo_rt::engine(|| library::get().cover_identity(position))
-        };
+        let id = neo_rt::engine(|| library::get().cover_identity(position));
         if let Some(id) = id {
             self.m.ident = Some(id);
             if let Some((slot, entry)) = DECODE.call(|t| (t.find)(&id)).flatten() {
@@ -2072,41 +2050,6 @@ impl View {
         // of WORK.
         self.m.job = Some(Job::Decoding(host));
         COVERS[0].fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// With focus mode off the cover only ever shows in the normal box:
-    /// scales and contrasts it for that box once, in its own buffer, so a
-    /// frame copies it instead of resampling it. Focus mode's box needs
-    /// the decoded pixels, so with focus on the cover stays as decoded.
-    fn fit_cover(&mut self) {
-        let art = neo_ui::screens::ART;
-        // A cover smaller than the box is drawn as it is: a pass in place
-        // cannot grow it.
-        let Some(cover) = self.m.cover.take_if(|c| {
-            let image = neo_ui::gfx::fit(art, c.width, c.height);
-            c.fitted.is_none() && image.w as u16 <= c.width && image.h as u16 <= c.height
-        }) else {
-            return;
-        };
-        // SAFETY: the cover's slice went with `self.m.cover`, and no frame
-        // is being drawn: this is COVER's only borrow.
-        let pixels = unsafe { &mut *(*COVER.0.get()).as_mut_ptr() };
-        let Some((w, h)) = neo_ui::gfx::fit_cover(pixels, cover.width, cover.height, art) else {
-            self.m.cover = Some(cover);
-            return;
-        };
-        self.m.serial = self.m.serial.wrapping_add(1);
-        let n = usize::from(w) * usize::from(h);
-        // SAFETY: written above; shared from here until the next cover.
-        let shown: &'static [u16] = unsafe { &(&*(*COVER.0.get()).as_ptr())[..n] };
-        self.m.cover = Some(Cover {
-            width: w,
-            height: h,
-            pixels: shown,
-            serial: self.m.serial,
-            fitted: Some(art),
-            ..cover
-        });
     }
 
     fn next_seed(&mut self) -> u32 {

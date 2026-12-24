@@ -47,10 +47,13 @@ BASE = ['motion on', 'battery 72', 'clock 9:41']
 SEEKS = [1000, 1600, 2200, 2800, 3400]
 # caption, setup, timed commands
 CLIPS = [
+    ('The cover opens the player', BASE + ['focus off', 'play 0'],
+     press('ok', 500) + [(1800, 'down ok'), (1900, 'down power'), (2700, 'up power'),
+                         (2720, 'up ok'), (3900, 'down ok'), (4700, 'up ok')]),
     ('Pages slide, lists glide', BASE,
      turn(400, 1, 1) + press('ok', 800) + turn(1500, 8, 110) + turn(2600, 3, 110, -1)
      + press('ok', 3200) + press('back', 4300)),
-    ('Colours melt between covers', BASE + ['focus off', 'play 1', 'press ok', 'wait 900'],
+    ('A skip, its cover and colours', BASE + ['focus off', 'play 1', 'press ok', 'wait 900'],
      press('volup', 600) + [(1700, 'play 0'), (3400, 'play 2')]),
     ('Focus mode and its spectrum', BASE + ['focus on', 'play 0', 'press ok', 'wait 5600'],
      [(3300, 'wheel 1')]),
@@ -58,8 +61,6 @@ CLIPS = [
      press('power', 400) + press('power', 4300)),
     ('Hold OK, tap Vol+ to seek', BASE + ['focus off', 'play 0', 'press ok', 'wait 900'],
      [(500, 'down ok')] + [e for t in SEEKS for e in press('volup', t)] + [(4000, 'up ok')]),
-    ('A sleep timer', BASE + ['wheel 5', 'press ok', 'wait 400'],
-     turn(400, 3, 120) + [e for t in (1200, 2000, 2800, 3600) for e in press('ok', t)]),
 ]
 
 

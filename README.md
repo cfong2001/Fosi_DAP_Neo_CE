@@ -25,7 +25,7 @@ CE also adds these, which stock V137 lacks:
 - **An album wall.** Albums show as a grid of their covers, kept on the card once made.
 - **Favourites.** OK and Power held together mark a track. The marks and the play counts are kept on the card and survive a rescan.
 - **Jump by letter.** In a long list, OK held with the wheel jumps to the next or previous initial.
-- **Covers.** Baseline and progressive JPEG covers show with rounded corners. In theater mode the player takes its colour from the cover. Focus mode hides the controls and enlarges the cover after 5 s without input.
+- **Covers.** Baseline and progressive JPEG covers show with rounded corners. In theater mode the player takes its colour from the cover. Focus mode hides the controls after 5 s without input and shows the spectrum in their place, and the first key press already does what it says.
 - **Fast keys.** In emulation a volume step reaches the DAC within 1 ms, a pause starts to fade 7 to 9 ms after OK comes up, and a skip fades out and plays the next track 25 to 27 ms after the hold counts.
 - **Power profiles.** Settings, Power Profile offers three profiles that set brightness, screen-off and power-off together.
 - **A lock screen with the track.** With the player locked, the screen shows the title, artist and elapsed time.
@@ -43,7 +43,7 @@ Sources: [stock's decoder loader](firmware/ref/analysis/core1_loader_protocol.md
 
 The panels are the simulator's goldens at 2x. The emulated panel draws each one pixel for pixel ([test_ui.py](firmware/tests/test_ui.py)). [Every screen](firmware/crates/ui-sim/goldens)
 
-![Six looping panels: pages sliding and lists gliding, the player's colours melting between covers, focus mode with its spectrum, the lock screen dropping in, seeking with OK held, and the sleep timer](firmware/crates/ui-sim/review/motion.webp)
+![Six looping panels: the cover growing from Home into the player and a favourite's heart, pages sliding and lists gliding, a skip with its cover and colours, focus mode with its spectrum, the lock screen dropping in, and seeking with OK held](firmware/crates/ui-sim/review/motion.webp)
 
 The simulator runs the firmware's own interface code for these clips, at 50 frames a second. The player draws up to 60. The simulator plays no sound, so the spectrum's levels here are made up. On the player they come from the music.
 

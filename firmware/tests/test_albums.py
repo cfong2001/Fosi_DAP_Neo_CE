@@ -105,7 +105,7 @@ def region(blocks):
     lbas = [tp.DATA + c - 2 for c in tw.chain(blocks, first)]
     version = struct.unpack_from('<I', blocks[lbas[0]], 4)[0]
     at, length = struct.unpack_from('<II', blocks[lbas[0]], 84)
-    assert version == 6 and at % 512 == 0 and length and at + length <= size, (version, at, length)
+    assert version == 7 and at % 512 == 0 and length and at + length <= size, (version, at, length)
     return lbas[at // 512:(at + length) // 512]
 
 

@@ -4,13 +4,16 @@
 The image boots under tests/machine.py with core 1 on tests/test_ui.py's
 card, animations, focus mode and the visualizer on (their defaults), and
 is timed as tests/test_frame.py times it: each frame from View::frame's
-entry to its last byte on the panel. Five walks run side by side, a
+entry to its last byte on the panel. Six walks run side by side, a
 process each:
 
 - lists: Home's selection glides, Music slides in and two folders over it, a
   list of 14 rows scrolls down and back, and pages slide back out.
-- player: Now Playing slides in, and the lock screen drops over it and
-  leaves.
+- player: the cover grows from Home's card into Now Playing, and the lock
+  screen drops over it and leaves.
+- moments: a favourite's heart, the cover shrinking back to Home, and a skip,
+  whose cover comes in from the side. A skip fills the audio's buffer for
+  the new track first, so one frame of it may be late, by less than a third.
 - focus: Now Playing's wave travels. After five idle seconds focus mode
   shows the spectrum, whose bars must move with the sound, and a tap of
   Vol+ must reach the DAC and leave the controls hidden.
@@ -79,9 +82,9 @@ class Walk:
     def report(self):
         return test_play.report(self.board)
 
-    def during(self, name, act, laps=300):
+    def during(self, name, act, laps=300, late=0):
         """Runs `act` and what it sets off; checks and returns its frames,
-        in ms."""
+        in ms. `late` of them may take up to a third longer."""
         first = len(self.dev.frames)
         act()
         self.dev.laps(laps)
@@ -93,14 +96,17 @@ class Walk:
             drawn.append((cycles - card) / per_ms)
         self.waits.clear()
         assert ms, f'{name}: no frame'
-        late = f' ({max(drawn):.2f} without the card)' if max(ms) >= test_frame.FRAME_60 else ''
-        print(f'  {name:<22} {len(ms):>3} frames, longest {max(ms):5.2f} ms{late}', flush=True)
-        assert max(drawn) < test_frame.FRAME_60, f'{name}: a frame took {max(drawn):.2f} ms'
-        assert max(ms) < WITH_CARD, f'{name}: a frame took {max(ms):.2f} ms with the card'
+        note = f' ({max(drawn):.2f} without the card)' if max(ms) >= test_frame.FRAME_60 else ''
+        print(f'  {name:<22} {len(ms):>3} frames, longest {max(ms):5.2f} ms{note}', flush=True)
+        over = sorted(drawn)[len(drawn) - late:]
+        rest = sorted(drawn)[:len(drawn) - late]
+        assert max(rest) < test_frame.FRAME_60, f'{name}: a frame took {max(rest):.2f} ms'
+        assert all(v < test_frame.FRAME_60 * 4 / 3 for v in over), f'{name}: a frame took {over} ms'
+        assert late or max(ms) < WITH_CARD, f'{name}: a frame took {max(ms):.2f} ms with the card'
         return ms
 
-    def page(self, name, act):
-        ms = self.during(name, act)
+    def page(self, name, act, late=0):
+        ms = self.during(name, act, late=late)
         assert len(ms) >= SLIDE_FRAMES, f'{name}: {len(ms)} frames are no slide'
 
     def bars(self):
@@ -144,9 +150,33 @@ def lists(image, elf):
 def player(image, elf):
     w = Walk(image, elf)
     dev = w.dev
-    w.page('Now Playing slides in', lambda: dev.ok(60))
+    w.page('the cover grows', lambda: dev.ok(60))
     w.page('the lock drops', dev.power)
     w.page('and leaves', dev.power)
+    w.end()
+
+
+def moments(image, elf):
+    w = Walk(image, elf)
+    dev, pins = w.dev, w.board.pins
+    dev.ok(60)
+    dev.laps(300)
+
+    def mark():
+        pins[test_ui.OK_KEY] = 0
+        dev.laps(30)
+        dev.power(760)
+        pins[test_ui.OK_KEY] = 1
+    w.page('a favourite', mark)
+    w.page('the cover shrinks', lambda: dev.ok(760))
+    dev.ok(60)
+    dev.laps(300)
+
+    def skip():
+        w.board.ladder = test_ui.LADDER['volup']
+        dev.laps(760)
+        w.board.ladder = NO_KEY
+    w.page('a skip', skip, late=1)
     w.end()
 
 
@@ -221,7 +251,7 @@ def grid(image, elf):
     w.end()
 
 
-PARTS = {'lists': lists, 'grid': grid, 'player': player, 'focus': focus, 'dark': dark}
+PARTS = {'lists': lists, 'grid': grid, 'player': player, 'moments': moments, 'focus': focus, 'dark': dark}
 
 
 def run(part, image, elf):

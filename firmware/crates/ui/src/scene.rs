@@ -164,6 +164,10 @@ pub enum Paint<'a> {
     Note {
         color: u16,
     },
+    /// A filled heart as large as the rectangle.
+    Heart {
+        color: u16,
+    },
     /// 31 band gains in tenths of a dB as bars about a zero line, band
     /// `select` in `hi`.
     EqBars {
@@ -270,7 +274,7 @@ impl Hash for Paint<'_> {
                 charging,
                 ink,
             } => (percent, charging, ink).hash(h),
-            Paint::Note { color } => color.hash(h),
+            Paint::Note { color } | Paint::Heart { color } => color.hash(h),
             Paint::EqBars {
                 gains,
                 bar,
@@ -340,18 +344,22 @@ pub struct Scene<'a> {
 
 impl Default for Scene<'_> {
     fn default() -> Self {
-        Self {
-            nodes: [None; NODES],
-            len: 0,
-            window: Rect::SCREEN,
-            clip: Rect::SCREEN,
-            shift: (0, 0),
-            moving: false,
-        }
+        Self::EMPTY
     }
 }
 
 impl<'a> Scene<'a> {
+    /// Nothing, as a constant: the device copies it into place, with no copy
+    /// on its stack.
+    pub const EMPTY: Self = Self {
+        nodes: [None; NODES],
+        len: 0,
+        window: Rect::SCREEN,
+        clip: Rect::SCREEN,
+        shift: (0, 0),
+        moving: false,
+    };
+
     pub fn clear(&mut self) {
         self.len = 0;
         self.page(Rect::SCREEN, (0, 0));
@@ -474,7 +482,15 @@ impl Retained {
         let mut n = 0;
         for node in scene.nodes() {
             let quick = scene.moving
-                && matches!(node.paint, Paint::Cover { cover, .. } if cover.fitted.is_none());
+                && match node.paint {
+                    Paint::Cover {
+                        cover, shadow: 0, ..
+                    } => !crate::gfx::fits(&cover, node.rect),
+                    Paint::Cover { cover, .. } => {
+                        !crate::gfx::fits(&cover, art_of_shadow_box(node.rect))
+                    }
+                    _ => false,
+                };
             let now = (node.shown, node_hash(node) ^ u64::from(quick));
             match (0..self.len).find(|&i| !matched[i] && self.last[i] == now) {
                 Some(i) => matched[i] = true,
@@ -583,6 +599,7 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
         }
         Paint::Tile { tile, radius, .. } => c.tile(r, tile, i16::from(radius)),
         Paint::Ground { top, bottom } => c.gradient(r, top, bottom),
+        Paint::Heart { color } => c.heart(r, color),
         Paint::Wave {
             fraction,
             phase,
