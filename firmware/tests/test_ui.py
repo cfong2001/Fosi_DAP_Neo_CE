@@ -13,7 +13,8 @@ an offset, Cyrillic and CJK lines), and /NEOCE.CFG (focus mode off,
 resume at the first track). OK held with Power turns the lyrics on and
 off on Now Playing, and the settings written in between say so. The steps end
 with the jump's overlay, "Play next", "Add to queue", the queue view, a
-skip to the queued track, and the queue again after a second boot on the
+skip to the queued track, a track after the queue played before it, and
+the queue again after a second boot on the
 card as the first left it (the settings written, the power cut). On the
 way, the equalizer: the preset list, a row auditioned, the editor, a
 grabbed band raised 1 dB, which makes a preset of the listener's own
@@ -197,11 +198,21 @@ up ok
 wait 2000
 shot dev_queue
 wheel 1
-press ok
+down ok
+press voldown
+up ok
+wait 2000
 shot dev_queue_removed
 hold ok 800
 hold volup 800
 shot dev_queue_plays
+down ok
+wheel 1
+up ok
+wait 2000
+wheel 1
+press ok
+shot dev_queue_ahead
 down ok
 wheel 1
 up ok

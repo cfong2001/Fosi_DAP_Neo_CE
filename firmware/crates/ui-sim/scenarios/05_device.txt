@@ -188,12 +188,21 @@ wheel 1
 down ok
 press voldown
 up ok
+wait 2000
 wait 500
 shot dev_queue_removed
 hold ok 800
 hold volup 800
 wait 500
 shot dev_queue_plays
+down ok
+wheel 1
+up ok
+wait 2000
+wheel 1
+press ok
+wait 500
+shot dev_queue_ahead
 down ok
 wheel 1
 up ok
