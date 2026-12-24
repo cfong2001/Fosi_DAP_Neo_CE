@@ -60,6 +60,7 @@ async function player(canvas, list) {
 
 const all = albums.map((_, i) => i);
 const main = await player($('screen'), all);
+main.say('taught off');       // a visitor has not found Power yet
 const {x} = main;
 // It starts on the shelf, at the album of a song with words.
 const opening = 6;

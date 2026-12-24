@@ -35,7 +35,7 @@ Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `
 | Library | Natural order, so `Disc 2` comes before `Disc 10`. RAM keeps 2 bytes a track. A changed card rebuilds its index in slices while the interface runs. |
 | Automatic lists | Playlists opens with Favourites, Recently added and Most played. Add, turned to Favourites, marks or unmarks a track. A track counts as played at half its length or 4 minutes. The marks are kept by path in `/NEOCE.IDX`, so a rescan keeps them and a renamed file or folder loses them. |
 | Playlists made on the player | Add, turned to New playlist, starts a list. The list is one of eight, each known by its colour. Add stands under what you browse: OK puts in the song or the whole album selected, or takes it out. Opening a list and tapping Power for Add takes songs out of it. A list holds 504 songs in the order you put them in, in `/NEOCE.IDX`, and a rescan keeps it. Its last row, pressed twice, deletes it, and so does taking out its last song. The keys are in [How you use it](../README.md#how-you-use-it). |
-| Settings file | `/NEOCE.CFG` holds the headphones' volume and the Bluetooth volume, EQ gains and presets, ReplayGain, scope, shuffle, repeat, `jack-pause`, the last track and frame, a queue of up to 32 tracks, backgrounds, animations, visualizer, DAC filter, brightness and the screen-off, power-off and Bluetooth auto-off times. The format is in [`crates/playback/src/settings.rs`](crates/playback/src/settings.rs). The image writes it 3 s after a change and before it switches off. |
+| Settings file | `/NEOCE.CFG` holds the headphones' volume and the Bluetooth volume, EQ gains and presets, ReplayGain, scope, shuffle, repeat, `jack-pause`, the last track and frame, a queue of up to 32 tracks, backgrounds, animations, visualizer, whether Power has been found, DAC filter, brightness and the screen-off, power-off and Bluetooth auto-off times. The format is in [`crates/playback/src/settings.rs`](crates/playback/src/settings.rs). The image writes it 3 s after a change and before it switches off. |
 | Equalizer | Settings, Equalizer lists Off, 16 built-in curves, your presets, "Card EQ" and "Edit current" under a graph of the realised curve. The row plays once the wheel has rested 100 ms, crossfaded in. The editor offers Tone (5 bands) or all 31 Bands, moves 0.5 dB a detent, and sets the preamp. |
 | Crossfeed | Settings, Crossfeed: Off, Light, Medium or Strong. Each ear hears the other channel's low frequencies 9.5, 6 or 4.5 dB under its own. Mono and the middle of the mix do not change. |
 | Output | The limiter and the dither sit after the EQ on core 1. With the EQ, crossfeed, ReplayGain and preamp off, the output is the decoded PCM bit for bit. A pause fades out and a resume fades in over 40 ms; a skip fades out over 20 ms. |
@@ -182,6 +182,8 @@ A connected Bluetooth link holds the DAC in reset, so the DAC line shows "Held f
 | `PINS.txt` | The image hashes a build must reproduce |
 
 The fixture generators in `crates/eq/tools`, `crates/playlist/tools` and `crates/theater/tools` read the earlier binary-patch tree, which is no longer in the repository. It is at commit `a790264` on `dev`. The committed fixtures stay valid without it.
+| [fuzz](fuzz/fuzz_targets) | 6 targets: covers, file systems, lyrics, paths, probe and tags | `cargo fuzz run` |
+| [stock fixtures](crates/hal/tests/stock) | The Rust drivers replay the recorded stock routines register access for register access | `cargo test` |
 
 ## Build and test
 
@@ -215,12 +217,54 @@ cargo run -p neo-ui-sim -- --check
 
 `build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree. `./build.sh --shelf` builds the image of `release/shelf` into `out/shelf.img`, and `./build.sh --test-119hz` the one of `release/test-119hz` into `out/test-119hz.img`. Their pins move with them the same way.
 
+## How it works
+
+CE is written in Rust from the register level up. The player's chip has two processor cores: core 0 is the system core, which runs CE itself, and core 1 decodes the music. A module is one numbered part of the update file.
+
+The firmware replaces module 0 of the stock V137 update package, the code that runs on the Neo's system core. It reuses the stock boot chain, the stock installer and stock's contract for the decoder core. Every byte outside modules 0, 39, 61 and 71 to 80 equals the stock image, and a gate checks that on every build.
+
+Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in Rust. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
+
+## The Rust port
+
+CE began as a set of byte patches on the stock V137 image. That build is retired. The Rust port replaces stock's system-core code with new code written from the register level up, so every feature is source you can read, test and change. The old patch build stays in commit [a790264](https://github.com/cfong2001/Fosi_DAP_Neo_CE/commit/a790264).
+
+Rust gives the port bounds-checked memory and no heap. The device binary is `no_std` and uses no crates from crates.io. All 21 crates build and test on a PC, so most of the firmware runs under `cargo test` before it reaches the emulator.
+
+## Parts
+
+| Part | What it holds | Where |
+| --- | --- | --- |
+| Module 0 | The system core's firmware: drivers, library, interface, player | [`firmware/device`](device), [`firmware/crates`](crates) |
+| Decoder programs | 10 programs for core 1, in modules 71 to 80, with the shared EQ, gain and limiter | [`firmware/core1`](core1) |
+| Overlays | 15 overlays run from RAM: player, update, EQ, lyrics, cover, USB, power, setup, browse, library, order, finish, save, boot and the USB chooser | [overlays](DESIGN.md#overlays) |
+| Interface assets | Fonts, icons and masks in an asset blob in module 61 | [`firmware/crates/ui-assets`](crates/ui-assets) |
+| Packer and gates | `pack.py`, `flash_gate.py`, `ram_map.py`, `overlay_link.py` | [`firmware/tools`](tools) |
+| Build inputs | The stock V137 image and the reverse-engineering notes the code cites | [`firmware/ref`](ref) |
+
+## Libraries
+
+Core 1's decoders vendor these libraries. Each is pinned to a commit, with its licence, in `firmware/core1/codecs/<name>/UPSTREAM`.
+
+| Library | Decodes | Licence |
+| --- | --- | --- |
+| [FAAD2](https://github.com/knik0/faad2) | AAC and HE-AAC | GPL-2.0-or-later |
+| [libmad](https://codeberg.org/tenacityteam/libmad) 0.16.5 | MP3 | GPL-2.0-or-later |
+| [Tremor](https://gitlab.xiph.org/xiph/tremor) | Ogg Vorbis | BSD-3-Clause |
+| [libopus](https://github.com/xiph/opus) | Opus | BSD-3-Clause |
+| [Apple ALAC](https://github.com/macosforge/alac) | ALAC | Apache-2.0 |
+| libdemac, from [Rockbox](https://github.com/Rockbox/rockbox) | APE | GPL-2.0-or-later |
+| libwma, from [Rockbox](https://github.com/Rockbox/rockbox) | WMA | LGPL-2.0-or-later and others, by each file's header |
+
+The project wrote its own FLAC, DSD and WAV decoders and its own MP4 and Ogg readers. The interface uses the [Barlow](https://github.com/jpt/barlow) typeface under the SIL Open Font License. On the PC, the interface simulator uses [`miniz_oxide`](https://crates.io/crates/miniz_oxide) to write PNGs, the core 1 host tests use the `unicorn-engine` crate 2.1.3, and the emulation suites use [Unicorn](https://www.unicorn-engine.org) 2.1.4, [Capstone](https://www.capstone-engine.org) 5.0.7 and pytest.
+
 ## Documentation
 
 | To | Read |
 | --- | --- |
 | Understand the boot contract, clocks, power and RAM | [DESIGN.md](DESIGN.md) |
 | Add a decoder | [core1/PORTING.md](core1/PORTING.md), [core1/ABI.md](core1/ABI.md) |
+| See the earlier binary-patch build | Commit [a790264](https://github.com/cfong2001/Fosi_DAP_Neo_CE/commit/a790264) on `dev`, before the cleanup |
 | Check a hardware fact the code cites | [ref/analysis](ref/analysis) |
 | Recover a unit with Rockusb | [ref/FLASH_REVIEW.md](ref/FLASH_REVIEW.md) |
 | Read the pinned toolchain and image hash | [rust-toolchain.toml](rust-toolchain.toml), [PINS.txt](PINS.txt) |
