@@ -157,13 +157,14 @@ REGISTERS = set(register_names())
 GPIO0_EXT_PORT = 0x40160050
 CRU_PLL_CON0, CRU_PLL_CON1, CRU_PLL_CON2 = 0x40180000, 0x40180004, 0x40180008
 CRU_MODE, CRU_CLKSEL0, CRU_CLKSEL1, CRU_CLKSEL3 = 0x40180010, 0x40180014, 0x40180018, 0x40180020
+CRU_CLKSEL7 = 0x40180030
 GRF_INTER_CON0 = 0x500100C4
 # What the clock words read before anything writes them: the TRM's reset
 # values (ref/analysis/rknanod_trm.md, "Clocks").
 CLOCK_RESET = {CRU_PLL_CON0: 0x4064, CRU_PLL_CON1: 0x1042, CRU_PLL_CON2: 0x1, CRU_MODE: 0,
-               CRU_CLKSEL0: 0x331, CRU_CLKSEL1: 0x100, CRU_CLKSEL3: 0x7, GRF_INTER_CON0: 0x1}
+               CRU_CLKSEL0: 0x331, CRU_CLKSEL1: 0x100, CRU_CLKSEL3: 0x7, GRF_INTER_CON0: 0x1, CRU_CLKSEL7: 0}
 # Those whose high half enables writes to the low half.
-CLOCK_MASKED = {CRU_PLL_CON0, CRU_PLL_CON1, CRU_MODE, CRU_CLKSEL0, CRU_CLKSEL1, CRU_CLKSEL3, GRF_INTER_CON0}
+CLOCK_MASKED = {CRU_PLL_CON0, CRU_PLL_CON1, CRU_MODE, CRU_CLKSEL0, CRU_CLKSEL1, CRU_CLKSEL3, CRU_CLKSEL7, GRF_INTER_CON0}
 # The SRAMs' extra response cycle (GRF.INTER_CON0, TRM 12.3.1), which stock
 # turns on before the system core reaches 180 MHz (the system SRAMs) or the
 # calculation core 300 MHz (HIGHRAM), 0x03051ce2.
@@ -992,6 +993,13 @@ class Board:
         usb = usb_model.USB <= address < usb_model.END
         self._need(USB_GATES if usb else GATES.get(address & ~0xFFF, ()), f'{kind} at {address:#010x}')
 
+    def _card_clock(self, page):
+        """A card's controller needs its clock's source running: the PLL,
+        or the crystal once CLKSEL7 selects it."""
+        if page in (SDMMC, EMMC) and self.word(CRU_PLL_CON1) & PLL_POWER_DOWN:
+            if not self.word(CRU_CLKSEL7) >> (7 if page == SDMMC else 15) & 1:
+                self.faults.append(f'a card at {page:#010x} is clocked from the PLL, which is off')
+
     def _need(self, lines, what):
         shut = [f'{n:#04x}' for n in lines if self.word(CLKGATE0 + (n >> 4) * 4) >> (n & 15) & 1]
         if shut:
@@ -1000,6 +1008,7 @@ class Board:
     def _read_register(self, uc, offset, size, page):
         address = page + offset
         self._register(address, size, 'read')
+        self._card_clock(page)
         if page == SDMMC:
             return self.sd.read(offset)
         if page == EMMC:
@@ -1057,6 +1066,7 @@ class Board:
     def _write_register(self, uc, offset, size, value, page):
         address = page + offset
         self._register(address, size, 'write')
+        self._card_clock(page)
         if page == SDMMC:
             self.sd.write(offset, value)
             return

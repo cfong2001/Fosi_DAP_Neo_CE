@@ -38,7 +38,6 @@ use neo_cover::sleeve as thumb;
 use neo_cover::thumb;
 use neo_fs::{File, Volume};
 use neo_hal::card::{self, Detect, Drive, SdCard};
-use neo_hal::mmc::Source;
 use neo_link::{Codec, Reader};
 use neo_playback::Queue;
 use neo_playback::catalog::{By, Catalog, Made, Making, Shelf};
@@ -1071,7 +1070,6 @@ pub struct Library {
     index: Index<'static>,
     tags: &'static mut Tags,
     bus: Board,
-    source: Source,
     detect: Detect,
     card: Option<SdCard>,
     job: Job,
@@ -1131,7 +1129,7 @@ impl Library {
     /// Call once: it takes the listing and the arena, and stores the
     /// library where [`get`] finds it.
     #[inline(never)]
-    pub fn start(mut bus: Board, source: Source) {
+    pub fn start(mut bus: Board) {
         // SAFETY: called once from `run`, so these are the only references.
         let (listing, arena) = unsafe { (&mut *LISTING.0.get(), &mut *ARENA.0.get()) };
         listing.magic = MAGIC;
@@ -1141,7 +1139,6 @@ impl Library {
             index: Index::new(arena),
             tags: TAGS.put_with(Tags::default),
             bus,
-            source,
             detect: Detect::new(present),
             card: None,
             job: Job::Idle,
@@ -1245,7 +1242,7 @@ impl Library {
 
     fn insert(&mut self) {
         self.remove();
-        match SdCard::open(&mut self.bus, self.source) {
+        match SdCard::open(&mut self.bus) {
             Ok(sd) => {
                 self.card = Some(sd);
                 match self.list(sd) {
@@ -2587,10 +2584,6 @@ impl Library {
     pub fn eject(&mut self) {
         self.power_off();
         self.remove();
-    }
-
-    pub fn source(&self) -> Source {
-        self.source
     }
 
     /// The index's RAM as bytes, for a USB session's transfers, which

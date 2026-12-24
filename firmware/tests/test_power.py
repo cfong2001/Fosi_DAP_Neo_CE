@@ -18,7 +18,7 @@ underruns. The states:
 
 - playing a 44.1 kHz FLAC, screen off;
 - playing a 320 kbit/s MP3, screen off;
-- paused, screen off;
+- paused, screen off, on the crystal with the PLL off;
 - browsing: the screen lit, a FLAC playing and the wheel moving the focus
   every 150 ms;
 - the screen lit and paused, with no input for longer than the clock
@@ -156,13 +156,19 @@ def screen_off_checks(p, rows):
     assert silence is not None and tl.report(b)[0] == 2, f'{p.what}: the jack did not pause'
     b.jack_in = 1
     p.run(INSERTION_MS + 100)
+    return silence - out - REMOVAL_MS - tp.FADE_MS, woken(p)
+
+
+def woken(p):
+    """OK wakes the screen: the milliseconds until its light is on."""
+    b = p.board
     writes = len(b.pwm_duty)
     b.pins[OK_KEY] = 0
     down = b.ms
     p.until(lambda: lit_since(b, writes) is not None, 400, 'the light after a wake')
     b.pins[OK_KEY] = 1
     p.run(100)
-    return silence - out - REMOVAL_MS - tp.FADE_MS, lit_since(b, writes) - down
+    return lit_since(b, writes) - down
 
 
 def lit_since(board, writes):
@@ -236,6 +242,13 @@ def main():
             # Paused, then dark again.
             until_dark(p)
             rows.append(measure(p, 'paused, screen off'))
+            b = p.board
+            assert b.core0_hz == b.core1_hz == machine.CRYSTAL_HZ, 'the paused player left the crystal'
+            assert b.word(machine.CRU_PLL_CON1) & machine.PLL_POWER_DOWN, 'the PLL runs while the player rests'
+            hz, wake = b.core0_hz, woken(p)
+            p.run(300)
+            assert not b.word(machine.CRU_PLL_CON1) & machine.PLL_POWER_DOWN, 'the PLL is off with the screen lit'
+            checks.append(('paused, screen off', hz, {'OK to the light': wake}))
 
     # Paused with the screen lit and no input, then browsing.
     p = boot(raw, 'flac_44k1_s16_2ch', 'paused, screen lit', screen_off=LIT_S)

@@ -131,10 +131,11 @@ One instruction per cycle is still an assumption: SRAM response cycles, bus cont
 ## Power
 
 Unit 4p runs each core only as fast as the work needs (`device/src/power.rs`).
-`clock::PROFILES` holds five of the profiles stock's solver gives, each recorded from stock's solver and replayed access for access by `stock_oracle.rs`:
+`clock::PROFILES` holds the crystal alone, then five of the profiles stock's solver gives, each of those recorded from stock's solver and replayed access for access by `stock_oracle.rs`:
 
 | Profile | PLL | System core | pclk | Core 1 | Stock runs it for |
 | --- | --- | --- | --- | --- | --- |
+| `REST` | off | 24 MHz | 24 MHz | 24 MHz | nothing found; the code is at 0x03051bdc |
 | `FLOOR` | 96 MHz | 96 MHz | 48 MHz | 96 MHz | nothing asked (row 1) |
 | `MP3` | 200 MHz | 100 MHz | 50 MHz | 200 MHz | MP3 above 128 kbit/s |
 | `AAC` | 300 MHz | 150 MHz | 75 MHz | 300 MHz | AAC and WMA |
@@ -149,6 +150,11 @@ So FLAC and MP3 at 44.1 kHz run at `FLOOR`, FLAC at 192 kHz at `MP3`, AAC at `AA
 Between two streams the profile does not drop, and when nothing plays core 1 needs nothing.
 The thread takes `LOSSLESS` whatever the stream while the screen is in use: lit and playing, or lit with input in the last 2 s, and also while a cover decodes or the library builds, so frames, covers and builds run at the clocks the timing tests measure.
 A lit screen with nothing playing and no input for 2 s drops to the floor; the next input moves back up before the frame it causes is drawn.
+
+A player that is paused or idle rests once its screen is dark and the panel asleep, unless USB is plugged in: both cores, the buses and the card clocks run from the 24 MHz crystal and the PLL is off (`clock::REST`).
+The card and the eMMC change to the crystal while the PLL still runs, and back only after it has locked.
+The next key moves to the top profile as from any other.
+The emulator fails a core or a card clocked from a PLL that is off, and `tests/test_power.py` checks the clocks while it rests and the time to the light after OK.
 
 ### The sleep timer
 
