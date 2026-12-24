@@ -4,7 +4,7 @@
 play 0
 wheel 5
 press ok                    # Settings
-wheel 4
+wheel 6
 shot settings_bt_row
 press ok                    # Bluetooth
 shot bt_off

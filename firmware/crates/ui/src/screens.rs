@@ -9,14 +9,14 @@ use crate::gfx::{HEIGHT, Rect, WIDTH};
 use crate::scene::{Align, Buf, KNOB, Label, Overflow, Paint, Scene, WAVE_PERIOD, dim};
 use crate::state::{
     AppState, Auto, BtAutoOff, BtLink, CHECKS, Check, DacFilter, EntryKind, Folder, Grid, Ground,
-    Initial, Lyrics, NowPlaying, PlayMode, PowerProfile, SelfCheck, Small, Tag, VOLUME_MAX,
+    Initial, Lyrics, MADE, NowPlaying, PlayMode, PowerProfile, SelfCheck, Small, Tag, VOLUME_MAX,
     Verdict,
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
-    BT_ROWS, BtRow, CLOCK_ROWS, ClockRow, EQ_ROWS, EqMode, EqRow, HOME, HOME_SOUND, HomeItem,
-    LYRIC_PITCH, Queued, SETTINGS, Screen, SettingsItem, Toast, Ui, first_cell, list_len,
-    scroll_offset, visible_rows,
+    ADD_Y, BT_ROWS, BtRow, CLOCK_ROWS, ClockRow, EQ_ROWS, EqMode, EqRow, HOME, HOME_SOUND,
+    HomeItem, LYRIC_PITCH, PlaylistRow, Queued, SETTINGS, Screen, SettingsItem, Toast, Ui,
+    first_cell, list_len, scroll_offset,
 };
 
 /// Soft focus's colours for one background.
@@ -225,6 +225,8 @@ pub fn tiles(p: &Palette) -> &'static [u16; 6] {
 /// of the screen but 4 px.
 pub const HEADER: i16 = 64;
 pub const ROW: i16 = 36;
+/// Rows with a smaller line under their label, six on a screen.
+pub const TALL: i16 = 42;
 /// The compact header the EQ, Settings' own lists and track info keep, and
 /// their rows.
 const BAR: i16 = 40;
@@ -351,14 +353,22 @@ pub(crate) fn status_icons(
     x
 }
 
-/// The compact header the EQ, Settings' own lists and track info keep: the
-/// title in the body face, the status icons, a rule under them.
-fn header<'a>(scene: &mut Scene<'a>, state: &AppState, title: &'a str, p: &Palette) {
+/// The compact header the EQ, the album grid, Settings' own lists and track
+/// info keep: the way back and the title in the body face, the status
+/// icons, a rule under them.
+pub(crate) fn header<'a>(scene: &mut Scene<'a>, state: &AppState, title: &'a str, p: &Palette) {
     scene.push(Rect::new(0, 0, WIDTH, BAR), Paint::Fill(p.bg));
     let left = status_icons(scene, state, 10, p.fg, p.bg);
+    scene.push(
+        Rect::new(PAD, 14, 7, 12),
+        Paint::Icon {
+            icon: icons::BACK,
+            color: p.accent,
+        },
+    );
     text(
         scene,
-        Rect::new(PAD, 10, left - PAD - 8, 20),
+        Rect::new(PAD + 14, 10, left - PAD - 22, 20),
         Label::Str(title),
         Face::Body,
         p.fg,
@@ -480,14 +490,34 @@ pub(crate) struct ListCtx<'f> {
 const CARD_X: i16 = 8;
 
 /// An entry's initial for its badge: its first letter or digit, in upper
-/// case when that is one character.
+/// case when that is one character. A leading "The" does not count, as in
+/// the order of the lists. Outside ASCII only the blocks of
+/// punctuation and symbols a title may start with are passed over: the
+/// whole of Unicode's tables would take 2 KB of the overlays' room.
 fn initial(label: &str) -> Option<char> {
-    let c = label.chars().find(|c| c.is_alphanumeric())?;
+    let label = match label.split_at_checked(4) {
+        Some((the, rest)) if the.eq_ignore_ascii_case("the ") && !rest.is_empty() => rest,
+        _ => label,
+    };
+    let c = label.chars().find(|&c| match c {
+        '\0'..='\x7f' => c.is_ascii_alphanumeric(),
+        _ => !matches!(c, '\u{80}'..='\u{bf}' | '\u{2000}'..='\u{2bff}'
+            | '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ff0f}'),
+    })?;
     let mut up = c.to_uppercase();
     Some(match (up.next(), up.next()) {
         (Some(u), None) => u,
         _ => c,
     })
+}
+
+/// A title `over` px wider than its box: cut with an ellipsis until it
+/// scrolls.
+pub(crate) fn scrolled(over: i16, elapsed_ms: u32) -> Overflow {
+    match scroll_offset(over, elapsed_ms) {
+        0 => Overflow::Ellipsis,
+        px => Overflow::Scroll(px),
+    }
 }
 
 /// Rows of a list. The row source is a `dyn`, so there is one copy of this
@@ -656,11 +686,13 @@ pub(crate) fn list<'a>(
             let width = right - left - 6;
             let overflow = if i == usize::from(ctx.cursor) {
                 let over = ctx.fonts.measure(Face::Body, r.label.as_str()) - width;
-                Overflow::Scroll(scroll_offset(over, ctx.scroll_ms))
+                scrolled(over, ctx.scroll_ms)
             } else {
                 Overflow::Ellipsis
             };
-            let label_y = if r.sub.is_some() { y + 1 } else { mid };
+            // 20 px of label and 15 of the line under it.
+            let two = y + (h - 35) / 2;
+            let label_y = if r.sub.is_some() { two } else { mid };
             text(
                 scene,
                 Rect::new(left, label_y, width, 20),
@@ -678,7 +710,7 @@ pub(crate) fn list<'a>(
                 };
                 text(
                     scene,
-                    Rect::new(left, y + 19, width, 15),
+                    Rect::new(left, two + 19, width, 15),
                     sub,
                     Face::Small,
                     color,
@@ -736,6 +768,7 @@ fn home<'a>(
             HomeItem::Playlists => Some(Label::Buf(Buf::format(format_args!(
                 "{}",
                 list_len(Screen::Playlists, state)
+                    - usize::from(crate::ui::new_list(state).is_some())
             )))),
             HomeItem::Queue if state.queued > 0 => Some(Label::Buf(Buf::format(format_args!(
                 "{} queued",
@@ -806,7 +839,7 @@ fn home<'a>(
         });
     let overflow = if cursor == 0 {
         let over = ctx.fonts.measure(Face::Body, title) - w;
-        Overflow::Scroll(scroll_offset(over, ctx.scroll_ms))
+        scrolled(over, ctx.scroll_ms)
     } else {
         Overflow::Ellipsis
     };
@@ -945,7 +978,9 @@ fn overlaid_screens<'a>(
     now: u32,
     fonts: &Fonts,
 ) {
-    if ui.setup() {
+    if !ui.overlaid() {
+        player_screen(scene, ui, state, now, fonts);
+    } else if ui.setup() {
         setup_screens(scene, ui, state, now, fonts);
     } else if ui.browse() {
         browse_screens(scene, ui, state, now, fonts);
@@ -970,12 +1005,12 @@ pub fn browse_screens<'a>(
     }
 }
 
-/// What draws every screen but Now playing: [`overlaid_screens`] or the
+/// What draws every screen but the closed player's: [`overlaid_screens`] or the
 /// device's way to it.
 pub type EqPart = for<'a> fn(&mut Scene<'a>, &Ui, &AppState<'a>, u32, &Fonts);
 
-/// [`build`], with the screens but Now playing drawn by `other`. The device
-/// keeps their code in its "eq", "setup" and "browse" overlays and builds
+/// [`build`], with the screens drawn by `other`. The device keeps their code
+/// in its "player", "eq", "setup" and "browse" overlays and builds
 /// and paints those screens while the overlay is in the window, so its
 /// strings outlive no frame.
 pub fn build_with<'a>(
@@ -987,14 +1022,7 @@ pub fn build_with<'a>(
     other: EqPart,
 ) {
     scene.clear();
-    let menu = crate::shelf::palette(ui, state, now).unwrap_or_else(|| menu_palette(state));
-    let player_p = ui.look(now, state);
-    // The grounds melt into each other while the cover goes between them.
-    let left = (ui.growing(now) * 255 / 256) as u8;
-    let (menu, player_p) = (
-        Palette::between(&menu, &player_p, left),
-        Palette::between(&player_p, &menu, left),
-    );
+    let [menu, player_p] = grounds(ui, state, now);
     let on_player = ui.locked() || matches!(ui.screen(), Screen::NowPlaying | Screen::TrackInfo);
     scene.moving = ui.arriving(now);
     if let Some((window, shift)) = ui.page(now) {
@@ -1006,13 +1034,7 @@ pub fn build_with<'a>(
     if ui.locked() {
         lock(scene, state, &player_p);
     } else {
-        match ui.screen() {
-            Screen::NowPlaying => match state.playing {
-                Some(np) => player(scene, ui, state, &np, now, &player_p, fonts),
-                None => empty(scene, state, &player_p, "Nothing playing"),
-            },
-            _ => other(scene, ui, state, now, fonts),
-        }
+        other(scene, ui, state, now, fonts);
     }
     scene.settle();
     overlay(
@@ -1022,6 +1044,34 @@ pub fn build_with<'a>(
         now,
         if on_player { &player_p } else { &menu },
     );
+}
+
+/// The menus' palette and Now playing's, which melt into each other while
+/// the cover goes between them.
+#[inline(never)]
+fn grounds(ui: &Ui, state: &AppState, now: u32) -> [Palette; 2] {
+    let menu = crate::shelf::palette(ui, state, now).unwrap_or_else(|| menu_palette(state));
+    let player = ui.look(now, state);
+    let left = (ui.growing(now) * 255 / 256) as u8;
+    [
+        Palette::between(&menu, &player, left),
+        Palette::between(&player, &menu, left),
+    ]
+}
+
+/// Now playing, which the device keeps in its "player" overlay.
+pub fn player_screen<'a>(
+    scene: &mut Scene<'a>,
+    ui: &Ui,
+    state: &AppState<'a>,
+    now: u32,
+    fonts: &Fonts,
+) {
+    let [_, p] = grounds(ui, state, now);
+    match state.playing {
+        Some(np) => player(scene, ui, state, &np, now, &p, fonts),
+        None => empty(scene, state, &p, "Nothing playing"),
+    }
 }
 
 fn empty<'a>(scene: &mut Scene<'a>, state: &AppState, p: &Palette, msg: &'a str) {
@@ -1047,7 +1097,7 @@ const GRID_Y: i16 = BAR + 4;
 const GRID_END: i16 = GRID_Y + 3 * PITCH + 1;
 
 /// Albums as their covers, three to a row, the selected one's name and
-/// artist below. One without a cover shows its initial.
+/// artist below. One without a cover shows its initial and its name.
 fn grid<'a>(
     scene: &mut Scene<'a>,
     ui: &Ui,
@@ -1103,17 +1153,26 @@ fn grid<'a>(
                     radius: 6,
                 },
             );
-            if let Some(c) = library.entry(i).and_then(|e| initial(e.label())) {
+            let Some(name) = library.entry(i).map(|e| e.label()) else {
+                continue;
+            };
+            let mut line = |y, h, label, face, color| {
+                let at = Rect::new(cell.x + 5, cell.y + y, CELL - 10, h);
                 text(
                     scene,
-                    Rect::new(cell.x, cell.y + (CELL - 20) / 2, CELL, 20),
-                    Label::Buf(Buf::format(format_args!("{c}"))),
-                    Face::Body,
-                    p.dim,
+                    at,
+                    label,
+                    face,
+                    color,
                     Align::Center,
-                    Overflow::Clip,
+                    Overflow::Ellipsis,
                 );
+            };
+            if let Some(c) = initial(name) {
+                let c = Label::Buf(Buf::format(format_args!("{c}")));
+                line(16, 20, c, Face::Body, p.fg);
             }
+            line(40, 15, Label::Str(name), Face::Small, p.dim);
         }
     });
     let Some(entry) = library.entry(cursor) else {
@@ -1151,45 +1210,193 @@ fn lists<'a>(
     p: &Palette,
     fonts: &Fonts,
 ) {
+    list_screen(scene, ui, state, screen, now, p, fonts);
+    if let Some(list) = ui.adding() {
+        add_panel(scene, ui, state, usize::from(list), now, fonts);
+    }
+}
+
+/// Songs of a made list its panel shows as spines.
+const SPINES: u16 = 22;
+
+/// How long its panel says one thing.
+const HINT_MS: u32 = 3000;
+
+/// The made list tracks are being added to, under the list they come from:
+/// its songs as a row of spines, the place the next one takes, its name,
+/// what OK does, and which of the lists it is.
+fn add_panel<'a>(
+    scene: &mut Scene<'a>,
+    ui: &Ui,
+    state: &AppState<'a>,
+    target: usize,
+    now: u32,
+    fonts: &Fonts,
+) {
+    let (name, colour) = MADE[target];
+    let (rise, bright) = ui.added(now);
+    let lit = crate::shelf::tamed(colour.map(|v| v / 5 * 3));
+    let p = Palette::between(&lit, &theater(colour), (bright * 200 / 256) as u8);
+    let y = ADD_Y + ((HEIGHT - ADD_Y) as i32 * rise / 256) as i16;
+    scene.push(Rect::new(0, y, WIDTH, HEIGHT - y), Paint::Fill(p.bg));
+    let n = state.made[target];
+    let shown = n.min(SPINES) as i16;
+    let shade = [p.fg, p.dim, p.panel, p.dim, p.panel];
+    let light = |c: [u8; 3]| {
+        let [r, g, b] = c.map(u32::from);
+        rgb(mix(r << 16 | g << 8 | b, 0xffffff, 70))
+    };
+    let own = light(colour);
+    for i in 0..shown {
+        let tall = [26, 22, 26, 24, 20][i as usize % 5];
+        let at = Rect::new(PAD + 8 * i, y + 34 - tall, 7, tall);
+        let c = if i % 3 == 0 {
+            own
+        } else {
+            shade[i as usize % 5]
+        };
+        scene.push(at, Paint::Fill(c));
+    }
+    if state.has != Some(true) {
+        // It takes the place of the last one shown, once there are more.
+        let at = Rect::new(PAD + 8 * shown, y + 8, 9, 26);
+        scene.push(
+            at,
+            Paint::Outline {
+                color: p.fg,
+                radius: 2,
+                width: 1,
+            },
+        );
+    }
+    scene.push(Rect::new(PAD, y + 35, 186, 1), Paint::Fill(p.line));
+    if n == 0 {
+        let area = Rect::new(PAD + 17, y + 13, 169, Face::Small.line_height());
+        let new = Label::Str("New playlist");
+        text(
+            scene,
+            area,
+            new,
+            Face::Small,
+            p.dim,
+            Align::Left,
+            Overflow::Clip,
+        );
+    }
+    let mut line = |y: i16, w: i16, l, face: Face, color, align| {
+        let area = Rect::new(PAD, y, w, face.line_height());
+        text(scene, area, l, face, color, align, Overflow::Ellipsis);
+    };
+    let face = fonts.title_face(name);
+    line(y + 39, 120, Label::Str(name), face, p.fg, Align::Left);
+    line(
+        y + 46,
+        186,
+        tracks(n.into()),
+        Face::Small,
+        p.dim,
+        Align::Right,
+    );
+    let what = match ui.screen() {
+        Screen::Browse => state.library.entry(ui.level().cursor.into()),
+        _ => None,
+    };
+    let what = what.filter(|e| matches!(e.kind, EntryKind::Track | EntryKind::Album));
+    // At rest, the other keys in turn.
+    let turn = ui.scroll_elapsed(now) / HINT_MS % 2;
+    let album = what.is_some_and(|e| e.kind == EntryKind::Album);
+    let hint = match turn {
+        1 if album => "Hold OK, tap Vol+: its songs",
+        1 => "Vol+ or Vol-: other playlist",
+        _ => "Hold OK, tap Power: done",
+    };
+    line(
+        y + 87,
+        190,
+        Label::Str(hint),
+        Face::Small,
+        p.dim,
+        Align::Left,
+    );
+    let does = match (what, state.has) {
+        (None, _) => "Choose songs or albums",
+        (_, Some(true)) => "OK takes out",
+        _ => "OK adds",
+    };
+    let w = fonts.measure(Face::Body, does);
+    line(y + 67, 190, Label::Str(does), Face::Body, p.fg, Align::Left);
+    if let Some(e) = what {
+        let area = Rect::new(PAD + w + 5, y + 67, 186 - w - 5, Face::Body.line_height());
+        text(
+            scene,
+            area,
+            Label::Str(e.label()),
+            Face::Body,
+            p.dim,
+            Align::Left,
+            Overflow::Ellipsis,
+        );
+    }
+    let mut at = y + 8;
+    for (i, (_, c)) in MADE.iter().enumerate() {
+        let d = if i == target { 16 } else { 8 };
+        let color = if i == target { p.fg } else { light(*c) };
+        let dot = Rect::new(222 - d / 2, at, d, d);
+        scene.push(
+            dot,
+            Paint::RoundRect {
+                color,
+                radius: d as u8 / 2,
+            },
+        );
+        at += d + 3;
+    }
+}
+
+fn list_screen<'a>(
+    scene: &mut Scene<'a>,
+    ui: &Ui,
+    state: &AppState<'a>,
+    screen: Screen,
+    now: u32,
+    p: &Palette,
+    fonts: &Fonts,
+) {
     if let (Screen::Browse, Some(covers)) = (screen, state.library.grid) {
         if state.shelved() {
             return crate::shelf::draw(scene, ui, state, covers, now);
         }
         return grid(scene, ui, state, covers, now, p);
     }
-    if let (Screen::Browse, Some(record)) = (screen, state.library.record)
-        && cfg!(feature = "shelf")
-    {
-        return crate::shelf::record(scene, ui, state, record, now, fonts);
+    if let (Screen::Browse, Some(record)) = (screen, state.library.record) {
+        return crate::shelf::record(scene, ui, state, record, now, p, fonts);
     }
     let title = match screen {
         Screen::Browse if !state.library.title.is_empty() => state.library.title,
         _ => title_of(screen),
     };
-    // The screen it came from, for the caption over the title: Home's
-    // own, except a folder below the top.
-    let back = match screen {
-        Screen::Home => None,
-        Screen::Browse if state.library.depth > 0 => None,
-        Screen::Browse if state.library.split.is_none() => Some(title_of(Screen::Playlists)),
-        Screen::Browse => Some(title_of(Screen::Music)),
-        _ => Some(title_of(Screen::Home)),
+    // The screen it came from, for the caption over the title. A list
+    // opened from another does not know that one's name.
+    let back = match ui.below() {
+        Some(_) if screen == Screen::Browse && state.library.depth > 0 => Some("Back"),
+        below => below.map(title_of),
     };
     big_header(scene, state, (title, back), p, fonts);
     // The header and seven rows end 4 px short of the panel.
-    let end = HEADER + ROW * visible_rows(screen) as i16;
+    let row = ui.row();
+    let end = HEADER + row * ui.shown_rows() as i16;
     scene.push(Rect::new(0, end, WIDTH, HEIGHT - end), Paint::Fill(p.bg));
     let level = ui.level();
     let ctx = ListCtx {
         top_y: HEADER,
-        rows: visible_rows(screen),
+        rows: ui.shown_rows(),
         len: list_len(screen, state),
         first: level.top,
         cursor: level.cursor,
         scroll_ms: ui.scroll_elapsed(now),
-        glide: ui.glide(now, ROW),
+        glide: ui.glide(now, row),
         fonts,
-        row: ROW,
+        row,
         card: !matches!(screen, Screen::Browse),
     };
     let s = state.settings;
@@ -1201,12 +1408,16 @@ fn lists<'a>(
                 let (label, icon, colour) = match Tag::ALL.get(i) {
                     Some(Tag::Artist) => (Tag::Artist.name(), icons::TILE_ARTIST, 0),
                     Some(Tag::Album) => (Tag::Album.name(), icons::TILE_ALBUM, 1),
+                    Some(Tag::Song) => (Tag::Song.name(), icons::TILE_MUSIC, 4),
                     Some(Tag::Genre) => (Tag::Genre.name(), icons::TILE_GENRE, 2),
-                    None => (title_of(Screen::Browse), icons::TILE_FOLDER, 3),
+                    None if i == Tag::ALL.len() => {
+                        (title_of(Screen::Browse), icons::TILE_FOLDER, 3)
+                    }
+                    None => ("Shuffle all", icons::TILE_SHUFFLE, 5),
                 };
                 let mut r = Row::new(Label::Str(label));
                 r.badge = Some(Badge::Tile(icon, colours[colour]));
-                r.chevron = true;
+                r.chevron = i <= Tag::ALL.len();
                 r.value = state
                     .tags
                     .and_then(|n| n.get(i).copied())
@@ -1247,8 +1458,9 @@ fn lists<'a>(
             let colours = tiles(p);
             list(scene, &ctx, p, &|i| {
                 let mut r = Row::new(Label::Str(crate::ui::playlist_name(state, i)));
-                let (icon, colour, sub) = match Auto::ALL.get(i) {
-                    Some(Auto::Favourites) => (
+                let mut r_badge = None;
+                let (icon, colour, sub) = match crate::ui::playlist_row(state, i) {
+                    PlaylistRow::Auto(Auto::Favourites) => (
                         icons::TILE_HEART,
                         0,
                         match state.favourites {
@@ -1257,14 +1469,36 @@ fn lists<'a>(
                             None => Label::Str("Needs a FAT32 card"),
                         },
                     ),
-                    Some(Auto::Recent) => (
+                    PlaylistRow::Auto(Auto::Recent) => (
                         icons::TILE_RECENT,
                         1,
                         Label::Str("The 100 newest on the card"),
                     ),
-                    Some(Auto::Most) => (icons::TILE_MOST, 4, Label::Str("The 100 played most")),
-                    None => {
-                        let stats = state.playlists[i - Auto::ALL.len()].stats;
+                    PlaylistRow::Auto(Auto::Most) => {
+                        (icons::TILE_MOST, 4, Label::Str("The 100 played most"))
+                    }
+                    PlaylistRow::Auto(Auto::Made(n)) => {
+                        let n = usize::from(n);
+                        let [r, g, b] = MADE[n].1.map(u32::from);
+                        let own = Badge::Tile(icons::TILE_LISTS, rgb(r << 16 | g << 8 | b));
+                        r_badge = Some(own);
+                        // Selected and at rest, its keys in turn.
+                        let on = i == usize::from(ui.level().cursor);
+                        let sub = match ui.scroll_elapsed(now) / HINT_MS % 3 {
+                            1 if on => Label::Str("Hold OK, tap Power: change"),
+                            2 if on => Label::Str("Hold OK, tap Vol-: delete"),
+                            _ => tracks(state.made[n].into()),
+                        };
+                        (icons::TILE_LISTS, 2, sub)
+                    }
+                    PlaylistRow::New(_) => {
+                        (icons::TILE_ADD, 3, Label::Str("Choose its songs here"))
+                    }
+                    PlaylistRow::Card(i) => {
+                        let stats = state
+                            .playlists
+                            .get(i)
+                            .map_or(Default::default(), |p| p.stats);
                         let sub = if stats.missing > 0 {
                             Label::Buf(Buf::format(format_args!(
                                 "{} tracks · {} not found",
@@ -1276,7 +1510,7 @@ fn lists<'a>(
                         (icons::TILE_LISTS, 2, sub)
                     }
                 };
-                r.badge = Some(Badge::Tile(icon, colours[colour]));
+                r.badge = r_badge.or(Some(Badge::Tile(icon, colours[colour])));
                 r.sub = Some(sub);
                 r.chevron = true;
                 r
@@ -1311,7 +1545,9 @@ fn lists<'a>(
                 SettingsItem::Focus => ("Focus mode", on_off(s.focus)),
                 SettingsItem::Visualizer => ("Visualizer", on_off(s.visualizer)),
                 SettingsItem::Motion => ("Animations", on_off(s.motion)),
-                SettingsItem::PlayMode => ("Play mode", Label::Str(mode_name(s.play_mode))),
+                SettingsItem::PlayMode => {
+                    ("Shuffle and repeat", Label::Str(mode_name(s.play_mode)))
+                }
                 SettingsItem::Gain => (
                     "Output gain",
                     Label::Str(if s.gain_high { "High" } else { "Low" }),
@@ -1409,7 +1645,7 @@ pub fn setup_screens<'a>(
     let level = ui.level();
     let ctx = ListCtx {
         top_y: BAR,
-        rows: visible_rows(screen),
+        rows: ui.shown_rows(),
         len: list_len(screen, state),
         first: level.top,
         cursor: level.cursor,
@@ -1640,18 +1876,22 @@ fn check_row<'a>(c: &SelfCheck, check: Check) -> Row<'a> {
 
 /// What a held key does, and under it what that is good for: the Shortcuts
 /// screen's rows. `crate::input` holds the map.
-pub(crate) const SHORTCUTS: [(&str, &str); 9] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 10] = [
     ("Hold OK", "Go back; keep holding for the player"),
     ("Hold Vol+ or Vol-", "Next or previous track"),
     ("Hold OK and Power", "Mark a favourite"),
-    ("Hold OK, tap Power", "Now Playing: lyrics or cover"),
+    ("Hold OK, tap Power", "Lyrics; in a list, make a playlist"),
     (
         "Hold OK, tap Vol+/-",
         "Seek; play next or queue, or take out",
     ),
     (
-        "Hold OK, turn wheel",
-        "See what is up next; in a list, next letter",
+        "Hold OK, turn right",
+        "What plays next; in a list, next letter",
+    ),
+    (
+        "Hold OK, turn left",
+        "The song's album; in a list, letter before",
     ),
     ("Power", "Close or open; OK and Vol work closed"),
     ("Hold Power, let go", "Bluetooth on or off"),
@@ -1683,7 +1923,7 @@ pub fn eq_screens<'a>(
     let level = ui.level();
     let mut ctx = ListCtx {
         top_y: BAR + GRAPH_H,
-        rows: visible_rows(screen),
+        rows: ui.shown_rows(),
         len: list_len(screen, state),
         first: level.top,
         cursor: level.cursor,
@@ -1733,7 +1973,7 @@ fn settings_lists<'a>(
     let level = ui.level();
     let ctx = ListCtx {
         top_y: BAR,
-        rows: visible_rows(screen),
+        rows: ui.shown_rows(),
         len: list_len(screen, state),
         first: level.top,
         cursor: level.cursor,
@@ -2224,7 +2464,7 @@ fn player<'a>(
     let box_w = WIDTH - 2 * 12;
     let title = np.label();
     let over = fonts.measure(Face::Body, title) - box_w;
-    let scroll = Overflow::Scroll(scroll_offset(over, ui.scroll_elapsed(now)));
+    let scroll = scrolled(over, ui.scroll_elapsed(now));
     text(
         scene,
         Rect::new(12, 219 + up, box_w, 20),
@@ -2406,7 +2646,7 @@ fn lyric_lines<'a>(
             0 => {
                 let over = fonts.measure(Face::Body, text) - area.w;
                 let elapsed = ui.lyric_elapsed(now);
-                (ink, Overflow::Scroll(scroll_offset(over, elapsed)))
+                (ink, scrolled(over, elapsed))
             }
             1 => (dim(ground, ink, 150), Overflow::Ellipsis),
             2 => (dim(ground, ink, 105), Overflow::Ellipsis),
@@ -2433,6 +2673,8 @@ fn art<'a>(
     p: &Palette,
 ) {
     let mut art = part_way(ART, ART_HOME, ui.growing(now));
+    // At rest, what OK does next: seen from across a table.
+    let rests = !np.playing && ui.growing(now) == 0;
     art.x += ui.cover_shift(now);
     match np.cover {
         // Its place stays free until it is there.
@@ -2456,11 +2698,12 @@ fn art<'a>(
                     width: 2,
                 },
             );
-            scene.push(art, Paint::Note { color: ink });
+            if !rests {
+                scene.push(art, Paint::Note { color: ink });
+            }
         }
     }
-    // At rest, what OK does next: seen from across a table.
-    if !np.playing && ui.growing(now) == 0 {
+    if rests {
         let at = Rect::new(art.x + art.w / 2 - 28, art.y + art.h / 2 - 28, 56, 56);
         scene.push(
             at,
@@ -2820,7 +3063,16 @@ fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p
             scene.push(at, Paint::Heart { color });
         }
     } else if let Some(
-        toast @ (Toast::Queue(_) | Toast::Lyrics(_) | Toast::Favourite(_) | Toast::Skip),
+        toast @ (Toast::Queue(_)
+        | Toast::Lyrics(_)
+        | Toast::Favourite(_)
+        | Toast::Skip
+        | Toast::Battery
+        | Toast::ListFull
+        | Toast::ListSaved
+        | Toast::Sure(_)
+        | Toast::ListGone
+        | Toast::Reading),
     ) = ui.toast(now)
     {
         scene.push(
@@ -2836,6 +3088,12 @@ fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p
             Toast::Queue(Queued::Full) => "Queue full",
             Toast::Queue(Queued::Removed) => "Taken out",
             Toast::Skip => state.playing.map_or("", |p| p.title.unwrap_or(p.file_name)),
+            Toast::Battery => "Battery low",
+            Toast::ListFull => "No room for it",
+            Toast::Sure(_) => "Again to delete",
+            Toast::ListGone => "Deleted",
+            Toast::ListSaved => "Saved in Playlists",
+            Toast::Reading => "Reading the card…",
             Toast::Lyrics(true) => "Lyrics on",
             Toast::Favourite(Some(true)) => "Favourite",
             Toast::Favourite(Some(false)) => "Not a favourite",
@@ -2872,6 +3130,46 @@ fn megabytes(kib: u32) -> Buf {
     Buf::format(format_args!("{}.{} MB", tenths / 10, tenths % 10))
 }
 
+/// The card under a USB screen's header: what the player is to the
+/// computer, and whether it is in use. The line where the rest starts.
+fn usb_card<'a>(
+    scene: &mut Scene<'a>,
+    icon: neo_ui_assets::Icon,
+    title: &'a str,
+    (status, color): (&'a str, u16),
+    p: &Palette,
+) -> i16 {
+    let card = Rect::new(CARD_X, HEADER + 8, WIDTH - 2 * CARD_X, 60);
+    scene.push(
+        card,
+        Paint::RoundRect {
+            color: p.surf,
+            radius: 12,
+        },
+    );
+    scene.push(
+        Rect::new(CARD_X + 12, card.y + 10, 16, 16),
+        Paint::Icon {
+            icon,
+            color: p.accent,
+        },
+    );
+    let mut line = |y, h, label, face, color| {
+        text(
+            scene,
+            Rect::new(CARD_X + 40, card.y + y, 170, h),
+            Label::Str(label),
+            face,
+            color,
+            Align::Left,
+            Overflow::Ellipsis,
+        );
+    };
+    line(8, 20, title, Face::Body, p.fg);
+    line(33, 15, status, Face::Small, color);
+    card.y + card.h + 12
+}
+
 /// The USB screen: the card belongs to a computer until it is unplugged
 /// or ejected. A card under the large header names the card and the
 /// link, the amounts moved sit under it, and a hint says how to end it.
@@ -2883,47 +3181,15 @@ pub fn usb<'a>(scene: &mut Scene<'a>, state: &AppState, usb: &UsbView, fonts: &F
         Rect::new(0, HEADER, WIDTH, HEIGHT - HEADER),
         Paint::Fill(p.bg),
     );
-    let card = Rect::new(CARD_X, HEADER + 8, WIDTH - 2 * CARD_X, 2 * ROW);
-    scene.push(
-        card,
-        Paint::RoundRect {
-            color: p.surf,
-            radius: 12,
-        },
-    );
-    scene.push(
-        Rect::new(CARD_X + 12, HEADER + 18, 16, 16),
-        Paint::Icon {
-            icon: icons::CARD,
-            color: p.accent,
-        },
-    );
-    text(
-        scene,
-        Rect::new(CARD_X + 40, HEADER + 16, 160, 20),
-        Label::Str("microSD card"),
-        Face::Body,
-        p.fg,
-        Align::Left,
-        Overflow::Ellipsis,
-    );
     let (status, color) = if usb.connected {
         ("Connected to a computer", p.accent)
     } else {
         ("Waiting for the computer", p.dim)
     };
-    text(
-        scene,
-        Rect::new(CARD_X + 40, HEADER + 42, 170, 15),
-        Label::Str(status),
-        Face::Small,
-        color,
-        Align::Left,
-        Overflow::Ellipsis,
-    );
+    let top = usb_card(scene, icons::CARD, "microSD card", (status, color), &p);
     let moved = [("Read", usb.read_kib), ("Written", usb.written_kib)];
     for (i, (label, kib)) in moved.into_iter().enumerate() {
-        let y = HEADER + 2 * ROW + 24 + i as i16 * 24;
+        let y = top + 4 + i as i16 * 24;
         text(
             scene,
             Rect::new(PAD + 8, y, 100, 15),
@@ -3007,43 +3273,17 @@ pub fn dac<'a>(scene: &mut Scene<'a>, state: &AppState, dac: &DacView, fonts: &F
         Rect::new(0, HEADER, WIDTH, HEIGHT - HEADER),
         Paint::Fill(p.bg),
     );
-    let card = Rect::new(CARD_X, HEADER + 8, WIDTH - 2 * CARD_X, 2 * ROW);
-    scene.push(
-        card,
-        Paint::RoundRect {
-            color: p.surf,
-            radius: 12,
-        },
-    );
-    scene.push(
-        Rect::new(CARD_X + 12, HEADER + 18, 16, 16),
-        Paint::Icon {
-            icon: icons::HEADPHONES,
-            color: p.accent,
-        },
-    );
-    text(
-        scene,
-        Rect::new(CARD_X + 40, HEADER + 16, 160, 20),
-        Label::Str("Headphone amp"),
-        Face::Body,
-        p.fg,
-        Align::Left,
-        Overflow::Ellipsis,
-    );
     let (status, color) = match (dac.connected, dac.live) {
         (false, _) => ("Waiting for the computer", p.dim),
         (true, false) => ("Idle", p.dim),
         (true, true) => ("Live", p.accent),
     };
-    text(
+    let top = usb_card(
         scene,
-        Rect::new(CARD_X + 40, HEADER + 42, 170, 15),
-        Label::Str(status),
-        Face::Small,
-        color,
-        Align::Left,
-        Overflow::Ellipsis,
+        icons::HEADPHONES,
+        "Headphone amp",
+        (status, color),
+        &p,
     );
     let rate = match dac.rate {
         0 => Label::Str("none"),
@@ -3066,7 +3306,7 @@ pub fn dac<'a>(scene: &mut Scene<'a>, state: &AppState, dac: &DacView, fonts: &F
         ("EQ", eq),
     ];
     for (i, (label, value)) in lines.into_iter().enumerate() {
-        let y = HEADER + 2 * ROW + 20 + i as i16 * 22;
+        let y = top + i as i16 * 22;
         text(
             scene,
             Rect::new(PAD + 8, y, 110, 15),
@@ -3086,7 +3326,7 @@ pub fn dac<'a>(scene: &mut Scene<'a>, state: &AppState, dac: &DacView, fonts: &F
             Overflow::Clip,
         );
     }
-    let y = HEADER + 2 * ROW + 20 + 4 * 22 + 6;
+    let y = top + 4 * 22 + 6;
     text(
         scene,
         Rect::new(PAD + 8, y, 90, 15),

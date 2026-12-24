@@ -1,5 +1,5 @@
 # Browsing by what the tags name: an artist's albums, an album's tracks,
-# every album, the genres, and what has no name, last.
+# every album, every song, the genres, and what has no name, last.
 play 0
 wheel 1
 press ok                    # Music
@@ -17,6 +17,10 @@ press ok                    # Albums
 shot tags_albums
 hold ok 800
 wheel 1
+press ok                    # Songs
+shot tags_songs
+hold ok 800
+wheel 1
 press ok                    # Genres
 shot tags_genres
 wheel 1
@@ -25,3 +29,15 @@ shot tags_no_genre
 hold ok 800
 hold ok 800
 shot tags_way_back          # Music, on Genres
+hold ok 800
+hold ok 800
+wheel -9
+press ok                    # Now Playing
+down ok
+wheel -1
+up ok
+wait 500
+shot np_album               # the album it is on
+hold ok 800
+wait 500
+shot np_album_back

@@ -1,6 +1,7 @@
 //! What the listener made of each track: a favourite or not, and how often
-//! it was played. And the three lists drawn from that and from the index:
-//! Favourites, Recently added and Most played.
+//! it was played. The three lists drawn from that and from the index:
+//! Favourites, Recently added and Most played. And the [`MADE`] lists the
+//! listener makes on the player, song by song.
 //!
 //! The marks live in a region of the index file of their own
 //! ([`Index::marks`]), rewritten in place a sector at a time.
@@ -13,15 +14,28 @@
 //! the sector its identity picks, so a change reads and writes one. A full
 //! sector gives up the record least worth keeping: never a favourite, and
 //! of the rest the one played least, then the one touched longest ago.
+//!
+//! The made lists follow the marks, [`PARTS`] sectors each: the identities of
+//! their tracks in their order. An addition writes one sector, the last with
+//! songs in it or the one after, and so does a track taken out.
 
 use crate::library::{Card, FNV32_PRIME, FNV32_SEED, Index, STAMP_BYTES};
 
 pub const SECTORS: usize = 64;
 /// Records a sector holds after its two-word header.
 pub const SLOTS: usize = 42;
-/// The region's bytes in the index file.
-pub const REGION: u64 = SECTORS as u64 * 512;
+/// The lists made on the player, and a list's sectors.
+pub const MADE: usize = 8;
+pub const PARTS: usize = 4;
+/// Tracks a sector of a made list holds.
+pub const SONGS: usize = 126;
+/// The region's sectors, and its bytes in the index file.
+pub const ALL: usize = SECTORS + MADE * PARTS;
+pub const REGION: u64 = ALL as u64 * 512;
+/// The region's bytes before there were made lists.
+pub const REGION_BEFORE: u64 = SECTORS as u64 * 512;
 const MAGIC: u32 = u32::from_le_bytes(*b"NMK1");
+const MAGIC_MADE: u32 = u32::from_le_bytes(*b"NML1");
 /// A record: identity, plays, flags and age (`stamp`).
 const RECORD: usize = 12;
 const HEAD: usize = 8;
@@ -46,6 +60,20 @@ pub enum Auto {
     Recent,
     /// The [`TOP`] tracks played most.
     Most,
+    /// One of the [`MADE`] the listener made, in the order of its making.
+    Made(u8),
+}
+
+impl Auto {
+    /// A number of its own.
+    pub fn id(self) -> u32 {
+        match self {
+            Auto::Favourites => 0,
+            Auto::Recent => 1,
+            Auto::Most => 2,
+            Auto::Made(n) => 3 + u32::from(n),
+        }
+    }
 }
 
 /// What is kept of one track.
@@ -84,12 +112,12 @@ fn sum(b: &[u8; 512]) -> u32 {
 
 /// The sector holds records this module wrote: anything else, a region
 /// never written or a torn write, counts as empty.
-fn sound(b: &[u8; 512]) -> bool {
-    word(b, 0) == MAGIC && word(b, 4) == sum(b)
+fn sound(b: &[u8; 512], magic: u32) -> bool {
+    word(b, 0) == magic && word(b, 4) == sum(b)
 }
 
-fn seal(b: &mut [u8; 512]) {
-    b[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+fn seal(b: &mut [u8; 512], magic: u32) {
+    b[0..4].copy_from_slice(&magic.to_le_bytes());
     let sum = sum(b);
     b[4..8].copy_from_slice(&sum.to_le_bytes());
 }
@@ -111,7 +139,7 @@ fn free(r: (u32, u16, u16, u32)) -> bool {
 
 /// What a sector of the region says of `ident`.
 pub fn find(sector: &[u8; 512], ident: u32) -> Mark {
-    if !sound(sector) {
+    if !sound(sector, MAGIC) {
         return Mark::default();
     }
     (0..SLOTS)
@@ -127,7 +155,7 @@ pub fn find(sector: &[u8; 512], ident: u32) -> Mark {
 /// the sector is all favourites and this is not one of them, which takes
 /// more than [`LIST`] of them.
 pub fn set(sector: &mut [u8; 512], ident: u32, mark: Mark) -> bool {
-    if !sound(sector) {
+    if !sound(sector, MAGIC) {
         sector.fill(0);
     }
     let own = (0..SLOTS).find(|&i| {
@@ -149,7 +177,7 @@ pub fn set(sector: &mut [u8; 512], ident: u32, mark: Mark) -> bool {
             .filter(|_| mark != Mark::default())
     });
     let Some(i) = slot else {
-        seal(sector);
+        seal(sector, MAGIC);
         return mark == Mark::default();
     };
     let at = HEAD + RECORD * i;
@@ -164,7 +192,7 @@ pub fn set(sector: &mut [u8; 512], ident: u32, mark: Mark) -> bool {
     if mark == Mark::default() {
         sector[at..at + RECORD].fill(0);
     }
-    seal(sector);
+    seal(sector, MAGIC);
     true
 }
 
@@ -192,10 +220,152 @@ impl Heard {
 
 /// A sector as a new region starts with it: the old one's, or empty.
 pub fn carry(sector: &mut [u8; 512]) {
-    if !sound(sector) {
+    if !sound(sector, MAGIC) && !sound(sector, MAGIC_MADE) {
         sector.fill(0);
-        seal(sector);
     }
+}
+
+/// Where part `part` of made list `list` is, in the region at `region`.
+fn part_at(region: u64, list: u8, part: usize) -> u64 {
+    region + 512 * (SECTORS + usize::from(list) * PARTS + part) as u64
+}
+
+/// Reads a part of a made list: how many tracks it has, from the first
+/// place on. A sector never written or torn has none.
+fn part(card: &mut dyn Card, at: u64, b: &mut [u8; 512]) -> usize {
+    if !card.read(at, b) || !sound(b, MAGIC_MADE) {
+        b.fill(0);
+    }
+    (0..SONGS)
+        .position(|i| word(b, HEAD + 4 * i) == 0)
+        .unwrap_or(SONGS)
+}
+
+/// How many tracks made list `list` has, and how many of `idents`.
+pub fn made(card: &mut dyn Card, region: u64, list: u8, idents: &[u32]) -> (u16, usize) {
+    let (mut all, mut found) = (0, 0);
+    let mut b = [0; 512];
+    for p in 0..PARTS {
+        let n = part(card, part_at(region, list, p), &mut b);
+        all += n as u16;
+        found += (0..n)
+            .filter(|&i| idents.contains(&word(&b, HEAD + 4 * i)))
+            .count();
+    }
+    (all, found)
+}
+
+/// Closes the gaps tracks taken out left in all but the last part. A cut
+/// between two writes leaves a track in two parts, never in none.
+fn pack(
+    card: &mut dyn Card,
+    write: &mut dyn FnMut(u64, &[u8; 512]) -> bool,
+    region: u64,
+    list: u8,
+) -> bool {
+    let (mut to, mut from) = ([0; 512], [0; 512]);
+    for p in 0..PARTS - 1 {
+        for q in p + 1..PARTS {
+            let n = part(card, part_at(region, list, p), &mut to);
+            let m = part(card, part_at(region, list, q), &mut from);
+            let k = m.min(SONGS - n);
+            if k == 0 {
+                continue;
+            }
+            to[HEAD + 4 * n..][..4 * k].copy_from_slice(&from[HEAD..][..4 * k]);
+            from.copy_within(HEAD + 4 * k..HEAD + 4 * SONGS, HEAD);
+            from[HEAD + 4 * (SONGS - k)..].fill(0);
+            seal(&mut to, MAGIC_MADE);
+            seal(&mut from, MAGIC_MADE);
+            if !write(part_at(region, list, p), &to) || !write(part_at(region, list, q), &from) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Puts the tracks `idents` at the end of made list `list` in their order,
+/// but those it has, or takes them all out of it. `write` rewrites a sector
+/// of the index file. False if the list had no room for one of them, or a
+/// write failed.
+pub fn change(
+    card: &mut dyn Card,
+    write: &mut dyn FnMut(u64, &[u8; 512]) -> bool,
+    region: u64,
+    list: u8,
+    idents: &mut [u32],
+    put: bool,
+) -> bool {
+    let mut b = [0; 512];
+    // The first part with room after the last with a track.
+    let mut last = 0;
+    for p in 0..PARTS {
+        let at = part_at(region, list, p);
+        let n = part(card, at, &mut b);
+        if n > 0 {
+            last = p;
+        }
+        if put {
+            for i in 0..n {
+                let own = word(&b, HEAD + 4 * i);
+                // It has this one: none to put.
+                idents
+                    .iter_mut()
+                    .filter(|t| **t == own)
+                    .for_each(|t| *t = 0);
+            }
+            continue;
+        }
+        let mut kept = 0;
+        for i in 0..n {
+            let own = word(&b, HEAD + 4 * i);
+            if !idents.contains(&own) {
+                b[HEAD + 4 * kept..][..4].copy_from_slice(&own.to_le_bytes());
+                kept += 1;
+            }
+        }
+        if kept < n {
+            b[HEAD + 4 * kept..].fill(0);
+            seal(&mut b, MAGIC_MADE);
+            if !write(at, &b) {
+                return false;
+            }
+        }
+    }
+    let mut packed = false;
+    let mut left = idents.iter().filter(|&&t| put && t != 0).peekable();
+    while left.peek().is_some() {
+        if last == PARTS {
+            if packed || !pack(card, write, region, list) {
+                return false;
+            }
+            (packed, last) = (true, 0);
+        }
+        let at = part_at(region, list, last);
+        let n = part(card, at, &mut b);
+        if n < SONGS {
+            for (i, t) in (n..SONGS).zip(&mut left) {
+                b[HEAD + 4 * i..][..4].copy_from_slice(&t.to_le_bytes());
+            }
+            seal(&mut b, MAGIC_MADE);
+            if !write(at, &b) {
+                return false;
+            }
+        }
+        last += 1;
+    }
+    true
+}
+
+/// Empties made list `list`, its last part first, so a cut leaves its
+/// first tracks.
+pub fn clear(write: &mut dyn FnMut(u64, &[u8; 512]) -> bool, region: u64, list: u8) -> bool {
+    let mut b = [0; 512];
+    seal(&mut b, MAGIC_MADE);
+    (0..PARTS)
+        .rev()
+        .all(|p| write(part_at(region, list, p), &b))
 }
 
 /// How many favourites the region at `at` holds.
@@ -203,7 +373,7 @@ pub fn favourites(card: &mut dyn Card, at: u64) -> u16 {
     let mut n = 0;
     let mut b = [0u8; 512];
     for s in 0..SECTORS {
-        if card.read(at + 512 * s as u64, &mut b) && sound(&b) {
+        if card.read(at + 512 * s as u64, &mut b) && sound(&b, MAGIC) {
             n += (0..SLOTS)
                 .filter(|&i| record(&b, i).1 & FAVOURITE != 0)
                 .count() as u16;
@@ -248,7 +418,7 @@ pub fn collect(
     out: &mut [u16],
 ) -> usize {
     let cap = match list {
-        Auto::Favourites => out.len(),
+        Auto::Favourites | Auto::Made(_) => out.len(),
         _ => out.len().min(TOP),
     };
     let mut chunk = [0u8; CHUNK];
@@ -274,8 +444,26 @@ pub fn collect(
         Some(b) => b,
         None => return 0,
     };
-    for s in 0..SECTORS {
-        if !card.read(region + 512 * s as u64, block) || !sound(block) {
+    let mut hold = |n: usize, ident: u32, rank: u16| {
+        (idents[2 * n], idents[2 * n + 1]) = (ident as u16, (ident >> 16) as u16);
+        ranks[n] = rank;
+    };
+    if let Auto::Made(list) = list {
+        for p in 0..PARTS {
+            for i in 0..part(card, part_at(region, list, p), block).min(cap - n) {
+                // The first of them ranks highest.
+                hold(n, word(block, HEAD + 4 * i), u16::MAX - n as u16);
+                n += 1;
+            }
+        }
+    }
+    let marked = if matches!(list, Auto::Made(_)) {
+        0
+    } else {
+        SECTORS
+    };
+    for s in 0..marked {
+        if !card.read(region + 512 * s as u64, block) || !sound(block, MAGIC) {
             continue;
         }
         for i in 0..SLOTS {

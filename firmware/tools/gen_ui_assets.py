@@ -46,7 +46,8 @@ LARGE = [ord(c) for c in ' 0123456789:/-.']
 # blob is read into RAM. A title with any other letter is drawn in BODY.
 TITLES = ['Library', 'Music', 'Playlists', 'Favourites', 'Recently added', 'Most played',
           'Artists', 'Albums', 'Genres', 'Folders', 'Settings', 'Equalizer', 'Edit EQ', 'DAC filter',
-          'Power Profile', 'Balance', 'Now playing', 'Track info', 'Queue']
+          'Power Profile', 'Balance', 'Now playing', 'Track info', 'Up next', 'USB', 'USB DAC', 'Songs',
+          'Red', 'Orange', 'Yellow', 'Green', 'Teal', 'Blue', 'Violet', 'Pink']
 TITLE = sorted({ord(c) for t in TITLES for c in t})
 # (name, size, code points): the line height is the face's ascent + descent.
 FONTS = [('SMALL', 12, LATIN), ('BODY', 16, LATIN), ('LARGE', 34, LARGE), ('TITLE', 22, TITLE)]
@@ -256,6 +257,20 @@ def tile_folder(d, k):
     d.rounded_rectangle([0.7 * k, 3 * k, 11.3 * k, 10.4 * k], radius=k, fill=255)
 
 
+def tile_shuffle(d, k):
+    # Two paths that cross, each with its arrow.
+    for flip in (False, True):
+        def at(*points):
+            return [(x * k, (12 - y if flip else y) * k) for x, y in points]
+        d.line(at((0.6, 2.8), (3, 2.8), (7, 9.2), (9, 9.2)), fill=255, width=int(1.6 * k), joint='curve')
+        d.polygon(at((8.6, 6.8), (11.7, 9.2), (8.6, 11.6)), fill=255)
+
+
+def tile_add(d, k):
+    d.rectangle([5.1 * k, 1 * k, 6.9 * k, 11 * k], fill=255)
+    d.rectangle([1 * k, 5.1 * k, 11 * k, 6.9 * k], fill=255)
+
+
 def back(d, k):
     d.line([(5.6 * k, 1 * k), (1.4 * k, 6 * k), (5.6 * k, 11 * k)], fill=255, width=int(1.7 * k), joint='curve')
 
@@ -295,8 +310,8 @@ DRAWN = [
     ('TILE_HEART', 12, 12, tile_heart), ('TILE_RECENT', 12, 12, tile_recent),
     ('TILE_MOST', 12, 12, tile_most), ('TILE_ARTIST', 12, 12, tile_artist),
     ('TILE_ALBUM', 12, 12, tile_album), ('TILE_GENRE', 12, 12, tile_genre),
-    ('TILE_FOLDER', 12, 12, tile_folder),
-    ('BACK', 7, 12, back),
+    ('TILE_FOLDER', 12, 12, tile_folder), ('TILE_SHUFFLE', 12, 12, tile_shuffle),
+    ('TILE_ADD', 12, 12, tile_add), ('BACK', 7, 12, back),
 ]
 
 

@@ -75,7 +75,7 @@ wait 6000
 bt connected
 wheel 5
 press ok
-wheel 4
+wheel 6
 press ok
 shot btdev_connected
 wheel 2
@@ -107,7 +107,7 @@ press ok
 press ok
 shot btdev_clock_set
 hold ok 800
-wheel 10
+wheel 9
 selfcheck 55AD 0000 74A6 0000 0000
 press ok
 wait 2500

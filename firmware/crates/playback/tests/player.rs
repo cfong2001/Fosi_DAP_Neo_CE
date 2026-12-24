@@ -1091,3 +1091,34 @@ fn a_track_queued_after_the_playing_one_follows_it_gapless() {
     );
     assert_eq!(started(&notices), [0, 1, 2]);
 }
+
+/// Paused with core 1 already on what follows, be it the next track or the
+/// same one again under a repeat, the player settles for a queue edit.
+#[test]
+fn a_paused_player_settles_for_a_queue_edit() {
+    for repeat in [Repeat::Off, Repeat::One] {
+        let a = track(1, Codec::Flac, F44, 2600);
+        let b = track(2, Codec::Flac, F44, 3000);
+        let mut p = player(vec![Some(a), Some(b)]);
+        p.set_repeat(repeat);
+        let mut notices = Vec::new();
+        p.play();
+        run_until(&mut p, &mut notices, |p| {
+            p.position().1 > 0 && p.stage() != Stage::Following(0) && !p.settled()
+        });
+        p.pause();
+        for _ in 0..50 {
+            step(&mut p, &mut notices);
+        }
+        let at = p.position();
+        assert!(!p.settled(), "{repeat:?}: core 1 is on what follows");
+        assert!(p.settle_paused(), "{repeat:?}");
+        let mut waited = 0;
+        while !p.settled() {
+            step(&mut p, &mut notices);
+            waited += 1;
+            assert!(waited < 100, "{repeat:?}: never settled");
+        }
+        assert_eq!(p.position(), at, "{repeat:?}");
+    }
+}

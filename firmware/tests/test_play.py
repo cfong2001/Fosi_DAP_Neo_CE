@@ -235,6 +235,7 @@ def match(played, cursor, expected, fade_rate=None):
 RAMP_MS, FADE_MS, UNIT = 2, 40, 1 << 24
 # The hold that makes a press long, for every key but Power (crates/ui input.rs).
 LONG_PRESS_MS = 350
+OK_PRESS_MS = 450
 
 
 def ramp(rate, ms=RAMP_MS):

@@ -259,8 +259,14 @@ pub struct Sim {
     /// The list of what the tags name being browsed, and the rows opened
     /// in it.
     pub tags: Option<(Tag, Vec<Item>)>,
+    /// The album listed was opened from the player, not from a list.
+    pub direct: bool,
     /// The tracks marked, and whether the card can keep them.
     pub favourites: Option<Vec<usize>>,
+    /// The lists made on the player, and whether the one being added to has
+    /// what is selected.
+    pub made: [Vec<usize>; 8],
+    pub has: Option<bool>,
     pub playing: Option<usize>,
     pub paused: bool,
     pub elapsed_ms: u32,
@@ -270,12 +276,14 @@ pub struct Sim {
     pub playlists: Vec<Playlist<'static>>,
     /// The folder each playlist opens as.
     pub playlist_folders: Vec<usize>,
+    /// How deep `path` was with the playlist opened, 0 for none.
+    playlist: usize,
     /// Tracks queued to play next, in turn.
     pub queue: Vec<usize>,
     /// The list on show ([`Sim::items`]) since the last command.
     listed: Vec<Item>,
     /// The tracks [`Sim::counts`] counted last, and its answer.
-    counted: std::cell::Cell<(usize, [u16; 3])>,
+    counted: std::cell::Cell<(usize, [u16; 4])>,
     /// The track of the play order the queue was put after; Next goes
     /// back to the order after it once the queue is played.
     pub base: usize,
@@ -560,13 +568,17 @@ impl Sim {
             eq,
             playlists,
             playlist_folders: vec![3, 2],
+            playlist: 0,
             queue: Vec::new(),
             listed: Vec::new(),
             counted: Default::default(),
             base: 0,
             auto: None,
             tags: None,
+            direct: false,
             favourites: Some(Vec::new()),
+            made: Default::default(),
+            has: None,
             shelf: false,
             sleeves: crate::covers::all()
                 .iter()
@@ -612,8 +624,50 @@ impl Sim {
             }
             // The demo's last tracks came last, and its first play most.
             Some(Auto::Recent) => of(&mut (0..self.tracks.len()).rev()),
+            Some(Auto::Made(n)) => of(&mut self.made[usize::from(n)].iter().copied()),
             Some(Auto::Most) => of(&mut (0..self.tracks.len().min(4))),
         }
+    }
+
+    /// The tracks of a row: a track, or an album's.
+    fn tracks_of(&self, it: &Item) -> Vec<usize> {
+        match (it.kind, &self.tags) {
+            (EntryKind::Track, _) => vec![it.target],
+            (EntryKind::Album, Some((tag, _))) => {
+                let of = self.tagged(*tag, std::slice::from_ref(it));
+                of.iter().map(|it| it.target).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The list on show is one of albums.
+    pub fn albums(&self) -> bool {
+        self.listed
+            .first()
+            .is_some_and(|it| it.kind == EntryKind::Album)
+    }
+
+    /// The cover of row `row` of the list on show: an album's is its first
+    /// track's.
+    pub fn cover_of(&self, row: usize) -> Option<usize> {
+        let track = *self.tracks_of(self.listed.get(row)?).first()?;
+        self.tracks[track].cover
+    }
+
+    /// Whether the list `ui` adds to has all of what is selected.
+    pub fn look(&mut self, ui: &neo_ui::Ui) {
+        self.has = ui.adding().and_then(|list| {
+            let items = self.items();
+            let tracks = self.tracks_of(items.get(usize::from(ui.level().cursor))?);
+            let own = &self.made[usize::from(list)];
+            (!tracks.is_empty()).then(|| tracks.iter().all(|t| own.contains(t)))
+        });
+    }
+
+    /// The list open is a playlist's.
+    fn in_playlist(&self) -> bool {
+        self.playlist == self.path.len()
     }
 
     /// The artist, album and title of the track added as number `t`.
@@ -623,12 +677,17 @@ impl Sim {
         (own(t.artist), own(t.album), own(t.title))
     }
 
-    /// A track's artist, album and genre, as [`Tag::ALL`], empty for none:
+    /// A track's artist, album, title and genre, as [`Tag::ALL`], empty for none:
     /// the demo's one named album is its Ambient one.
-    fn names(&self, track: usize) -> [&'static str; 3] {
+    fn names(&self, track: usize) -> [&'static str; 4] {
         let t = &self.tracks[track];
         let genre = t.album.map_or("", |_| "Ambient");
-        [t.artist.unwrap_or(""), t.album.unwrap_or(""), genre]
+        [
+            t.artist.unwrap_or(""),
+            t.album.unwrap_or(""),
+            t.title.unwrap_or(t.file),
+            genre,
+        ]
     }
 
     /// The rows of the artists, albums or genres once `opened` were, as
@@ -641,6 +700,16 @@ impl Sim {
             group.is_none_or(|g| self.names(*t)[tag as usize] == self.names(g.target)[tag as usize])
         };
         let mut tracks: Vec<usize> = (0..self.tracks.len()).filter(within).collect();
+        if tag == Tag::Song {
+            tracks.sort_by(|&a, &b| natural(self.names(a)[2], self.names(b)[2]));
+            return tracks
+                .into_iter()
+                .map(|t| {
+                    let track = &self.tracks[t];
+                    item(EntryKind::Track, track.file, track.title, t)
+                })
+                .collect();
+        }
         if let Some(album) = opened.iter().find(|i| i.kind == EntryKind::Album) {
             let of = |t: usize| [self.names(t)[0], self.names(t)[1]];
             tracks.retain(|&t| of(t) == of(album.target));
@@ -686,6 +755,12 @@ impl Sim {
             .collect()
     }
 
+    /// The playing track's row in the list shown.
+    pub fn playing_row(&self) -> Option<usize> {
+        let playing = self.playing?;
+        self.items().iter().position(|it| it.target == playing)
+    }
+
     /// Marks a track, or takes its mark off: whether it has one now.
     fn favour(&mut self, entry: Option<usize>) -> Option<bool> {
         let track = match entry {
@@ -703,7 +778,7 @@ impl Sim {
     }
 
     /// How many artists, albums and genres there are, counted once.
-    fn counts(&self) -> [u16; 3] {
+    fn counts(&self) -> [u16; 4] {
         let (tracks, counts) = self.counted.get();
         if tracks == self.tracks.len() {
             return counts;
@@ -721,13 +796,19 @@ impl Sim {
             let cover = |i: &Item| self.tracks[i.target].cover.filter(|_| !self.no_art);
             items.iter().map(cover).collect()
         });
+        let mixed = self.auto.is_some()
+            || matches!(&self.tags, Some((Tag::Song, _)))
+            || self.tags.is_none() && self.in_playlist();
+        let artist = |t: usize| self.tracks[t].artist.filter(|_| mixed);
         self.entries = items
             .iter()
             .map(|i| Entry {
                 kind: i.kind,
                 file_name: i.file,
                 title: i.title,
-                sub: i.sub,
+                sub: i
+                    .sub
+                    .or_else(|| (i.kind == EntryKind::Track).then(|| artist(i.target))?),
             })
             .collect();
         // The queue, then the rest in turn.
@@ -741,7 +822,7 @@ impl Sim {
                 kind: EntryKind::Track,
                 file_name: self.tracks[t].file,
                 title: self.tracks[t].title,
-                sub: None,
+                sub: self.tracks[t].artist,
             })
             .collect();
     }
@@ -789,13 +870,15 @@ impl Sim {
             },
             library: match (&self.tags, self.auto) {
                 (Some((tag, opened)), _) => Folder {
+                    mixed: *tag == Tag::Song,
                     grid: self.grid.is_some().then_some(Grid(self)),
                     record: opened
                         .last()
-                        .filter(|i| self.shelf && i.kind == EntryKind::Album)
+                        .filter(|i| i.kind == EntryKind::Album)
                         .map(|i| neo_ui::state::Record {
                             artist: self.tracks[i.target].artist.unwrap_or(""),
                             sleeve: self.tracks[i.target].cover.and_then(|c| self.record(c)),
+                            tile: self.tile(self.tracks[i.target].cover),
                         }),
                     split: opened
                         .iter()
@@ -803,13 +886,23 @@ impl Sim {
                         .then_some(0),
                     ..Folder::whole(
                         opened.last().map_or(tag.name(), |i| i.file),
-                        opened.len() as u8,
+                        opened.len() as u8 - u8::from(self.direct),
                         &self.entries,
                     )
                 },
                 (None, Some(list)) => Folder {
                     split: None,
+                    mixed: true,
                     ..Folder::whole(list.name(), 0, &self.entries)
+                },
+                (None, None) if self.in_playlist() => Folder {
+                    split: None,
+                    mixed: true,
+                    ..Folder::whole(
+                        self.folders[*self.path.last().unwrap()].title,
+                        0,
+                        &self.entries,
+                    )
                 },
                 (None, None) => Folder::whole(
                     self.folders[*self.path.last().unwrap()].title,
@@ -818,6 +911,7 @@ impl Sim {
                 ),
             },
             queue: Folder {
+                mixed: true,
                 split: None,
                 ..Folder::whole("Up next", 0, &self.queued)
             },
@@ -828,6 +922,12 @@ impl Sim {
             eq: self.eq.view(),
             playlists: &self.playlists,
             favourites: self.favourites.as_ref().map(|f| f.len() as u16),
+            made: std::array::from_fn(|i| self.made[i].len() as u16),
+            opened: match self.auto {
+                Some(Auto::Made(list)) if self.tags.is_none() => Some(list),
+                _ => None,
+            },
+            has: self.has,
             tags: Some(self.counts()),
             check: self.check,
             volume: self.volume,
@@ -845,6 +945,10 @@ impl Sim {
         if self.elapsed_ms >= self.tracks[t].duration_ms {
             self.apply(Command::Next);
         }
+    }
+
+    fn tile(&self, cover: Option<usize>) -> Small<'_> {
+        cover.map_or(Small::None, |c| Small::Tile(&self.tiles[c], c as u32))
     }
 
     fn record(&self, cover: usize) -> Option<Sleeve<'_>> {
@@ -875,7 +979,11 @@ impl Sim {
                     }
                     _ => match &mut self.tags {
                         Some((_, opened)) => opened.push(it.clone()),
-                        None => self.path.push(it.target),
+                        None => {
+                            self.path.push(it.target);
+                            let list = it.kind == EntryKind::Playlist;
+                            self.playlist = if list { self.path.len() } else { 0 };
+                        }
                     },
                 }
             }
@@ -884,13 +992,25 @@ impl Sim {
                     opened.pop();
                 } else if self.path.len() > 1 {
                     self.path.pop();
+                    self.playlist = 0;
                 }
             }
             Command::BrowseRoot => {
+                self.playlist = 0;
                 (self.auto, self.tags) = (None, None);
                 self.path.truncate(1);
             }
-            Command::OpenTags(tag) => self.tags = Some((tag, Vec::new())),
+            Command::OpenTags(tag) => (self.tags, self.direct) = (Some((tag, Vec::new())), false),
+            Command::OpenPlaying => {
+                let played = self.playing.expect("a track plays");
+                let album = self.names(played)[1];
+                let albums = self.tagged(Tag::Album, &[]);
+                let row = albums
+                    .into_iter()
+                    .find(|i| self.names(i.target)[1] == album);
+                self.tags = Some((Tag::Album, row.into_iter().collect()));
+                self.direct = true;
+            }
             Command::OpenAuto(list) => (self.auto, self.tags) = (Some(list), None),
             Command::Favourite(entry) => answer = Some(self.favour(entry)),
             Command::OpenPlaylist(i) => {
@@ -898,6 +1018,7 @@ impl Sim {
                 if let Some(&folder) = self.playlist_folders.get(i) {
                     self.path.truncate(1);
                     self.path.push(folder);
+                    self.playlist = 2;
                 }
             }
             Command::TogglePause => self.paused = !self.paused,
@@ -920,15 +1041,25 @@ impl Sim {
                     self.elapsed_ms = 0;
                 }
             }
-            Command::Enqueue { entry, next } => {
-                let track = items
-                    .get(entry)
-                    .filter(|it| it.kind == EntryKind::Track)
-                    .map(|it| it.target);
-                if let Some(t) = track.filter(|_| self.queue.len() < QUEUE) {
-                    self.queue
-                        .insert(if next { 0 } else { self.queue.len() }, t);
+            Command::Keep { list, entry } => {
+                let tracks = self.tracks_of(items.get(entry)?);
+                let own = &mut self.made[usize::from(list)];
+                let all = tracks.iter().all(|t| own.contains(t));
+                own.retain(|t| !(all && tracks.contains(t)));
+                if !all {
+                    let new = tracks.into_iter().filter(|t| !own.contains(t));
+                    let new: Vec<usize> = new.collect();
+                    own.extend(new);
                 }
+                self.has = Some(!all);
+                answer = Some(self.has);
+            }
+            Command::Clear(list) => self.made[usize::from(list)].clear(),
+            Command::Enqueue { entry, next } => {
+                let tracks = self.tracks_of(items.get(entry)?);
+                let at = if next { 0 } else { self.queue.len() };
+                let room = QUEUE - self.queue.len();
+                self.queue.splice(at..at, tracks.into_iter().take(room));
             }
             Command::Unqueue(i) => {
                 if i < self.queue.len() {
@@ -968,6 +1099,11 @@ impl Sim {
             Command::SetBalance(b) => s.balance = b,
             Command::SetCrossfeed(c) => s.crossfeed = c,
             Command::SetPlayMode(m) => s.play_mode = m,
+            Command::ShuffleAll => {
+                s.play_mode = PlayMode::Shuffle;
+                (self.base, self.playing) = (0, Some(0));
+                (self.paused, self.elapsed_ms) = (false, 0);
+            }
             Command::SetBtAutoOff(v) => s.bt_auto_off = v,
             Command::ToggleBluetooth => {
                 self.bluetooth = !self.bluetooth;
@@ -1155,10 +1291,7 @@ impl Sim {
 
 impl neo_ui::state::Covers for Sim {
     fn small(&self, row: usize) -> Small<'_> {
-        match self.grid.as_ref().and_then(|g| *g.get(row)?) {
-            Some(cover) => Small::Tile(&self.tiles[cover], cover as u32),
-            None => Small::None,
-        }
+        self.tile(self.grid.as_ref().and_then(|g| *g.get(row)?))
     }
 
     fn spot(&self, row: usize) -> Option<neo_ui::state::Spot> {

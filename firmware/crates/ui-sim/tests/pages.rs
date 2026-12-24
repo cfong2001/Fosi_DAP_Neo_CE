@@ -12,7 +12,7 @@ const NOT_DRAWN: u16 = 0xF81F;
 const PAGES: [(&str, &str); 7] = [
     ("home", ""),
     ("settings", "wheel 5\npress ok"),
-    ("folder", "wheel 1\npress ok\nwheel 3\npress ok"),
+    ("folder", "wheel 1\npress ok\nwheel 4\npress ok"),
     ("equalizer", "wheel 4\npress ok\nwheel 2"),
     ("player", "focus off\nplay 0\npress ok"),
     (

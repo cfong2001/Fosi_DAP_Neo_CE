@@ -32,6 +32,11 @@ pub trait BlockWrite: BlockDevice {
 
 const UNKNOWN: u32 = u32::MAX;
 
+const NOWHERE: u32 = u32::MAX;
+
+/// Places of its chain a [`NewFile`] keeps.
+const MARKS: usize = 32;
+
 /// A root file being written anew: [`Volume::create`], then
 /// [`Volume::write_at`] in whole sectors, then [`Volume::commit`] (or
 /// [`Volume::discard`]). Only one may be open at a time, since each keeps
@@ -42,8 +47,16 @@ pub struct NewFile {
     first: u32,
     last: u32,
     clusters: u32,
-    /// The last place a write found, to walk on from.
-    at: Walk,
+    /// The last place a write or a read found, to walk on from: which of
+    /// the chain it is, `NOWHERE` before any, and its cluster.
+    at: (u32, u32),
+    /// Every cluster whose place in the chain is a multiple of `1 << every`,
+    /// so that a step back or far ahead walks less than that.
+    marks: [u32; MARKS],
+    every: u32,
+    /// Whether the search for free clusters went back to the card's start:
+    /// until then the chain only rises.
+    wrapped: bool,
     /// Clusters taken from the free pool, and FSInfo's count before.
     taken: u32,
     free: Option<u32>,
@@ -56,6 +69,21 @@ impl NewFile {
     /// Bytes its clusters hold now.
     pub fn allocated<D: BlockDevice>(&self, volume: &Volume<D>) -> u64 {
         u64::from(self.clusters) << volume.g.cluster_shift
+    }
+
+    /// Marks the cluster taken next, if it is one to mark; when the marks
+    /// are full, every second one goes.
+    fn mark(&mut self, cluster: u32) {
+        if self.clusters >> self.every == MARKS as u32 {
+            for i in 0..MARKS / 2 {
+                self.marks[i] = self.marks[2 * i];
+            }
+            self.every += 1;
+        }
+        let i = self.clusters >> self.every;
+        if i << self.every == self.clusters {
+            self.marks[i as usize] = cluster;
+        }
     }
 }
 
@@ -199,7 +227,10 @@ impl<D: BlockWrite> Volume<D> {
             first: 0,
             last: 0,
             clusters: 0,
-            at: Walk::default(),
+            at: (NOWHERE, 0),
+            marks: [0; MARKS],
+            every: 0,
+            wrapped: false,
             taken: 0,
             free: None,
             held: false,
@@ -223,26 +254,36 @@ impl<D: BlockWrite> Volume<D> {
             } else {
                 self.fat_set(file.last, cluster)?;
             }
+            file.wrapped |= cluster < file.last;
             file.last = cluster;
+            file.mark(cluster);
             file.clusters += 1;
             file.taken += 1;
         }
         if index == file.clusters - 1 {
             return Ok(file.last);
         }
-        let mut walk = file.at;
-        if walk.cluster < 2 || walk.index > u64::from(index) || file.first == 0 {
-            walk = Walk {
-                cluster: file.first,
-                index: 0,
-            };
+        let near = index >> file.every;
+        let (mut at, mut cluster) = (near << file.every, file.marks[near as usize]);
+        // As many clusters on as places on, in a chain that only rises: all
+        // between them are in a row, and the FAT need not say so.
+        let next = near + 1;
+        let (end, last) = match next << file.every {
+            end if end < file.clusters => (end, file.marks[next as usize]),
+            _ => (file.clusters - 1, file.last),
+        };
+        if !file.wrapped && last.wrapping_sub(cluster) == end - at {
+            return Ok(cluster + index - at);
         }
-        while walk.index < u64::from(index) {
-            walk.cluster = self.fat_get(walk.cluster)?;
-            walk.index += 1;
+        if (at..=index).contains(&file.at.0) {
+            (at, cluster) = file.at;
         }
-        file.at = walk;
-        Ok(walk.cluster)
+        while at < index {
+            cluster = self.fat_get(cluster)?;
+            at += 1;
+        }
+        file.at = (at, cluster);
+        Ok(cluster)
     }
 
     /// Takes at most `most` free clusters towards a `file` of `bytes`, so a
@@ -284,22 +325,31 @@ impl<D: BlockWrite> Volume<D> {
         Ok(())
     }
 
-    /// Reads the sector of `file` at byte `offset`, a multiple of 512, back
-    /// from the clusters it has: what is past them is not there.
+    /// Reads whole sectors of `file` from byte `offset`, a multiple of 512,
+    /// back from the clusters it has: what is past them is not there. The
+    /// sectors of a cluster go in one read.
     pub fn read_back(
         &mut self,
         file: &mut NewFile,
         offset: u64,
-        sector: &mut [u8; BLOCK],
+        sectors: &mut [u8],
     ) -> Result<(), Error<D::Error>> {
-        if offset >= file.allocated(self) {
+        if offset + sectors.len() as u64 > file.allocated(self) {
             return Err(Error::NotFound);
         }
         let shift = self.g.cluster_shift;
-        let cluster = self.chain_at(file, (offset >> shift) as u32)?;
-        let byte = self.g.heap + (u64::from(cluster - 2) << shift) + (offset & ((1 << shift) - 1));
-        let lba = self.lba(byte)?;
-        self.dev.read(lba, sector).map_err(Error::Device)
+        let mut done = 0;
+        while done < sectors.len() {
+            let at = offset + done as u64;
+            let within = at & ((1 << shift) - 1);
+            let cluster = self.chain_at(file, (at >> shift) as u32)?;
+            let lba = self.lba(self.g.heap + (u64::from(cluster - 2) << shift) + within)?;
+            let n = (sectors.len() - done).min((1 << shift) - within as usize);
+            let to = &mut sectors[done..done + n];
+            self.dev.read(lba, to).map_err(Error::Device)?;
+            done += n;
+        }
+        Ok(())
     }
 
     /// The root's records: calls `f` with each one's byte position and
@@ -458,7 +508,7 @@ impl<D: BlockWrite> Volume<D> {
         file.last = tail;
         file.clusters = want;
         file.taken = file.taken.saturating_sub(freed);
-        file.at = Walk::default();
+        file.at = (NOWHERE, 0);
         Ok(())
     }
 

@@ -40,9 +40,9 @@ const PIXELS: usize = COVER_SIDE as usize * COVER_SIDE as usize;
 const _: () = assert!(PIXELS - SPARE >= SIDE * SIDE);
 const _: () = assert!(SLEEVES_AT + SLEEVES * COVER_BYTES <= 2 * PIXELS);
 
-/// `neo_core::tile::encode_square`, in the "cover" overlay.
-pub type Encode = fn(&[u16], (usize, usize), usize, &mut [u8]) -> bool;
-pub const ENCODE: Encode = tile::encode_square;
+/// [`View::cover_encode`], in the "cover" overlay.
+pub type Encode = fn(&mut View);
+pub const ENCODE: Encode = View::cover_encode;
 
 /// No row, and no slot.
 const NO: u16 = u16::MAX;
@@ -118,20 +118,6 @@ pub struct Tiles {
     making: Option<Making>,
     #[cfg(not(feature = "read-only"))]
     store: Option<Store>,
-}
-
-/// The list of albums `place` is, or is an album of, and that album's row.
-fn shelf_of(place: Place) -> Option<(Place, Option<u16>)> {
-    let Place::Tags { by, group, album } = place else {
-        return None;
-    };
-    let albums = by == neo_playback::catalog::By::Album || group.is_some();
-    let album_list = Place::Tags {
-        by,
-        group,
-        album: None,
-    };
-    albums.then_some((album_list, album))
 }
 
 impl Tiles {
@@ -288,7 +274,7 @@ impl View {
     /// COVER from the player's cover; as it goes it drops what it had under
     /// way.
     pub(super) fn follow_grid(&mut self) -> bool {
-        let shelf = shelf_of(self.m.browser.place)
+        let shelf = super::albums_of(self.m.browser.place)
             .filter(|_| self.ui.screen() == neo_ui::Screen::Browse && !self.ui.locked());
         let on = shelf.is_some();
         let list = shelf.map_or(self.m.tiles.list, |s| s.0);
@@ -358,10 +344,17 @@ impl View {
             return false;
         }
         if middle.state == State::Coming && tiles.making.is_none() && !self.storing_tile() {
-            self.album_find(middle.row);
+            self.find_album(middle.row);
             return true;
         }
-        if self.cover_read(middle.row) || self.cover_encode() {
+        if self.cover_read(middle.row) {
+            return true;
+        }
+        if let Some(Job::Tiling { .. }) = self.m.job {
+            if DECODE.call(|t| (t.tile)(self)).is_none() {
+                self.m.job = None;
+                self.no_tile(false);
+            }
             return true;
         }
         #[cfg(not(feature = "read-only"))]
@@ -375,14 +368,14 @@ impl View {
         if middle.state == State::Some && middle.slot == NO && tiles.sleeve_of(middle.row).is_none()
         {
             // The card has no room for covers: it is made again.
-            self.album_find(middle.row);
+            self.find_album(middle.row);
             return true;
         }
         let next = tiles
             .outward()
             .find(|&row| tiles.album(row).state == State::Coming);
         if let Some(row) = next {
-            self.album_find(row);
+            self.find_album(row);
             return true;
         }
         for row in self.m.tiles.outward().take(SLEEVES) {
@@ -424,10 +417,15 @@ impl View {
         true
     }
 
+    /// [`View::album_find`] in the "browse" overlay, which the shelf's
+    /// drawing has loaded.
+    fn find_album(&mut self, row: u16) {
+        super::BROWSE.call(|t| (t.find)(self, row));
+    }
+
     /// Looks for `row`'s album in the index file, else starts it from its
     /// first track.
-    #[inline(never)]
-    fn album_find(&mut self, row: u16) {
+    pub(super) fn album_find(&mut self, row: u16) {
         let album = neo_rt::engine(|| self.m.browser.album_row(row.into()));
         let was = self.m.tiles.album(row);
         let known = Album {
@@ -509,14 +507,14 @@ impl View {
         }
     }
 
-    /// The next row of blocks of the cover decoded. Whether there was one.
-    fn cover_encode(&mut self) -> bool {
+    /// The next row of blocks of the cover decoded.
+    fn cover_encode(&mut self) {
         let Some(Job::Tiling { width, height, row }) = &mut self.m.job else {
-            return false;
+            return;
         };
         let Some(making) = &self.m.tiles.making else {
             self.m.job = None;
-            return true;
+            return;
         };
         // SAFETY: COVER's only borrows, in two parts that do not meet: no
         // frame is being drawn.
@@ -528,15 +526,14 @@ impl View {
             )
         };
         let size = (usize::from(*width), usize::from(*height));
-        let made = DECODE.call(|t| (t.tile)(pixels, size, *row, &mut out[..SLEEVE_BYTES]));
+        let made = tile::encode_square(pixels, size, *row, &mut out[..SLEEVE_BYTES]);
         *row += 1;
-        if made == Some(true) && *row < SLEEVE {
-            return true;
+        if made && *row < SLEEVE {
+            return;
         }
         let ground = Cover::new(*width, *height, &pixels[..size.0 * size.1], 0).ground();
         self.m.job = None;
-        self.made((made == Some(true)).then_some(ground), true);
-        true
+        self.made(made.then_some(ground), true);
     }
 
     /// The album being looked at has no cover this firmware shows; when

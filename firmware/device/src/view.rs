@@ -170,6 +170,11 @@ struct BrowseTable {
     /// The library's lists, Settings, the queue and Track info under their
     /// header (`View::frame`).
     screens: EqPart,
+    /// [`Browser::follow`].
+    follow: fn(&mut Browser, Command) -> Option<u16>,
+    /// Looks for the shelf's next cover ([`View::album_find`]).
+    #[cfg(feature = "shelf")]
+    find: fn(&mut View, u16),
 }
 
 crate::overlay! {
@@ -178,6 +183,22 @@ crate::overlay! {
     static BROWSE: BrowseTable = "browse", BrowseTable {
         input: Ui::lists_input,
         screens: neo_ui::screens::browse_screens,
+        follow: Browser::follow,
+        #[cfg(feature = "shelf")]
+        find: View::album_find,
+    };
+}
+
+/// The "player" overlay's entry point.
+struct PlayerTable {
+    /// [`neo_ui::screens::player_screen`].
+    screen: EqPart,
+}
+
+crate::overlay! {
+    /// Now playing: the cover, the lyrics, the times and the bars.
+    static PLAYER: PlayerTable = "player", PlayerTable {
+        screen: neo_ui::screens::player_screen,
     };
 }
 
@@ -253,7 +274,8 @@ struct Store {
 static SCENE: HighRam<Scene<'static>> = HighRam(UnsafeCell::new(MaybeUninit::uninit()));
 
 /// What the browser shows: a folder of the card, the play order after a
-/// playlist was chosen, a list that fills itself, or what the tags name.
+/// playlist was chosen, a list that fills itself, every song, or what the
+/// tags name.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
     Folder(u32),
@@ -262,6 +284,8 @@ enum Place {
         depth: u8,
     },
     List(Auto),
+    /// Every song by its title.
+    Songs,
     /// The artists, albums or genres; once `group` is open, that artist's
     /// or genre's albums; once `album` is, its tracks: rows of the
     /// catalog's tables.
@@ -272,8 +296,15 @@ enum Place {
     },
 }
 
-/// Where the interface's tags stand in the catalog, as `Tag::ALL`.
-const BY: [By; 3] = [By::Artist, By::Album, By::Genre];
+/// `list` as the interface names it.
+fn shown(list: Auto) -> neo_ui::state::Auto {
+    match list {
+        Auto::Favourites => neo_ui::state::Auto::Favourites,
+        Auto::Recent => neo_ui::state::Auto::Recent,
+        Auto::Most => neo_ui::state::Auto::Most,
+        Auto::Made(n) => neo_ui::state::Auto::Made(n),
+    }
+}
 
 fn tag_of(by: By) -> Tag {
     match by {
@@ -345,6 +376,7 @@ impl Browser {
             Place::Folder(_) => self.folders + self.lists + self.tracks.len(),
             Place::Queue { .. } => index.order_len(),
             Place::List(_) | Place::Tags { album: Some(_), .. } => library::get().listed().len(),
+            Place::Songs => library::get().catalog().map_or(0, |c| c.songs.into()),
             Place::Tags { by, group, .. } => match library::get().catalog() {
                 Some(_) if group.is_some() => self.tracks.len(),
                 Some(c) if by == By::Album => c.albums.into(),
@@ -372,6 +404,38 @@ impl Browser {
         self.place = Place::Tags { by, group, album };
         self.depth = u8::from(group.is_some()) + u8::from(album.is_some());
         self.album_id()
+    }
+
+    /// Follows `cmd` through what the tags name, in the "browse" overlay:
+    /// the id of the album it opened, whose tracks are still to be read.
+    fn follow(&mut self, cmd: Command) -> Option<u16> {
+        match (cmd, self.place) {
+            (Command::OpenTags(tag), _) => {
+                let by = match tag {
+                    Tag::Artist => By::Artist,
+                    Tag::Album => By::Album,
+                    Tag::Genre => By::Genre,
+                    Tag::Song => {
+                        (self.place, self.depth) = (Place::Songs, 0);
+                        return None;
+                    }
+                };
+                neo_rt::engine(|| self.tags(by, None))
+            }
+            (Command::OpenEntry(i), Place::Tags { by, .. }) => {
+                neo_rt::engine(|| self.tags(by, Some(i)))
+            }
+            (_, Place::Tags { by, group, album }) => {
+                self.place = Place::Tags {
+                    by,
+                    group: group.filter(|_| album.is_some()),
+                    album: None,
+                };
+                self.depth = self.depth.saturating_sub(1);
+                None
+            }
+            _ => None,
+        }
     }
 
     /// It lists albums, which show as a grid of their covers.
@@ -430,6 +494,10 @@ impl Browser {
         if let Place::Queue { .. } = self.place {
             return Some((EntryKind::Track, Item::Track(index.order(i)?)));
         }
+        if let Place::Songs = self.place {
+            let song = library::get().catalog()?.song(&mut library::IdxCard, i)?;
+            return Some((EntryKind::Track, Item::Track(song)));
+        }
         if let Place::Tags {
             by,
             group,
@@ -476,10 +544,21 @@ impl Browser {
                     ""
                 }
             }
-            Place::List(list) => neo_ui::state::Auto::ALL[list as usize].name(),
-            Place::Tags { by, .. } if self.depth == 0 => tag_of(by).name(),
+            Place::List(list) => shown(list).name(),
+            Place::Songs => Tag::Song.name(),
+            Place::Tags {
+                by, album: None, ..
+            } if self.depth == 0 => tag_of(by).name(),
             _ => utf8(window.title.get(0)),
         }
+    }
+
+    /// Its tracks are by several artists, whom its rows name.
+    fn mixed(&self) -> bool {
+        matches!(
+            self.place,
+            Place::Queue { .. } | Place::List(_) | Place::Songs
+        )
     }
 
     /// What names the list: its folder or playlist, or the album whose
@@ -488,7 +567,7 @@ impl Browser {
         let item = match self.place {
             Place::Folder(f) => Item::Folder(f),
             Place::Queue { playlist, .. } => Item::Playlist(playlist),
-            Place::List(_) => return None,
+            Place::List(_) | Place::Songs => return None,
             Place::Tags { album: Some(a), .. } => {
                 return Some((Item::Album(self.album_row(a.into())?.text), By::Album));
             }
@@ -507,23 +586,27 @@ impl Browser {
 const INITIAL_BYTES: usize = 48;
 
 impl Initials for Browser {
-    /// Row `row`'s initial, from the name the list is sorted by (the file
-    /// name, not the title tag), read from the index file in the lock.
+    /// Row `row`'s initial, from the name the list is sorted by (a song's
+    /// title, else the file name), read from the index file in the lock.
     fn initial(&self, row: usize) -> Initial {
         neo_rt::engine(|| {
             let library = library::get();
             let mut name = [0u8; INITIAL_BYTES];
             let which = match self.strings() {
                 Some([Some(by), _]) => string_of(by),
-                _ => 0,
+                _ => usize::from(self.place == Place::Songs),
             };
-            match self.entry(library.index(), row) {
-                Some((_, item)) => match library.text(item, which, &mut name) {
-                    [] if matches!(item, Item::Album(_)) => Initial::LAST,
-                    text => Initial::of_utf8(utf8(text)),
-                },
-                None => Initial::default(),
+            let Some((_, item)) = self.entry(library.index(), row) else {
+                return Initial::default();
+            };
+            let mut n = library.text(item, which, &mut name).len();
+            if n == 0 && matches!(item, Item::Album(_)) {
+                return Initial::LAST;
             }
+            if n == 0 && which > 0 {
+                n = library.text(item, 0, &mut name).len();
+            }
+            Initial::of_utf8(utf8(&name[..n]))
         })
     }
 }
@@ -531,6 +614,10 @@ impl Initials for Browser {
 /// Text cut to fit the window: whole names of 255 single-byte
 /// characters, and every interface field.
 const CUT: usize = 255;
+
+/// The wheel at rest this long has the made list looked at for what is
+/// selected.
+const REST_MS: u32 = 120;
 
 /// A playlist's name on the Playlists screen.
 const LIST_CUT: usize = 64;
@@ -570,6 +657,18 @@ impl<const N: usize, const L: usize> Texts<N, L> {
         }
     }
 
+    /// Reads a track's title, or its file's name without one, and its artist.
+    fn by_artist(&mut self, track: Item) {
+        for (i, strings) in [[1, 0], [3, 3]].into_iter().enumerate() {
+            let out = &mut self.bytes[i];
+            let mut n = library::get().text(track, strings[0], out).len();
+            if n == 0 {
+                n = library::get().text(track, strings[1], out).len();
+            }
+            self.lens[i] = n as u16;
+        }
+    }
+
     /// Reads into string `i` what an album's texts say of `by`, or what
     /// stands for a name it does not have.
     fn tag(&mut self, i: usize, item: Item, by: By) {
@@ -593,13 +692,12 @@ struct Window {
     /// What the rows hold, 0 for nothing yet: the list, its depth, its
     /// first row and the count of changes it was read at.
     key: [u32; 5],
-    /// Each row's kind (its place in [`KINDS`]) and strings: a track's title
-    /// or an album's artist is the second.
+    /// Each row's kind (its place in [`KINDS`]) and strings: a track's title,
+    /// or the artist of an album or of a mixed list's track, is the second.
     rows: [(u8, Texts<2>); WINDOW],
     count: usize,
     title: Texts<1>,
     /// The artist of the album open.
-    #[cfg(feature = "shelf")]
     artist: Texts<1>,
     lists_read: bool,
     lists: usize,
@@ -622,7 +720,6 @@ static WINDOW_RAM: WindowRam = WindowRam(UnsafeCell::new(Window {
     rows: [(0, Texts::EMPTY); WINDOW],
     count: 0,
     title: Texts::EMPTY,
-    #[cfg(feature = "shelf")]
     artist: Texts::EMPTY,
     lists_read: false,
     lists: 0,
@@ -632,6 +729,20 @@ static WINDOW_RAM: WindowRam = WindowRam(UnsafeCell::new(Window {
     codec: 0,
     favourite: false,
 }));
+
+/// The list of albums `place` is, or is an album of, and that album's row.
+fn albums_of(place: Place) -> Option<(Place, Option<u16>)> {
+    let Place::Tags { by, group, album } = place else {
+        return None;
+    };
+    let albums = by == By::Album || group.is_some();
+    let album_list = Place::Tags {
+        by,
+        group,
+        album: None,
+    };
+    albums.then_some((album_list, album))
+}
 
 const KINDS: [EntryKind; 4] = [
     EntryKind::Folder,
@@ -692,7 +803,8 @@ impl Window {
             _ if queue.is_some() => (QUEUE_ROWS, queue.unwrap_or(0) as u32),
             Place::Folder(f) => (1, f),
             Place::Queue { playlist, depth } => (2 + u32::from(depth), playlist),
-            Place::List(list) => (LIST_ROWS, list as u32),
+            Place::List(list) => (LIST_ROWS, list.id()),
+            Place::Songs => (LIST_ROWS, u32::MAX),
             Place::Tags { by, group, album } => {
                 let row = |r: Option<u16>| r.map_or(0, |r| u32::from(r) + 1);
                 (TAG_ROWS - by as u32, row(group) << 16 | row(album))
@@ -728,6 +840,7 @@ impl Window {
                                 }
                             }
                         }
+                        None if queue.is_some() || browser.mixed() => row.1.by_artist(item),
                         None => row.1.fill(item, false),
                     }
                     self.count += 1;
@@ -736,7 +849,6 @@ impl Window {
                 match browser.named() {
                     Some((item @ Item::Album(_), by)) => {
                         self.title.tag(0, item, by);
-                        #[cfg(feature = "shelf")]
                         self.artist.tag(0, item, By::Artist);
                     }
                     Some((item, _)) => self.title.fill(item, true),
@@ -879,6 +991,10 @@ pub fn sleep_left(now: u32) -> Option<u16> {
     (at != 0).then(|| left.div_ceil(60_000) as u16)
 }
 
+/// What a made list was asked about: the view's `changes`, the place
+/// browsed, the row and the list.
+type Asked = (u32, Place, u16, u8);
+
 /// What the app state is made from, apart from the interface's own state.
 struct Model {
     assets: Option<Assets<'static>>,
@@ -888,6 +1004,8 @@ struct Model {
     /// The playlists' counts, once the Playlists screen asked for them.
     stats: [PlaylistStats; PLAYLISTS],
     counted: bool,
+    /// The marks were, once the library was up.
+    marked: bool,
     /// How much of the track was heard, for the play counts.
     heard: Heard,
     /// The EQ screens' own state.
@@ -929,6 +1047,9 @@ struct Model {
     /// that may have changed it.
     window: &'static mut Window,
     changes: u32,
+    /// Whether the made list being added to has what is selected, once
+    /// looked up, and what it was asked.
+    has: Option<(Asked, Option<bool>)>,
     lyrics: &'static mut lyrics::Lyrics,
 }
 
@@ -936,7 +1057,7 @@ struct Model {
 #[inline(never)]
 fn make_scene() {
     // SAFETY: called once, by `View::new`, before any frame borrows SCENE.
-    unsafe { (*SCENE.0.get()).write(Scene::EMPTY) };
+    unsafe { Scene::make(&mut *SCENE.0.get()) };
 }
 
 impl View {
@@ -951,7 +1072,9 @@ impl View {
                 browser: Browser::new(),
                 now: None,
                 stats: [PlaylistStats::default(); PLAYLISTS],
+                has: None,
                 counted: false,
+                marked: false,
                 heard: Heard::default(),
                 eq: eq::Screens::new(),
                 levels: neo_core::spectrum::Levels::REST,
@@ -1016,7 +1139,7 @@ impl View {
         self.m.eq.card_changed();
         self.m.now = None;
         self.m.tiles.forget();
-        self.m.counted = false;
+        (self.m.counted, self.m.marked) = (false, false);
         self.m.window.forget();
         self.m.lyrics.forget();
         self.urgent = true;
@@ -1067,12 +1190,12 @@ impl Model {
         for (i, (slot, (_, row))) in scratch.entries.iter_mut().zip(&w.rows[..n]).enumerate() {
             let more = (!row.get(1).is_empty()).then(|| utf8(row.get(1)));
             let kind = w.kind(i);
-            let album = kind == EntryKind::Album;
+            let by = kind == EntryKind::Album || queue || self.browser.mixed();
             *slot = Entry {
                 kind,
                 file_name: utf8(row.get(0)),
-                title: more.filter(|_| !album),
-                sub: more.filter(|_| album),
+                title: more.filter(|_| !by),
+                sub: more.filter(|_| by),
             };
         }
         let eq_rows = self.eq.rows(s, &mut scratch.eq_rows);
@@ -1143,23 +1266,28 @@ impl Model {
                 // A playlist's own order has no letter order to jump in.
                 split: match self.browser.place {
                     Place::Folder(_) => Some(self.browser.folders),
-                    Place::Tags { album: None, .. } => Some(0),
+                    Place::Songs | Place::Tags { album: None, .. } => Some(0),
                     _ => None,
                 },
                 initials: Some(Rows(&self.browser)),
                 grid: self.browser.albums().then_some(Grid(&self.tiles)),
-                #[cfg(feature = "shelf")]
                 record: match self.browser.place {
                     Place::Tags {
                         album: Some(row), ..
                     } => Some(neo_ui::state::Record {
                         artist: utf8(w.artist.get(0)),
+                        #[cfg(feature = "shelf")]
                         sleeve: neo_ui::state::Covers::sleeve(&self.tiles, row.into()),
+                        #[cfg(not(feature = "shelf"))]
+                        sleeve: None,
+                        #[cfg(feature = "shelf")]
+                        tile: neo_ui::state::Small::None,
+                        #[cfg(not(feature = "shelf"))]
+                        tile: neo_ui::state::Covers::small(&self.tiles, row.into()),
                     }),
                     _ => None,
                 },
-                #[cfg(not(feature = "shelf"))]
-                record: None,
+                mixed: self.browser.mixed(),
             },
             queue: Folder {
                 title: "Up next",
@@ -1171,6 +1299,7 @@ impl Model {
                 initials: None,
                 grid: None,
                 record: None,
+                mixed: true,
             },
             queued: library.queued().len(),
             shelf: cfg!(feature = "shelf"),
@@ -1202,7 +1331,15 @@ impl Model {
             eq: self.eq.view(s, &scratch.eq_rows[..eq_rows]),
             playlists: &scratch.lists[..lists],
             favourites: library.favourites(),
-            tags: library.catalog().map(|c| [c.artists, c.albums, c.genres]),
+            made: library.made,
+            opened: match self.browser.place {
+                Place::List(Auto::Made(list)) => Some(list),
+                _ => None,
+            },
+            has: self.has.and_then(|(_, has)| has),
+            tags: library
+                .catalog()
+                .map(|c| [c.artists, c.albums, c.songs, c.genres]),
             check: neo_ui::state::SelfCheck {
                 usb_audio: crate::usb::audio_counts(),
                 ..self.check
@@ -1330,40 +1467,85 @@ impl View {
             crate::settings_changed();
             return;
         }
+        let browser = &mut self.m.browser;
+        if match cmd {
+            Command::OpenTags(_) => true,
+            Command::OpenEntry(_) => browser.strings().is_some(),
+            Command::ParentFolder => matches!(browser.place, Place::Tags { .. }),
+            _ => false,
+        } {
+            let album = BROWSE.call(|t| (t.follow)(browser, cmd)).flatten();
+            self.open_tracks(album);
+            return;
+        }
+        if let Command::Enqueue { entry, next } = cmd
+            && browser.albums()
+        {
+            if let Some(album) = neo_rt::engine(|| browser.album_row(entry)) {
+                library::open_album(album.id);
+                if !library::get_mut().queue_listed(next) {
+                    self.ui.full(now);
+                }
+                crate::with_player(crate::sync_queue);
+            }
+            return;
+        }
         // The marks and their lists read more of the card than one hold of
         // the engine may last.
         match cmd {
             Command::OpenAuto(list) => {
-                let list = [Auto::Favourites, Auto::Recent, Auto::Most][list as usize];
+                let list = match list {
+                    neo_ui::state::Auto::Favourites => Auto::Favourites,
+                    neo_ui::state::Auto::Recent => Auto::Recent,
+                    neo_ui::state::Auto::Most => Auto::Most,
+                    neo_ui::state::Auto::Made(n) => Auto::Made(n),
+                };
                 library::open_list(list);
                 (self.m.browser.place, self.m.browser.depth) = (Place::List(list), 0);
                 self.m.changes = self.m.changes.wrapping_add(1);
             }
-            Command::OpenTags(tag) => {
-                neo_rt::engine(|| self.m.browser.tags(BY[tag as usize], None));
+            Command::Keep { list, entry } => {
+                let has = self.keeps(list, entry, true);
+                self.ui.kept(now, has);
+                // The list on show is the one that changed.
+                if self.m.browser.place == Place::List(Auto::Made(list)) {
+                    library::open_list(Auto::Made(list));
+                    self.m.changes = self.m.changes.wrapping_add(1);
+                }
+                let at = (self.m.changes, self.m.browser.place, entry as u16, list);
+                self.m.has = Some((at, has));
             }
-            Command::OpenEntry(i) if self.m.browser.strings().is_some() => {
-                self.open_tag(i);
+            Command::Clear(list) => {
+                library::clear_list(list);
+                self.m.changes = self.m.changes.wrapping_add(1);
             }
-            Command::ParentFolder if matches!(self.m.browser.place, Place::Tags { .. }) => {
-                let Place::Tags { by, group, album } = self.m.browser.place else {
-                    return;
-                };
-                self.m.browser.place = Place::Tags {
-                    by,
-                    group: group.filter(|_| album.is_some()),
-                    album: None,
-                };
-                self.m.browser.depth = self.m.browser.depth.saturating_sub(1);
+            Command::OpenPlaying => {
+                let playing = self.m.window.playing();
+                let (row, at) = playing.and_then(library::open_album_of).unzip();
+                self.ui.land(at.unwrap_or(0), now);
+                let browser = &mut self.m.browser;
+                if row.is_some() {
+                    browser.place = Place::Tags {
+                        by: By::Album,
+                        group: None,
+                        album: row,
+                    };
+                    browser.depth = 0;
+                } else {
+                    browser.root(library::get().index());
+                }
+                self.m.changes = self.m.changes.wrapping_add(1);
             }
             Command::Favourite(entry) => {
                 let track = match entry {
                     // A list of tracks: no read of the card.
                     _ if self.m.browser.strings().is_some() && entry.is_some() => None,
-                    Some(i) => match self.m.browser.entry(library::get().index(), i) {
-                        Some((_, Item::Track(p))) => Some(p),
-                        _ => None,
-                    },
+                    Some(i) => {
+                        match neo_rt::engine(|| self.m.browser.entry(library::get().index(), i)) {
+                            Some((_, Item::Track(p))) => Some(p),
+                            _ => None,
+                        }
+                    }
                     None => self.m.window.playing(),
                 };
                 let marked = track
@@ -1387,13 +1569,43 @@ impl View {
         }
     }
 
-    /// Opens row `i` of what the tags name.
-    fn open_tag(&mut self, i: usize) {
-        let Place::Tags { by, .. } = self.m.browser.place else {
+    /// [`library::made_list`] for row `entry`: a track, or an album.
+    fn keeps(&mut self, list: u8, entry: usize, turn: bool) -> Option<bool> {
+        let browser = &self.m.browser;
+        let track = if browser.albums() {
+            library::open_album(neo_rt::engine(|| browser.album_row(entry))?.id);
+            None
+        } else {
+            let row = neo_rt::engine(|| browser.entry(library::get().index(), entry));
+            let Some((_, Item::Track(p))) = row else {
+                return None;
+            };
+            Some(p)
+        };
+        library::made_list(list, track, turn)
+    }
+
+    /// Whether the made list tracks are being added to has what is
+    /// selected, once the wheel rests on it.
+    pub fn look(&mut self, now: u32) {
+        let Some(list) = self.ui.adding() else {
+            self.m.has = None;
             return;
         };
-        let album = neo_rt::engine(|| self.m.browser.tags(by, Some(i)));
-        self.open_tracks(album);
+        let row = self.ui.level().cursor;
+        let at = (self.m.changes, self.m.browser.place, row, list);
+        if self.m.has.is_some_and(|(of, _)| of == at) {
+            return;
+        }
+        self.m.has = None;
+        if self.ui.scroll_elapsed(now) < REST_MS {
+            return;
+        }
+        self.m.has = Some((at, None));
+        if self.ui.screen() == neo_ui::Screen::Browse {
+            self.m.has = Some((at, self.keeps(list, row.into(), false)));
+        }
+        self.urgent = true;
     }
 
     /// Reads the tracks of the album opened.
@@ -1568,7 +1780,7 @@ impl View {
     pub fn publish(&self, seen: u32) {
         let s = &library::get().settings;
         input::publish(input::Mode {
-            on: Some(self.ui.on()),
+            on: self.ui.on(),
             jack_pause: s.jack_pause,
             seen,
         });
@@ -1578,7 +1790,15 @@ impl View {
     /// its own call, so their stack frames never add up.
     pub fn tick(&mut self, now: u32, headphones: bool, bus: &mut Board, panel: &Panel) {
         self.timers(now, headphones);
-        if self.ui.screen() == neo_ui::Screen::Playlists && !self.m.counted {
+        let listing = self.ui.screen() == neo_ui::Screen::Playlists;
+        // Home says how many lists there are, so the made ones are counted
+        // as soon as the library is up.
+        if !self.m.marked && library::get().ready() {
+            self.m.marked = true;
+            library::count_favourites();
+            self.urgent = true;
+        }
+        if listing && !self.m.counted {
             self.count_playlists();
         }
         let due = self.urgent || now.wrapping_sub(self.last_frame) >= FRAME_MS;
@@ -1611,7 +1831,6 @@ impl View {
     #[inline(never)]
     fn count_playlists(&mut self) {
         self.m.counted = true;
-        library::count_favourites();
         for k in 0..PLAYLISTS {
             let Some(record) = library::get().index().playlists().nth(k) else {
                 break;
@@ -1685,12 +1904,14 @@ impl View {
             flush(scene, &damage, &fonts, bus, panel, used);
             scene.clear();
         };
-        // Every screen but Now playing has its code in an overlay ("eq",
-        // "setup" or "browse"): it is built and painted, and the scene
+        // Every screen but the closed player's has its code in an overlay
+        // ("player", "eq", "setup" or "browse"): it is built and painted, and the scene
         // cleared, while the overlay is in the window, so no node outlives
         // it. Without the overlay the screen shows its header.
-        let drawn = if ui.locked() || !ui.overlaid() {
+        let drawn = if ui.locked() {
             false
+        } else if !ui.overlaid() {
+            PLAYER.call(|t| paint(t.screen)).is_some()
         } else if ui.setup() {
             bt::SETUP.call(|t| paint(t.screens)).is_some()
         } else if ui.browse() {
@@ -2131,6 +2352,11 @@ impl View {
                 let Some((kind, record)) = self.m.browser.entry(index, i) else {
                     return;
                 };
+                // Until then the catalog is made where the play order goes.
+                if !matches!(record, Item::Folder(_)) && !library::get().ready() {
+                    self.ui.reading(crate::board::now_ms());
+                    return;
+                }
                 match (record, self.m.browser.place) {
                     (Item::Folder(f), _) => {
                         let depth = self.m.browser.depth + 1;
@@ -2147,6 +2373,10 @@ impl View {
                     (Item::Track(_), Place::Queue { .. }) => start(player, i),
                     (Item::Track(_), Place::List(list)) => {
                         let place = library::play_list(list, i, seed);
+                        start(player, place);
+                    }
+                    (Item::Track(position), Place::Songs) => {
+                        let place = library::play_songs(position, seed);
                         start(player, place);
                     }
                     (Item::Track(position), Place::Folder(_)) => {
@@ -2172,11 +2402,18 @@ impl View {
                         Some(p) => self.m.browser.enter(index, p, self.m.browser.depth - 1),
                         None => self.m.browser.root(index),
                     },
-                    Place::List(_) | Place::Tags { .. } => self.m.browser.root(index),
+                    Place::List(_) | Place::Songs | Place::Tags { .. } => {
+                        self.m.browser.root(index)
+                    }
                 }
             }
             // `View::run`'s.
-            Command::OpenAuto(_) | Command::OpenTags(_) | Command::Favourite(_) => {}
+            Command::OpenAuto(_)
+            | Command::OpenTags(_)
+            | Command::OpenPlaying
+            | Command::Keep { .. }
+            | Command::Clear(_)
+            | Command::Favourite(_) => {}
             Command::BrowseRoot => self.m.browser.root(library::get().index()),
             Command::OpenPlaylist(i) => {
                 let record = library::get().index().playlists().take(PLAYLISTS).nth(i);
@@ -2288,6 +2525,19 @@ impl View {
                     start(player, place);
                 }
             }
+            Command::ShuffleAll => {
+                let library = library::get_mut();
+                if !library.ready() {
+                    self.ui.reading(crate::board::now_ms());
+                    return;
+                }
+                if let Some(first) = (seed as usize).checked_rem(library.index().tracks()) {
+                    library.settings.shuffle = true;
+                    library.settings.repeat = Repeat::All;
+                    player.set_repeat(Repeat::All);
+                    start(player, library::play_songs(first, seed));
+                }
+            }
             Command::SetPlayMode(mode) => {
                 let (shuffle, repeat) = match mode {
                     PlayMode::Once => (false, Repeat::Off),
@@ -2300,7 +2550,10 @@ impl View {
                 settings.shuffle = shuffle;
                 settings.repeat = repeat;
                 player.set_repeat(repeat);
-                if reshuffle && let Some(position) = self.m.now.map(|n| n.position) {
+                if reshuffle
+                    && library::get().ready()
+                    && let Some(position) = self.m.now.map(|n| n.position)
+                {
                     let (_, frame) = player.position();
                     let playing = player.transport() == Transport::Playing;
                     let place = library::reorder(position, seed);

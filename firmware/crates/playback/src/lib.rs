@@ -442,7 +442,10 @@ where
     pub fn position(&self) -> (usize, u64) {
         match self.audible {
             Some(a) if a.track == self.cursor => (a.track, a.frame),
-            _ => (self.cursor, 0),
+            _ => {
+                let sought = self.seek_base.filter(|&(t, _)| t == self.cursor);
+                (self.cursor, sought.map_or(0, |(_, frame)| frame))
+            }
         }
     }
 
@@ -592,19 +595,21 @@ where
         }
     }
 
-    /// While paused with core 1 already on the next track, the queue after
-    /// the cursor cannot change ([`Player::settled`]) until the next track
-    /// is heard. Reopens the cursor's track at the frame heard instead;
-    /// its stream then waits at its end until play resumes, so a queue
-    /// edit made while paused applies at once. Nothing is heard while
-    /// paused. Whether it reopened.
+    /// While paused with core 1 already on the next track, or on the same
+    /// one again under a repeat, the queue after the cursor cannot change
+    /// ([`Player::settled`]) until that is heard. Reopens the cursor's
+    /// track at the frame heard instead; its stream then waits at its end
+    /// until play resumes, so a queue edit made while paused applies at
+    /// once. Nothing is heard while paused. Whether it reopened.
     pub fn settle_paused(&mut self) -> bool {
-        let ahead = matches!(self.stage, Stage::Decoding(t) if t != self.cursor);
+        let decoding = self
+            .opened
+            .filter(|_| matches!(self.stage, Stage::Decoding(_)));
         match self.audible {
             Some(a)
                 if self.transport == Transport::Paused
                     && self.restart.is_none()
-                    && ahead
+                    && decoding.is_some_and(|tag| tag != a.tag)
                     && a.track == self.cursor =>
             {
                 self.seek(u32::try_from(a.frame).unwrap_or(u32::MAX));

@@ -117,6 +117,10 @@ wheel 1
 press ok
 shot dev_albums
 hold ok 800
+wheel 1
+press ok
+shot dev_songs
+hold ok 800
 wheel 2
 press ok
 shot dev_browse_root
@@ -157,7 +161,7 @@ hold ok 800
 hold ok 800
 shot dev_eq_custom
 hold ok 800
-wheel 1
+wheel 3
 press ok
 shot dev_dac_filter
 hold ok 800

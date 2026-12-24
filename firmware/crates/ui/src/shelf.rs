@@ -11,11 +11,12 @@ use neo_core::sort::Initial;
 use crate::gfx::{HEIGHT, Rect, WIDTH};
 use crate::scene::{Align, Buf, Label, Overflow, Paint, Scene};
 use crate::screens::{
-    Badge, ListCtx, Palette, ROW, Row, list, part_way, status_icons, text, theater,
+    Badge, ListCtx, Palette, ROW, Row, header, list, part_way, scrolled, status_icons, text,
+    theater,
 };
-use crate::state::{AppState, Grid, Record, Sleeve, Spot};
+use crate::state::{AppState, Grid, Record, Sleeve, Small, Spot};
 use crate::text::{Face, Fonts};
-use crate::ui::{Screen, Ui, scroll_offset};
+use crate::ui::{Screen, Ui};
 
 /// The cover's side, a spine's width and height, and the gap between.
 const COVER: i32 = 144;
@@ -285,6 +286,8 @@ fn album<'a>(
 
 /// An opened album: its cover, small, at the head of its tracks.
 const RECORD: Rect = Rect::new(PAD, 36, 80, 80);
+/// The same in the grid's image, whose covers are 72 px, under the header.
+const TILE: Rect = Rect::new(PAD - 2, 48, 72, 72);
 const TRACKS: i16 = 128;
 pub const TRACK_ROWS: u16 = 5;
 
@@ -292,15 +295,32 @@ pub fn record<'a>(
     scene: &mut Scene<'a>,
     ui: &Ui,
     state: &AppState<'a>,
-    Record { artist, sleeve }: Record<'a>,
+    Record {
+        artist,
+        sleeve,
+        tile,
+    }: Record<'a>,
     now: u32,
+    p: &Palette,
     fonts: &Fonts,
 ) {
-    let p = &colours(sleeve.map(|s| s.ground));
+    let shelf = state.shelved();
     let library = &state.library;
-    let opening = ui.opening(now);
+    let (own, opening);
+    let p = if shelf {
+        own = colours(sleeve.map(|s| s.ground));
+        opening = ui.opening(now);
+        &own
+    } else {
+        opening = 0;
+        p
+    };
     scene.push(Rect::new(0, 0, WIDTH, HEIGHT), Paint::Fill(p.bg));
-    status_icons(scene, state, 8, p.fg, p.bg);
+    if shelf {
+        status_icons(scene, state, 8, p.fg, p.bg);
+    } else {
+        header(scene, state, "Album", p);
+    }
     let plays = state
         .playing
         .filter(|n| n.album == Some(library.title))
@@ -331,34 +351,49 @@ pub fn record<'a>(
         });
         r
     });
-    let cover = match sleeve {
-        Some(Sleeve {
-            cover: Some(picture),
-            serial,
-            ..
-        }) => Paint::Sleeve {
-            picture,
-            across: 36,
-            serial,
-            shade: 256,
-        },
-        _ => Paint::Fill(p.panel),
+    let (at, cover) = if shelf {
+        let cover = match sleeve {
+            Some(Sleeve {
+                cover: Some(picture),
+                serial,
+                ..
+            }) => Paint::Sleeve {
+                picture,
+                across: 36,
+                serial,
+                shade: 256,
+            },
+            _ => Paint::Fill(p.panel),
+        };
+        (part_way(RECORD, whole, opening), cover)
+    } else {
+        let (radius, color) = (6, p.panel);
+        let cover = match tile {
+            Small::Tile(tile, serial) => Paint::Tile {
+                tile,
+                serial,
+                radius,
+            },
+            _ => Paint::RoundRect { color, radius },
+        };
+        (TILE, cover)
     };
-    scene.push(part_way(RECORD, whole, opening), cover);
+    scene.push(at, cover);
     if opening > 128 {
         return;
     }
-    let x = RECORD.right() + 12;
+    let x = at.right() + 12;
     let w = WIDTH - PAD - x;
+    let top = at.y + if shelf { 4 } else { 0 };
     let over = fonts.measure(Face::Body, library.title) - w;
     let line = |scene: &mut Scene<'a>, y: i16, l, face: Face, color, overflow| {
         let area = Rect::new(x, y, w, face.line_height());
         text(scene, area, l, face, color, Align::Left, overflow);
     };
-    let scroll = Overflow::Scroll(scroll_offset(over, ui.scroll_elapsed(now)));
+    let scroll = scrolled(over, ui.scroll_elapsed(now));
     line(
         scene,
-        40,
+        top,
         Label::Str(library.title),
         Face::Body,
         p.fg,
@@ -366,7 +401,7 @@ pub fn record<'a>(
     );
     line(
         scene,
-        64,
+        top + 24,
         Label::Str(artist),
         Face::Body,
         p.dim,
@@ -379,7 +414,7 @@ pub fn record<'a>(
     ));
     line(
         scene,
-        92,
+        top + 52,
         Label::Buf(count),
         Face::Small,
         p.dim,

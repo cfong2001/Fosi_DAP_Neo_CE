@@ -68,9 +68,16 @@ pub struct AppState<'a> {
     pub playlists: &'a [Playlist<'a>],
     /// The favourites there are, when the card can keep them.
     pub favourites: Option<u16>,
-    /// The artists, albums and genres the card's tags name ([`Tag::ALL`]);
+    /// How many tracks each of the lists made on the player has.
+    pub made: [u16; MADE.len()],
+    /// The one of them that is browsed.
+    pub opened: Option<u8>,
+    /// While tracks are added to a list: whether it has what is selected,
+    /// once that is known.
+    pub has: Option<bool>,
+    /// The artists, albums, songs and genres there are ([`Tag::ALL`]);
     /// `None` until the card is indexed.
-    pub tags: Option<[u16; 3]>,
+    pub tags: Option<[u16; 4]>,
     /// The Self-check screen's results.
     pub check: SelfCheck,
     /// The volume, 0 to [`VOLUME_MAX`].
@@ -303,16 +310,19 @@ pub struct Folder<'a> {
     pub initials: Option<Rows<'a>>,
     /// The list shows as a grid of these covers: albums.
     pub grid: Option<Grid<'a>>,
-    /// The list is the album opened from the shelf.
+    /// The list is an album opened from its artist's or the tags' albums.
     pub record: Option<Record<'a>>,
+    /// Its tracks are by several artists: taller rows name each one's.
+    pub mixed: bool,
 }
 
 /// What an opened album shows over its tracks.
 #[derive(Clone, Copy, Debug)]
 pub struct Record<'a> {
     pub artist: &'a str,
-    /// Its cover, as far as it is known.
+    /// Its cover, as far as it is known: the shelf's, or the grid's.
     pub sleeve: Option<Sleeve<'a>>,
+    pub tile: Small<'a>,
 }
 
 /// An album's small cover, as far as it is known.
@@ -404,6 +414,7 @@ impl<'a> Folder<'a> {
             initials: None,
             grid: None,
             record: None,
+            mixed: false,
         }
     }
 
@@ -437,7 +448,8 @@ pub struct Entry<'a> {
     pub file_name: &'a str,
     /// The title tag, when the file has one.
     pub title: Option<&'a str>,
-    /// A smaller line under it: an album's artist.
+    /// A smaller line under it: an album's artist, or a track's in a list
+    /// that is [`Folder::mixed`].
     pub sub: Option<&'a str>,
 }
 
@@ -674,7 +686,7 @@ impl DacFilter {
 
     pub fn note(self) -> &'static str {
         match self {
-            DacFilter::FastLowLatency => "Stock: sharp cut-off, no pre-ringing",
+            DacFilter::FastLowLatency => "Stock: sharp, no pre-ringing",
             DacFilter::FastLinearPhase => "Sharp cut-off, symmetric ringing",
             DacFilter::SlowLowLatency => "Gentle roll-off, least ringing",
             DacFilter::SlowLinearPhase => "Gentle roll-off, symmetric",
@@ -882,10 +894,24 @@ pub enum Auto {
     Favourites,
     Recent,
     Most,
+    /// One made on the player ([`MADE`]).
+    Made(u8),
 }
 
+/// The lists made on the player, each known by its colour.
+pub const MADE: [(&str, [u8; 3]); 8] = [
+    ("Red", [196, 48, 52]),
+    ("Orange", [214, 104, 24]),
+    ("Yellow", [190, 150, 20]),
+    ("Green", [52, 142, 66]),
+    ("Teal", [20, 140, 140]),
+    ("Blue", [44, 98, 206]),
+    ("Violet", [126, 72, 200]),
+    ("Pink", [206, 66, 140]),
+];
+
 impl Auto {
-    /// In `neo_playback::marks::Auto` order.
+    /// The lists that fill themselves.
     pub const ALL: [Auto; 3] = [Auto::Favourites, Auto::Recent, Auto::Most];
 
     pub fn name(self) -> &'static str {
@@ -893,6 +919,7 @@ impl Auto {
             Auto::Favourites => "Favourites",
             Auto::Recent => "Recently added",
             Auto::Most => "Most played",
+            Auto::Made(n) => MADE[usize::from(n) % MADE.len()].0,
         }
     }
 }
@@ -902,17 +929,19 @@ impl Auto {
 pub enum Tag {
     Artist,
     Album,
+    Song,
     Genre,
 }
 
 impl Tag {
-    pub const ALL: [Tag; 3] = [Tag::Artist, Tag::Album, Tag::Genre];
+    pub const ALL: [Tag; 4] = [Tag::Artist, Tag::Album, Tag::Song, Tag::Genre];
 
     /// The list's name.
     pub fn name(self) -> &'static str {
         match self {
             Tag::Artist => "Artists",
             Tag::Album => "Albums",
+            Tag::Song => "Songs",
             Tag::Genre => "Genres",
         }
     }
@@ -922,6 +951,7 @@ impl Tag {
         match self {
             Tag::Artist => "Unknown artist",
             Tag::Album => "Unknown album",
+            Tag::Song => "Unknown song",
             Tag::Genre => "No genre",
         }
     }
@@ -936,14 +966,25 @@ pub enum Command {
     ParentFolder,
     /// Browse the music root.
     BrowseRoot,
-    /// Browse the artists, the albums or the genres.
+    /// Browse the artists, the albums, the songs or the genres.
     OpenTags(Tag),
+    /// Lists the tracks of the album the track playing is on.
+    OpenPlaying,
     OpenPlaylist(usize),
     /// Browse a list that fills itself, playing nothing yet.
     OpenAuto(Auto),
     /// Mark `library.entries[index]`, or with `None` the track playing, as
     /// a favourite, or take the mark off. [`crate::Ui::marked`] answers.
     Favourite(Option<usize>),
+    /// Take every track out of the made list.
+    Clear(u8),
+    /// Put `library.entries[entry]`, a track or an album, into the made list
+    /// `list`, or take it out if it is all there. [`crate::Ui::kept`]
+    /// answers.
+    Keep {
+        list: u8,
+        entry: usize,
+    },
     TogglePause,
     Next,
     Prev,
@@ -974,6 +1015,9 @@ pub enum Command {
     /// Switch off after this many minutes, or never with 0.
     SetSleep(u16),
     SetPlayMode(PlayMode),
+    /// Every song shuffled, from any one of them; the play mode is Shuffle
+    /// after it.
+    ShuffleAll,
     SetBtAutoOff(BtAutoOff),
     ToggleBluetooth,
     /// Start (true) or stop a scan for devices to pair.

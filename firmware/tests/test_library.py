@@ -70,7 +70,7 @@ VOLUME_MB = 256
 BROWSE_MS, DETENT_MS, START_MS, NOW_MS, JUMP_MS = 100, 30, 100, 100, 100
 LOAD_MS, REBUILD_MS = 100, 90_000
 USABLE_MS, CHECK_MS, KEY_MS = 100, 20_000, 9
-# Rows a list shows (neo_ui::ui::visible_rows): a quick turn's step.
+# Rows a list shows (neo_ui::ui::Ui::shown_rows): a quick turn's step.
 ROWS = 7
 LAP = 40_000_000
 
@@ -274,10 +274,10 @@ def reuse(raw, card):
     print(f'census: the index was usable {usable} ms after the mount; the census agreed {census:,} ms '
           f'after it; volume taps {taps} ms', flush=True)
     dev.laps(200)
-    # Home: Music is the second row, and Folders its fourth.
+    # Home: Music is the second row, and Folders its fifth.
     dev.wheel(1)
     dev.until_drawn(dev.press(), BROWSE_MS)
-    dev.wheel(3)
+    dev.wheel(4)
     dev.until_drawn(dev.press(), BROWSE_MS)
     # The root lists Big, then Library.
     browse = dev.until_drawn(dev.press(), BROWSE_MS)

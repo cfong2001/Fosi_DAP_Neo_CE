@@ -281,7 +281,7 @@ def test_module_61_record_and_data_stay_stock(images, what, reason):
 
 # The overlays the image carries (DESIGN.md, "Overlays"): the directory is
 # format version 2, which holds up to 24.
-OVERLAYS = {'boot', 'browse', 'cover', 'eq', 'finish', 'library', 'lyrics', 'order', 'power', 'save',
+OVERLAYS = {'boot', 'browse', 'cover', 'eq', 'finish', 'library', 'lyrics', 'order', 'player', 'power', 'save',
             'setup', 'update', 'usb', 'usbchoice'}
 
 

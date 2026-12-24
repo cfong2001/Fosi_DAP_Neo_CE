@@ -63,7 +63,7 @@ BARS = (12, 268, 216, 44)
 # before it was 11 and 1.
 FRAME_MS, SLIDE_MS = 16, 120
 SLIDE_FRAMES = sum(240 * (1 - t / SLIDE_MS) ** 3 >= 1 for t in range(FRAME_MS, SLIDE_MS, FRAME_MS)) + 1
-HOLD_MS = test_play.LONG_PRESS_MS + 20
+HOLD_MS = test_play.OK_PRESS_MS + 20
 WITH_CARD = 20.0                    # ms, a frame with the card's waits in it
 
 
@@ -71,9 +71,10 @@ class Walk:
     def __init__(self, image, elf, screen_off=0, volume=None):
         [entry] = [a & ~1 for name, a in symbols(elf).items() if name.endswith('4View5frame')]
         test_ui.CFG = (CFG + f'screen-off {screen_off}\n'.encode()).ljust(1024, b'\n')
-        # The first track is one whose sound changes from moment to moment.
-        first = test_ui.TRACKS[0]
-        test_ui.TRACKS[0] = (first[0], NOISE, *first[2:])
+        # The track that plays has a sound that changes from moment to moment.
+        [plays] = [i for i, t in enumerate(test_ui.TRACKS) if t[0].encode() in CFG]
+        track = test_ui.TRACKS[plays]
+        test_ui.TRACKS[plays] = (track[0], NOISE, *track[2:])
         volume = volume or test_ui.card()[0]
         self.dev = test_frame.Device(Path(image).read_bytes(), volume, entry)
         self.board = board = self.dev.board
@@ -151,7 +152,7 @@ def lists(image, elf):
     dev = w.dev
     w.during('selection glides', lambda: dev.wheel(1))
     w.page('Music slides in', lambda: dev.ok(60))
-    w.during('to the folders', lambda: dev.wheel(3))
+    w.during('to the folders', lambda: dev.wheel(4))
     w.page('the folders slide in', lambda: dev.ok(60))
     w.during('to the folder', lambda: dev.wheel(1))
     w.page('a folder slides in', lambda: dev.ok(60))

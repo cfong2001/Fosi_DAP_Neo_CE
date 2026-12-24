@@ -17,11 +17,11 @@ power 60 30 10
 noart off
 folder Horizons
 folder Letters
-track Horizons/01 Ember.flac | Ember | Demonstration Ensemble | Horizons | FLAC | 44100 16 339 42475 1000 | dawn.jpg | ember.lrc
-track Horizons/02 Tide.flac | Tide | Demonstration Ensemble | Horizons | FLAC | 44100 16 268 6844 204 | 
 track Untitled.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
 track Время.flac | Время |  |  | FLAC | 44100 16 216 5517 204 | 
 track 東京.flac | 東京の夜 |  |  | FLAC | 44100 16 216 5519 204 | 
+track Horizons/01 Ember.flac | Ember | Demonstration Ensemble | Horizons | FLAC | 44100 16 339 42475 1000 | dawn.jpg | ember.lrc
+track Horizons/02 Tide.flac | Tide | Demonstration Ensemble | Horizons | FLAC | 44100 16 268 6844 204 | 
 track Letters/2 Two.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
 track Letters/10 Ten.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
 track Letters/Apple.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
@@ -35,7 +35,7 @@ track Letters/The Grape.flac |  |  |  | FLAC | 44100 16 215 5497 204 |
 track Letters/Kiwi.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
 track Letters/Lime.flac |  |  |  | FLAC | 44100 16 215 5497 204 | 
 playlist Road trip.m3u | Road trip | 3 2 1
-play 0
+play 3
 elapsed 0
 bt starting Headphones
 shot btdev_home
@@ -43,7 +43,7 @@ wait 6000
 bt connected
 wheel 5
 press ok
-wheel 4
+wheel 6
 press ok
 wait 500
 shot btdev_connected
@@ -82,7 +82,7 @@ press ok
 wait 500
 shot btdev_clock_set
 hold ok 800
-wheel 10
+wheel 9
 selfcheck 55AD 0000 74A6 0000 0000
 press ok
 wait 2500

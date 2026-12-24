@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Favourites, Recently added and Most played on the emulated player, with
+"""Favourites, Recently added, Most played and a list made on the player, on the emulated player, with
 core 1, on a card of four one-second tracks (DESIGN.md, "Lists that fill
 themselves"; crates/playback/src/marks.rs).
 
 1. The resumed track repeats, and each time round counts as a play. OK and
    Power held mark it on Now Playing and two others in the browser, one of
-   which is unmarked again. The marks in /NEOCE.IDX say just that. No other
+   which is unmarked again. OK and Power tapped add to a list: C, A and B
+   go in and B out. The marks and the list in /NEOCE.IDX say just that. No other
    block of the card changes but /NEOCE.CFG's, fsck.fat passes the card,
    and passes it as a power cut after each write would leave it.
 2. Booted again with one track deleted from the card, so the index is built
-   anew: the marks are the same in the new file. Recently added plays the
+   anew: the marks and the list are the same in the new file. Recently added plays the
    track with the newest date first; Favourites plays its second track.
 3. Booted again: that track resumes, and Previous goes to the favourite
    before it, not to the track before it in the folder. Most played starts
-   with the track of the most plays.
+   with the track of the most plays, and the made list plays its own two.
 
 No case has an underrun.
 
@@ -39,11 +40,13 @@ CONFIG = b'neo-settings 1\nfocus off\nmotion off\nrepeat one\nlast /MUSIC/A.FLA\
 # The FAT date each track carries: B came to the card last.
 DATES = {'A': 0x5781, 'B': 0x5B21, 'C': 0x5782, 'D': 0x5783}
 MARK = 'down ok\nhold power 800\nup ok\nwait 300'
+ADD = 'down ok\npress power\nup ok\nwait 300'
 SAVED_MS = 3600                     # the settings are written 3 s after the last change
 # Some plays of the track just started, a second long and repeated; then a
 # pause, since each play counts as a change and puts the settings' write off.
 PLAYS = 'wait 2500\npress ok'
 SECTORS, SLOTS = 64, 42
+REGION = SECTORS + 8 * 4             # the marks, then eight made lists of four sectors
 
 
 def ident(path):
@@ -98,7 +101,7 @@ def region(blocks):
     first, size = tw.root_files(blocks)[IDX]
     lbas = [tp.DATA + c - 2 for c in tw.chain(blocks, first)]
     at, length = struct.unpack_from('<II', blocks[lbas[0]], 64)
-    assert at % 512 == 0 and length == SECTORS * 512 and at + length <= size, (at, length, size)
+    assert at % 512 == 0 and length == REGION * 512 and at + length <= size, (at, length, size)
     return lbas[at // 512:(at + length) // 512]
 
 
@@ -116,6 +119,14 @@ def marks(blocks):
                 assert (who ^ who >> 16) % SECTORS == k, 'a record in another sector than its own'
                 found[names[who]] = (bool(flags & 1), plays)
     return found
+
+
+def made(blocks):
+    """The tracks of the first made list, in its order."""
+    names = {ident(f'/MUSIC/{n}.FLA'): n for n in DATES}
+    b = blocks.get(region(blocks)[SECTORS], bytes(512))
+    assert b[:4] == b'NML1', b[:8]
+    return [names[who] for who in struct.unpack_from('<126I', b, 8) if who]
 
 
 class Player(tu.Device):
@@ -147,10 +158,10 @@ def marking(raw):
     p = Player(raw, before, total)
     p.laps(2600)
     assert test_boot.library_how(p.board) == (1, 2), test_boot.library_how(p.board)
-    made = len(tw.writes(p.board))
+    first = len(tw.writes(p.board))
     built = p.card()
     p.do(f'press ok\npress ok\n{MARK}')            # Now Playing, paused, A marked
-    p.do('hold ok 800\nwheel 1\npress ok\nwheel 3\npress ok\npress ok')   # Music, Folders, its folder
+    p.do('hold ok 800\nwheel 1\npress ok\nwheel 4\npress ok\npress ok')   # Music, Folders, its folder
     p.do(f'wheel 2\n{MARK}\nwheel 1\n{MARK}\nwait 2000\n{MARK}')
     keys = p.settings()
     after = p.card()
@@ -160,15 +171,22 @@ def marking(raw):
     assert keys['last'] == '/MUSIC/A.FLA', keys
     p.laps(1500)
     assert marks(p.card()) == got, 'a paused track was counted'
+    # The cursor is on D: C, A and B into the first list, B out again.
+    p.do(f'{ADD}\nwheel -1\npress ok\nwheel -2\npress ok\nwheel 1\npress ok\nwait 300')
+    assert made(p.card()) == ['C', 'A', 'B'], made(p.card())
+    p.do(f'press ok\nwait 300\n{ADD}')
+    after = p.card()
+    assert (made(after), marks(after)) == (['C', 'A'], got), (made(after), marks(after))
     tw.check_clean(after, total, 'the marked card')
     tw.check_reach(before, after, 'marking')
     own = set(region(after)) | {tp.DATA + c - 2 for c in tw.chain(after, tw.root_files(after)[CFG][0])}
-    log = tw.writes(p.board, made)
+    log = tw.writes(p.board, first)
     stray = {lba for lba, _ in log if lba not in own}
     assert not stray, f'marking wrote blocks {sorted(stray)[:8]}'
     cuts, _ = tw.check_cuts(built, log, total, 'marking')
     assert p.underruns() == 0
-    print(f'marking: A played {plays} times and a favourite, C a favourite, D marked and unmarked; '
+    print(f'marking: A played {plays} times and a favourite, C a favourite, D marked and unmarked, '
+          f'C and A in a made list; '
           f'{cuts} block writes, all in the marks or /NEOCE.CFG, fsck.fat passes the card after each; '
           f'0 underruns')
     return after, total, got
@@ -184,6 +202,7 @@ def rebuilt(raw, blocks, total, was):
     assert region(after) != region(blocks), 'the index file is the old one'
     got = marks(after)
     assert {n: m[0] for n, m in got.items()} == {n: m[0] for n, m in was.items()}, (got, was)
+    assert made(after) == ['C', 'A'], made(after)
     assert 0 <= got['A'][1] - was['A'][1] <= 3, (got, was)
     tw.check_clean(after, total, 'the index built anew')
     # Playlists, Recently added, its first row.
@@ -224,9 +243,26 @@ def resumed(raw, blocks, total):
     p.do(f'wheel 2\npress ok\nwheel 2\npress ok\npress ok\n{PLAYS}')
     keys = p.settings()
     assert (keys['scope'], keys['last']) == ('most-played', f'/MUSIC/{most}.FLA'), (keys, got)
+    # Music's last row, Shuffle all.
+    p.do('hold ok 800\nhold ok 800\nhold ok 800\nwheel -1\npress ok\nwheel 5\npress ok')
+    p.do(PLAYS)
+    keys = p.settings()
+    assert (keys['scope'], keys['shuffle'], keys['repeat']) == ('songs', 'on', 'all'), keys
+    # Playlists, the made list, its first row.
+    p.do(f'hold ok 800\nhold ok 800\nwheel 1\npress ok\nwheel 3\npress ok\npress ok\n{PLAYS}')
+    keys = p.settings()
+    assert keys['scope'] == 'list-1' and keys['last'] in ('/MUSIC/C.FLA', '/MUSIC/A.FLA'), keys
+    # Deleted from its name while it plays: once asks, twice does it.
+    p.do('hold ok 800\nhold ok 800\ndown ok\npress voldown\nup ok\nwait 300')
+    assert made(p.card()) == ['C', 'A'], 'one press deleted the list'
+    p.do('down ok\npress voldown\nup ok\nwait 300')
+    after = p.card()
+    assert made(after) == [], made(after)
+    tw.check_clean(after, total, 'the made list deleted')
     assert p.underruns() == 0
     print(f'resumed: C came back in Favourites and Previous went to A; Most played started {most} '
-          f'({got[most][1]} plays); 0 underruns')
+          f'({got[most][1]} plays); Shuffle all plays the songs shuffled; the made list '
+          f'plays and is deleted; 0 underruns')
 
 
 def main():
