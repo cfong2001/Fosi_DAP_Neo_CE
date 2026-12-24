@@ -16,7 +16,8 @@ process each:
   the new track first, so one frame of it may be late, by less than a third.
 - focus: Now Playing's wave travels. After five idle seconds focus mode
   shows the spectrum, whose bars must move with the sound, and a tap of
-  Vol+ must reach the DAC and leave the controls hidden.
+  Vol+ must reach the DAC, show in the bars' place for a second, and leave the
+  controls hidden.
 - grid: the album grid scrolls while its covers are made, and back over
   covers that are there.
 - dark: OK held with Vol+ seeks, here past the end of the one-second
@@ -208,11 +209,13 @@ def focus(image, elf):
         dev.laps(60)
         views.add(tuple(w.bars()))
     assert len(views) >= 5, f'the spectrum shows {len(views)} pictures in 6 looks'
-    at, before = w.board.ms, len(dev.frames)
-    w.during('volume while hidden', w.tap_volume, 200)
+    at = w.board.ms
+    w.during('volume while hidden', w.tap_volume, 900)
     assert w.volume_after(at), 'Vol+ did not reach the DAC in focus mode'
-    # The spectrum is still there: the controls stayed hidden.
-    assert len(dev.frames) - before > 10, 'the bars stopped'
+    # The spectrum is back: the controls stayed hidden.
+    before = len(dev.frames)
+    w.during('the bars again', lambda: None, 300)
+    assert len(dev.frames) - before > 15, 'the bars stopped'
     w.end()
 
 
