@@ -2285,7 +2285,7 @@ fn quality<'a>(
         return;
     }
     let (khz, tenth) = (np.sample_rate / 1000, np.sample_rate % 1000 / 100);
-    let label = match (np.bits >= 16, tenth) {
+    let label = match (np.bits >= 16 && khz > 0, tenth) {
         (false, _) => Label::Str(np.format),
         (_, 0) => Label::Buf(Buf::format(format_args!(
             "{}  {}/{khz}",

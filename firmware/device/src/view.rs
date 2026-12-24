@@ -1199,7 +1199,9 @@ impl Model {
         let w = &*self.window;
         let t = (w.playing() == Some(position)).then_some(&w.now_text)?;
         let codec = w.codec();
-        let (rate, _) = snap.audible.unwrap_or((0, None));
+        // Before its sound starts, a track has the rate it was opened with.
+        let opened = snap.format.map_or(0, |(f, _)| f.rate);
+        let rate = snap.audible.map_or(opened, |(rate, _)| rate);
         let (elapsed_ms, duration_ms) = times(snap);
         let size = self
             .now

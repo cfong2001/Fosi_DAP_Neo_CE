@@ -338,7 +338,7 @@ Three rules came out of that: an entry point is a function nothing else calls (`
 An overlay larger than the window leaves one function, with all that function reaches, in module 0: the one that frees enough with the fewest bytes.
 Only the `read-only` test build needs it. Without the code that writes, no second overlay reaches some of what the library's overlay calls, so that overlay grows past the window.
 
-Module 0's used CODE is 153,068 bytes, and 6,676 bytes of the room are free.
+Module 0's used CODE is 153,100 bytes, and 6,644 bytes of the room are free.
 The directory takes 1,184 bytes of `.bss`, 768 more than the 8-entry directory did; HIGH_RAM is unchanged.
 Loading costs about 22.7 core-0 instructions a byte from the eMMC, CRC included (emulation, core 0 at an assumed 200 MHz, the card model never busy): the library overlay, the largest that module 0 runs from the thread, loads in about 2 ms, the browse overlay in about 1.5 ms and the boot overlay in 0.3 ms.
 
@@ -517,7 +517,7 @@ Used and free in bytes, from `out/neo.img.ram-map.txt` for the pinned image.
 | --- | --- | --- | --- | --- | --- | --- |
 | STACK | `0x03000000` to `0x03004000` | 16,384 | 16,384 | | | the thread stack, fixed by the boot contract |
 | RAM | `0x03004000` to `0x03050000` | 311,296 | 309,216 | 2,080 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,560, RING 8,316, WINDOW_RAM 8,080, VIEW 7,600, LIBRARY 6,696, SCENE 6,364, HANDLER_STACK 6,144, the rest under 6 KB each |
-| CODE | `0x03050000` to `0x03077000` | 159,744 | 153,068 | 6,676 | 1,024 | module 0's code room, which module 1 loads |
+| CODE | `0x03050000` to `0x03077000` | 159,744 | 153,100 | 6,644 | 1,024 | module 0's code room, which module 1 loads |
 | TAIL_RAM | `0x03077000` to `0x0307A000` | 12,288 | 10,252 | 2,036 | 1,024 | the lyrics' line table, the read-ahead, the FAT cache and the guard's 12-byte note |
 | OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 17,688 | 36 | | one overlay at a time; the library's is the largest |
 | MODULE8 | `0x0307E53C` to `0x0307E95C` | 1,056 | 1,056 | | | stock module 8 and two context words, only while it installs |

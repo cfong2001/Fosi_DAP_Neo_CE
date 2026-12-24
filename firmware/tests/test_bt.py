@@ -309,6 +309,9 @@ def main():
         test_boot.Board = make
     board, module = dev.board, dev.board.bt_module
     assert [e for _, e in board.rtc_log][:1] == ['r 0x02 9'], board.rtc_log
+    # Home shows the track the player went back to, once the library is up
+    # and its cover decoded; the module is still starting then.
+    dev.laps(600)
     out = Path('/tmp/neo-bt-shots')
     failures, shots = [], []
     for line in STEPS.splitlines():
