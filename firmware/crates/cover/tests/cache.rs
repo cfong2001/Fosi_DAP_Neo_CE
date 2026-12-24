@@ -3,7 +3,7 @@
 //! with the emulated player (tests/test_cover_cache.py).
 
 use neo_cover::cache::{
-    Directory, Entry, Identity, MAX_PIXELS, REGION_BYTES, SECTOR, SLOT_SECTORS, SLOTS, crc32,
+    BOX, Directory, Entry, Identity, MAX_PIXELS, REGION_BYTES, SECTOR, SLOT_SECTORS, SLOTS, crc32,
     lookup, record, sector_of, slot_for,
 };
 
@@ -33,7 +33,7 @@ fn sector(dir: &Directory) -> [u8; SECTOR] {
 fn the_region_has_a_bounded_size() {
     assert_eq!(MAX_PIXELS * 2, SLOT_SECTORS * SECTOR);
     assert_eq!(REGION_BYTES, ((1 + SLOTS * SLOT_SECTORS) * SECTOR) as u64);
-    const { assert!(REGION_BYTES < 512 * 1024) };
+    const { assert!(REGION_BYTES < 1024 * 1024) };
     // Slots do not overlap and the last one ends the region.
     assert_eq!(sector_of(0, 0), 1);
     assert_eq!(
@@ -150,7 +150,7 @@ fn a_damaged_directory_is_empty() {
 #[test]
 fn an_entry_that_cannot_be_right_is_an_empty_slot() {
     // Larger than the box, or empty: the sector is sound, the slot is not.
-    for (w, h) in [(145u16, 144u16), (0, 10), (10, 0), (u16::MAX, u16::MAX)] {
+    for (w, h) in [(BOX.0 + 1, BOX.1), (0, 10), (10, 0), (u16::MAX, u16::MAX)] {
         let mut dir = Directory::empty();
         dir.put(2, Entry { w, h, ..entry(1) });
         dir.put(4, entry(2));

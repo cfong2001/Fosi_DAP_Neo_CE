@@ -16,7 +16,7 @@
 //! Each change goes to the interface as a raw event with its millisecond
 //! ([`RAWS`], read by the thread). Its audible part does not wait for the
 //! thread, which may be drawing a frame or walking the card: when the
-//! interface is neither locked, hidden by focus mode nor dark, and has
+//! interface is neither locked nor dark, and has
 //! seen every input that could change what a key means, an input that
 //! [`neo_ui::ui::audible`] maps to a command (volume, pause, skip) is
 //! applied here, inside the engine lock, and noted in [`APPLIED`] so the
@@ -70,32 +70,26 @@ pub fn battery_mv() -> u32 {
 const OPEN: u32 = 1;
 const NOW_PLAYING: u32 = 2;
 const JACK_PAUSE: u32 = 4;
-const COUNTING: u32 = 8;
 static MODE: AtomicU32 = AtomicU32::new(0);
-static HIDES_AT: AtomicU32 = AtomicU32::new(0);
 /// Raw inputs the thread has handed to the interface.
 static SEEN: AtomicU32 = AtomicU32::new(0);
 
 /// The interface as of the thread's last raw input.
 pub struct Mode {
-    /// Not locked, not hidden by focus mode, the screen lit.
+    /// Not locked, the screen lit.
     pub open: bool,
     pub now_playing: bool,
     pub jack_pause: bool,
-    /// When focus mode would hide the controls.
-    pub hides_at: Option<u32>,
     /// Raw inputs handed to the interface so far.
     pub seen: u32,
 }
 
 /// The thread, after the interface took its inputs.
 pub fn publish(mode: Mode) {
-    HIDES_AT.store(mode.hides_at.unwrap_or(0), Ordering::Relaxed);
     let flag = |on: bool, bit: u32| if on { bit } else { 0 };
     let bits = flag(mode.open, OPEN)
         | flag(mode.now_playing, NOW_PLAYING)
-        | flag(mode.jack_pause, JACK_PAUSE)
-        | flag(mode.hides_at.is_some(), COUNTING);
+        | flag(mode.jack_pause, JACK_PAUSE);
     MODE.store(bits, Ordering::Release);
     SEEN.store(mode.seen, Ordering::Release);
 }
@@ -243,10 +237,7 @@ impl Keyboard {
     fn act(&mut self, input: Input, now: u32, after: u32) {
         let seen = SEEN.load(Ordering::Acquire);
         let mode = MODE.load(Ordering::Acquire);
-        let hides_at = HIDES_AT.load(Ordering::Relaxed);
-        let sure = mode & OPEN != 0
-            && self.unsure.wrapping_sub(seen) as i32 <= 0
-            && (mode & COUNTING == 0 || now.wrapping_sub(hides_at) as i32 + 1 < 0);
+        let sure = mode & OPEN != 0 && self.unsure.wrapping_sub(seen) as i32 <= 0;
         let cmd = audible(input, mode & NOW_PLAYING != 0).filter(|_| sure);
         match cmd {
             Some(cmd) if crate::with_player(|p| fast(cmd, p)) => {

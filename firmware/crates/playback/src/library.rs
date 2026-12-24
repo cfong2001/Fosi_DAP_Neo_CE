@@ -77,9 +77,10 @@ const MAGIC: u32 = u32::from_le_bytes(*b"NIX2");
 /// track's entry says where its records are and what they hash to. 4 since
 /// the cover cache: header words 14 and 15 say where its region is and how
 /// long. 5 since the marks: the track table's records, and header words 16
-/// and 17. 6 since the catalog and the small covers: header words 18 to 22. An index of another
+/// and 17. 6 since the catalog and the small covers: header words 18 to 22.
+/// 7 since the kept covers are 176 px, in larger slots. An index of another
 /// version is rebuilt.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 /// Bytes of the track table per track: the heap offset, the identity, the
 /// day (a FAT date, 0 for none), and two spare.
 pub const STAMP_BYTES: usize = 12;

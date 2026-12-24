@@ -57,7 +57,7 @@ import test_settings_write as tw  # noqa: E402
 from machine import OK_KEY  # noqa: E402
 
 HZ = 205.7e6
-VERSION = 6                         # crates/playback/src/library.rs
+VERSION = 7                         # crates/playback/src/library.rs
 HIT_LIMIT = 30_000_000              # instructions to the screen on a hit
 ART = tc.ART
 GROUND = (0, 70, 8, 240)            # x, y, w, h of the left margin: the theater ground
@@ -190,7 +190,7 @@ def idx_cache(blocks):
     head = blocks[lbas[0]]
     at, length = struct.unpack_from('<II', head, 56)
     assert head[:4] == b'NIX2' and struct.unpack_from('<I', head, 4)[0] == VERSION, f'not index version {VERSION}'
-    assert at % 512 == 0 and length == 973 * 512, (at, length)
+    assert at % 512 == 0 and length == 1453 * 512, (at, length)
     # The album grid's covers follow it, and end the file.
     tiles, bytes_ = struct.unpack_from('<II', head, 84)
     assert tiles == at + length and tiles + bytes_ == size, (at, length, tiles, bytes_, size)
@@ -204,7 +204,7 @@ def directory(blocks):
 
 def slot_lba(blocks, slot, k):
     at, lbas = idx_cache(blocks)
-    return lbas[at // 512 + 1 + 81 * slot + k]
+    return lbas[at // 512 + 1 + 121 * slot + k]
 
 
 def check_card(before, after, what):
@@ -268,7 +268,7 @@ def case1(raw, elf, sides, baseline=False):
 def entries(blocks):
     """The cache directory's used entries: (slot, seq, w, h, crc)."""
     d = directory(blocks)
-    assert d[:4] == b'NCV1', 'the directory sector'
+    assert d[:4] == b'NCV2', 'the directory sector'
     out = []
     for slot in range(SLOTS):
         e = d[32 + 32 * slot:64 + 32 * slot]
@@ -439,7 +439,7 @@ def case7(raw):
     used = sum(1 for c in range(2, tp.CLUSTERS + 2) if fat[c] & 0x0FFFFFFF)
     # Room for the index and a little more, not for its cache region; then
     # for that too, not for the album grid's covers.
-    end = at + 973 * 512
+    end = at + 1453 * 512
     for what, room, low, high in (('its cache', at // 512 + 40, 0, at),
                                   ("the grid's covers", end // 512 + 40, end, end)):
         filler = bytes((tp.CLUSTERS - used - room) * 512)

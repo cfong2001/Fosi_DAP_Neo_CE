@@ -17,7 +17,7 @@ wheel 1
 wait 10
 shot motion_rows_scroll
 wait 300
-hold ok 720
+hold ok 370
 shot motion_page_back
 wait 300
 # Into Now Playing: the colours melt from one cover to the next, and the
@@ -51,3 +51,34 @@ wait 60
 shot motion_lock_drops
 wait 400
 shot motion_lock
+# Home's cover grows into the player's and back; a favourite's heart; the
+# volume in the progress line's place; a skip's cover from the side.
+press power
+wait 400
+hold ok 370
+wait 60
+shot motion_cover_shrinks
+wait 400
+press ok
+wait 40
+shot motion_cover_grows
+wait 400
+down ok
+hold power 800
+wait 60
+shot motion_heart_grows
+wait 300
+shot motion_heart
+up ok
+wait 1500
+press volup
+wait 100
+shot motion_volume_line
+wait 1500
+play 1
+wait 40
+shot motion_cover_comes_in
+wait 600
+press ok
+wait 600
+shot motion_paused

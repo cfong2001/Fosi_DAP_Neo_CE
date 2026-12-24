@@ -7,11 +7,11 @@
 //!
 //! [`read`] reads through a [`Source`] without holding the file: text goes
 //! through a caller's scratch buffer, and the cover is returned as a
-//! [`Cover`] location that [`read_cover`] decodes later. When a file holds
-//! several tags, the native one wins (Vorbis comments, `ilst`), then
-//! ID3v2, then APEv2, then ID3v1, field by field. Where a field repeats,
-//! the first value counts. Damaged tags end early with what they gave;
-//! only I/O errors are errors.
+//! [`Cover`] location that [`read_cover`] decodes later, or a [`Stream`] a
+//! read at a time. When a file holds several tags, the native one wins
+//! (Vorbis comments, `ilst`), then ID3v2, then APEv2, then ID3v1, field by
+//! field. Where a field repeats, the first value counts. Damaged tags end
+//! early with what they gave; only I/O errors are errors.
 
 #![no_std]
 
@@ -25,7 +25,7 @@ mod ogg;
 mod text;
 mod vorbis;
 
-pub use cover::{Cover, Location, read_cover};
+pub use cover::{Cover, Location, Stream, read_cover};
 pub use text::Text;
 
 /// Random-access bytes: a file, or a slice in tests.

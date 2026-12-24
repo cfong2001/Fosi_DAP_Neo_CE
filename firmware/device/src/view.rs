@@ -62,11 +62,13 @@ use neo_playback::settings::BtDevice;
 #[path = "grid.rs"]
 mod grid;
 
-/// The interface redraws at most this often without an input: 62.5 frames
-/// a second, at or above the panel's own 58 Hz refresh (`panel::INIT`).
-/// Nothing tells the frames from the panel's scan: stock never enables the
-/// ST7789V's tearing signal and wires no pin for it.
-pub const FRAME_MS: u32 = 16;
+// Nothing tells the frames from the panel's scan: stock never enables the
+// ST7789V's tearing signal and wires no pin for it.
+pub use neo_ui::ui::FRAME_MS;
+/// The spectrum's bars move this often, and a cover's decode has until this
+/// long after a frame, however soon the next may come: a frame can take
+/// longer than the 8 ms of `panel-119hz`.
+const STEP_MS: u32 = 16;
 /// The browse window: the rows a list shows, and one either side.
 const WINDOW: usize = 9;
 const SUBFOLDERS: usize = 256;
@@ -93,7 +95,7 @@ static WORK: HighRam<[u32; WORK_WORDS]> = HighRam(UnsafeCell::new(MaybeUninit::u
 /// decoder. Thread only.
 static DECODER: HighRam<neo_cover::Decoder> = HighRam(UnsafeCell::new(MaybeUninit::zeroed()));
 
-/// The playing track's cover, decoded to focus mode's art box. A
+/// The playing track's cover, decoded to a box a little over the player's. A
 /// progressive file keeps its coefficients here while it decodes.
 const COVER_SIDE: u16 = 190;
 #[unsafe(link_section = ".high_ram")]
@@ -841,6 +843,9 @@ pub struct View {
     seed: u32,
     /// The last frame showed the spectrum ([`Ui::hears`]).
     hears: bool,
+    /// When the spectrum's bars last moved.
+    #[cfg(feature = "panel-119hz")]
+    heard: u32,
 }
 
 /// When the sleep timer switches off, in [`crate::board::now_ms`]'s
@@ -916,10 +921,16 @@ struct Model {
     lyrics: &'static mut lyrics::Lyrics,
 }
 
+/// Not inlined, so its copy on the stack is gone before the view's is made.
+#[inline(never)]
+fn make_scene() {
+    // SAFETY: called once, by `View::new`, before any frame borrows SCENE.
+    unsafe { (*SCENE.0.get()).write(Scene::EMPTY) };
+}
+
 impl View {
     pub fn new(assets: Option<Assets<'static>>, font_b: Option<FontB>) -> Self {
-        // SAFETY: called once, before any frame borrows SCENE.
-        unsafe { (*SCENE.0.get()).write(Scene::default()) };
+        make_scene();
         Self {
             ui: Ui::with_lists(0, no_lists),
             retained: Retained::default(),
@@ -960,6 +971,8 @@ impl View {
             sliced: false,
             seed: 0x9E37_79B9,
             hears: false,
+            #[cfg(feature = "panel-119hz")]
+            heard: 0,
         }
     }
 
@@ -1186,7 +1199,9 @@ impl Model {
         let w = &*self.window;
         let t = (w.playing() == Some(position)).then_some(&w.now_text)?;
         let codec = w.codec();
-        let (rate, _) = snap.audible.unwrap_or((0, None));
+        // Before its sound starts, a track has the rate it was opened with.
+        let opened = snap.format.map_or(0, |(f, _)| f.rate);
+        let rate = snap.audible.map_or(opened, |(rate, _)| rate);
         let (elapsed_ms, duration_ms) = times(snap);
         let size = self
             .now
@@ -1512,12 +1527,10 @@ impl View {
     /// before it does.
     pub fn publish(&self, dark: bool, seen: u32) {
         let s = &library::get().settings;
-        let hides_at = self.ui.hides_at(s.look.focus);
         input::publish(input::Mode {
-            open: !dark && !self.ui.locked() && !self.ui.focus_hidden(),
+            open: !dark && !self.ui.locked(),
             now_playing: self.ui.screen() == neo_ui::Screen::NowPlaying,
             jack_pause: s.jack_pause,
-            hides_at,
             seen,
         });
     }
@@ -1584,12 +1597,28 @@ impl View {
         levels.step();
     }
 
+    /// Whether the spectrum's bars move in the frame at `now`: in each one,
+    /// unless they come faster than [`STEP_MS`].
+    #[cfg(not(feature = "panel-119hz"))]
+    fn bars_due(&mut self, _now: u32) -> bool {
+        const { assert!(FRAME_MS == STEP_MS) };
+        true
+    }
+    #[cfg(feature = "panel-119hz")]
+    fn bars_due(&mut self, now: u32) -> bool {
+        let due = now.wrapping_sub(self.heard) >= STEP_MS;
+        if due {
+            self.heard = now;
+        }
+        due
+    }
+
     #[inline(never)]
     fn frame(&mut self, now: u32, headphones: bool, bus: &mut Board, panel: &Panel) {
         let snap = Snap::take();
         self.refresh(&snap);
         self.prepare(&snap);
-        if self.hears {
+        if self.hears && self.bars_due(now) {
             self.listen(&snap);
         }
         let mut scratch = Scratch::new();
@@ -1703,7 +1732,7 @@ impl View {
     /// Decodes, then fits, the cover on its way for the rest of the pass
     /// that started at `pass`: until [`PASS_MS`] after it (at least
     /// [`SHARE_MS`] while the library comes up), and a millisecond before
-    /// the next frame is due, so the frames keep their pace and a pass
+    /// the next frame is due ([`STEP_MS`]), so the frames keep their pace and a pass
     /// stays short. Not while a frame must be drawn at once, nor on the
     /// EQ screens, whose frames need their own overlay. Whether it ran.
     #[inline(never)]
@@ -1718,7 +1747,7 @@ impl View {
         if library::get().coming_up() && before(until, now.wrapping_add(SHARE_MS)) {
             until = now.wrapping_add(SHARE_MS);
         }
-        let frame = self.last_frame.wrapping_add(FRAME_MS - 1);
+        let frame = self.last_frame.wrapping_add(STEP_MS - 1);
         if before(frame, until) {
             until = frame;
         }
@@ -1728,7 +1757,6 @@ impl View {
         if grid && !matches!(self.m.job, Some(Job::Decoding(_))) {
             return self.tiles_step(until);
         }
-        let focus = library::get().settings.look.focus;
         match &mut self.m.job {
             Some(Job::Decoding(host)) => {
                 if host.until == 0 {
@@ -1777,7 +1805,7 @@ impl View {
                     }
                     Some(Ok(Some((w, h)))) => {
                         COVERS[1].fetch_add(1, Ordering::Relaxed);
-                        self.decoded(w, h, focus);
+                        self.decoded(w, h);
                     }
                     // The no-art tile stays.
                     _ => self.m.job = None,
@@ -1795,12 +1823,6 @@ impl View {
                 row,
             }) => {
                 let (width, height, top) = (*width, *height, *top);
-                if focus {
-                    // Focus mode's box needs the decoded pixels again.
-                    self.m.job = None;
-                    self.m.now = None;
-                    return true;
-                }
                 // SAFETY: COVER's only borrow: no frame is being drawn and
                 // no cover shows from it while it fits.
                 let pixels = unsafe { &mut *(*COVER.0.get()).as_mut_ptr() };
@@ -1831,24 +1853,19 @@ impl View {
         true
     }
 
-    /// A cover decoded to `w` x `h` in COVER: shown as it is in focus
-    /// mode; fitted to the normal box first otherwise (`slice`), larger or
-    /// smaller, so no frame scales it.
-    fn decoded(&mut self, w: u16, h: u16, focus: bool) {
+    /// A cover decoded to `w` x `h` in COVER: fitted to the player's box
+    /// first (`slice`), larger or smaller, so no frame at rest scales it.
+    fn decoded(&mut self, w: u16, h: u16) {
         let n = usize::from(w) * usize::from(h);
         // SAFETY: written by the decode; read here only.
         let pixels: &[u16] = unsafe { &(&*(*COVER.0.get()).as_ptr())[..n] };
         let top = Cover::new(w, h, pixels, 0).frame;
-        if focus {
-            self.show(w, h, top, None, true);
-        } else {
-            self.m.job = Some(Job::Fitting {
-                width: w,
-                height: h,
-                top,
-                row: 0,
-            });
-        }
+        self.m.job = Some(Job::Fitting {
+            width: w,
+            height: h,
+            top,
+            row: 0,
+        });
     }
 
     /// Reads the cover being loaded from the cache into COVER, as many
@@ -2008,21 +2025,12 @@ impl View {
     #[inline(never)]
     fn follow_cover(&mut self, position: Option<usize>) {
         let library = library::get();
-        let focus = library.settings.look.focus;
-        // A cover fitted to the normal box has lost the pixels focus mode's
-        // larger box needs: decode it again.
-        if focus && self.m.cover.is_some_and(|c| c.fitted.is_some()) {
-            self.m.now = None;
-        }
         let Some(position) = position else {
             self.m.now = None;
             self.m.job = None;
             return;
         };
         if self.m.now.is_some_and(|n| n.position == position) {
-            if !focus {
-                self.fit_cover();
-            }
             return;
         }
         self.m.now = Some(Now {
@@ -2046,15 +2054,8 @@ impl View {
         let Some(location) = media.cover else {
             return;
         };
-        let Some(host) = Picture::of(file, location) else {
-            return;
-        };
-        // The cover cache holds covers fitted to the normal box only.
-        let id = if focus {
-            None
-        } else {
-            neo_rt::engine(|| library::get().cover_identity(position))
-        };
+        let host = Picture::of(file, location);
+        let id = neo_rt::engine(|| library::get().cover_identity(position));
         if let Some(id) = id {
             self.m.ident = Some(id);
             if let Some((slot, entry)) = DECODE.call(|t| (t.find)(&id)).flatten() {
@@ -2072,41 +2073,6 @@ impl View {
         // of WORK.
         self.m.job = Some(Job::Decoding(host));
         COVERS[0].fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// With focus mode off the cover only ever shows in the normal box:
-    /// scales and contrasts it for that box once, in its own buffer, so a
-    /// frame copies it instead of resampling it. Focus mode's box needs
-    /// the decoded pixels, so with focus on the cover stays as decoded.
-    fn fit_cover(&mut self) {
-        let art = neo_ui::screens::ART;
-        // A cover smaller than the box is drawn as it is: a pass in place
-        // cannot grow it.
-        let Some(cover) = self.m.cover.take_if(|c| {
-            let image = neo_ui::gfx::fit(art, c.width, c.height);
-            c.fitted.is_none() && image.w as u16 <= c.width && image.h as u16 <= c.height
-        }) else {
-            return;
-        };
-        // SAFETY: the cover's slice went with `self.m.cover`, and no frame
-        // is being drawn: this is COVER's only borrow.
-        let pixels = unsafe { &mut *(*COVER.0.get()).as_mut_ptr() };
-        let Some((w, h)) = neo_ui::gfx::fit_cover(pixels, cover.width, cover.height, art) else {
-            self.m.cover = Some(cover);
-            return;
-        };
-        self.m.serial = self.m.serial.wrapping_add(1);
-        let n = usize::from(w) * usize::from(h);
-        // SAFETY: written above; shared from here until the next cover.
-        let shown: &'static [u16] = unsafe { &(&*(*COVER.0.get()).as_ptr())[..n] };
-        self.m.cover = Some(Cover {
-            width: w,
-            height: h,
-            pixels: shown,
-            serial: self.m.serial,
-            fitted: Some(art),
-            ..cover
-        });
     }
 
     fn next_seed(&mut self) -> u32 {
@@ -2360,92 +2326,54 @@ fn cached(id: &Identity) -> Option<(u8, cache::Entry)> {
     Some((slot as u8, entry))
 }
 
+/// A track's file, each read of it inside its own engine lock.
+struct Locked(neo_fs::File);
+
+impl neo_tags::Source for Locked {
+    type Error = ();
+    fn size(&self) -> u64 {
+        self.0.size()
+    }
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, ()> {
+        let file = &mut self.0;
+        neo_rt::engine(|| {
+            let volume = library::volume()?;
+            file.seek(offset);
+            volume.read(file, buf).ok()
+        })
+        .ok_or(())
+    }
+}
+
 /// A cover picture's bytes in the track's file, as the decoder reads
 /// them, each read inside the engine lock, and when its slice ends.
 struct Picture {
-    file: neo_fs::File,
-    at: u64,
-    end: u64,
-    /// ID3v2 unsynchronisation: drop a 0x00 after each 0xFF.
-    unsync: bool,
-    ff: bool,
+    file: Locked,
+    bytes: neo_tags::Stream,
     /// The millisecond the slice ends.
     until: u32,
 }
 
 impl Picture {
     /// The picture at `location` of `file`, to be read from its start.
-    fn of(file: neo_fs::File, location: Location) -> Option<Self> {
-        let (offset, len, unsync) = match location {
-            Location::Plain { offset, len } => (offset, len, false),
-            Location::Unsync { offset, raw_len } => (offset, raw_len, true),
-            // Base64 pictures (Vorbis comments) are not streamed yet.
-            _ => return None,
-        };
-        Some(Self {
-            file,
-            at: offset,
-            end: offset + len,
-            unsync,
-            ff: false,
+    fn of(file: neo_fs::File, location: Location) -> Self {
+        Self {
+            file: Locked(file),
+            bytes: neo_tags::Stream::new(location),
             until: 0,
-        })
+        }
     }
 }
 
 impl neo_cover::Host for Picture {
-    /// A read that ends on a sector boundary, so that from the second
-    /// on each starts on one and the card sends it whole in one
-    /// multiple-block read (`neo_fs::Volume::read`).
+    /// The picture's bytes, base64 or not: at most what one read of the
+    /// card gives (`neo_tags::Stream`).
     fn read(&mut self, buf: &mut [u8]) -> usize {
-        let mut want = buf.len().min((self.end - self.at) as usize);
-        let over = ((self.at + want as u64) % 512) as usize;
-        if want > over {
-            want -= over;
-        }
-        let file = &mut self.file;
-        let at = self.at;
-        let read = neo_rt::engine(|| {
-            let volume = library::volume()?;
-            file.seek(at);
-            volume.read(file, &mut buf[..want]).ok()
-        });
-        let Some(got) = read else {
-            return 0;
-        };
-        self.at += got as u64;
-        if !self.unsync {
-            return got;
-        }
-        let mut kept = 0;
-        for i in 0..got {
-            let b = buf[i];
-            if !(self.ff && b == 0) {
-                buf[kept] = b;
-                kept += 1;
-            }
-            self.ff = b == 0xFF;
-        }
-        kept
+        self.bytes.read(&mut self.file, buf).unwrap_or(0)
     }
 
-    /// A seek, unless unsynchronisation makes the bytes differ from the
-    /// file's: then a read.
-    fn skip(&mut self, mut n: u32) -> bool {
-        if !self.unsync {
-            let to = self.at + u64::from(n);
-            self.at = to.min(self.end);
-            return to <= self.end;
-        }
-        let mut buf = [0u8; 64];
-        while n > 0 {
-            let got = self.read(&mut buf[..(n as usize).min(64)]);
-            if got == 0 {
-                return false;
-            }
-            n -= got as u32;
-        }
-        true
+    fn skip(&mut self, n: u32) -> bool {
+        self.bytes.skip(u64::from(n))
     }
 
     fn more(&mut self) -> bool {

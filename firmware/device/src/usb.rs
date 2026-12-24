@@ -362,7 +362,6 @@ fn session(mut bus: Board, panel: &Panel, light: &mut Backlight, view: &mut View
         open: false,
         now_playing: false,
         jack_pause: false,
-        hides_at: None,
         seen: 0,
     });
     let opened = neo_rt::engine(|| SdCard::open(&mut bus, library::get_mut().source()));
@@ -419,7 +418,6 @@ const CLOSED: input::Mode = input::Mode {
     open: false,
     now_playing: false,
     jack_pause: false,
-    hides_at: None,
     seen: 0,
 };
 

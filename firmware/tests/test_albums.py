@@ -4,10 +4,11 @@ on a card of fourteen albums of one track (DESIGN.md, "The album grid";
 crates/playback/src/catalog.rs, crates/cover/src/thumb.rs).
 
 1. Music, Albums: nine covers come up, each like the JPEG it was made from,
-   an initial for an album without one and for one in PNG. Scrolled to the
-   end, every album is looked at once and its cover kept in /NEOCE.IDX. No
-   other block of the card changes, and fsck.fat passes the card, and passes
-   it as a power cut after each write would leave it.
+   two of them from the comments of an Opus and a Vorbis file, and an
+   initial for an album without one and for one in PNG. Scrolled to the end,
+   every album is looked at once and its cover kept in /NEOCE.IDX. No other
+   block of the card changes, and fsck.fat passes the card, and passes it as
+   a power cut after each write would leave it.
 2. Booted again with one album deleted, so the index is built anew: the
    covers are carried over, the grid fills without a decode, and nothing
    goes to the card. An album opens and plays, and the player's own cover
@@ -31,6 +32,7 @@ from pathlib import Path
 
 FIRMWARE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FIRMWARE / 'tests'))
+import ogg_tags  # noqa: E402
 import panel  # noqa: E402
 import test_boot  # noqa: E402
 import test_lists as tl  # noqa: E402
@@ -43,6 +45,8 @@ CONFIG = b'neo-settings 1\nfocus off\nmotion off\nrepeat one\nlast /MUSIC/A.FLA\
 NAMES = 'Amber Blue Cold Drift Ember Far Glass Half Inland Juniper Kestrel Low Morning Night'.split()
 ARTISTS = ['Ensemble', 'Quiet', 'Zither']
 BARE, PNG = 3, 8                    # an album without a cover, one with a PNG
+# Albums whose track is an Ogg file: its vector and its pages.
+OGG = {5: ('opus_tones_128k_2ch', ogg_tags.SMALL), 7: ('vorbis_tones_q5_44k1_2ch', ogg_tags.FULL)}
 SLOT, PIXELS = 3072, 32
 GRID_X, GRID_Y, PITCH, SIDE = 8, 44, 76, 72
 CLOSE = 14                          # mean difference of a cover's channels, of 255
@@ -79,6 +83,10 @@ def small(n):
 
 def track(n):
     tags = [f'TITLE=Song {n}', f'ALBUM={NAMES[n]}', f'ARTIST={ARTISTS[n % 3]}', 'GENRE=Ambient']
+    if n in OGG:
+        name, segments = OGG[n]
+        data = (tp.VECTORS / tu.vector_info(name)['file']).read_bytes()
+        return ogg_tags.tagged(data, tags + [ogg_tags.picture(art(n)[1])], segments)
     data = bytearray(tu.flac(tu.LONG, tags))
     if n == BARE:
         return bytes(data)
@@ -105,7 +113,7 @@ def region(blocks):
     lbas = [tp.DATA + c - 2 for c in tw.chain(blocks, first)]
     version = struct.unpack_from('<I', blocks[lbas[0]], 4)[0]
     at, length = struct.unpack_from('<II', blocks[lbas[0]], 84)
-    assert version == 6 and at % 512 == 0 and length and at + length <= size, (version, at, length)
+    assert version == 7 and at % 512 == 0 and length and at + length <= size, (version, at, length)
     return lbas[at // 512:(at + length) // 512]
 
 
@@ -119,10 +127,10 @@ def kept(blocks):
         cover, crc = struct.unpack_from('<II', head, 20)
         slot = b''.join(blocks.get(lba, bytes(512)) for lba in lbas[k:k + SLOT // 512])
         pixels = slot[PIXELS:PIXELS + 2592]
-        assert not cover or zlib.crc32(pixels) == crc, 'a slot is not what it says'
+        assert cover == 2 or cover == 1 and zlib.crc32(pixels) == crc, 'a slot is not what it says'
         who = head[4:20]
         assert who not in found, 'an album has two slots'
-        found[who] = pixels if cover else None
+        found[who] = pixels if cover == 1 else None
     return found
 
 

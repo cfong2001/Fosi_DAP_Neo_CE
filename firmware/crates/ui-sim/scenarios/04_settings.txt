@@ -48,3 +48,7 @@ wheel 1
 press ok
 press ok                    # Crossfeed, two steps on
 shot settings_crossfeed
+wheel 5
+shot settings_shortcuts_row
+press ok                    # Shortcuts
+shot shortcuts

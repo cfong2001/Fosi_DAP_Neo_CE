@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 
-use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, Raw};
+use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, POWER_PRESS_MS, Raw};
 use neo_ui::jump;
 use neo_ui::scene::{Paint, Scene};
 use neo_ui::screens::{self, initial_label};
@@ -510,8 +510,8 @@ fn ok_and_power_held_mark_a_favourite_and_pressed_do_what_they_did() {
         assert_eq!(g.raw(Raw::Down(Button::Power), at + 50), None);
     };
     shift(&mut g, 0);
-    assert_eq!(g.tick(49 + LONG_PRESS_MS), None);
-    assert_eq!(g.tick(50 + LONG_PRESS_MS), Some(Input::HoldWithOk));
+    assert_eq!(g.tick(49 + POWER_PRESS_MS), None);
+    assert_eq!(g.tick(50 + POWER_PRESS_MS), Some(Input::HoldWithOk));
     assert_eq!(g.tick(900), None, "once");
     assert_eq!(g.raw(Raw::Up(Button::Power), 1000), None);
     assert_eq!(g.raw(Raw::Up(Button::Ok), 1010), None);
@@ -526,16 +526,16 @@ fn ok_and_power_held_mark_a_favourite_and_pressed_do_what_they_did() {
     // Neither key alone changed.
     g.raw(Raw::Down(Button::Power), 5000);
     let long = Some(Input::Long(Button::Power));
-    assert_eq!(g.tick(5000 + LONG_PRESS_MS), long);
+    assert_eq!(g.tick(5000 + POWER_PRESS_MS), long);
 
     let v = library();
     let s = state(Folder::whole("Music", 0, &v), &[], &[]);
     let hold = |ui: &mut Ui| {
         ui.raw(Raw::Down(Button::Ok), 0, &s);
         ui.raw(Raw::Down(Button::Power), 0, &s);
-        let cmd = ui.tick(LONG_PRESS_MS, &s);
-        ui.raw(Raw::Up(Button::Power), LONG_PRESS_MS, &s);
-        ui.raw(Raw::Up(Button::Ok), LONG_PRESS_MS, &s);
+        let cmd = ui.tick(POWER_PRESS_MS, &s);
+        ui.raw(Raw::Up(Button::Power), POWER_PRESS_MS, &s);
+        ui.raw(Raw::Up(Button::Ok), POWER_PRESS_MS, &s);
         cmd
     };
     let mut ui = Ui::new(0);
@@ -549,6 +549,56 @@ fn ok_and_power_held_mark_a_favourite_and_pressed_do_what_they_did() {
     assert_eq!(hold(&mut ui), Some(Command::Favourite(Some(track))));
     ui.marked(5000, Some(true));
     assert_eq!(ui.toast(5000), Some(Toast::Favourite(Some(true))));
+}
+
+/// OK and Power never land in the same millisecond: OK alone must not go
+/// back while the other finger is on its way, whichever comes first.
+#[test]
+fn a_chord_with_power_is_told_from_a_hold_of_ok() {
+    let mut g = Gestures::default();
+    // OK first, Power as late as OK's own hold allows.
+    g.raw(Raw::Down(Button::Ok), 0);
+    assert_eq!(g.tick(LONG_PRESS_MS - 1), None);
+    let down = LONG_PRESS_MS - 1;
+    assert_eq!(g.raw(Raw::Down(Button::Power), down), None);
+    for now in down..down + POWER_PRESS_MS {
+        assert_eq!(g.tick(now), None, "at {now}");
+    }
+    assert_eq!(g.tick(down + POWER_PRESS_MS), Some(Input::HoldWithOk));
+    // Power first: OK counts after Power's time, not its own.
+    let mut g = Gestures::default();
+    g.raw(Raw::Down(Button::Power), 0);
+    g.raw(Raw::Down(Button::Ok), 5);
+    assert_eq!(g.tick(5 + POWER_PRESS_MS - 1), None);
+    assert_eq!(g.tick(5 + POWER_PRESS_MS), Some(Input::Long(Button::Ok)));
+    // Vol+ under OK seeks when it goes down, and never skips after.
+    let mut g = Gestures::default();
+    g.raw(Raw::Down(Button::Ok), 0);
+    let seek = Some(Input::WithOk(Button::VolUp));
+    assert_eq!(g.raw(Raw::Down(Button::VolUp), LONG_PRESS_MS - 1), seek);
+    assert_eq!(g.tick(5_000), None);
+}
+
+/// The release of a key held long enough is a long press too, when no
+/// `tick` came between: the keys' handler and the thread agree.
+#[test]
+fn a_late_tick_reads_a_hold_as_a_hold() {
+    for (button, hold) in [
+        (Button::VolUp, LONG_PRESS_MS),
+        (Button::Power, POWER_PRESS_MS),
+    ] {
+        let mut g = Gestures::default();
+        g.raw(Raw::Down(button), 0);
+        assert_eq!(g.raw(Raw::Up(button), hold), Some(Input::Long(button)));
+        g.raw(Raw::Down(button), 5_000);
+        let up = Raw::Up(button);
+        assert_eq!(g.raw(up, 4_999 + hold), Some(Input::Press(button)));
+    }
+    let mut g = Gestures::default();
+    g.raw(Raw::Down(Button::Ok), 0);
+    g.raw(Raw::Down(Button::Power), 10);
+    let up = Raw::Up(Button::Power);
+    assert_eq!(g.raw(up, 10 + POWER_PRESS_MS), Some(Input::HoldWithOk));
 }
 
 struct NoCovers;

@@ -25,7 +25,7 @@ CE also adds these, which stock V137 lacks:
 - **An album wall.** Albums show as a grid of their covers, kept on the card once made.
 - **Favourites.** OK and Power held together mark a track. The marks and the play counts are kept on the card and survive a rescan.
 - **Jump by letter.** In a long list, OK held with the wheel jumps to the next or previous initial.
-- **Covers.** Baseline and progressive JPEG covers show with rounded corners. In theater mode the player takes its colour from the cover. Focus mode hides the controls and enlarges the cover after 5 s without input.
+- **Covers.** Baseline and progressive JPEG covers show with rounded corners. In theater mode the player takes its colour from the cover. Focus mode hides the controls after 5 s without input and shows the spectrum in their place, and the first key press already does what it says.
 - **Fast keys.** In emulation a volume step reaches the DAC within 1 ms, a pause starts to fade 7 to 9 ms after OK comes up, and a skip fades out and plays the next track 25 to 27 ms after the hold counts.
 - **Power profiles.** Settings, Power Profile offers three profiles that set brightness, screen-off and power-off together.
 - **A lock screen with the track.** With the player locked, the screen shows the title, artist and elapsed time.
@@ -43,7 +43,7 @@ Sources: [stock's decoder loader](firmware/ref/analysis/core1_loader_protocol.md
 
 The panels are the simulator's goldens at 2x. The emulated panel draws each one pixel for pixel ([test_ui.py](firmware/tests/test_ui.py)). [Every screen](firmware/crates/ui-sim/goldens)
 
-![Six looping panels: pages sliding and lists gliding, the player's colours melting between covers, focus mode with its spectrum, the lock screen dropping in, seeking with OK held, and the sleep timer](firmware/crates/ui-sim/review/motion.webp)
+![Six looping panels: the cover growing from Home into the player and a favourite's heart, pages sliding and lists gliding, a skip with its cover and colours, focus mode with its spectrum, the lock screen dropping in, and seeking with OK held](firmware/crates/ui-sim/review/motion.webp)
 
 The simulator runs the firmware's own interface code for these clips, at 50 frames a second. The player draws up to 60. The simulator plays no sound, so the spectrum's levels here are made up. On the player they come from the music.
 
@@ -58,7 +58,7 @@ The firmware replaces module 0 of the stock V137 update package, the code that r
 
 Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in 20 Rust crates. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
 
-The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `7b2d72f42e50c3aa0209bf27dadb15c8caa5b859d985439bd08899418ace7dc9`. A clean build reproduces it byte for byte.
+The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `a13e640937104e6782ef5c7c145119ffdf461c2087cb55ccacddbae0c6e52235`. A clean build reproduces it byte for byte.
 
 ## The Rust port
 
@@ -134,7 +134,7 @@ All rows run in emulation. No row has run on a player.
 | --- | --- |
 | Image pin | `./build.sh --check` rebuilds the image and fails unless its hash equals [PINS.txt](firmware/PINS.txt) |
 | Flash gate | The image keeps every module outside 0, 39, 61 and 71 to 80 equal to stock ([flash_gate.py](firmware/tools/flash_gate.py)) |
-| RAM map | Each core 0 RAM region keeps its 1 KiB reserve, with 7,680 bytes free ([ram_map.py](firmware/tools/ram_map.py)) |
+| RAM map | Each core 0 RAM region keeps its 1 KiB reserve, with 7,560 bytes free ([ram_map.py](firmware/tools/ram_map.py)) |
 | Host tests | 420 tests pass in `cargo test`, with `cargo fmt --check` and `clippy -D warnings` clean |
 | Emulation suites | all scripts in [firmware/tests](firmware/tests) pass except one case in `test_flash_gate.py` (1 of 46), as on `dev`: one asset-blob case is not refused |
 | Stock oracle | 42 recorded stock routines replayed against the Rust drivers ([fixtures](firmware/crates/hal/tests/stock)) |

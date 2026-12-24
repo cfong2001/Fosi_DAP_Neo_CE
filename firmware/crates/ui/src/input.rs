@@ -9,7 +9,10 @@
 //!
 //! A button reports a short press when it is released before
 //! [`LONG_PRESS_MS`], or a long press the moment it has been held that
-//! long (its release is then silent). Wheel steps pass straight through.
+//! long (its release is then silent). With Power in it the hold is
+//! [`POWER_PRESS_MS`], since what it does costs more to undo: Power alone,
+//! Power with OK, and a key pressed while Power is down. Wheel steps pass
+//! straight through.
 //!
 //! OK held is also a shift, until its long press fires: the wheel turned
 //! then gives [`Input::Letter`] (the jump by letter), and Vol+ or Vol-
@@ -49,7 +52,9 @@
 //! `wheel 1` after a rest.
 
 /// Hold time that makes a press long.
-pub const LONG_PRESS_MS: u32 = 700;
+pub const LONG_PRESS_MS: u32 = 350;
+/// The same for Power, and for a press that has Power in it.
+pub const POWER_PRESS_MS: u32 = 700;
 
 /// How fast the wheel turns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -125,11 +130,21 @@ pub enum Input {
 struct Held {
     button: Option<Button>,
     since: u32,
+    /// The hold that makes it long.
+    long: u32,
     fired: bool,
     /// OK held as a shift: the wheel or a volume key came with it.
     chord: bool,
     /// When Power went down under the shift, until it means something.
     power: Option<u32>,
+}
+
+impl Held {
+    /// Power has been down under the shift for a long press.
+    fn power_held(&self, now: u32) -> bool {
+        self.power
+            .is_some_and(|since| now.wrapping_sub(since) >= POWER_PRESS_MS)
+    }
 }
 
 /// Tracks the one button being held.
@@ -164,9 +179,12 @@ impl Gestures {
                 Some(Input::WithOk(button))
             }
             Raw::Down(button) => {
+                // The two fingers of OK and Power, Power first.
+                let power = [Some(button), held.button].contains(&Some(Button::Power));
                 self.held = Held {
                     button: Some(button),
                     since: now,
+                    long: if power { POWER_PRESS_MS } else { LONG_PRESS_MS },
                     fired: false,
                     chord: false,
                     power: None,
@@ -175,17 +193,30 @@ impl Gestures {
             }
             // Power let go of under the shift, or OK before it.
             Raw::Up(button @ (Button::Power | Button::Ok)) if held.power.is_some() => {
+                let long = held.power_held(now);
                 held.power = None;
                 if button == Button::Ok {
                     self.held = Held::default();
                 }
-                Some(Input::WithOk(Button::Power))
+                Some(if long {
+                    Input::HoldWithOk
+                } else {
+                    Input::WithOk(Button::Power)
+                })
             }
             // A volume key let go of under the shift.
             Raw::Up(button) if held.chord && held.button != Some(button) => None,
             Raw::Up(button) => {
                 let held = core::mem::take(&mut self.held);
-                (held.button == Some(button) && !held.fired).then_some(Input::Press(button))
+                // The times decide, not when `tick` last ran: the keys'
+                // handler and the thread read one press alike.
+                (held.button == Some(button) && !held.fired).then(|| {
+                    if now.wrapping_sub(held.since) >= held.long {
+                        Input::Long(button)
+                    } else {
+                        Input::Press(button)
+                    }
+                })
             }
         }
     }
@@ -193,15 +224,12 @@ impl Gestures {
     /// Call on every frame: fires the long press of a button held long enough.
     pub fn tick(&mut self, now: u32) -> Option<Input> {
         let held = &mut self.held;
-        if held
-            .power
-            .is_some_and(|since| now.wrapping_sub(since) >= LONG_PRESS_MS)
-        {
+        if held.power_held(now) {
             held.power = None;
             return Some(Input::HoldWithOk);
         }
         let button = held.button?;
-        if held.fired || now.wrapping_sub(held.since) < LONG_PRESS_MS {
+        if held.fired || now.wrapping_sub(held.since) < held.long {
             return None;
         }
         held.fired = true;
@@ -231,6 +259,11 @@ impl Gestures {
     /// OK is down and has been used as a shift.
     pub fn chord(&self) -> bool {
         self.held.chord
+    }
+
+    /// How long Power has been held under OK, until that fires.
+    pub fn power_with_ok(&self, now: u32) -> Option<u32> {
+        self.held.power.map(|since| now.wrapping_sub(since))
     }
 
     /// The button held and for how long, until its long press fires.

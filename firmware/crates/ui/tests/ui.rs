@@ -1,9 +1,9 @@
 //! Navigation, focus-mode and scroll timing, long presses, the lock,
 //! theater colours and the retained model, through the public API.
 
-use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, Raw};
+use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, POWER_PRESS_MS, Raw};
 use neo_ui::scene::{Paint, Retained, Scene, render};
-use neo_ui::screens::{self, ART, HEADER, ROW};
+use neo_ui::screens::{self, ART, ROW};
 use neo_ui::state::{
     AppState, Battery, BtAutoOff, BtView, Command, Cover, Crossfeed, DacFilter, Entry, EntryKind,
     EqEdit, EqView, Folder, Ground, NowPlaying, PlayMode, PowerProfile, Settings, Tag,
@@ -11,8 +11,8 @@ use neo_ui::state::{
 };
 use neo_ui::text::{Bitmap, Face, Fonts, GlyphImage, GlyphSource};
 use neo_ui::ui::{
-    DWELL_MS, FOCUS_HIDE_MS, GLIDE_MS, MELT_MS, SCROLL_PX_PER_S, SLIDE_MS, Screen, Toast, audible,
-    scroll_offset,
+    COVER_MS, DWELL_MS, FOCUS_HIDE_MS, GLIDE_MS, GROW_MS, MELT_MS, SCROLL_PX_PER_S, SLIDE_MS,
+    Screen, Toast, audible, scroll_offset,
 };
 use neo_ui::{Band, Ui};
 
@@ -152,7 +152,7 @@ fn title_scroll_restarts_on_a_new_track() {
 }
 
 #[test]
-fn focus_hides_after_five_idle_seconds_and_the_first_press_only_wakes() {
+fn focus_hides_after_five_idle_seconds_and_the_first_press_already_acts() {
     let e = entries();
     let s = state(&e, 0, None);
     let mut ui = Ui::new(0);
@@ -161,8 +161,10 @@ fn focus_hides_after_five_idle_seconds_and_the_first_press_only_wakes() {
     assert!(!ui.focus_hidden());
     ui.tick(1_000 + FOCUS_HIDE_MS, &s);
     assert!(ui.focus_hidden());
-    // The waking press does nothing else; the next one acts.
-    assert_eq!(press(&mut ui, Button::Play, 7_000, &s), None);
+    assert_eq!(
+        press(&mut ui, Button::Play, 7_000, &s),
+        Some(Command::TogglePause)
+    );
     assert!(!ui.focus_hidden());
     assert_eq!(
         press(&mut ui, Button::Play, 7_100, &s),
@@ -204,7 +206,10 @@ fn pages_lists_and_colours_move_and_come_to_rest() {
     // A step down: the selection sets off from a row above its place, and
     // the first frame already shows it on its way.
     ui.raw(Raw::Wheel(1), 1_000, &s);
-    assert!((-35..-20).contains(&ui.glide(1_000, 36).0));
+    // (a cubic, a 16 ms frame in; its integer steps round toward rest).
+    let rest = (GLIDE_MS - 16) as f32 / GLIDE_MS as f32;
+    let first = f32::from(ui.glide(1_000, 36).0);
+    assert!((first + 36.0 * rest.powi(3)).abs() <= 2.0, "{first}");
     let at: Vec<i16> = (0..GLIDE_MS).map(|t| ui.glide(1_000 + t, 36).0).collect();
     assert!(at.windows(2).all(|w| w[0] <= w[1]), "{at:?}");
     assert_eq!(ui.glide(1_000 + GLIDE_MS, 36), (0, 0));
@@ -302,7 +307,7 @@ fn focus_needs_the_setting_and_the_player() {
 }
 
 #[test]
-fn focus_layout_enlarges_the_cover_and_drops_the_controls() {
+fn focus_mode_drops_the_controls_and_leaves_the_cover_where_it_is() {
     let e = entries();
     let s = state(&e, 0, Some(Cover::new(2, 2, &RED, 0)));
     let mut ui = Ui::new(0);
@@ -323,10 +328,7 @@ fn focus_layout_enlarges_the_cover_and_drops_the_controls() {
     };
     assert_eq!(count(&ui), (neo_ui::scene::shadow_box(ART), 1));
     ui.tick(FOCUS_HIDE_MS, &s);
-    assert_eq!(
-        count(&ui),
-        (neo_ui::scene::shadow_box(screens::ART_FOCUS), 0)
-    );
+    assert_eq!(count(&ui), (neo_ui::scene::shadow_box(ART), 0));
 }
 
 #[test]
@@ -496,7 +498,7 @@ fn presses_are_short_until_held_long_enough() {
     );
     g.raw(Raw::Down(Button::Ok), 1_000);
     assert_eq!(g.tick(1_000 + LONG_PRESS_MS - 1), None);
-    assert_eq!(g.holding(1_000 + 350), Some((Button::Ok, 350)));
+    assert_eq!(g.holding(1_000 + 200), Some((Button::Ok, 200)));
     assert_eq!(g.tick(1_000 + LONG_PRESS_MS), Some(Input::Long(Button::Ok)));
     assert_eq!(g.tick(1_000 + 2 * LONG_PRESS_MS), None, "fires once");
     assert_eq!(g.raw(Raw::Up(Button::Ok), 3_000), None, "release is silent");
@@ -517,12 +519,17 @@ fn power_locks_and_its_long_press_toggles_bluetooth_with_an_indicator() {
     );
     ui.raw(Raw::Down(Button::Power), 1_000, &s);
     assert_eq!(ui.power_hold(1_100), None, "a tap shows nothing");
-    assert_eq!(ui.power_hold(1_000 + LONG_PRESS_MS / 2), Some(500));
+    assert_eq!(ui.power_hold(1_000 + POWER_PRESS_MS / 2), Some(500));
     assert_eq!(
-        ui.tick(1_000 + LONG_PRESS_MS, &s),
+        ui.tick(1_000 + POWER_PRESS_MS - 1, &s),
+        None,
+        "Power takes its own time"
+    );
+    assert_eq!(
+        ui.tick(1_000 + POWER_PRESS_MS, &s),
         Some(Command::ToggleBluetooth)
     );
-    assert_eq!(ui.power_hold(1_000 + LONG_PRESS_MS), None);
+    assert_eq!(ui.power_hold(1_000 + POWER_PRESS_MS), None);
     assert_eq!(ui.toast(2_000), Some(neo_ui::ui::Toast::Bluetooth(true)));
     assert_eq!(ui.raw(Raw::Up(Button::Power), 2_000, &s), None);
     assert!(ui.locked(), "the long press does not unlock");
@@ -652,6 +659,10 @@ fn a_cursor_move_repaints_two_rows_and_a_still_frame_nothing() {
     assert_eq!(retained.update(&scene).rects(), [neo_ui::Rect::SCREEN]);
     screens::build(&ui, &s, 0, &Fonts::NONE, &mut scene);
     assert!(retained.update(&scene).is_empty());
+    // From what plays to the row under it, then to the next row.
+    ui.raw(Raw::Wheel(1), 0, &s);
+    screens::build(&ui, &s, 0, &Fonts::NONE, &mut scene);
+    assert!(!retained.update(&scene).is_empty());
     ui.raw(Raw::Wheel(1), 0, &s);
     screens::build(&ui, &s, 0, &Fonts::NONE, &mut scene);
     let damage = retained.update(&scene);
@@ -660,7 +671,7 @@ fn a_cursor_move_repaints_two_rows_and_a_still_frame_nothing() {
         .iter()
         .fold(neo_ui::Rect::default(), |a, r| a.union(r));
     assert!(
-        area.y >= HEADER && area.bottom() <= HEADER + 2 * ROW,
+        area.y > screens::ART_HOME.bottom() && area.h <= 2 * ROW,
         "{area:?}"
     );
 }
@@ -786,10 +797,97 @@ fn audible_inputs_agree_with_the_interface() {
             }
         }
     }
+}
+
+/// With the controls hidden the keys do at once what they do with them
+/// shown: the key handler acts without asking which it is.
+#[test]
+fn hidden_controls_come_back_with_what_the_key_does() {
+    let entries = entries();
+    let s = state(&entries, 0, None);
+    for input in [
+        Input::Press(Button::Ok),
+        Input::WithOk(Button::VolUp),
+        Input::WithOk(Button::Power),
+        Input::Wheel(1),
+        Input::Long(Button::VolUp),
+    ] {
+        let mut shown = Ui::new(0);
+        open_player(&mut shown, 0, &s);
+        let mut hidden = shown.clone();
+        hidden.tick(FOCUS_HIDE_MS, &s);
+        assert!(hidden.focus_hidden());
+        let at = FOCUS_HIDE_MS + 10;
+        let given = hidden.input(input, at, &s);
+        assert!(given.is_some());
+        assert_eq!(given, shown.input(input, at, &s), "{input:?}");
+        // The volume and a skip leave the picture alone.
+        let quiet = matches!(input, Input::Wheel(_) | Input::Long(_));
+        assert_eq!(hidden.focus_hidden(), quiet, "{input:?}");
+    }
+}
+
+/// Opening the player from Home's card grows the cover from there to its
+/// place, and going back brings it home; the page itself never slides.
+#[test]
+fn the_cover_grows_from_home_to_the_player_and_back() {
+    let e = entries();
+    let mut s = state(&e, 0, Some(Cover::new(2, 2, &RED, 0)));
+    s.settings.motion = true;
+    let cover = |ui: &Ui, now: u32| {
+        let mut scene = Scene::default();
+        screens::build(ui, &s, now, &Fonts::NONE, &mut scene);
+        let found = scene
+            .nodes()
+            .find(|n| matches!(n.paint, Paint::Cover { .. }));
+        found.unwrap().rect
+    };
     let mut ui = Ui::new(0);
-    open_player(&mut ui, 0, &s);
-    assert_eq!(ui.hides_at(true), Some(FOCUS_HIDE_MS));
-    assert_eq!(ui.hides_at(false), None);
+    ui.tick(0, &s);
+    assert_eq!(cover(&ui, 0), screens::ART_HOME);
+    open_player(&mut ui, 1_000, &s);
+    let widths: Vec<i16> = (0..=GROW_MS)
+        .step_by(16)
+        .map(|t| cover(&ui, 1_000 + t).w)
+        .collect();
+    assert!(widths.is_sorted() && widths[0] < widths[3], "{widths:?}");
+    assert_eq!(cover(&ui, 1_000 + GROW_MS), neo_ui::scene::shadow_box(ART));
+    assert_eq!(ui.page(1_050), None);
+    ui.input(Input::Long(Button::Ok), 3_000, &s);
+    assert_eq!(ui.screen(), Screen::Home);
+    assert!(cover(&ui, 3_000).w > cover(&ui, 3_100).w);
+    assert_eq!(cover(&ui, 3_000 + GROW_MS), screens::ART_HOME);
+}
+
+/// A new track's cover comes in from the side skipped to, and from the
+/// right when the track before just ended.
+#[test]
+fn a_new_cover_comes_from_the_side_of_the_skip() {
+    let e = entries();
+    let mut s = state(&e, 0, Some(Cover::new(2, 2, &RED, 0)));
+    s.settings.motion = true;
+    let mut ui = Ui::new(0);
+    ui.tick(0, &s);
+    assert_eq!(ui.cover_shift(0), 0, "the first is just there");
+    for (track, key, now) in [
+        (101, Some(Button::VolDown), 10_000),
+        (102, Some(Button::VolUp), 20_000),
+        (103, None, 30_000),
+    ] {
+        if let Some(key) = key {
+            ui.input(Input::Long(key), now - 100, &s);
+        }
+        s.playing.as_mut().unwrap().track = track;
+        s.playing.as_mut().unwrap().cover_pending = true;
+        ui.tick(now - 50, &s);
+        assert_eq!(ui.cover_shift(now - 50), 0, "not before it is decoded");
+        s.playing.as_mut().unwrap().cover_pending = false;
+        ui.tick(now, &s);
+        let shift = ui.cover_shift(now);
+        assert_eq!(shift < 0, key == Some(Button::VolDown), "{shift}");
+        assert!(shift != 0);
+        assert_eq!(ui.cover_shift(now + COVER_MS), 0);
+    }
 }
 
 /// A cover fitted to its box once (`fit_cover`, what the device keeps)

@@ -49,6 +49,7 @@ sys.path.insert(0, str(FIRMWARE / 'tests'))
 import machine  # noqa: E402
 import panel  # noqa: E402
 import test_boot  # noqa: E402
+import test_play as tp  # noqa: E402
 import test_ui  # noqa: E402
 from machine import DAC_RESET, GPIO2_DR  # noqa: E402
 
@@ -279,7 +280,7 @@ def check_dark_link(raw):
     dev.laps(400)
     last = max((ms for w, ms in board.played if w), default=0)
     # The pause fades out first (test_play.FADE_MS).
-    assert last < sent_at + 100 + 80, f'sound went on {last - sent_at} ms after the headphone key'
+    assert last < sent_at + 100 + tp.FADE_MS, f'sound went on {last - sent_at} ms after the headphone key'
     print(f'dark link: {more} queries answered in 12 s with the screen off, the stream stayed on, '
           f'CP paused within {max(0, last - sent_at)} ms')
 
@@ -308,6 +309,9 @@ def main():
         test_boot.Board = make
     board, module = dev.board, dev.board.bt_module
     assert [e for _, e in board.rtc_log][:1] == ['r 0x02 9'], board.rtc_log
+    # Home shows the track the player went back to, once the library is up
+    # and its cover decoded; the module is still starting then.
+    dev.laps(600)
     out = Path('/tmp/neo-bt-shots')
     failures, shots = [], []
     for line in STEPS.splitlines():

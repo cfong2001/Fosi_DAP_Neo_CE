@@ -540,7 +540,7 @@ impl Sim {
             covers: crate::covers::all()
                 .into_iter()
                 .enumerate()
-                .map(|(i, (w, h, px))| Cover::new(w, h, px.leak(), i as u32))
+                .map(|(i, (w, h, px))| fitted(w, h, px, i as u32))
                 .collect(),
             folders,
             path: vec![0],
@@ -557,7 +557,10 @@ impl Sim {
             auto: None,
             tags: None,
             favourites: Some(Vec::new()),
-            tiles: Vec::new(),
+            tiles: crate::covers::all()
+                .iter()
+                .map(|(w, h, px)| tile_of(px, *w, *h))
+                .collect(),
             grid: None,
             entries: Vec::new(),
             queued: Vec::new(),
@@ -568,11 +571,6 @@ impl Sim {
         for f in &mut sim.folders {
             sort_items(&mut f.items);
         }
-        sim.tiles = sim
-            .covers
-            .iter()
-            .map(|c| tile_of(c.pixels, c.width, c.height))
-            .collect();
         sim.refresh();
         sim
     }
@@ -1064,9 +1062,8 @@ impl Sim {
         let mut pixels = vec![0u16; 190 * 190];
         let (w, h) = neo_cover::decode(&mut Bytes(jpeg), &mut scratch, &mut pixels, 190)
             .map_err(|e| format!("cover: {e:?}"))?;
-        pixels.truncate(usize::from(w) * usize::from(h));
         let serial = self.covers.len() as u32;
-        self.covers.push(Cover::new(w, h, pixels.leak(), serial));
+        self.covers.push(fitted(w, h, pixels, serial));
         Ok(self.covers.len() - 1)
     }
 }
@@ -1077,6 +1074,25 @@ impl neo_ui::state::Covers for Sim {
             Some(cover) => Small::Tile(&self.tiles[cover], cover as u32),
             None => Small::None,
         }
+    }
+}
+
+/// A cover as the device keeps it: fitted once to the player's box, and
+/// every other size drawn from that.
+fn fitted(w: u16, h: u16, mut pixels: Vec<u16>, serial: u32) -> Cover<'static> {
+    let art = neo_ui::screens::ART;
+    let frame = Cover::new(w, h, &pixels, serial).frame;
+    let room = usize::from(art.w as u16) * usize::from(art.h as u16);
+    pixels.resize(pixels.len().max(room), 0);
+    let (w, h) = neo_ui::gfx::fit_cover(&mut pixels, w, h, art).expect("a cover that fits");
+    pixels.truncate(usize::from(w) * usize::from(h));
+    Cover {
+        width: w,
+        height: h,
+        pixels: pixels.leak(),
+        frame,
+        serial,
+        fitted: Some(art),
     }
 }
 

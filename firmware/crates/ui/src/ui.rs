@@ -16,8 +16,17 @@ pub const FOCUS_HIDE_MS: u32 = 5_000;
 pub const DWELL_MS: u32 = 1_500;
 /// Title scroll speed.
 pub const SCROLL_PX_PER_S: u32 = 30;
-/// How long the Bluetooth toast stays up after the long press.
+/// How long a toast stays up: Bluetooth's, whose link takes a while; what
+/// a key just did; and the volume, after its last step.
 pub const TOAST_MS: u32 = 1_500;
+pub const DONE_MS: u32 = 1_000;
+pub const VOLUME_MS: u32 = 800;
+/// A new track's cover takes this long to come in from the side skipped to.
+pub const COVER_MS: u32 = 180;
+/// Home's cover takes this long to grow into Now Playing's, and back.
+pub const GROW_MS: u32 = 200;
+/// The heart of a new favourite grows past its size, and settles in it.
+pub const HEART_MS: u32 = 240;
 /// Power held this long before the Bluetooth indicator shows.
 pub const HOLD_HINT_MS: u32 = 150;
 /// Lyrics: the distance between two lines, and how long the lines take
@@ -84,6 +93,8 @@ pub enum Screen {
     Clock,
     /// The hardware checks and their code, from Settings.
     SelfCheck,
+    /// What the keys do when held, from Settings.
+    Shortcuts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -131,9 +142,10 @@ pub enum SettingsItem {
     Balance,
     Crossfeed,
     SelfCheck,
+    Shortcuts,
 }
 
-pub const SETTINGS: [SettingsItem; 16] = [
+pub const SETTINGS: [SettingsItem; 17] = [
     SettingsItem::Eq,
     SettingsItem::DacFilter,
     SettingsItem::Power,
@@ -150,6 +162,7 @@ pub const SETTINGS: [SettingsItem; 16] = [
     SettingsItem::Balance,
     SettingsItem::Crossfeed,
     SettingsItem::SelfCheck,
+    SettingsItem::Shortcuts,
 ];
 
 /// The Bluetooth screen's rows.
@@ -311,27 +324,33 @@ pub enum Toast {
     Volume,
 }
 
+/// The interface redraws at most this often without an input: 62.5 frames
+/// a second, at or above the panel's own 58 Hz refresh (`neo_hal::panel`,
+/// INIT), or 125 with the `panel-119hz` feature.
+pub const FRAME_MS: u32 = if cfg!(feature = "panel-119hz") { 8 } else { 16 };
+
 /// How long a page takes to slide in, a list's selection to glide to its
 /// row, the player's colours to melt into the next cover's and a toast to
 /// drop in.
-pub const SLIDE_MS: u32 = 220;
+pub const SLIDE_MS: u32 = 120;
 /// Then the frame at rest is drawn as quickly as those before it, and the
 /// next one draws the cover finely: a frame and a half.
-const SETTLE_MS: u32 = 24;
-pub const GLIDE_MS: u32 = 130;
+const SETTLE_MS: u32 = FRAME_MS * 3 / 2;
+pub const GLIDE_MS: u32 = 90;
 pub const MELT_MS: u32 = 450;
-pub const DROP_MS: u32 = 160;
+pub const DROP_MS: u32 = 100;
 /// The seek of OK held with Vol+ or Vol- on Now Playing, seconds, and from
 /// the fourth press within [`SEEK_RUN_MS`] of the last on.
 pub const SEEK_S: i16 = 10;
 pub const SEEK_FAST_S: i16 = 30;
 const SEEK_RUN_MS: u32 = 1200;
+/// A cover that comes later than this after a skip came by itself.
+const SKIP_MS: u32 = 3_000;
 
 /// How far into a move that starts at `since` the frame at `now` is. It
 /// starts a frame in, so the first frame after an input already moves.
 fn moved(now: u32, since: u32) -> u32 {
-    const FRAME: u32 = 16;
-    now.wrapping_sub(since).saturating_add(FRAME)
+    now.wrapping_sub(since).saturating_add(FRAME_MS)
 }
 
 /// What is left of a move of `of` ms at `t`, 0..=256, slowing to its end
@@ -352,6 +371,8 @@ enum Side {
     Top,
     /// What it locked, coming back.
     Bottom,
+    /// Nowhere: the cover grows from Home's card to the player, or back.
+    Grow,
 }
 
 /// A list's selection and rows on their way to where they belong, in 64ths
@@ -399,6 +420,11 @@ pub struct Ui {
     look: Option<(Palette, Palette, u32)>,
     /// The track plays (true) or rests, and since when.
     plays: (bool, u32),
+    /// The track whose cover came in last, the side it came from (1 the
+    /// right, -1 the left) and when.
+    art: (Option<u32>, i8, u32),
+    /// The last skip's side, and when.
+    skip: (i8, u32),
     /// Seeks in a row, and when the last came.
     seeks: (u8, u32),
     /// `Settings::motion`, as of the last input or tick.
@@ -488,6 +514,8 @@ impl Ui {
             glide: Glide::default(),
             look: None,
             plays: (false, now.wrapping_sub(MELT_MS)),
+            art: (None, 1, now.wrapping_sub(COVER_MS + SETTLE_MS)),
+            skip: (1, now),
             seeks: (0, now),
             motion: false,
             letter: None,
@@ -616,13 +644,6 @@ impl Ui {
         self.hidden
     }
 
-    /// When focus mode (`focus`, the setting) will hide the controls if
-    /// no input comes first, or `None` if it is not counting.
-    pub fn hides_at(&self, focus: bool) -> Option<u32> {
-        (focus && self.screen() == Screen::NowPlaying && !self.hidden && !self.locked)
-            .then(|| self.last_input.wrapping_add(FOCUS_HIDE_MS))
-    }
-
     pub fn locked(&self) -> bool {
         self.locked
     }
@@ -645,7 +666,12 @@ impl Ui {
             (Some((_, _, since)), Some(up)) if kind(&up) == kind(&toast) => since,
             _ => now,
         };
-        self.toast = Some((toast, now + TOAST_MS, since));
+        let up = match toast {
+            Toast::Bluetooth(_) => TOAST_MS,
+            Toast::Volume => VOLUME_MS,
+            _ => DONE_MS,
+        };
+        self.toast = Some((toast, now + up, since));
     }
 
     /// What became of [`Command::Favourite`]: the track is one now, is one
@@ -654,7 +680,7 @@ impl Ui {
         self.show(Toast::Favourite(favourite), now);
     }
 
-    /// How far above its place a toast still is, of `height` px.
+    /// How far under its place a toast still is, of `height` px.
     pub fn toast_drop(&self, now: u32, height: i16) -> i16 {
         match self.toast {
             Some((_, _, since)) if self.motion => {
@@ -664,10 +690,47 @@ impl Ui {
         }
     }
 
+    /// The size of a new favourite's heart, 256 once it has settled: it
+    /// grows a sixth past that first.
+    pub fn heart(&self, now: u32) -> i32 {
+        const PEAK: i32 = 300;
+        let since = self.toast.map_or(now, |(_, _, since)| since);
+        let t = moved(now, since);
+        if !self.motion || t >= HEART_MS {
+            return 256;
+        }
+        let half = HEART_MS / 2;
+        if t < half {
+            PEAK - left(t, half) * PEAK / 256
+        } else {
+            256 + left(t - half, half) * (PEAK - 256) / 256
+        }
+    }
+
+    /// How far a new track's cover still is from its place, px.
+    pub fn cover_shift(&self, now: u32) -> i16 {
+        let (_, side, since) = self.art;
+        if !self.motion {
+            return 0;
+        }
+        (left(moved(now, since), COVER_MS) * i32::from(WIDTH) / 256) as i16 * i16::from(side)
+    }
+
+    /// While Home's cover grows into Now Playing's, or shrinks back: how
+    /// much of the way is left, 256 to 0.
+    pub fn growing(&self, now: u32) -> i32 {
+        match self.slide {
+            Some((Side::Grow, since)) if self.motion => left(moved(now, since), GROW_MS),
+            _ => 0,
+        }
+    }
+
     /// While a page slides in: the part of the panel it covers, and how far
     /// it still is from its place.
     pub fn page(&self, now: u32) -> Option<(Rect, (i16, i16))> {
-        let (side, since) = self.slide.filter(|_| self.motion)?;
+        let (side, since) = self
+            .slide
+            .filter(|&(side, _)| self.motion && side != Side::Grow)?;
         let t = moved(now, since);
         if t >= SLIDE_MS {
             return None;
@@ -679,15 +742,23 @@ impl Ui {
             Side::Left => (-x, 0),
             Side::Top => (0, -y),
             Side::Bottom => (0, y),
+            Side::Grow => return None,
         };
         let page = Rect::new(shift.0, shift.1, WIDTH, HEIGHT);
         Some((page.intersect(&Rect::SCREEN), shift))
     }
 
-    /// A page slides in, or came to rest in the last frame.
+    /// A page or a cover slides in, or came to rest in the last frame.
     pub fn arriving(&self, now: u32) -> bool {
-        let slide = self.slide.filter(|_| self.motion);
-        slide.is_some_and(|(_, since)| moved(now, since) < SLIDE_MS + SETTLE_MS)
+        let slide = self.slide.is_some_and(|(side, since)| {
+            let of = if side == Side::Grow {
+                GROW_MS
+            } else {
+                SLIDE_MS
+            };
+            moved(now, since) < of + SETTLE_MS
+        });
+        self.motion && (slide || moved(now, self.art.2) < COVER_MS + SETTLE_MS)
     }
 
     /// How far, in px of rows `row` high, a list's selection is from its
@@ -734,10 +805,20 @@ impl Ui {
     pub fn power_hold(&self, now: u32) -> Option<u16> {
         match self.gestures.holding(now) {
             Some((Button::Power, held)) if held >= HOLD_HINT_MS => Some(
-                (held.min(crate::input::LONG_PRESS_MS) * 1000 / crate::input::LONG_PRESS_MS) as u16,
+                (held.min(crate::input::POWER_PRESS_MS) * 1000 / crate::input::POWER_PRESS_MS)
+                    as u16,
             ),
             _ => None,
         }
+    }
+
+    /// How far Power has been held under OK toward marking a favourite
+    /// (0..=1000), where there is a track to mark.
+    pub fn favourite_hold(&self, now: u32, state: &AppState) -> Option<u16> {
+        let held = self.gestures.power_with_ok(now)?;
+        (held >= HOLD_HINT_MS && !self.locked && self.favourite(state).is_some()).then(|| {
+            (held.min(crate::input::LONG_PRESS_MS) * 1000 / crate::input::LONG_PRESS_MS) as u16
+        })
     }
 
     /// The initial the jump by letter landed on, while OK is still held.
@@ -835,6 +916,20 @@ impl Ui {
         if self.look.is_some() && state.playing.is_some_and(|p| p.cover_pending) {
             return;
         }
+        // The first cover is there with its page; each after it comes in
+        // from the side of the skip, or from the right by itself.
+        let track = state.playing.map(|p| p.track);
+        if track != self.art.0 {
+            let (side, at) = self.skip;
+            let side = if now.wrapping_sub(at) < SKIP_MS {
+                side
+            } else {
+                1
+            };
+            let still = self.art.0.is_none() || track.is_none();
+            let since = if still { self.art.2 } else { now };
+            self.art = (track, side, since);
+        }
         let to = player_palette(state);
         match self.look {
             Some((_, at, _)) if at == to => {}
@@ -862,16 +957,22 @@ impl Ui {
         self.last_input = now;
         let volume = matches!(input, Input::Press(Button::VolUp | Button::VolDown))
             || matches!(input, Input::Wheel(_)) && self.screen() == Screen::NowPlaying;
-        let skip = matches!(input, Input::Long(Button::VolUp | Button::VolDown));
+        let side = match input {
+            Input::Long(Button::VolUp) | Input::Press(Button::Next) => 1,
+            Input::Long(Button::VolDown) | Input::Press(Button::Prev) => -1,
+            _ => 0,
+        };
+        if side != 0 {
+            self.skip = (side, now);
+        }
         if volume {
             self.show(Toast::Volume, now);
         }
-        if self.hidden && !volume && !skip {
-            // The first press after focus mode hid the controls only wakes,
-            // but the volume and a skip work without them.
+        if self.hidden && !volume && side == 0 {
+            // The controls focus mode hid come back with what the key does;
+            // the volume and a skip work without them.
             self.hidden = false;
             self.scroll_since = now;
-            return None;
         }
         match input {
             Input::Long(Button::Back) => {
@@ -922,6 +1023,9 @@ impl Ui {
                 Input::Press(Button::Ok) => Some(Command::TogglePause),
                 Input::Press(Button::Back) | Input::Long(Button::Ok) => {
                     self.pop(now);
+                    if self.screen() == Screen::Home {
+                        self.grow(state, now);
+                    }
                     None
                 }
                 _ => None,
@@ -1093,6 +1197,7 @@ impl Ui {
                 HomeItem::NowPlaying => {
                     if state.playing.is_some() {
                         self.push(Screen::NowPlaying, now);
+                        self.grow(state, now);
                     }
                     None
                 }
@@ -1196,6 +1301,10 @@ impl Ui {
                     self.push(Screen::SelfCheck, now);
                     Some(Command::SelfCheck)
                 }
+                SettingsItem::Shortcuts => {
+                    self.push(Screen::Shortcuts, now);
+                    None
+                }
             },
             Screen::SelfCheck => Some(Command::SelfCheck),
             Screen::Eq if cursor == state.eq.edit_row() => {
@@ -1297,7 +1406,7 @@ impl Ui {
                 }
                 Some(Command::Unqueue(cursor))
             }
-            Screen::NowPlaying | Screen::TrackInfo => None,
+            Screen::NowPlaying | Screen::TrackInfo | Screen::Shortcuts => None,
         }
     }
 
@@ -1336,7 +1445,7 @@ impl Ui {
     }
 
     /// OK and Power held: the track at the cursor, or the one playing.
-    fn favourite(&mut self, state: &AppState) -> Option<Command> {
+    fn favourite(&self, state: &AppState) -> Option<Command> {
         match self.screen() {
             Screen::NowPlaying => state.playing.map(|_| Command::Favourite(None)),
             Screen::Browse => {
@@ -1404,6 +1513,17 @@ impl Ui {
         self.clock = None;
         self.scroll_since = now;
         self.hidden = false;
+    }
+
+    /// Between Home and Now Playing the cover moves instead of the page,
+    /// when both show it.
+    fn grow(&mut self, state: &AppState, now: u32) {
+        let shown = |p: crate::state::NowPlaying| {
+            p.cover.is_some() && !(state.settings.lyrics && p.lyrics.is_some_and(|l| l.len > 0))
+        };
+        if state.playing.is_some_and(shown) {
+            self.slide = Some((Side::Grow, now));
+        }
     }
 
     fn turn_page(&mut self, side: Side, now: u32) {
@@ -1525,6 +1645,7 @@ pub fn list_len(screen: Screen, state: &AppState) -> usize {
         Screen::BtScan => state.bt.found.len(),
         Screen::Clock => CLOCK_ROWS.len(),
         // The code, then a line a check.
+        Screen::Shortcuts => crate::screens::SHORTCUTS.len(),
         Screen::SelfCheck => 1 + CHECKS.len() + usize::from(state.check.usb_audio.is_some()),
         Screen::NowPlaying | Screen::TrackInfo => 0,
     }

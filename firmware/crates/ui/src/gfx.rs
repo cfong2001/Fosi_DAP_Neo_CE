@@ -418,6 +418,37 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
         }
     }
 
+    /// A heart as wide as `rect`: a square on its corner, and on each of
+    /// its upper sides a disc as wide as the side.
+    pub fn heart(&mut self, rect: Rect, color: u16) {
+        let r = rect.intersect(&self.clip);
+        if r.is_empty() {
+            return;
+        }
+        // In 1/16 px: `half` is half the square's diagonal, and the whole
+        // is 1 + sqrt 2 of the diagonal wide.
+        let half = i32::from(rect.w) * 16 * 424 / 1024;
+        let round = half * 724 / 1024;
+        let cx = i32::from(rect.x) * 16 + i32::from(rect.w) * 8;
+        let cy = i32::from(rect.y) * 16 + half * 1236 / 1024;
+        for y in r.y..r.bottom() {
+            let dy = i32::from(y) * 16 + 8 - cy;
+            for x in r.x..r.right() {
+                let dx = (i32::from(x) * 16 + 8 - cx).abs();
+                // How far inside the square's nearest side, in 1/16 px.
+                let square = (half - dx - dy.abs()) * 724 / 1024;
+                let mut alpha = ((square + 8).clamp(0, 16) * 255 / 16) as u8;
+                if alpha < 255 && dy < 0 {
+                    // Both discs mirror into one, right of the middle.
+                    let at = (cx + dx) / 16;
+                    let disc = disc_alpha(at as i16, y, cx + half / 2, cy - half / 2, round);
+                    alpha = alpha.max(disc);
+                }
+                self.blend_pixel(x, y, color, alpha);
+            }
+        }
+    }
+
     /// A 4-bit coverage mask (high nibble first, rows padded to a byte)
     /// with its top-left at (x, y), inked in `color`.
     pub fn mask(&mut self, x: i16, y: i16, w: u8, h: u8, data: &[u8], color: u16) {
@@ -570,11 +601,16 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
             return;
         }
         let (iw, ih) = (image.w as u16, image.h as u16);
+        let tone: Tone = if cover.fitted.is_some() {
+            as_is
+        } else {
+            contrast
+        };
         let pixel = |dx: u16, dy: u16| {
             if fitted {
                 cover.pixels[usize::from(dy) * usize::from(w) + usize::from(dx)]
             } else {
-                footprint(cover.pixels, w, h, iw, ih, dx, dy)
+                footprint(cover.pixels, (w, h), (iw, ih), (dx, dy), tone)
             }
         };
         for y in r.y..r.bottom() {
@@ -596,9 +632,9 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
                 let out = &mut row[m0 as usize..m1 as usize];
                 let from = (m0 - image.x) as u16;
                 if self.moving {
-                    nearest_row(cover.pixels, (w, h), (iw, ih), dy, from, out);
+                    nearest_row(cover.pixels, (w, h), (iw, ih), (from, dy), out, tone);
                 } else {
-                    scale_row(cover.pixels, (w, h), (iw, ih), dy, from, out);
+                    scale_row(cover.pixels, (w, h), (iw, ih), (from, dy), out, tone);
                 }
             }
             // The corners, blended into what is under them.
@@ -657,7 +693,7 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
 }
 
 /// `cover` was scaled for a box of `rect`'s size, wherever it is now.
-fn fits(cover: &Cover, rect: Rect) -> bool {
+pub(crate) fn fits(cover: &Cover, rect: Rect) -> bool {
     cover.fitted.is_some_and(|f| (f.w, f.h) == (rect.w, rect.h))
 }
 
@@ -676,9 +712,23 @@ fn centred(rect: Rect, w: u16, h: u16) -> Rect {
     Rect::new(rect.x + (rect.w - w) / 2, rect.y + (rect.h - h) / 2, w, h)
 }
 
+/// What a scaled pixel still goes through: [`contrast`], or nothing for a
+/// cover whose pixels had it when they were fitted.
+type Tone = fn(u16) -> u16;
+
+fn as_is(word: u16) -> u16 {
+    word
+}
+
 /// Pixel (dx, dy) of a `sw` x `sh` image scaled to `dw` x `dh`: the
 /// average of its source footprint, with CE's contrast.
-fn footprint(pixels: &[u16], sw: u16, sh: u16, dw: u16, dh: u16, dx: u16, dy: u16) -> u16 {
+fn footprint(
+    pixels: &[u16],
+    (sw, sh): (u16, u16),
+    (dw, dh): (u16, u16),
+    (dx, dy): (u16, u16),
+    tone: Tone,
+) -> u16 {
     let (sw, sh, dw, dh) = (u32::from(sw), u32::from(sh), u32::from(dw), u32::from(dh));
     let (dx, dy) = (u32::from(dx), u32::from(dy));
     let (y0, y1) = (dy * sh / dh, ((dy + 1) * sh / dh).max(dy * sh / dh + 1));
@@ -693,7 +743,7 @@ fn footprint(pixels: &[u16], sw: u16, sh: u16, dw: u16, dh: u16, dx: u16, dy: u1
     }
     let n = (y1 - y0) * (x1 - x0);
     let avg = sum.map(|s| ((s + n / 2) / n) as u16);
-    contrast(avg[0] << 11 | avg[1] << 5 | avg[2])
+    tone(avg[0] << 11 | avg[1] << 5 | avg[2])
 }
 
 /// [`footprint`] of the pixels of row `dy` from `from` on, into `out`. A
@@ -705,9 +755,9 @@ fn scale_row(
     pixels: &[u16],
     (sw, sh): (u16, u16),
     (dw, dh): (u16, u16),
-    dy: u16,
-    from: u16,
+    (from, dy): (u16, u16),
     out: &mut [u16],
+    tone: Tone,
 ) {
     let (w, step, per) = (usize::from(sw), u32::from(sw), u32::from(dw));
     let y0 = u32::from(dy) * u32::from(sh) / u32::from(dh);
@@ -718,7 +768,7 @@ fn scale_row(
     let (mut x, mut rest) = ((at / per) as usize, at % per);
     if y1 - y0 > 2 || step > 2 * per {
         for (dx, out) in (from..).zip(out) {
-            *out = footprint(pixels, sw, sh, dw, dh, dx, dy);
+            *out = footprint(pixels, (sw, sh), (dw, dh), (dx, dy), tone);
         }
         return;
     }
@@ -737,7 +787,7 @@ fn scale_row(
     if y1 - y0 == 1 {
         for out in out {
             let (x, wide) = next();
-            *out = contrast(if wide == 2 {
+            *out = tone(if wide == 2 {
                 together((apart(above[x]) + apart(above[x + 1]) + HALF) >> 1)
             } else {
                 above[x]
@@ -747,7 +797,7 @@ fn scale_row(
         for out in out {
             let (x, wide) = next();
             let sum = apart(above[x]) + apart(below[x]);
-            *out = contrast(together(if wide == 2 {
+            *out = tone(together(if wide == 2 {
                 (sum + apart(above[x + 1]) + apart(below[x + 1]) + 2 * HALF) >> 2
             } else {
                 (sum + HALF) >> 1
@@ -762,9 +812,9 @@ fn nearest_row(
     pixels: &[u16],
     (sw, sh): (u16, u16),
     (dw, dh): (u16, u16),
-    dy: u16,
-    from: u16,
+    (from, dy): (u16, u16),
     out: &mut [u16],
+    tone: Tone,
 ) {
     let middle =
         |d: u16, s: u16, of: u16| (2 * u32::from(d) + 1) * u32::from(s) / (2 * u32::from(of));
@@ -773,7 +823,7 @@ fn nearest_row(
     let step = (u32::from(sw) << 16) / u32::from(dw);
     let mut x = u32::from(from) * step + step / 2;
     for out in out {
-        *out = contrast(row[(x >> 16) as usize]);
+        *out = tone(row[(x >> 16) as usize]);
         x += step;
     }
 }
@@ -835,7 +885,7 @@ pub fn fit_cover_rows(
         // after it.
         let dy = if grows { dh - 1 - r } else { r };
         let line = &mut line[..usize::from(dw)];
-        scale_row(pixels, (width, height), (dw, dh), dy, 0, line);
+        scale_row(pixels, (width, height), (dw, dh), (0, dy), line, contrast);
         let at = usize::from(dy) * line.len();
         pixels[at..at + line.len()].copy_from_slice(line);
     }
@@ -929,9 +979,9 @@ mod tests {
                 for dy in 0..dh {
                     let from = dy % dw;
                     let mut out = std::vec![0; usize::from(dw - from)];
-                    scale_row(&pixels, (sw, sh), (dw, dh), dy, from, &mut out);
+                    scale_row(&pixels, (sw, sh), (dw, dh), (from, dy), &mut out, contrast);
                     for (dx, &got) in (from..).zip(&out) {
-                        let want = footprint(&pixels, sw, sh, dw, dh, dx, dy);
+                        let want = footprint(&pixels, (sw, sh), (dw, dh), (dx, dy), contrast);
                         assert_eq!(got, want, "{sw} x {sh} in {side}: ({dx}, {dy})");
                     }
                 }
@@ -956,8 +1006,8 @@ mod tests {
                     std::vec![0; usize::from(dw - from)],
                 ];
                 let [a, b] = &mut out;
-                scale_row(&pixels, (sw, sh), (dw, dh), dy, from, a);
-                nearest_row(&pixels, (sw, sh), (dw, dh), dy, from, b);
+                scale_row(&pixels, (sw, sh), (dw, dh), (from, dy), a, contrast);
+                nearest_row(&pixels, (sw, sh), (dw, dh), (from, dy), b, contrast);
                 for (&a, &b) in a.iter().zip(b.iter()) {
                     for (shift, mask) in [(11, 31), (5, 63), (0, 31)] {
                         let (a, b) = (a >> shift & mask, b >> shift & mask);
