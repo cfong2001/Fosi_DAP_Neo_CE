@@ -691,4 +691,33 @@ fn ok_held_on_goes_to_the_player_and_from_the_player_home() {
     assert_eq!(hold(&mut ui, 1000), (Screen::Home, Screen::NowPlaying));
     // The player's own hold goes back, and home.
     assert_eq!(hold(&mut ui, 5000), (Screen::Home, Screen::Home));
+    // A turn after it went back ends the hold.
+    ui.raw(Raw::Down(Button::Ok), 8000, &s);
+    ui.tick(8000 + LONG_PRESS_MS, &s);
+    ui.raw(Raw::Wheel(1), 8500, &s);
+    ui.tick(8000 + FAR_PRESS_MS, &s);
+    assert_ne!(ui.screen(), Screen::NowPlaying);
+}
+
+#[test]
+fn the_cursor_stays_on_its_song_as_tracks_play() {
+    let v = library();
+    let mut s = state(Folder::whole("Music", 0, &v), &[], &[]);
+    s.queue = Folder::whole("Up next", 0, &v);
+    s.playing = Some(playing());
+    let mut ui = Ui::new(0);
+    press(&mut ui, Button::Ok, 0, &s);
+    ui.raw(Raw::Down(Button::Ok), 10, &s);
+    ui.raw(Raw::Wheel(1), 20, &s);
+    ui.raw(Raw::Up(Button::Ok), 30, &s);
+    ui.raw(Raw::Wheel(1), 400, &s);
+    ui.raw(Raw::Wheel(1), 800, &s);
+    ui.tick(900, &s);
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::Queue, 2));
+    s.playing = Some(NowPlaying {
+        track: 99,
+        ..playing()
+    });
+    ui.tick(1000, &s);
+    assert_eq!(ui.level().cursor, 1);
 }

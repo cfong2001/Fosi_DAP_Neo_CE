@@ -932,6 +932,14 @@ impl Ui {
         self.follow_player(now, state);
         let track = state.playing.map(|p| p.track);
         if track != self.track {
+            if self.screen() == Screen::Queue && self.track.is_some() {
+                // The rows moved up, or down after a skip back: the cursor
+                // stays on its song.
+                let back = self.skip.0 < 0 && now.wrapping_sub(self.skip.1) < SKIP_MS;
+                let row = self.level().cursor;
+                let row = if back { row + 1 } else { row.saturating_sub(1) };
+                self.set_cursor(row, state.queue.len, now);
+            }
             self.track = track;
             if self.screen() == Screen::NowPlaying {
                 self.scroll_since = now;
@@ -1581,7 +1589,7 @@ impl Ui {
         let entry = match self.screen() {
             Screen::Queue => {
                 let cursor = usize::from(self.level().cursor);
-                if next || cursor >= state.queued {
+                if next || cursor >= state.queued.min(state.queue.len) {
                     return None;
                 }
                 self.set_cursor(cursor as u16, state.queue.len - 1, now);

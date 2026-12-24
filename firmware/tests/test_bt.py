@@ -255,7 +255,8 @@ def check_dark_link(raw):
     profile drops, and the module's frames and replies still get through (the
     UART runs from the crystal, so no profile changes its divisor; the keys'
     handler empties its 64-byte FIFO every 4 ms while the thread dozes, and
-    the module's longest reply is 40 bytes). A headphone key (CP) pauses."""
+    the module's longest reply is 40 bytes). A headphone key (CP) pauses. Before that,
+    Vol- makes the stream quieter."""
     test_ui.CFG = CFG.rstrip(b'\n') + b'\nscreen-off 5\n'
     volume, _ = test_ui.card()
     make = test_boot.Board
@@ -268,6 +269,19 @@ def check_dark_link(raw):
     dev.laps(7000)
     assert module.linked == DEVICES[0] and module.stream and module.stream[-1][1] == 0x1E, \
         (module.linked, module.stream)
+    # The DAC is in reset, so the volume keys scale the samples themselves.
+    def loudest():
+        start = board.ms
+        dev.laps(1200)
+        words = [w for w, ms in board.played if ms > start]
+        return max(abs((w ^ 1 << 31) - (1 << 31)) for w in words)
+    full, writes = loudest(), len(board.i2c)
+    for _ in range(8):
+        dev.step('press voldown')
+    dev.laps(300)
+    quieter = loudest()
+    assert 0.2 * full < quieter < 0.9 * full, f'eight steps down: {full} to {quieter}'
+    assert len(board.i2c) == writes, 'the volume went to a DAC in reset'
     dev.laps(9000)
     queries = len(sent(module, 'Q'))
     dev.laps(12000)

@@ -172,6 +172,8 @@ impl Gestures {
     pub fn raw(&mut self, raw: Raw, now: u32) -> Option<Input> {
         if let Raw::Wheel(steps) = raw {
             self.spin(steps.signum(), now);
+            // It went back and turns now: not a hold any more.
+            self.held.far = false;
         }
         let held = &mut self.held;
         let shift = held.button == Some(Button::Ok) && (!held.fired || held.chord);

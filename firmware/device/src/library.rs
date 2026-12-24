@@ -1792,23 +1792,19 @@ impl Library {
         self.settings.queue.tracks()
     }
 
-    /// How many tracks play after place `at` of the play order. Before the
-    /// order is up, those queued.
+    /// How many tracks play after place `at` of the play order: none before
+    /// the order is up.
     pub fn after_len(&self, at: usize) -> usize {
         if self.ready && self.resumed.is_none() {
             self.index.order_len().saturating_sub(at + 1)
         } else {
-            self.queued().len()
+            0
         }
     }
 
     /// The library position of track `i` of those.
     pub fn after(&self, at: usize, i: usize) -> Option<usize> {
-        if self.ready && self.resumed.is_none() {
-            self.index.order(at + 1 + i)
-        } else {
-            None
-        }
+        (i < self.after_len(at)).then(|| self.index.order(at + 1 + i))?
     }
 
     /// Puts track `i` after the player's `cursor` before the rest of the
