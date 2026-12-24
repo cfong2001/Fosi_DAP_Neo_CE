@@ -319,10 +319,11 @@ The first two are checked at build time; the third is the caller's to keep (a `D
 ### Where they are stored
 
 `tools/pack.py` takes the final ELF's `.overlay.<name>` sections and writes them into stock module 39's code bytes (`tools/overlays.py`): a header with the window address and the CRC-32 of the module 0 code they were linked with, a directory of name, offset, length and CRC-32, then the code.
+An overlay that does not fit goes after the interface's assets in module 61, which has 41 KB free. Its offset still counts from module 39's first code byte.
 The directory is format version 2, which lists up to 24 overlays (version 1 listed 8).
 The loader refuses any other version, so an older blob does not load; the flash gate refuses it too.
 Module 39 holds stock's ASCII case-folding helpers for stock module 0, which this firmware replaces, so nothing calls it; module 1 loads only modules 2 and 4 and module 8 loads none, and its 138,928 bytes are the largest such region.
-The flash gate's rule 6 accepts module 39 stock, or that blob from its first byte and zeros after it, each overlay inside the window and matching its CRC-32, and the blob's module 0 CRC equal to the image's module 0; its record and data stay stock.
+The flash gate's rule 6 accepts module 39 stock, or that blob from its first byte and zeros after it, each overlay in the blob or after module 61's assets, inside the window and matching its CRC-32, and the blob's module 0 CRC equal to the image's module 0; its record and data stay stock.
 At boot `overlay::open` reads the directory from the package the image booted from, the one whose module 0 is the running code (`package::find_booted`); `load` reads an overlay into the window, checks its CRC-32 and runs it after a barrier.
 
 ### What runs as an overlay
