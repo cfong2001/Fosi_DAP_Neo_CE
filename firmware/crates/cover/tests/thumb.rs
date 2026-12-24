@@ -20,6 +20,18 @@ fn a_slot_keeps_a_cover_or_that_there_is_none() {
     assert_eq!(whose(&[0; 512]), None);
 }
 
+/// What a slot said before covers in Ogg files showed: such an album is
+/// looked at again, and its slot is its own still.
+#[test]
+fn an_old_no_cover_says_nothing() {
+    let mut s = slot(false);
+    s[20] = 0;
+    let crc = neo_cover::cache::crc32(0, &s[..28]);
+    s[28..32].copy_from_slice(&crc.to_le_bytes());
+    assert_eq!(check(&s, &ID), Kept::Nothing);
+    assert_eq!(whose(&s), Some(ID));
+}
+
 #[test]
 fn a_torn_slot_is_a_miss() {
     // Any byte of the header or the pixels.

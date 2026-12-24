@@ -55,7 +55,9 @@ const fn cmd(code: u8, params: &'static [u8]) -> Command {
 /// 120 ms after sleep out and 10 ms after memory write. Memory write takes
 /// no wait: the datasheet sets none.
 /// C6 0x11 is the ST7789V's 57 Hz refresh; with B2's porches of 5 lines
-/// its formula gives 10 MHz / (330 x 522) = 58 Hz.
+/// its formula gives 10 MHz / (330 x 522) = 58 Hz. The `panel-119hz`
+/// feature sends 0 instead, the ST7789V's fastest: 119 Hz by its table,
+/// 10 MHz / (330 x 250) = 121 Hz by the formula.
 pub const INIT: &[Command] = &[
     Command {
         code: 0x11,
@@ -72,7 +74,14 @@ pub const INIT: &[Command] = &[
     cmd(0xC2, &[0x01]),
     cmd(0xC3, &[0x13]),
     cmd(0xC4, &[0x20]),
-    cmd(0xC6, &[0x11]),
+    cmd(
+        0xC6,
+        if cfg!(feature = "panel-119hz") {
+            &[0x00]
+        } else {
+            &[0x11]
+        },
+    ),
     cmd(0xD0, &[0xA4, 0xA1]),
     cmd(0xD6, &[0xA1]),
     cmd(

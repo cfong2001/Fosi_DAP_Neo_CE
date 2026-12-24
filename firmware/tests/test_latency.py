@@ -20,7 +20,7 @@ redraws of the cover and the theater ground) and presses keys:
 
 - a Vol+ tap and a wheel detent: from the key's release (or the phase
   change that completes the detent) to the DAC's volume write on I2C;
-- OK on Now Playing: from the release to the start of the 80 ms fade-out
+- OK on Now Playing: from the release to the start of the 40 ms fade-out
   (silence comes where it ends, and is found there), and again from the release to the first sound;
 - holding Vol+ for the interface's long press: from the moment the hold
   counts as long to the next track's first frame played, found by its
@@ -72,7 +72,7 @@ HANDLER_RESERVE = 1024
 # A sidecar .lrc: 400 lines, one every 100 ms, 23 KiB.
 LRC = ''.join(f'[{i // 600:02d}:{i % 600 / 10:04.1f}0]Line {i}, the words of a song that go on a while\n'
               for i in range(400)).encode()
-LONG_PRESS_MS = 700
+LONG_PRESS_MS = tp.LONG_PRESS_MS
 VOL_UP = 20                         # the ladder's reading for Vol+
 # A pass of the thread that decodes a large cover runs long; the handlers
 # run inside it and count too.

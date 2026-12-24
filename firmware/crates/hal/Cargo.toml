@@ -16,6 +16,9 @@ sd-write = []
 # The panel bus at the ST7789V's shortest write cycle instead of the
 # default, which is never faster than stock (src/panel.rs, Timing).
 fast-panel = []
+# The panel refreshes at 119 Hz instead of stock's 57 (src/panel.rs, INIT).
+# Never run on a player.
+panel-119hz = []
 
 [dependencies]
 neo-core = { path = "../core" }

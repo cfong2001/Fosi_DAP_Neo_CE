@@ -29,7 +29,8 @@ the card in it. Those waits are the audio's: when the next track opens in
 the middle of a full frame, its reads come first and that frame is late.
 The first track here lasts a second, so it happens in about one slide of
 sixteen. With them a frame must take under 20 ms. A page must take at least
-8 frames to slide in, and nothing may underrun once the player is up.
+SLIDE_FRAMES frames to slide in, every one there is time for, and nothing
+may underrun once the player is up.
 
 Needs: ./build.sh (out/neo.img, target/thumbv7m-none-eabi), the core-1
 vectors.
@@ -53,7 +54,15 @@ CFG = b'neo-settings 1\npower-off 0\nrepeat one\nplayer theater\nlast /Horizons/
 NOISE = 'flac_96k_s24_2ch_noise'
 # crates/ui screens.rs SPECTRUM.
 BARS = (12, 268, 216, 44)
-SLIDE_FRAMES = 8
+# crates/ui ui.rs SLIDE_MS, and the frames a page must take to slide in: every
+# one the panel can show. A frame begins every 16 ms (view.rs FRAME_MS), the
+# first of them a frame in. What is left of the way falls off as a cube, so
+# the frames that find a pixel or more of the 240 left are drawn, and one
+# more puts the page to rest. At 120 ms that is 6 and 1; at the 220 ms of
+# before it was 11 and 1.
+FRAME_MS, SLIDE_MS = 16, 120
+SLIDE_FRAMES = sum(240 * (1 - t / SLIDE_MS) ** 3 >= 1 for t in range(FRAME_MS, SLIDE_MS, FRAME_MS)) + 1
+HOLD_MS = test_play.LONG_PRESS_MS + 20
 WITH_CARD = 20.0                    # ms, a frame with the card's waits in it
 
 
@@ -89,9 +98,11 @@ class Walk:
         act()
         self.dev.laps(laps)
         per_ms, ms, drawn = self.board.per_ms, [], []
+        self.begun = []             # when each frame began, in ms
         for cycles, runs in self.dev.frames[first:]:
             end = runs[-1][2]
             card = sum(n for at, n in self.waits if end - cycles <= at < end)
+            self.begun.append((end - cycles) / per_ms)
             ms.append(cycles / per_ms)
             drawn.append((cycles - card) / per_ms)
         self.waits.clear()
@@ -106,8 +117,12 @@ class Walk:
         return ms
 
     def page(self, name, act, late=0):
-        ms = self.during(name, act, late=late)
-        assert len(ms) >= SLIDE_FRAMES, f'{name}: {len(ms)} frames are no slide'
+        self.during(name, act, late=late)
+        # The most frames begun within the time a slide takes.
+        at = self.begun
+        most = max(sum(t <= u < t + SLIDE_MS for u in at) for t in at)
+        print(f'    {most} of them within {SLIDE_MS} ms', flush=True)
+        assert most >= SLIDE_FRAMES, f'{name}: {most} frames in {SLIDE_MS} ms are no slide'
 
     def bars(self):
         x, y, w, h = BARS
@@ -141,9 +156,9 @@ def lists(image, elf):
     w.page('a folder slides in', lambda: dev.ok(60))
     for turn in (1, -1):
         w.during(f'rows scroll, {turn:+}', lambda: [dev.wheel(turn) for _ in range(9)])
-    w.page('back', lambda: dev.ok(720))
-    w.page('back to Music', lambda: dev.ok(720))
-    w.page('back to Home', lambda: dev.ok(720))
+    w.page('back', lambda: dev.ok(HOLD_MS))
+    w.page('back to Music', lambda: dev.ok(HOLD_MS))
+    w.page('back to Home', lambda: dev.ok(HOLD_MS))
     w.end()
 
 

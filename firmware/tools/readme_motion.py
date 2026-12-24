@@ -60,7 +60,7 @@ CLIPS = [
     ('The lock screen drops in', BASE + ['play 1', 'press ok', 'wait 900'],
      press('power', 400) + press('power', 4300)),
     ('Hold OK, tap Vol+ to seek', BASE + ['focus off', 'play 0', 'press ok', 'wait 900'],
-     [(500, 'down ok')] + [e for t in SEEKS for e in press('volup', t)] + [(4000, 'up ok')]),
+     [(750, 'down ok')] + [e for t in SEEKS for e in press('volup', t)] + [(4000, 'up ok')]),
 ]
 
 

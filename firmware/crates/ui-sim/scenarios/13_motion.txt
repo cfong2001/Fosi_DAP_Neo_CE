@@ -17,7 +17,7 @@ wheel 1
 wait 10
 shot motion_rows_scroll
 wait 300
-hold ok 720
+hold ok 370
 shot motion_page_back
 wait 300
 # Into Now Playing: the colours melt from one cover to the next, and the
@@ -55,7 +55,7 @@ shot motion_lock
 # volume in the progress line's place; a skip's cover from the side.
 press power
 wait 400
-hold ok 720
+hold ok 370
 wait 60
 shot motion_cover_shrinks
 wait 400

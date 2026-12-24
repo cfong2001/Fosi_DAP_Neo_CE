@@ -32,8 +32,13 @@ and fails if the fixtures the Rust oracle tests read have drifted.
 A second run starts from a hostile SP inside HIGH_RAM, where module 1 runs,
 to show the reset path takes its own stack instead of trusting the loader's.
 
+NEO_PANEL_C6=0x00 in the environment expects that byte in place of stock's
+0x11 after command C6, here and in every test that boots through boot():
+the one thing release/test-119hz's image sends that stock does not.
+
 Usage: python3 firmware/tests/test_boot.py [image]  (default firmware/out/neo.img)
 """
+import os
 import struct
 import sys
 from pathlib import Path
@@ -48,6 +53,7 @@ from machine import (CORE1_HOLD, ENTRY_VECTOR, GPIO2_DR, HIGH_RAM, OVERLAY_WINDO
 from stock_oracle import FIXTURES, stale_fixtures  # noqa: E402
 import mmc_model  # noqa: E402
 
+PANEL_C6 = int(os.environ.get('NEO_PANEL_C6', '0x11'), 16)
 VOLUME = 'fat32_mbr'
 IMAGES = FIRMWARE / 'crates' / 'fs' / 'tests' / 'images'
 LISTING_MAGIC = b'NEOLIST1'
@@ -61,6 +67,7 @@ POWER_OFF_HOLD_MS = 2000
 UP_LIMIT_MS = 20_000
 UP_SETTLE_MS = 150
 SCREEN_OFF_MS = 30_000      # the settings' default (neo_playback::settings)
+GLIDE_MS, FRAME_MS = 90, 16  # neo_ui::ui
 FADE_MS = 150               # neo_hal::backlight::FADE_MS
 # A pass while the library comes up may hold the EQ design of the first
 # track (test_play's 31 bands take tens of millions of instructions in one
@@ -69,12 +76,16 @@ UP_LAP_LIMIT = 400_000_000
 
 
 def stock_panel_bytes():
-    """The bytes stock's panel init sends through its VOP, in order."""
+    """The bytes stock's panel init sends through its VOP, in order, with
+    PANEL_C6 for its refresh."""
     out = []
     for line in (FIXTURES / 'lcd_init.txt').read_text().splitlines():
         cols = line.split()
         if cols[:1] == ['w'] and int(cols[1], 16) in (0x60070028, 0x6007002C):
             out.append(('c' if int(cols[1], 16) == 0x60070028 else 'd', int(cols[2], 16) & 0xFF))
+    refresh = out.index(('c', 0xC6)) + 1
+    assert out[refresh] == ('d', 0x11), "stock's own refresh"
+    out[refresh] = ('d', PANEL_C6)
     return out
 
 
@@ -201,7 +212,11 @@ def check_inputs(board):
     drawn = [drawn_after(board, WHEEL_A=a, WHEEL_B=b) for a, b in phases]
     assert drawn[0] == 0 and drawn[1] > 0 and drawn[2] == 0 and drawn[3] > 0 \
         and drawn[4:] == [0, 0], f'wheel steps did not redraw the count where expected: {drawn}'
-    idle_laps(board, 3)
+    # The selection glides to its row; then nothing moves.
+    end = board.ms + GLIDE_MS + 2 * FRAME_MS
+    while board.ms < end:
+        board.lap(REDRAW_LIMIT)
+    idle_laps(board, 3 * FRAME_MS)
 
 
 def manifest_root(volume):

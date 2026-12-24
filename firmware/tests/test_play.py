@@ -23,7 +23,7 @@ The image's own underrun count must be zero.
 Then OK pauses and resumes a replay without losing a sample, holding Vol+
 skips, the wheel sets the DAC volume, and the long press stops playback
 with stock's mute and power-down bytes before switching off. A pause, a
-resume fade over 80 ms, a start after a stop ramps the gain over 2 ms
+resume fade over 40 ms, a start after a stop ramps the gain over 2 ms
 (neo_playback::output): the words of a ramp must equal the reference
 scaled by exactly the documented ramp, and every other word must equal
 the reference as given (`match_ramped`).
@@ -232,7 +232,9 @@ def match(played, cursor, expected, fade_rate=None):
 # The output's ramps (crates/playback/src/output.rs): linear in Q24 over
 # RAMP_MS, or over FADE_MS for a pause and a resume, frame k of a fade-out at UNIT - (k + 1) * step and of a fade-in
 # at (k + 1) * step, clamped, step being UNIT over the ramp's frames.
-RAMP_MS, FADE_MS, UNIT = 2, 80, 1 << 24
+RAMP_MS, FADE_MS, UNIT = 2, 40, 1 << 24
+# The hold that makes a press long, for every key but Power (crates/ui input.rs).
+LONG_PRESS_MS = 350
 
 
 def ramp(rate, ms=RAMP_MS):
@@ -472,13 +474,13 @@ def check_controls(clock, refs):
     assert error is None, f'the replayed first file, paused and resumed: {error}'
     assert ramps == 2, f'{ramps} ramps, not the pause\'s two'
     # Holding Vol+ (ladder below 50) for the interface's long press skips
-    # to the file after the cursor; paused first, so the files (each well
-    # under the hold) do not move on by themselves meanwhile.
+    # to the file after the cursor; paused first, so the files (some
+    # shorter than the hold) do not move on by themselves meanwhile.
     press(clock, OK_KEY)
     track = report(board)[1]
     board.ladder = 20
     held = board.ms
-    while board.ms - held < 710:
+    while board.ms - held < LONG_PRESS_MS + 10:
         clock.lap()
     board.ladder = machine.NO_KEY
     clock.lap()
@@ -517,7 +519,7 @@ def check_controls(clock, refs):
     assert tail == MUTE + PCM_MUTE + down, f'power off did not mute and power down as stock: {tail}'
     assert board.word(machine.SOFTRST3) == machine.CORE1_HOLD, 'core 1 not held at power off'
     print('controls: OK replays the queue; a pause and resume inside the first file loses no '
-          'sample (equal to emu.py but for its 80 ms fades); holding Vol+ skips to the next file; '
+          f'sample (equal to emu.py but for its {FADE_MS} ms fades); holding Vol+ skips to the next file; '
           'the wheel sets the DAC volume; the long press mutes, powers the DAC down as stock and '
           'holds core 1')
 

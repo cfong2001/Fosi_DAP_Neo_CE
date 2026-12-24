@@ -1,7 +1,7 @@
 //! Navigation, focus-mode and scroll timing, long presses, the lock,
 //! theater colours and the retained model, through the public API.
 
-use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, Raw};
+use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, POWER_PRESS_MS, Raw};
 use neo_ui::scene::{Paint, Retained, Scene, render};
 use neo_ui::screens::{self, ART, ROW};
 use neo_ui::state::{
@@ -206,7 +206,10 @@ fn pages_lists_and_colours_move_and_come_to_rest() {
     // A step down: the selection sets off from a row above its place, and
     // the first frame already shows it on its way.
     ui.raw(Raw::Wheel(1), 1_000, &s);
-    assert!((-35..-20).contains(&ui.glide(1_000, 36).0));
+    // (a cubic, a 16 ms frame in; its integer steps round toward rest).
+    let rest = (GLIDE_MS - 16) as f32 / GLIDE_MS as f32;
+    let first = f32::from(ui.glide(1_000, 36).0);
+    assert!((first + 36.0 * rest.powi(3)).abs() <= 2.0, "{first}");
     let at: Vec<i16> = (0..GLIDE_MS).map(|t| ui.glide(1_000 + t, 36).0).collect();
     assert!(at.windows(2).all(|w| w[0] <= w[1]), "{at:?}");
     assert_eq!(ui.glide(1_000 + GLIDE_MS, 36), (0, 0));
@@ -495,7 +498,7 @@ fn presses_are_short_until_held_long_enough() {
     );
     g.raw(Raw::Down(Button::Ok), 1_000);
     assert_eq!(g.tick(1_000 + LONG_PRESS_MS - 1), None);
-    assert_eq!(g.holding(1_000 + 350), Some((Button::Ok, 350)));
+    assert_eq!(g.holding(1_000 + 200), Some((Button::Ok, 200)));
     assert_eq!(g.tick(1_000 + LONG_PRESS_MS), Some(Input::Long(Button::Ok)));
     assert_eq!(g.tick(1_000 + 2 * LONG_PRESS_MS), None, "fires once");
     assert_eq!(g.raw(Raw::Up(Button::Ok), 3_000), None, "release is silent");
@@ -516,12 +519,17 @@ fn power_locks_and_its_long_press_toggles_bluetooth_with_an_indicator() {
     );
     ui.raw(Raw::Down(Button::Power), 1_000, &s);
     assert_eq!(ui.power_hold(1_100), None, "a tap shows nothing");
-    assert_eq!(ui.power_hold(1_000 + LONG_PRESS_MS / 2), Some(500));
+    assert_eq!(ui.power_hold(1_000 + POWER_PRESS_MS / 2), Some(500));
     assert_eq!(
-        ui.tick(1_000 + LONG_PRESS_MS, &s),
+        ui.tick(1_000 + POWER_PRESS_MS - 1, &s),
+        None,
+        "Power takes its own time"
+    );
+    assert_eq!(
+        ui.tick(1_000 + POWER_PRESS_MS, &s),
         Some(Command::ToggleBluetooth)
     );
-    assert_eq!(ui.power_hold(1_000 + LONG_PRESS_MS), None);
+    assert_eq!(ui.power_hold(1_000 + POWER_PRESS_MS), None);
     assert_eq!(ui.toast(2_000), Some(neo_ui::ui::Toast::Bluetooth(true)));
     assert_eq!(ui.raw(Raw::Up(Button::Power), 2_000, &s), None);
     assert!(ui.locked(), "the long press does not unlock");

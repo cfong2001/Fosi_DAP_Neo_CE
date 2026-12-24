@@ -9,9 +9,16 @@ use crate::{Field, Source, Tags, le32, read_full};
 pub(crate) trait Bytes<S: Source> {
     fn read(&mut self, src: &mut S, buf: &mut [u8]) -> Result<usize, S::Error>;
     fn skip(&mut self, src: &mut S, n: u64) -> Result<u64, S::Error>;
-    /// Where the next byte comes from: a file offset, or an offset into
-    /// the packet.
-    fn position(&self) -> u64;
+    fn place(&self) -> Place;
+}
+
+/// Where a run's next byte is: a file offset, or in an Ogg packet the
+/// place [`crate::Location::OggBase64`] describes.
+#[derive(Clone, Copy)]
+pub(crate) struct Place {
+    pub page: u64,
+    pub pass: u32,
+    pub offset: u64,
 }
 
 pub(crate) struct Range {
@@ -31,8 +38,12 @@ impl<S: Source> Bytes<S> for Range {
         self.pos += n;
         Ok(n)
     }
-    fn position(&self) -> u64 {
-        self.pos
+    fn place(&self) -> Place {
+        Place {
+            page: 0,
+            pass: 0,
+            offset: self.pos,
+        }
     }
 }
 
@@ -47,7 +58,7 @@ pub(crate) fn comments<S: Source, B: Bytes<S>>(
     scratch: &mut [u8],
     tags: &mut Tags,
     in_file: bool,
-    locate: impl Fn(u64, u64, u32, u64) -> Location,
+    locate: impl Fn(Place, u64, u32, u64) -> Location,
 ) -> Result<(), S::Error> {
     let mut word = [0u8; 4];
     if bytes.read(src, &mut word)? < 4 {
@@ -62,7 +73,7 @@ pub(crate) fn comments<S: Source, B: Bytes<S>>(
             return Ok(());
         }
         let len = u64::from(le32(&word));
-        let start = bytes.position();
+        let start = bytes.place();
         let n = bytes.read(src, crate::prefix(scratch, len))?;
         if let Some(eq) = scratch[..n].iter().position(|&b| b == b'=') {
             let (key, value) = (&scratch[..eq], &scratch[eq + 1..n]);
@@ -70,12 +81,11 @@ pub(crate) fn comments<S: Source, B: Bytes<S>>(
                 let mut header = [0u8; 384];
                 let got = base64(&value[..value.len().min(512)], &mut header);
                 if let Some((picture_type, mime, skip, data_len)) = picture_header(&header[..got]) {
-                    let location = locate(
-                        start + eq as u64 + 1,
-                        len - eq as u64 - 1,
-                        skip as u32,
-                        data_len,
-                    );
+                    let value = Place {
+                        offset: start.offset + eq as u64 + 1,
+                        ..start
+                    };
+                    let location = locate(value, len - eq as u64 - 1, skip as u32, data_len);
                     tags.offer_cover(Cover {
                         mime,
                         picture_type,
@@ -87,7 +97,7 @@ pub(crate) fn comments<S: Source, B: Bytes<S>>(
                     || key.eq_ignore_ascii_case(b"UNSYNCEDLYRICS"))
             {
                 tags.offer_lyrics(crate::Lyrics {
-                    offset: start + eq as u64 + 1,
+                    offset: start.offset + eq as u64 + 1,
                     len: len - eq as u64 - 1,
                     synced: false,
                     encoding: 3,
@@ -130,8 +140,8 @@ pub fn read_flac<S: Source>(
                     scratch,
                     tags,
                     true,
-                    |offset, text_len, skip, len| Location::Base64 {
-                        offset,
+                    |at, text_len, skip, len| Location::Base64 {
+                        offset: at.offset,
                         text_len,
                         skip,
                         len,

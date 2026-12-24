@@ -324,16 +324,21 @@ pub enum Toast {
     Volume,
 }
 
+/// The interface redraws at most this often without an input: 62.5 frames
+/// a second, at or above the panel's own 58 Hz refresh (`neo_hal::panel`,
+/// INIT), or 125 with the `panel-119hz` feature.
+pub const FRAME_MS: u32 = if cfg!(feature = "panel-119hz") { 8 } else { 16 };
+
 /// How long a page takes to slide in, a list's selection to glide to its
 /// row, the player's colours to melt into the next cover's and a toast to
 /// drop in.
-pub const SLIDE_MS: u32 = 220;
+pub const SLIDE_MS: u32 = 120;
 /// Then the frame at rest is drawn as quickly as those before it, and the
 /// next one draws the cover finely: a frame and a half.
-const SETTLE_MS: u32 = 24;
-pub const GLIDE_MS: u32 = 130;
+const SETTLE_MS: u32 = FRAME_MS * 3 / 2;
+pub const GLIDE_MS: u32 = 90;
 pub const MELT_MS: u32 = 450;
-pub const DROP_MS: u32 = 160;
+pub const DROP_MS: u32 = 100;
 /// The seek of OK held with Vol+ or Vol- on Now Playing, seconds, and from
 /// the fourth press within [`SEEK_RUN_MS`] of the last on.
 pub const SEEK_S: i16 = 10;
@@ -345,8 +350,7 @@ const SKIP_MS: u32 = 3_000;
 /// How far into a move that starts at `since` the frame at `now` is. It
 /// starts a frame in, so the first frame after an input already moves.
 fn moved(now: u32, since: u32) -> u32 {
-    const FRAME: u32 = 16;
-    now.wrapping_sub(since).saturating_add(FRAME)
+    now.wrapping_sub(since).saturating_add(FRAME_MS)
 }
 
 /// What is left of a move of `of` ms at `t`, 0..=256, slowing to its end
@@ -801,7 +805,8 @@ impl Ui {
     pub fn power_hold(&self, now: u32) -> Option<u16> {
         match self.gestures.holding(now) {
             Some((Button::Power, held)) if held >= HOLD_HINT_MS => Some(
-                (held.min(crate::input::LONG_PRESS_MS) * 1000 / crate::input::LONG_PRESS_MS) as u16,
+                (held.min(crate::input::POWER_PRESS_MS) * 1000 / crate::input::POWER_PRESS_MS)
+                    as u16,
             ),
             _ => None,
         }
