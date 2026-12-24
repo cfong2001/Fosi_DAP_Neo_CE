@@ -13,6 +13,10 @@ crates/cover/src/sleeve.rs, crates/ui/src/shelf.rs).
    card. An album opens with its cover over its tracks and plays, the player's
    own cover comes back, and going back finds the album and the shelf.
 
+3. Beside them, in a process of its own: the shelf slides in, goes one album
+   along, runs and comes back, and an album opens and closes. Every frame
+   takes under 16.67 ms, as tests/test_motion.py counts it.
+
 No case has an underrun.
 
 Needs: ./build.sh --shelf (out/shelf.img, target/shelf/core1), the core-1
@@ -20,6 +24,7 @@ vectors, Pillow and fsck.fat.
 
 Usage: python3 firmware/tests/test_shelf.py [SHOTS]   (a folder for pictures)
 """
+import multiprocessing
 import struct
 import sys
 import time
@@ -31,8 +36,11 @@ sys.path.insert(0, str(FIRMWARE / 'tests'))
 import test_albums as ta  # noqa: E402
 import test_boot  # noqa: E402
 import test_lists as tl  # noqa: E402
+import test_motion as tm  # noqa: E402
 import test_settings_write as tw  # noqa: E402
 
+IMAGE = FIRMWARE / 'out' / 'shelf.img'
+ELF = FIRMWARE / 'target' / 'shelf' / 'thumbv7m-none-eabi' / 'release' / 'neo-device'
 COUNT = len(ta.NAMES)
 BARE = (ta.BARE, ta.PNG)
 SECTORS, COVER, SPINE = 22, 144 * 144 // 2, 448
@@ -158,13 +166,35 @@ def rebuilt(raw, blocks, total, was):
           f'last detent, and {back} ms after going back; 0 underruns', flush=True)
 
 
+def moves():
+    blocks, total = ta.card(tm.CFG.replace(b'/Horizons/01 Ember.flac', b'/MUSIC/A.FLA'))
+    w = tm.Walk(IMAGE, ELF, volume=(lambda lba: blocks.get(lba, bytes(512)), total))
+    dev = w.dev
+    dev.wheel(1)
+    dev.ok(60)
+    dev.laps(300)
+    dev.wheel(1)
+    w.page('the shelf slides in', lambda: dev.ok(60))
+    dev.laps(1500)                  # the covers are made
+    w.during('one along', lambda: dev.wheel(1))
+    w.during('it runs', lambda: [dev.wheel(1) for _ in range(9)])
+    w.during('and back', lambda: [dev.wheel(-1) for _ in range(6)])
+    w.during('an album opens', lambda: dev.ok(60))
+    w.during('and closes', lambda: dev.ok(tm.HOLD_MS))
+    w.end()
+
+
 def main():
     started = time.monotonic()
     if len(sys.argv) > 1:
         Player.shots = sys.argv[1]
-    raw = (FIRMWARE / 'out' / 'shelf.img').read_bytes()
+    moving = multiprocessing.Process(target=moves)
+    moving.start()
+    raw = IMAGE.read_bytes()
     blocks, total, slots = first_time(raw)
     rebuilt(raw, blocks, total, slots)
+    moving.join()
+    assert moving.exitcode == 0, 'the shelf does not move as it should'
     print(f'test_shelf: passed; {time.monotonic() - started:.0f} s')
 
 

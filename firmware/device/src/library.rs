@@ -1349,7 +1349,12 @@ impl Library {
                 if !census.step(vol, CENSUS_STEP) {
                     return Up::Busy;
                 }
-                let counts = census.counts();
+                let mut counts = census.counts();
+                // The other image's covers have slots of another size, and its
+                // region is too small for these: a new index.
+                if cfg!(feature = "shelf") {
+                    counts.fingerprint ^= thumb::SLOT as u64;
+                }
                 self.listing.ms[2] = crate::board::now_ms();
                 if !matches!(self.job, Job::Check(_)) {
                     self.begin(counts, true);

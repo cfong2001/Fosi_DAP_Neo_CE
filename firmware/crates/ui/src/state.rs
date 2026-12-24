@@ -327,10 +327,23 @@ pub enum Small<'a> {
 pub trait Covers {
     fn small(&self, row: usize) -> Small<'_>;
 
+    /// What the shelf asks of the row at every frame, once it is known.
+    fn spot(&self, _row: usize) -> Option<Spot> {
+        None
+    }
+
     /// The row's cover for the shelf, as far as it is known.
     fn sleeve(&self, _row: usize) -> Option<Sleeve<'_>> {
         None
     }
+}
+
+/// An album's place on the shelf.
+#[derive(Clone, Copy, Debug)]
+pub struct Spot {
+    pub initial: Initial,
+    /// The track playing is from it.
+    pub plays: bool,
 }
 
 /// An album on the shelf (`neo_core::tile::SLEEVE`).

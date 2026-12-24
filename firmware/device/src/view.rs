@@ -1205,7 +1205,12 @@ impl Model {
                 usb_audio: crate::usb::audio_counts(),
                 ..self.check
             },
-            volume: if bt.on() { s.bt_volume } else { s.volume }.min(neo_ui::state::VOLUME_MAX),
+            // Until headphones connect, the DAC plays.
+            volume: match bt.link {
+                Link::Connected => s.bt_volume,
+                _ => s.volume,
+            }
+            .min(neo_ui::state::VOLUME_MAX),
             sleep_min: sleep_left(crate::board::now_ms()),
             spectrum: self.levels.now,
         }

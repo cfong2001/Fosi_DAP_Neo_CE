@@ -1119,6 +1119,15 @@ impl neo_ui::state::Covers for Sim {
         }
     }
 
+    fn spot(&self, row: usize) -> Option<neo_ui::state::Spot> {
+        let name = self.entries.get(row)?.label();
+        let plays = self.playing.and_then(|t| self.tracks[t].album);
+        Some(neo_ui::state::Spot {
+            initial: neo_ui::state::Initial::of_utf8(name),
+            plays: plays == Some(name),
+        })
+    }
+
     fn sleeve(&self, row: usize) -> Option<Sleeve<'_>> {
         self.record((*self.grid.as_ref()?.get(row)?)?)
     }

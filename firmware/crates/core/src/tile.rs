@@ -4,8 +4,8 @@
 //!
 //! The picture is 18 x 18 blocks of 4 x 4 pixels, row by row, 8 bytes each:
 //! two RGB565 colours, then 2 bits a pixel, row by row from the lowest,
-//! that take the first colour (0), the second (1), or a third (2) or two
-//! thirds (3) of the way from the first to the second.
+//! that take the first colour (0), the second (1), or three (2) or five (3)
+//! eighths of the way from the first to the second.
 
 /// Pixels on a side.
 pub const SIDE: usize = 72;
@@ -20,13 +20,32 @@ fn whole([r, g, b]: [i32; 3]) -> u16 {
     (r << 11 | g << 5 | b) as u16
 }
 
-/// The four colours a block's pixels choose from.
+/// A colour's parts with room between them, so that one sum or product
+/// works on all three: green at 21, red at 11, blue at 0.
+const SPREAD: u32 = 0x07E0_F81F;
+/// Half of 8 in each part.
+const HALF: u32 = 4 << 21 | 4 << 11 | 4;
+
+fn spread(c: u16) -> u32 {
+    (u32::from(c) | u32::from(c) << 16) & SPREAD
+}
+
+fn packed(c: u32) -> u16 {
+    (c | c >> 16) as u16
+}
+
+/// The four colours a block's pixels choose from, with `shade` of 32 of
+/// their light.
 #[inline(always)]
-fn choices(a: u16, b: u16) -> [u16; 4] {
-    let (x, y) = (parts(a), parts(b));
-    let mix = |i: usize, j: i32| (x[i] * (3 - j) + y[i] * j + 1) / 3;
-    let at = |j: i32| whole([mix(0, j), mix(1, j), mix(2, j)]);
-    [a, b, at(1), at(2)]
+fn choices(a: u16, b: u16, shade: u32) -> [u16; 4] {
+    let (x, y) = (spread(a), spread(b));
+    let mix = |c: u32| (c + HALF) >> 3 & SPREAD;
+    let four = [x, y, mix(5 * x + 3 * y), mix(3 * x + 5 * y)];
+    if shade == 32 {
+        [a, b, packed(four[2]), packed(four[3])]
+    } else {
+        four.map(|c| packed((c * shade) >> 5 & SPREAD))
+    }
 }
 
 /// Pixel (x, y) of the tile a `w` x `h` picture makes: its middle square,
@@ -100,7 +119,7 @@ pub fn encode_square(pixels: &[u16], (w, h): (usize, usize), row: usize, out: &m
             whole(core::array::from_fn(|c| lo[c] + inset[c])),
             whole(core::array::from_fn(|c| hi[c] - inset[c])),
         );
-        let four = choices(a, b).map(parts);
+        let four = choices(a, b, 32).map(parts);
         let mut bits = 0u32;
         for (i, p) in px.iter().enumerate() {
             let off = |q: &[i32; 3]| {
@@ -149,8 +168,8 @@ pub const ROWS: usize = BLOCKS;
 /// of pixels: mixing them is most of the work.
 pub struct Colours {
     row: usize,
-    /// Of 256, how much of its light each colour keeps.
-    shade: u16,
+    /// Of 32, how much of its light each colour keeps.
+    shade: u32,
     four: [[u16; 4]; WIDEST],
 }
 
@@ -165,21 +184,23 @@ impl Colours {
     pub fn shaded(shade: u16) -> Self {
         Colours {
             row: usize::MAX,
-            shade,
+            shade: u32::from(shade.min(256)) >> 3,
             four: [[0; 4]; WIDEST],
         }
     }
 }
 
 /// Pixels from `x` on of the tile's row `y`, as many as `out` holds.
-/// `colours` starts as its default and stays with one tile.
+/// `colours` starts as its default and stays with one tile, `x` and width.
 #[inline]
 pub fn row(tile: &[u8], y: usize, x: usize, colours: &mut Colours, out: &mut [u16]) {
     row_of(tile, BLOCKS, y, x, colours, out);
 }
 
-/// As [`row`], of a picture `across` blocks wide.
-#[inline]
+/// As [`row`], of a picture `across` blocks wide. No closure or iterator
+/// adapter is left in its loops: the device inlines next to nothing, and
+/// this runs for every pixel of every cover that moves.
+#[inline(never)]
 pub fn row_of(
     tile: &[u8],
     across: usize,
@@ -188,45 +209,51 @@ pub fn row_of(
     colours: &mut Colours,
     out: &mut [u16],
 ) {
-    let blocks = tile[y / 4 * across * 8..][..across * 8].chunks_exact(8);
+    let first = x / 4;
+    let blocks = &tile[(y / 4 * across + first) * 8..(y / 4 + 1) * across * 8];
     if colours.row != y / 4 {
         colours.row = y / 4;
-        for (four, b) in colours.four.iter_mut().zip(blocks.clone()) {
-            let end = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
-            *four = choices(end(0), end(2));
-            if colours.shade < 256 {
-                let s = i32::from(colours.shade);
-                *four = four.map(|c| whole(parts(c).map(|v| (v * s) >> 8)));
-            }
+        let shown = (x % 4 + out.len()).div_ceil(4);
+        for (four, b) in colours
+            .four
+            .iter_mut()
+            .zip(blocks.chunks_exact(8))
+            .take(shown)
+        {
+            let (a, b) = (
+                u16::from_le_bytes([b[0], b[1]]),
+                u16::from_le_bytes([b[2], b[3]]),
+            );
+            *four = choices(a, b, colours.shade);
         }
     }
-    let mut blocks = blocks.zip(&colours.four).skip(x / 4);
-    let four_of = |(b, four): (&[u8], &[u16; 4])| {
-        let bits = usize::from(b[4 + y % 4]);
-        [
-            four[bits & 3],
-            four[bits >> 2 & 3],
-            four[bits >> 4 & 3],
-            four[bits >> 6 & 3],
-        ]
-    };
+    let line = 4 + y % 4;
     // The end of a block that `x` is inside of, then whole blocks.
-    let mut out = out;
-    if !x.is_multiple_of(4)
-        && let Some(block) = blocks.next()
-    {
-        let px = four_of(block);
-        let n = (4 - x % 4).min(out.len());
-        let (head, rest) = out.split_at_mut(n);
-        head.copy_from_slice(&px[x % 4..][..n]);
-        out = rest;
+    let head = ((4 - x % 4) % 4).min(out.len());
+    let (start, rest) = out.split_at_mut(head);
+    let mut k = 0;
+    if head > 0 {
+        let bits = usize::from(blocks[line]) >> (2 * (x % 4));
+        for (i, to) in start.iter_mut().enumerate() {
+            *to = colours.four[0][bits >> (2 * i) & 3];
+        }
+        k = 1;
     }
-    for (to, block) in out.chunks_mut(4).zip(blocks) {
-        let px = four_of(block);
-        if let Ok(to) = <&mut [u16; 4]>::try_from(&mut *to) {
-            *to = px;
-        } else {
-            to.copy_from_slice(&px[..to.len()]);
+    let mut whole = rest.chunks_exact_mut(4);
+    for to in &mut whole {
+        let bits = usize::from(blocks[k * 8 + line]);
+        let four = &colours.four[k];
+        to[0] = four[bits & 3];
+        to[1] = four[bits >> 2 & 3];
+        to[2] = four[bits >> 4 & 3];
+        to[3] = four[bits >> 6 & 3];
+        k += 1;
+    }
+    let tail = whole.into_remainder();
+    if !tail.is_empty() {
+        let bits = usize::from(blocks[k * 8 + line]);
+        for (i, to) in tail.iter_mut().enumerate() {
+            *to = colours.four[k][bits >> (2 * i) & 3];
         }
     }
 }

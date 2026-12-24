@@ -78,11 +78,16 @@ pub struct Level(i32);
 impl Level {
     pub const FULL: Level = Level(UNIT);
 
-    /// The gain (Q24) `steps` half decibels down, 0 from 115 on (muted).
+    /// At `gain` at once, before anything is heard at it.
+    pub fn at(gain: i32) -> Self {
+        Level(gain)
+    }
+
+    /// The gain (Q24) `steps` half decibels down, 0 for the DAC's mute, 255.
     pub fn gain(steps: u8) -> i32 {
         /// Half a decibel down, Q32.
         const HALF_DB: u64 = 4_054_711_172;
-        if steps >= 115 {
+        if steps == u8::MAX {
             return 0;
         }
         (0..steps).fold(UNIT as u64, |g, _| (g * HALF_DB) >> 32) as i32
@@ -497,7 +502,7 @@ mod tests {
     #[test]
     fn a_level_is_half_a_decibel_a_step_and_moves_without_a_jump() {
         assert_eq!(Level::gain(0), UNIT);
-        assert_eq!(Level::gain(115), 0);
+        assert_eq!(Level::gain(255), 0);
         for steps in 1..115 {
             let db = 20.0 * (f64::from(Level::gain(steps)) / f64::from(UNIT)).log10();
             assert!((db + f64::from(steps) / 2.0).abs() < 0.01, "{steps}: {db}");

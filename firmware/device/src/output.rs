@@ -166,6 +166,9 @@ impl Rising {
 /// in .bss), or a hold.
 /// The gain the interrupt puts on the words, Q24 ([`feed::Level`]).
 static LEVEL: AtomicI32 = AtomicI32::new(0);
+/// The output changed: its level counts from the first word, not by a ramp
+/// from the other's.
+static ROUTED: AtomicBool = AtomicBool::new(false);
 static WANT: AtomicU8 = AtomicU8::new(Want::Play as u8);
 /// Words in the two halves that came from the queue, not padding.
 static IN_RING: AtomicU32 = AtomicU32::new(0);
@@ -247,8 +250,11 @@ pub fn refill() {
             _ => Want::Play,
         };
         let filled = feed.fill(words, &STAGED, want);
-        ring.level
-            .apply(words, feed.width(), LEVEL.load(Ordering::Relaxed));
+        let level = LEVEL.load(Ordering::Relaxed);
+        if ROUTED.swap(false, Ordering::Relaxed) {
+            ring.level = feed::Level::at(level);
+        }
+        ring.level.apply(words, feed.width(), level);
         filled
     };
     ring.real[done] = filled.words as u32;
@@ -427,6 +433,7 @@ impl Output {
         self.bluetooth = bluetooth;
         core::mem::swap(&mut self.volume, &mut self.other);
         self.level();
+        ROUTED.store(true, Ordering::Relaxed);
         if bluetooth {
             if self.dac_up {
                 let _ = dac::mute(&mut self.bus, true);

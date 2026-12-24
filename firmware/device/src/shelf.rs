@@ -18,9 +18,9 @@
 use neo_core::tile::{self, SLEEVE, SLEEVE_BYTES, SPINE_BYTES};
 use neo_cover::cache::{Identity, crc32};
 use neo_cover::sleeve::{self, COVER_BYTES, Head};
-use neo_ui::state::{Cover, Covers, Sleeve, Small};
+use neo_ui::state::{Cover, Covers, Initial, Initials, Sleeve, Small, Spot};
 
-use super::{COVER_SIDE, DECODE, Job, Picture, Place, View, cover_bytes};
+use super::{COVER_SIDE, DECODE, Job, Picture, Place, Snap, View, cover_bytes};
 use crate::library;
 
 /// Spines held, those of consecutive rows: row `r`'s is in place
@@ -67,6 +67,8 @@ struct Album {
     crc: u32,
     /// The number the cover came under.
     serial: u32,
+    /// Its number in the catalog, and its name's initial.
+    id: Option<(u16, Initial)>,
 }
 
 const UNKNOWN: Album = Album {
@@ -76,6 +78,7 @@ const UNKNOWN: Album = Album {
     state: State::Coming,
     crc: 0,
     serial: 0,
+    id: None,
 };
 
 /// A cover on its way from its track to sleeve `to`, and the slot it gets.
@@ -100,8 +103,10 @@ struct Store {
 
 pub struct Tiles {
     on: bool,
-    /// The list and the changes of the card's lists it is of.
-    list: (Place, u32),
+    /// The list it is of.
+    list: Place,
+    /// The album of the track playing.
+    plays: Option<u16>,
     albums: [Album; SPINES],
     /// The row each sleeve holds.
     sleeves: [u16; SLEEVES],
@@ -132,7 +137,8 @@ fn shelf_of(place: Place) -> Option<(Place, Option<u16>)> {
 impl Tiles {
     pub const OFF: Self = Self {
         on: false,
-        list: (Place::Folder(0), 0),
+        list: Place::Folder(0),
+        plays: None,
         albums: [UNKNOWN; SPINES],
         sleeves: [NO; SLEEVES],
         from: 0,
@@ -228,6 +234,14 @@ impl Covers for Tiles {
         Small::Coming
     }
 
+    fn spot(&self, row: usize) -> Option<Spot> {
+        let (id, initial) = self.album(u16::try_from(row).ok()?).id?;
+        Some(Spot {
+            initial,
+            plays: self.plays == Some(id),
+        })
+    }
+
     fn sleeve(&self, row: usize) -> Option<Sleeve<'_>> {
         let row = u16::try_from(row).ok()?;
         let album = self.album(row);
@@ -277,10 +291,7 @@ impl View {
         let shelf = shelf_of(self.m.browser.place)
             .filter(|_| self.ui.screen() == neo_ui::Screen::Browse && !self.ui.locked());
         let on = shelf.is_some();
-        let list = (
-            shelf.map_or(self.m.tiles.list.0, |s| s.0),
-            self.m.changes,
-        );
+        let list = shelf.map_or(self.m.tiles.list, |s| s.0);
         if on != self.m.tiles.on || on && list != self.m.tiles.list {
             self.m.job = None;
             if on {
@@ -302,18 +313,25 @@ impl View {
             None => {
                 let len = self.m.browser.len(library::get().index()) as u16;
                 let cursor = self.ui.level().cursor;
-                // Halfway from where the shelf stands to where it goes.
-                let behind = self.ui.shelf_behind(crate::board::now_ms()) / 512;
+                // Where the shelf stands, on its way to the cursor.
+                let behind = self.ui.shelf_behind(crate::board::now_ms()) / 256;
                 let middle = (i32::from(cursor) - behind).clamp(0, i32::from(len.max(1)) - 1);
                 let from = (middle - SPINES as i32 / 2).min(i32::from(len) - SPINES as i32);
                 let from = from.max(0) as u16;
                 (from, len.min(from + SPINES as u16), middle as u16)
             }
         };
+        let library = library::get();
         let tiles = &mut self.m.tiles;
+        tiles.plays = library
+            .position_at(Snap::take().place)
+            .and_then(|p| library.index().album_of(p));
         (tiles.from, tiles.to, tiles.middle) = (from, to, middle);
         // A cover that is no longer wanted waits for its next turn.
-        if tiles.making.as_ref().is_some_and(|m| !tiles.wanted(m.row)) {
+        // Nor does the album in the middle wait for another's.
+        let waits = tiles.album(middle).state == State::Coming;
+        let gone = |m: &Making| !tiles.wanted(m.row) || waits && m.row != middle;
+        if tiles.making.as_ref().is_some_and(gone) {
             tiles.making = None;
             self.m.job = None;
         }
@@ -410,20 +428,26 @@ impl View {
     /// first track.
     #[inline(never)]
     fn album_find(&mut self, row: u16) {
-        let found = neo_rt::engine(|| {
-            let album = self.m.browser.album_row(row.into())?;
-            library::get().album_cover(album.id)
-        });
-        let none = Album {
+        let album = neo_rt::engine(|| self.m.browser.album_row(row.into()));
+        let was = self.m.tiles.album(row);
+        let known = Album {
             row,
+            id: album.map(|a| (a.id, self.m.browser.initial(row.into()))),
+            ..was
+        };
+        // Its letter and its mark stand while its cover is on its way.
+        self.m.tiles.albums[usize::from(row) % SPINES] = known;
+        let found = album.and_then(|a| neo_rt::engine(|| library::get().album_cover(a.id)));
+        let none = Album {
             state: State::None,
-            ..UNKNOWN
+            slot: NO,
+            ..known
         };
         let Some((track, id)) = found else {
             self.m.tiles.know(none);
             return;
         };
-        let again = self.m.tiles.album(row).state == State::Some;
+        let again = was.state == State::Some;
         let mut sector = [0u8; 512];
         let mut free = None;
         for way in 0..sleeve::WAYS {
@@ -442,12 +466,11 @@ impl View {
                     // SAFETY: COVER's only borrow: no frame is being drawn.
                     unsafe { spine_at(row) }.copy_from_slice(sleeve::spine(&sector));
                     self.m.tiles.know(Album {
-                        row,
                         slot,
                         ground,
                         state: State::Some,
                         crc,
-                        serial: 0,
+                        ..known
                     });
                     return;
                 }
@@ -467,7 +490,10 @@ impl View {
             let from = SLEEVES_AT + k * COVER_BYTES;
             // SAFETY: COVER's only borrow: no frame is being drawn.
             let bytes = unsafe { cover_bytes() };
-            bytes.copy_within(from..from + COVER_BYTES, SLEEVES_AT + (1 - to) * COVER_BYTES);
+            bytes.copy_within(
+                from..from + COVER_BYTES,
+                SLEEVES_AT + (1 - to) * COVER_BYTES,
+            );
             tiles.sleeves[1 - to] = tiles.middle;
         }
         tiles.sleeves[to] = NO;
@@ -507,13 +533,7 @@ impl View {
         if made == Some(true) && *row < SLEEVE {
             return true;
         }
-        let ground = Cover::new(
-            *width,
-            *height,
-            &pixels[..size.0 * size.1],
-            0,
-        )
-        .ground();
+        let ground = Cover::new(*width, *height, &pixels[..size.0 * size.1], 0).ground();
         self.m.job = None;
         self.made((made == Some(true)).then_some(ground), true);
         true
@@ -566,8 +586,8 @@ impl View {
         }
         #[cfg(feature = "read-only")]
         let _ = (keep, m.id);
+        let known = tiles.album(m.row);
         tiles.know(Album {
-            row: m.row,
             slot: NO,
             ground: ground.unwrap_or(0),
             state: if ground.is_some() {
@@ -576,7 +596,7 @@ impl View {
                 State::None
             },
             crc,
-            serial: 0,
+            ..known
         });
     }
 
@@ -602,8 +622,8 @@ impl View {
         } else {
             bytes[512 * (i - 1)..].first_chunk()
         };
-        let kept = block
-            .is_some_and(|b| neo_rt::engine(|| library::get().sleeve_write(st.slot, i, b)));
+        let kept =
+            block.is_some_and(|b| neo_rt::engine(|| library::get().sleeve_write(st.slot, i, b)));
         st.done += 1;
         if kept && st.done < sleeve::SECTORS {
             self.m.tiles.store = Some(st);

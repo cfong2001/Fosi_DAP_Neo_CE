@@ -13,7 +13,7 @@ use crate::scene::{Align, Buf, Label, Overflow, Paint, Scene};
 use crate::screens::{
     Badge, ListCtx, Palette, ROW, Row, list, part_way, status_icons, text, theater,
 };
-use crate::state::{AppState, Grid, Record, Sleeve};
+use crate::state::{AppState, Grid, Record, Sleeve, Spot};
 use crate::text::{Face, Fonts};
 use crate::ui::{Screen, Ui, scroll_offset};
 
@@ -119,6 +119,7 @@ pub fn draw<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, covers: Gr
         cover: COVER + (RUNNING - COVER) * running / 256,
     };
     let sleeve = |i: i32| covers.0.sleeve(i as usize);
+    let spot = |i: i32| covers.0.spot(i as usize);
     let (low, part) = (at >> 8, at & 255);
     let p = ground(covers, at, len);
     scene.push(Rect::new(0, 0, WIDTH, HEIGHT), Paint::Fill(p.bg));
@@ -144,8 +145,8 @@ pub fn draw<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, covers: Gr
 
     // The gap before an album, wider where a new initial starts.
     let starts = |i: i32| -> Option<Initial> {
-        let own = library.initial(i as usize);
-        (i > 0 && own != library.initial(i as usize - 1)).then_some(own)
+        let own = spot(i)?.initial;
+        (i > 0 && own != spot(i - 1)?.initial).then_some(own)
     };
     let gap = |i: i32| if starts(i).is_some() { GAP + PART } else { GAP };
     let mut put = |i: i32, x: i32| {
@@ -157,7 +158,7 @@ pub fn draw<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, covers: Gr
             open: line.open(i),
         };
         let from = (i == cursor).then_some(shut).filter(|&s| s > 0);
-        album(scene, i as usize, sleeve(i), (&place, from), state, &p);
+        album(scene, sleeve(i), spot(i), (&place, from), &p);
         if let Some(c) = starts(i).and_then(|c| c.letter()) {
             let y = MIDDLE - TALL as i16 / 2 - 22;
             // Clear of the open cover, which is taller.
@@ -225,10 +226,9 @@ pub fn draw<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, covers: Gr
 
 fn album<'a>(
     scene: &mut Scene<'a>,
-    i: usize,
     sleeve: Option<Sleeve<'a>>,
+    spot: Option<Spot>,
     (place, from): (&Place, Option<i32>),
-    state: &AppState<'a>,
     p: &Palette,
 ) {
     let tall = TALL + (COVER - TALL) * place.open / 256;
@@ -238,9 +238,7 @@ fn album<'a>(
         return;
     }
     let window = from.map_or(window, |left| part_way(window, RECORD, left));
-    let plays = state.playing.and_then(|n| n.album);
-    let own = state.library.entry(i).map(|e| e.label());
-    if plays.is_some() && plays == own {
+    if spot.is_some_and(|s| s.plays) {
         let mark = Rect::new(window.x + window.w / 2 - 2, window.bottom() + 6, 4, 4);
         scene.push(mark, Paint::Fill(p.fg));
     }
@@ -254,7 +252,7 @@ fn album<'a>(
     let Some(s) = sleeve else {
         // No cover: a sleeve in the shelf's own colour, its initial on it.
         scene.push(window, Paint::Fill(p.panel));
-        if let Some(c) = state.library.initial(i).letter()
+        if let Some(c) = spot.and_then(|s| s.initial.letter())
             && window.w > 40
         {
             let area = Rect::new(window.x, MIDDLE - 10, window.w, 20);
