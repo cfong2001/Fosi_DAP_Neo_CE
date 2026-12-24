@@ -34,7 +34,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 /// The short ramp: long enough not to click.
 pub const RAMP_MS: u32 = 2;
 /// A pause's and a resume's fade, heard as one.
-pub const FADE_MS: u32 = 80;
+pub const FADE_MS: u32 = 40;
 /// The most a skip's fade-out takes; the output keeps about as much queued.
 pub const SKIP_MS: u32 = 20;
 /// Full gain, Q24.
@@ -543,29 +543,45 @@ mod tests {
         let s: Staging<1024> = Staging::new();
         let w = 0x4000_0000;
         s.push(1024, |_| w);
-        // 1 kHz: a frame a millisecond, 80 of them.
+        // 1 kHz: a frame a millisecond.
+        const FADE: usize = FADE_MS as usize;
         let mut feed = Feed::new(Width::Word24, 1000, &s);
         let mut half = [0u32; 200];
         feed.fill(&mut half, &s, Want::Pause);
         let left: Vec<u32> = half.iter().step_by(2).copied().collect();
         assert!(
-            left[..80].windows(2).all(|p| p[0] > p[1]),
+            left[..FADE].windows(2).all(|p| p[0] > p[1]),
             "falls all the way"
         );
-        assert!(left[78] > 0 && left[79..].iter().all(|&v| v == 0));
-        assert_eq!(left[39] >> 28, 1, "half way at 40 ms: {:#x}", left[39]);
-        assert_eq!(s.len(), 1024 - 160, "held frames stay queued");
-        let mut back = [0u32; 80];
+        assert!(left[FADE - 2] > 0 && left[FADE - 1..].iter().all(|&v| v == 0));
+        // No step of it is more than a frame's share, so nothing clicks.
+        let share = w / FADE as u32 + 0x100;
+        assert!(w - left[0] <= share);
+        assert!(left.windows(2).all(|p| p[0] - p[1] <= share));
+        assert_eq!(
+            left[FADE / 2 - 1] >> 28,
+            1,
+            "half way: {:#x}",
+            left[FADE / 2 - 1]
+        );
+        assert_eq!(s.len(), 1024 - 2 * FADE, "held frames stay queued");
+        let mut back = [0u32; FADE];
         feed.fill(&mut back, &s, Want::Play);
         assert!(back.iter().step_by(2).is_sorted());
         // The step rounds up, so equal to within a step or two of it.
         let near = |a: u32, b: u32| a.abs_diff(b) < w >> 12;
-        assert!(near(back[78], left[39]), "as slowly back in");
+        assert!(
+            near(back[FADE - 2], left[FADE / 2 - 1]),
+            "as slowly back in"
+        );
         // Paused again half way up: on from there, no jump.
-        let mut turn = [0u32; 160];
+        let mut turn = [0u32; 2 * FADE];
         feed.fill(&mut turn, &s, Want::Pause);
-        assert!(near(turn[0], left[40]));
-        assert!(turn[80..].iter().all(|&v| v == 0), "silent 40 frames later");
+        assert!(near(turn[0], left[FADE / 2]));
+        assert!(
+            turn[FADE..].iter().all(|&v| v == 0),
+            "silent half a fade later"
+        );
         // A skip while it holds: the new track comes in on the short ramp.
         s.flush();
         s.push(12, |_| w);

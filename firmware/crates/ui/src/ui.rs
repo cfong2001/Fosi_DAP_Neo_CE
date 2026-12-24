@@ -314,13 +314,13 @@ pub enum Toast {
 /// How long a page takes to slide in, a list's selection to glide to its
 /// row, the player's colours to melt into the next cover's and a toast to
 /// drop in.
-pub const SLIDE_MS: u32 = 220;
+pub const SLIDE_MS: u32 = 120;
 /// Then the frame at rest is drawn as quickly as those before it, and the
 /// next one draws the cover finely: a frame and a half.
 const SETTLE_MS: u32 = 24;
-pub const GLIDE_MS: u32 = 130;
+pub const GLIDE_MS: u32 = 90;
 pub const MELT_MS: u32 = 450;
-pub const DROP_MS: u32 = 160;
+pub const DROP_MS: u32 = 100;
 /// The seek of OK held with Vol+ or Vol- on Now Playing, seconds, and from
 /// the fourth press within [`SEEK_RUN_MS`] of the last on.
 pub const SEEK_S: i16 = 10;
@@ -734,7 +734,8 @@ impl Ui {
     pub fn power_hold(&self, now: u32) -> Option<u16> {
         match self.gestures.holding(now) {
             Some((Button::Power, held)) if held >= HOLD_HINT_MS => Some(
-                (held.min(crate::input::LONG_PRESS_MS) * 1000 / crate::input::LONG_PRESS_MS) as u16,
+                (held.min(crate::input::POWER_PRESS_MS) * 1000 / crate::input::POWER_PRESS_MS)
+                    as u16,
             ),
             _ => None,
         }

@@ -312,8 +312,8 @@ The directory is format version 2 and lists up to 24; the first format listed 8,
 Sizes are bytes in the pinned image, from the build's check.
 
 - `update`, 7,453: the whole update path (`device/src/update.rs` and `neo_update`, the DAP Sys walk, the checks, module 8's linking and its imports). It runs once at each boot.
-- `boot`, 3,028: what boot builds once after the overlays open, the interface and the player in their statics (`make_view`, the asset load, `make_player`, `Library::start`).
-- `eq`, 14,920: the EQ design (`neo_playback::dsp::Design::update` and the band design under it), the graph, matching what plays to a preset, a preset's gains, an edit (`device/src/eq.rs`) and the scene code of the EQ screens and of the lists Settings opens, DAC filter, Power Profile and Balance (`neo_ui::screens::eq_screens`). The thread runs it when the EQ or the stream's rate changes, and on every frame of those screens. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat, and its screens show only their header.
+- `boot`, 3,020: what boot builds once after the overlays open, the interface and the player in their statics (`make_view`, the asset load, `make_player`, `Library::start`).
+- `eq`, 14,912: the EQ design (`neo_playback::dsp::Design::update` and the band design under it), the graph, matching what plays to a preset, a preset's gains, an edit (`device/src/eq.rs`) and the scene code of the EQ screens and of the lists Settings opens, DAC filter, Power Profile and Balance (`neo_ui::screens::eq_screens`). The thread runs it when the EQ or the stream's rate changes, and on every frame of those screens. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat, and its screens show only their header.
 - `browse`, 12,608: the library's lists, Settings, the queue, Playlists and Track info (`neo_ui::screens::browse_screens`: the rows, the cover tiles of Home, the initials, the Settings rows) and the inputs of those lists and the jump by letter (`Ui::lists_input`, through a hook the interface keeps, `Ui::set_lists`). The thread runs it on every frame of those screens and on each wheel step or key they take. Now playing, its lyrics, the volume popup and the lock screen stay in module 0, since they draw on every frame of playback.
 - `setup`, 8,425: the Bluetooth link (`neo_bt::Bt`'s step and commands, through `device/src/bt.rs`), the clock chip's read and write (`neo_hal::rtc`) and the Bluetooth, device scan, Clock and Self-check screens (`neo_ui::screens::setup_screens`). The thread runs it about once a second while Bluetooth is on, at once when the module sent bytes or playback started or stopped, on a Bluetooth or clock command, on each frame of those screens, and once at boot to read the clock. Nothing of it runs while Bluetooth is off.
 - `library`, 17,680: what a card's coming up runs (`device/src/library.rs`): opening and listing the card (`mount`, `follow_card`), the settings parser (`Settings::read`), the resumed track (`resume`), the census and the index's build a slice at a time (`step`, with `neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it) and the hand-over to a rebuild (`give_way`). A build's last part, taking the index file's room and swapping it in, is `order`'s. The thread runs it at boot, when a card goes in and for each build slice. A build whose overlay does not load fails, and the library comes up empty. A track start or a frame that loads another overlay meanwhile displaces it, and the next slice loads it again (about 2 ms).
@@ -323,8 +323,8 @@ Sizes are bytes in the pinned image, from the build's check.
 - `lyrics`, 3,946: finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`). The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
 - `power`, 1,356: a change of clock profile (`device/src/power.rs` `change`, `clock::apply` and the retiming under it). The thread runs it only when the profile changes, inside the engine lock.
 - `cover`, 14,640: the JPEG decoder (`neo_cover::Decoder::step` and all under it: the Huffman and marker reading, the 8, 4, 2 and 1-point IDCTs, the progressive scans, the box filter) and the cover cache's lookup, its reads back from the card and its writes (`neo_cover::cache`, `View::load_cached`, `View::store_step`), and the making of the album grid's covers (`neo_core::tile::encode`). The thread runs it a slice a pass while a cover decodes; its state lives in module 0 (`DECODER`, 1,932 bytes of `.bss`), so the window can hold another overlay between slices and the next slice loads it again.
-- `usb`, 17,184: the USB controller's power-up and power-down, a mass storage session and a DAC session (`device/src/usb.rs`, `neo_usb`). Module 0 keeps `Watch`, which follows VBUS each pass, and the setup of a session, which calls the EQ's overlay and so cannot be inside one. The isochronous data path of the DAC session runs inside the overlay for the whole session, so nothing replaces it while it runs.
-- `usbchoice`, 1,420: the question that asks whether the player is a USB disk or a USB DAC, which runs before the session's overlay loads.
+- `usb`, 17,172: the USB controller's power-up and power-down, a mass storage session and a DAC session (`device/src/usb.rs`, `neo_usb`). Module 0 keeps `Watch`, which follows VBUS each pass, and the setup of a session, which calls the EQ's overlay and so cannot be inside one. The isochronous data path of the DAC session runs inside the overlay for the whole session, so nothing replaces it while it runs.
+- `usbchoice`, 1,416: the question that asks whether the player is a USB disk or a USB DAC, which runs before the session's overlay loads.
 
 The screens' scene holds strings from the window, so `View::frame` builds the scene, paints it and clears it inside one `Overlay::call` for every screen but Now playing: no node outlives the call.
 Nothing else of the frame needs another overlay meanwhile.
@@ -338,7 +338,7 @@ Three rules came out of that: an entry point is a function nothing else calls (`
 An overlay larger than the window leaves one function, with all that function reaches, in module 0: the one that frees enough with the fewest bytes.
 Only the `read-only` test build needs it. Without the code that writes, no second overlay reaches some of what the library's overlay calls, so that overlay grows past the window.
 
-Module 0's used CODE is 150,892 bytes, and 8,852 bytes of the room are free.
+Module 0's used CODE is 150,924 bytes, and 8,820 bytes of the room are free.
 The directory takes 1,184 bytes of `.bss`, 768 more than the 8-entry directory did; HIGH_RAM is unchanged.
 Loading costs about 22.7 core-0 instructions a byte from the eMMC, CRC included (emulation, core 0 at an assumed 200 MHz, the card model never busy): the library overlay, the largest that module 0 runs from the thread, loads in about 2 ms, the browse overlay in about 1.5 ms and the boot overlay in 0.3 ms.
 
@@ -375,8 +375,8 @@ A chip that lost its time gets stock's default, 2026-06-26 12:00, and its oscill
 
 `Ui` holds the start time and starting place of each movement and gives its place at any time after (`crates/ui/src/ui.rs`), so a late frame lands where it should be and no movement keeps a timer.
 
-- **Pages.** A page that opens comes in from the right over 220 ms, one that closes comes from the left, and the lock screen drops from the top. Only the new page is drawn: the old one stays in the panel's own memory under it, so no second screen buffer is needed. `Scene::page` shifts and clips the page's nodes, and `Scene::settle` ends the shift for what lies over it, such as a toast.
-- **Lists.** The selection glides to its row over 130 ms, or the rows move under it.
+- **Pages.** A page that opens comes in from the right over 120 ms, one that closes comes from the left, and the lock screen drops from the top. Only the new page is drawn: the old one stays in the panel's own memory under it, so no second screen buffer is needed. `Scene::page` shifts and clips the page's nodes, and `Scene::settle` ends the shift for what lies over it, such as a toast.
+- **Lists.** The selection glides to its row over 90 ms, or the rows move under it.
 - **Colours.** Theater's palette melts to the next cover's over 450 ms. While the next cover decodes the old colours stay (`NowPlaying::cover_pending`), so the ground changes once.
 - **The wave.** The played part of the progress bar is drawn from the sine table each frame, moves on with the sound at 1 px in 50 ms and lies down in a pause.
 
@@ -504,14 +504,14 @@ Used and free in bytes, from `out/neo.img.ram-map.txt` for the pinned image.
 | Region | Range | Size | Used | Free | Reserve | What |
 | --- | --- | --- | --- | --- | --- | --- |
 | STACK | `0x03000000` to `0x03004000` | 16,384 | 16,384 | | | the thread stack, fixed by the boot contract |
-| RAM | `0x03004000` to `0x03050000` | 311,296 | 309,080 | 2,216 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,560, RING 8,316, WINDOW_RAM 8,080, VIEW 7,456, LIBRARY 6,696, SCENE 6,364, HANDLER_STACK 6,144, the rest under 6 KB each |
-| CODE | `0x03050000` to `0x03077000` | 159,744 | 150,892 | 8,852 | 1,024 | module 0's code room, which module 1 loads |
+| RAM | `0x03004000` to `0x03050000` | 311,296 | 309,088 | 2,208 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,560, RING 8,316, WINDOW_RAM 8,080, VIEW 7,464, LIBRARY 6,696, SCENE 6,364, HANDLER_STACK 6,144, the rest under 6 KB each |
+| CODE | `0x03050000` to `0x03077000` | 159,744 | 150,924 | 8,820 | 1,024 | module 0's code room, which module 1 loads |
 | TAIL_RAM | `0x03077000` to `0x0307A000` | 12,288 | 10,252 | 2,036 | 1,024 | the lyrics' line table, the read-ahead, the FAT cache and the guard's 12-byte note |
 | OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 17,680 | 44 | | one overlay at a time; the library's is the largest |
 | MODULE8 | `0x0307E53C` to `0x0307E95C` | 1,056 | 1,056 | | | stock module 8 and two context words, only while it installs |
 | HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 130,536 | 3,428 | 1,024 | COVER 72,200, the asset BLOB 38,912, WORK 19,424 |
 
-Free RAM is 7,680 bytes: 2,216 in RAM, 2,036 in TAIL_RAM and 3,428 in HIGH_RAM.
+Free RAM is 7,672 bytes: 2,208 in RAM, 2,036 in TAIL_RAM and 3,428 in HIGH_RAM.
 The thread stack's peak is 15,768 of 16,384 bytes, while a build of the index inspects a file. It is the same for FLAC, MP3, MP4, Ogg and Opus files and for folders inside folders, so 616 bytes stay free.
 The handlers' stack (MSP) is painted at boot; its peak is 3,868 of 6,144 bytes in `tests/test_latency.py`, which requires 1,024 left.
 
@@ -755,7 +755,7 @@ A halt also mutes first. Power-off writes the same mute before stock's close.
 
 `crates/playback/src/output.rs` fades at the ring, so a key is heard as soon as the two halves there have played:
 
-- A pause fades out over 80 ms (`FADE_MS`) and holds; a resume fades the same way back in. Pressed again half way, it turns round where it stands. The player goes on staging PCM while the pause fades (`Sink::fading`), since the queue holds only 20 ms.
+- A pause fades out over 40 ms (`FADE_MS`) and holds; a resume fades the same way back in. Pressed again half way, it turns round where it stands. The player goes on staging PCM while the pause fades (`Sink::fading`), since the queue holds only 20 ms.
 - A skip, a seek or a stop fades out over what is queued, 20 ms of it at most (`SKIP_MS`), and drops any rest once silent. That time passes while the next track opens. What follows comes in over 2 ms, short so a track keeps its attack.
 - A change of output gain keeps the 2 ms ramp both ways.
 
