@@ -668,7 +668,7 @@ OK on a row moves that track to before the rest of the queue (`UpNext::ahead`) a
 The queued tracks stay one run of places just after the cursor: a queued track the cursor reaches or passes leaves the queue, and when the cursor goes back (a previous track, a repeat starting over) the run moves to stay after it.
 A new play order (another folder, a playlist, a shuffle) gets the run again after its first place.
 The player then opens the new successor of its track (`Player::requeue`), so the sound is not touched and the gapless join goes to the queued track.
-It takes the change only between stream changes (`Player::settled`), so the interface asks (`Library::edit_queue`) and the main loop makes the change on its next pass when the player is settled (`Library::sync_queue`).
+It takes the change only between stream changes (`Player::settled`), so the interface asks (`Library::edit_queue`) and the main loop makes the change on its next pass when the player is settled (`Library::sync_queue`). While paused with core 1 already past the track, the player reopens that track at the frame heard last (`Player::settle_paused`), so the change applies at once and no sound is lost.
 
 The queue holds at most 32 tracks by library position, kept in `/NEOCE.CFG` as its last line, `queue`, with the index's fingerprint, so the queue comes back at power-on and is dropped on a card whose library changed.
 The line is written only while the 2 KiB file has room after every other setting; a queue that does not fit keeps its head.
