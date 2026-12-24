@@ -651,6 +651,24 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
         }
     }
 
+    /// The middle of `picture`, `across` blocks wide, through the window
+    /// `rect`, which is no larger than it.
+    pub fn sleeve(&mut self, rect: Rect, picture: &[u8], across: usize, shade: u16) {
+        let r = rect.intersect(&self.clip);
+        let rows = picture.len() / (across * 8).max(1) * 4;
+        if r.is_empty() || rect.w as usize > across * 4 || rect.h as usize > rows {
+            return;
+        }
+        let x = (across * 4 - rect.w as usize) / 2 + (r.x - rect.x) as usize;
+        let top = (rows - rect.h as usize) / 2;
+        let mut colours = neo_core::tile::Colours::shaded(shade);
+        for y in r.y..r.bottom() {
+            let out = &mut self.fb.row_mut(y)[r.x as usize..r.right() as usize];
+            let from = top + (y - rect.y) as usize;
+            neo_core::tile::row_of(picture, across, from, x, &mut colours, out);
+        }
+    }
+
     /// An album grid's small cover (`neo_core::tile`) at `rect`'s corner,
     /// with antialiased corners of `radius` px blended into what is under
     /// them.

@@ -8,8 +8,8 @@ use neo_ui::scene::BARS;
 use neo_ui::state::{
     AppState, Auto, Battery, BtAutoOff, BtLink, BtView, Command, Cover, Crossfeed, DacFilter,
     Entry, EntryKind, EqEdit, EqView, Folder, Grid, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics,
-    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings, Small,
-    Tag, VOLUME_MAX, natural, sort_entries,
+    NowPlaying, PlayMode, Playlist, PlaylistStats, PowerProfile, QUEUE, SelfCheck, Settings,
+    Sleeve, Small, Tag, VOLUME_MAX, natural, sort_entries,
 };
 use neo_ui::ui::EqShown;
 
@@ -277,6 +277,10 @@ pub struct Sim {
     pub base: usize,
     /// Each cover as the album grid's tile, and the tiles of the rows
     /// browsed, when those are albums.
+    /// The albums stand as a shelf, not a grid.
+    pub shelf: bool,
+    /// What the shelf draws of each cover.
+    sleeves: Vec<Record>,
     tiles: Vec<Vec<u8>>,
     grid: Option<Vec<Option<usize>>>,
     entries: Vec<Entry<'static>>,
@@ -557,6 +561,11 @@ impl Sim {
             auto: None,
             tags: None,
             favourites: Some(Vec::new()),
+            shelf: false,
+            sleeves: crate::covers::all()
+                .iter()
+                .map(|(w, h, px)| Record::of(px, *w, *h))
+                .collect(),
             tiles: crate::covers::all()
                 .iter()
                 .map(|(w, h, px)| tile_of(px, *w, *h))
@@ -753,6 +762,14 @@ impl Sim {
             library: match (&self.tags, self.auto) {
                 (Some((tag, opened)), _) => Folder {
                     grid: self.grid.is_some().then_some(Grid(self)),
+                    artist: opened
+                        .last()
+                        .filter(|i| i.kind == EntryKind::Album)
+                        .and_then(|i| self.tracks[i.target].artist),
+                    sleeve: opened
+                        .last()
+                        .filter(|i| self.shelf && i.kind == EntryKind::Album)
+                        .and_then(|i| self.record(self.tracks[i.target].cover?)),
                     split: opened
                         .iter()
                         .all(|i| i.kind != EntryKind::Album)
@@ -774,6 +791,7 @@ impl Sim {
                 ),
             },
             queue: Folder::whole("Queue", 0, &self.queued),
+            shelf: self.shelf,
             playing,
             settings: self.settings,
             eq: self.eq.view(),
@@ -785,6 +803,27 @@ impl Sim {
             sleep_min: self.sleep,
             spectrum: self.spectrum,
         }
+    }
+
+    /// `ms` of sound, into the next track at the end of one.
+    pub fn play(&mut self, ms: u32) {
+        let Some(t) = self.playing.filter(|_| !self.paused) else {
+            return;
+        };
+        self.elapsed_ms += ms;
+        if self.elapsed_ms >= self.tracks[t].duration_ms {
+            self.apply(Command::Next);
+        }
+    }
+
+    fn record(&self, cover: usize) -> Option<Sleeve<'_>> {
+        let r = &self.sleeves[cover];
+        Some(Sleeve {
+            spine: &r.spine,
+            cover: Some(&r.cover),
+            ground: r.ground,
+            serial: cover as u32,
+        })
     }
 
     /// Does what `cmd` asks; for a favourite, [`neo_ui::Ui::marked`]'s
@@ -990,8 +1029,12 @@ impl Sim {
     pub fn add_lyrics(&mut self, file: &str) -> Result<usize, String> {
         let path = crate::crate_dir().join("lyrics").join(file);
         let src = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        self.lyrics.push(SimLyrics::new(&src));
-        Ok(self.lyrics.len() - 1)
+        Ok(self.add_lyrics_text(&src))
+    }
+
+    pub fn add_lyrics_text(&mut self, src: &[u8]) -> usize {
+        self.lyrics.push(SimLyrics::new(src));
+        self.lyrics.len() - 1
     }
 
     pub fn add_track(&mut self, path: &str, track: Track) {
@@ -1062,6 +1105,7 @@ impl Sim {
         let mut pixels = vec![0u16; 190 * 190];
         let (w, h) = neo_cover::decode(&mut Bytes(jpeg), &mut scratch, &mut pixels, 190)
             .map_err(|e| format!("cover: {e:?}"))?;
+        self.sleeves.push(Record::of(&pixels, w, h));
         let serial = self.covers.len() as u32;
         self.covers.push(fitted(w, h, pixels, serial));
         Ok(self.covers.len() - 1)
@@ -1074,6 +1118,10 @@ impl neo_ui::state::Covers for Sim {
             Some(cover) => Small::Tile(&self.tiles[cover], cover as u32),
             None => Small::None,
         }
+    }
+
+    fn sleeve(&self, row: usize) -> Option<Sleeve<'_>> {
+        self.record((*self.grid.as_ref()?.get(row)?)?)
     }
 }
 
@@ -1093,6 +1141,31 @@ fn fitted(w: u16, h: u16, mut pixels: Vec<u16>, serial: u32) -> Cover<'static> {
         frame,
         serial,
         fitted: Some(art),
+    }
+}
+
+/// A picture as the shelf draws it.
+struct Record {
+    spine: Vec<u8>,
+    cover: Vec<u8>,
+    ground: u16,
+}
+
+impl Record {
+    fn of(pixels: &[u16], w: u16, h: u16) -> Self {
+        use neo_core::tile::{SLEEVE, SLEEVE_BYTES, SPINE_BYTES, encode_square, spine};
+        let mut cover = Box::new([0u8; SLEEVE_BYTES]);
+        for row in 0..SLEEVE {
+            encode_square(pixels, (w.into(), h.into()), row, &mut *cover);
+        }
+        let mut thin = [0u8; SPINE_BYTES];
+        spine(&cover, &mut thin);
+        let [r, g, b] = Cover::new(w, h, pixels, 0).frame.unwrap_or([40; 3]);
+        Record {
+            spine: thin.to_vec(),
+            cover: cover.to_vec(),
+            ground: u16::from(r >> 3) << 11 | u16::from(g >> 2) << 5 | u16::from(b >> 3),
+        }
     }
 }
 

@@ -11,6 +11,7 @@
 //! btfound <name>, <name>... | btfound off   (what a scan found; off: none)
 //! btscan on|off             date 2026-12-04 | date off      clock24 on|off
 //! play <track> [paused]     stop                 elapsed <seconds>
+//! shelf on|off              (albums as a shelf, not a grid)
 //! noart on|off              power <brightness> <screen s> <off min>
 //! eq off|<row>              dac <filter>         gain low|high
 //! balance <-12..12>
@@ -155,7 +156,8 @@ impl<'f> Run<'f> {
         }
     }
 
-    fn feed(&mut self, raw: Raw) {
+    /// A key or the wheel, now.
+    pub fn feed(&mut self, raw: Raw) {
         self.sim.prepare(self.ui.eq_shown());
         let cmd = {
             let state = self.sim.state();
@@ -172,7 +174,8 @@ impl<'f> Run<'f> {
         }
     }
 
-    fn advance(&mut self, to: u32) {
+    /// Time passes until `to`.
+    pub fn advance(&mut self, to: u32) {
         // Tick every 10 ms, as the device's frame loop would.
         while self.now < to {
             self.now = (self.now + 10).min(to);
@@ -187,36 +190,60 @@ impl<'f> Run<'f> {
         }
     }
 
+    /// Repaints what changed, as the device does, and gives the panel.
+    pub fn frame(&mut self) -> &[u16] {
+        self.sim.prepare(self.ui.eq_shown());
+        let scene = Self::scene(
+            &self.sim,
+            &self.ui,
+            self.now,
+            &self.fonts,
+            self.usb.as_ref(),
+        );
+        let damage = self.retained.update(&scene);
+        let mut band = Band {
+            top: 0,
+            pixels: &mut self.frame,
+        };
+        render(&scene, &damage, &mut band, &self.fonts);
+        &self.frame
+    }
+
+    fn scene<'a>(
+        sim: &'a demo::Sim,
+        ui: &Ui,
+        now: u32,
+        fonts: &Fonts,
+        usb: Option<&'a UsbScreen>,
+    ) -> Scene<'a> {
+        let state = sim.state();
+        let mut scene = Scene::default();
+        match usb {
+            Some(UsbScreen::Disk(usb)) => neo_ui::screens::usb(&mut scene, &state, usb, fonts),
+            Some(UsbScreen::Dac(dac)) => neo_ui::screens::dac(&mut scene, &state, dac, fonts),
+            Some(UsbScreen::Choice(choice)) => {
+                neo_ui::screens::usb_choice(&mut scene, &state, choice, fonts)
+            }
+            None => neo_ui::screens::build(ui, &state, now, fonts, &mut scene),
+        }
+        scene
+    }
+
     /// Renders the current frame, checked three ways.
     pub fn shot(&mut self) -> Result<Vec<u16>, String> {
-        self.sim.prepare(self.ui.eq_shown());
-        let state = self.sim.state();
-        let mut scene = Scene::default();
-        match &self.usb {
-            Some(UsbScreen::Disk(usb)) => {
-                neo_ui::screens::usb(&mut scene, &state, usb, &self.fonts)
-            }
-            Some(UsbScreen::Dac(dac)) => neo_ui::screens::dac(&mut scene, &state, dac, &self.fonts),
-            Some(UsbScreen::Choice(choice)) => {
-                neo_ui::screens::usb_choice(&mut scene, &state, choice, &self.fonts)
-            }
-            None => neo_ui::screens::build(&self.ui, &state, self.now, &self.fonts, &mut scene),
-        }
-        let damage = self.retained.update(&scene);
-        render(
-            &scene,
-            &damage,
-            &mut Band {
-                top: 0,
-                pixels: &mut self.frame,
-            },
-            &self.fonts,
-        );
+        self.frame();
         if self.usb.is_none() && self.ui.page(self.now).is_some() {
             // A page on its way in, over the last shot, which the panel's
             // memory still holds: a full render has only the page.
             return Ok(self.frame.clone());
         }
+        let scene = Self::scene(
+            &self.sim,
+            &self.ui,
+            self.now,
+            &self.fonts,
+            self.usb.as_ref(),
+        );
         let mut full = vec![0u16; PIXELS];
         render(
             &scene,
@@ -458,6 +485,7 @@ impl<'f> Run<'f> {
                     }
                 }
             }
+            "shelf" => s.shelf = on(arg.unwrap_or(""))?,
             "noart" => s.no_art = on(arg.unwrap_or(""))?,
             "lyrics" => s.settings.lyrics = on(arg.unwrap_or(""))?,
             "lrc" => {

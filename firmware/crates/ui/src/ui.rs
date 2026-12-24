@@ -337,6 +337,11 @@ pub const SLIDE_MS: u32 = 120;
 /// next one draws the cover finely: a frame and a half.
 const SETTLE_MS: u32 = FRAME_MS * 3 / 2;
 pub const GLIDE_MS: u32 = 90;
+/// The shelf's own move, and the most albums it runs past in one.
+pub const SHELF_MS: u32 = 220;
+const SHELF_RUN: i32 = 12;
+/// Albums a detent of a fast turn is on the shelf.
+const SHELF_FAST: i32 = 3;
 pub const MELT_MS: u32 = 450;
 pub const DROP_MS: u32 = 100;
 /// The seek of OK held with Vol+ or Vol- on Now Playing, seconds, and from
@@ -373,6 +378,16 @@ enum Side {
     Bottom,
     /// Nowhere: the cover grows from Home's card to the player, or back.
     Grow,
+    /// Nowhere: an album opens from the shelf, or goes back to it.
+    Open,
+    Shut,
+}
+
+impl Side {
+    /// Something moves on the page, not the page.
+    fn stays(self) -> bool {
+        matches!(self, Side::Grow | Side::Open | Side::Shut)
+    }
 }
 
 /// A list's selection and rows on their way to where they belong, in 64ths
@@ -406,6 +421,10 @@ pub struct Ui {
     way: u16,
     /// The list browsed is a grid of covers, as of the last input.
     grid: bool,
+    /// It stands as a shelf.
+    shelf: bool,
+    /// The list browsed is an album opened from it.
+    record: bool,
     gestures: Gestures,
     last_input: u32,
     hidden: bool,
@@ -514,6 +533,8 @@ impl Ui {
             folder_cursors: [0; DEPTH],
             way: 0,
             grid: false,
+            shelf: false,
+            record: false,
             gestures: Gestures::default(),
             last_input: now,
             hidden: false,
@@ -745,8 +766,21 @@ impl Ui {
     /// While Home's cover grows into Now Playing's, or shrinks back: how
     /// much of the way is left, 256 to 0.
     pub fn growing(&self, now: u32) -> i32 {
+        self.left_of(Side::Grow, now)
+    }
+
+    /// The same of an album that opens from the shelf, or goes back to it.
+    pub fn opening(&self, now: u32) -> i32 {
+        self.left_of(Side::Open, now)
+    }
+
+    pub fn shutting(&self, now: u32) -> i32 {
+        self.left_of(Side::Shut, now)
+    }
+
+    fn left_of(&self, what: Side, now: u32) -> i32 {
         match self.slide {
-            Some((Side::Grow, since)) if self.motion => left(moved(now, since), GROW_MS),
+            Some((side, since)) if self.motion && side == what => left(moved(now, since), GROW_MS),
             _ => 0,
         }
     }
@@ -756,7 +790,7 @@ impl Ui {
     pub fn page(&self, now: u32) -> Option<(Rect, (i16, i16))> {
         let (side, since) = self
             .slide
-            .filter(|&(side, _)| self.motion && side != Side::Grow)?;
+            .filter(|&(side, _)| self.motion && !side.stays())?;
         let t = moved(now, since);
         if t >= SLIDE_MS {
             return None;
@@ -768,7 +802,7 @@ impl Ui {
             Side::Left => (-x, 0),
             Side::Top => (0, -y),
             Side::Bottom => (0, y),
-            Side::Grow => return None,
+            _ => return None,
         };
         let page = Rect::new(shift.0, shift.1, WIDTH, HEIGHT);
         Some((page.intersect(&Rect::SCREEN), shift))
@@ -777,11 +811,7 @@ impl Ui {
     /// A page or a cover slides in, or came to rest in the last frame.
     pub fn arriving(&self, now: u32) -> bool {
         let slide = self.slide.is_some_and(|(side, since)| {
-            let of = if side == Side::Grow {
-                GROW_MS
-            } else {
-                SLIDE_MS
-            };
+            let of = if side.stays() { GROW_MS } else { SLIDE_MS };
             moved(now, since) < of + SETTLE_MS
         });
         self.motion && (slide || moved(now, self.art.2) < COVER_MS + SETTLE_MS)
@@ -790,12 +820,27 @@ impl Ui {
     /// How far, in px of rows `row` high, a list's selection is from its
     /// row and its rows from their places.
     pub fn glide(&self, now: u32, row: i16) -> (i16, i16) {
+        self.glide_in(now, row, GLIDE_MS)
+    }
+
+    /// How far the shelf still is behind its cursor, 1/256 albums: the
+    /// further, the longer it takes.
+    pub fn shelf_behind(&self, now: u32) -> i32 {
+        let of = SHELF_MS;
+        let t = moved(now, self.glide.since);
+        if !self.motion || t >= of {
+            return 0;
+        }
+        left(t, of) * i32::from(self.glide.rows) / 64
+    }
+
+    fn glide_in(&self, now: u32, row: i16, of: u32) -> (i16, i16) {
         let g = &self.glide;
         let t = moved(now, g.since);
-        if !self.motion || t >= GLIDE_MS {
+        if !self.motion || t >= of {
             return (0, 0);
         }
-        let at = |v: i16| (left(t, GLIDE_MS) * i32::from(v) * i32::from(row) / (256 * 64)) as i16;
+        let at = |v: i16| (left(t, of) * i32::from(v) * i32::from(row) / (256 * 64)) as i16;
         (at(g.pill), at(g.rows))
     }
 
@@ -858,6 +903,8 @@ impl Ui {
         }
         self.motion = state.settings.motion;
         self.grid = state.library.grid.is_some();
+        self.shelf = state.shelf;
+        self.record = state.library.sleeve.is_some();
         let input = self.gestures.raw(raw, now)?;
         self.input(input, now, state)
     }
@@ -888,6 +935,8 @@ impl Ui {
             return Some(cmd);
         }
         self.grid = state.library.grid.is_some();
+        self.shelf = state.shelf;
+        self.record = state.library.sleeve.is_some();
         let input = self.gestures.tick(now)?;
         self.input(input, now, state)
     }
@@ -1150,6 +1199,11 @@ impl Ui {
                 let len = list_len(screen, state);
                 let speed = self.gestures.wheel_speed();
                 let rows = list_steps(steps, speed, len, usize::from(self.shown_rows()));
+                let rows = if self.shelved() && speed == Speed::Fast {
+                    rows * SHELF_FAST
+                } else {
+                    rows
+                };
                 self.move_cursor(rows, len, now);
                 if screen == Screen::Eq {
                     self.eq.rest = Some(now);
@@ -1184,7 +1238,7 @@ impl Ui {
                         list_len(screen, state).max(usize::from(cursor) + 1),
                         now,
                     );
-                    self.turn_page(Side::Left, now);
+                    self.turn_page(if self.record { Side::Shut } else { Side::Left }, now);
                     return Some(Command::ParentFolder);
                 }
                 self.pop(now);
@@ -1265,8 +1319,9 @@ impl Ui {
                 } else {
                     let depth = usize::from(state.library.depth).min(DEPTH - 1);
                     self.folder_cursors[depth] = cursor as u16;
+                    let shelved = self.shelved();
                     self.set_cursor(0, 1, now);
-                    self.turn_page(Side::Right, now);
+                    self.turn_page(if shelved { Side::Open } else { Side::Right }, now);
                 }
                 Some(Command::OpenEntry(cursor))
             }
@@ -1569,6 +1624,16 @@ impl Ui {
         // Both start where they are on the panel. A long way is cut to
         // the last row or two of it, so nothing scrolls past unread.
         let new = *self.level();
+        if self.shelved() {
+            let behind = self.shelf_behind(now) / 4;
+            let by = (i32::from(new.cursor) - i32::from(old.cursor)) * 64;
+            self.glide = Glide {
+                pill: 0,
+                rows: (behind + by).clamp(-64 * SHELF_RUN, 64 * SHELF_RUN) as i16,
+                since: now,
+            };
+            return;
+        }
         if self.gridded() {
             // A cell is not a row down: the covers glide a row at a time,
             // the selection steps.
@@ -1593,14 +1658,23 @@ impl Ui {
         };
     }
 
+    /// The list browsed stands as a shelf.
+    fn shelved(&self) -> bool {
+        self.shelf && self.grid && self.screen() == Screen::Browse
+    }
+
     /// The list browsed shows as a grid of covers.
     fn gridded(&self) -> bool {
-        self.grid && self.screen() == Screen::Browse
+        self.grid && !self.shelf && self.screen() == Screen::Browse
     }
 
     /// Rows of the list, or cells of the grid, on screen.
     fn shown_rows(&self) -> u16 {
-        if self.gridded() {
+        if self.shelved() {
+            1
+        } else if self.record && self.screen() == Screen::Browse {
+            crate::shelf::TRACK_ROWS
+        } else if self.gridded() {
             GRID * GRID
         } else {
             visible_rows(self.screen())

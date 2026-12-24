@@ -87,6 +87,7 @@ fn state<'a>(
         bt: BtView::OFF,
         library,
         queue: Folder::whole("Queue", 0, queue),
+        shelf: false,
         playing: Some(playing()),
         settings: Settings {
             dac_filter: DacFilter::FastLowLatency,

@@ -57,6 +57,8 @@ pub struct AppState<'a> {
     pub library: Folder<'a>,
     /// The tracks queued to play next, in order.
     pub queue: Folder<'a>,
+    /// Albums stand as a shelf ([`crate::shelf`]) instead of a grid.
+    pub shelf: bool,
     pub playing: Option<NowPlaying<'a>>,
     pub settings: Settings,
     pub eq: EqView<'a>,
@@ -298,6 +300,10 @@ pub struct Folder<'a> {
     pub initials: Option<Rows<'a>>,
     /// The list shows as a grid of these covers: albums.
     pub grid: Option<Grid<'a>>,
+    /// The artist of the album opened.
+    pub artist: Option<&'a str>,
+    /// The cover of the album opened from the shelf.
+    pub sleeve: Option<Sleeve<'a>>,
 }
 
 /// An album's small cover, as far as it is known.
@@ -314,6 +320,23 @@ pub enum Small<'a> {
 /// The small covers of a grid's rows (its cells), read as they show.
 pub trait Covers {
     fn small(&self, row: usize) -> Small<'_>;
+
+    /// The row's cover for the shelf, as far as it is known.
+    fn sleeve(&self, _row: usize) -> Option<Sleeve<'_>> {
+        None
+    }
+}
+
+/// An album on the shelf (`neo_core::tile::SLEEVE`).
+#[derive(Clone, Copy, Debug)]
+pub struct Sleeve<'a> {
+    pub spine: &'a [u8],
+    /// Read once the album is near the middle.
+    pub cover: Option<&'a [u8]>,
+    /// The ground the cover's colours ask for.
+    pub ground: u16,
+    /// Changes with the pictures.
+    pub serial: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -358,6 +381,8 @@ impl<'a> Folder<'a> {
             ),
             initials: None,
             grid: None,
+            artist: None,
+            sleeve: None,
         }
     }
 
