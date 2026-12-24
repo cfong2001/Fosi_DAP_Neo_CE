@@ -1156,7 +1156,7 @@ impl Ui {
         }
         self.keep_place(state);
         if state.playing.is_some() && !self.from_player {
-            self.to_player(now);
+            self.open_player(now);
         } else if screen != Screen::Home {
             self.depth = 1;
             self.turn_page(Side::Left, now);
@@ -1169,7 +1169,7 @@ impl Ui {
     }
 
     /// Now Playing: the one the screen was opened from, else a new one.
-    fn to_player(&mut self, now: u32) {
+    fn open_player(&mut self, now: u32) {
         let below = &self.stack[..self.depth];
         match below.iter().position(|l| l.screen == Screen::NowPlaying) {
             Some(i) => {
@@ -1553,7 +1553,7 @@ impl Ui {
                 if cursor >= state.queue.len {
                     return None;
                 }
-                self.to_player(now);
+                self.open_player(now);
                 Some(Command::PlayAhead(cursor))
             }
             Screen::NowPlaying | Screen::TrackInfo | Screen::Shortcuts => None,
