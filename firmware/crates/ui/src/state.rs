@@ -462,7 +462,9 @@ impl<'a> Entry<'a> {
 }
 
 fn label<'a>(title: Option<&'a str>, file_name: &'a str) -> &'a str {
-    title.filter(|t| !t.trim().is_empty()).unwrap_or(file_name)
+    title
+        .filter(|t| !t.trim_ascii().is_empty())
+        .unwrap_or(file_name)
 }
 
 /// Folders first, then by label in natural order (`neo_core::sort`: digit

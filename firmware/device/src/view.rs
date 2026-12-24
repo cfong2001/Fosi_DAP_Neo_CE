@@ -2516,7 +2516,13 @@ impl View {
                 crate::sync_queue(player);
             }
             Command::Unqueue(i) => {
-                library::get_mut().edit_queue(Edit::Remove(i as u8));
+                let library = library::get_mut();
+                if let Some(&position) = library.settings.queue.tracks().get(i) {
+                    library.edit_queue(Edit::Remove {
+                        i: i as u8,
+                        position,
+                    });
+                }
                 crate::sync_queue(player);
             }
             Command::PlayAhead(i) => {

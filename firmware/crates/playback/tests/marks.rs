@@ -158,3 +158,44 @@ fn a_made_list_fills_up_and_no_further() {
     assert!(set(&[9], true));
     assert_eq!(made(&mut &card, 0, 2, &[9]), (1, 1));
 }
+
+/// Power cut between any two writes of a change: every track the list had
+/// and keeps is in it once, and it is no longer than it says.
+#[test]
+fn a_cut_while_a_made_list_closes_its_gaps_loses_and_doubles_nothing() {
+    let full = PARTS * SONGS;
+    let card = Ram(vec![0; (SECTORS + PARTS) * 512].into());
+    let run = |idents: &[u32], put, mut writes: usize| {
+        let mut write = |at: u64, b: &[u8; 512]| {
+            if writes == 0 {
+                return false;
+            }
+            writes -= 1;
+            card.0.borrow_mut()[at as usize..][..512].copy_from_slice(b);
+            true
+        };
+        change(&mut &card, &mut write, 0, 0, &mut idents.to_vec(), put)
+    };
+    let all: Vec<u32> = (1..=full as u32).collect();
+    assert!(run(&all, true, usize::MAX));
+    // One gap in the first part, more in the third.
+    let out = [5, 2 * SONGS as u32 + 1, 2 * SONGS as u32 + 9];
+    assert!(run(&out, false, usize::MAX));
+    let was = card.0.borrow().clone();
+    let kept: Vec<u32> = all.iter().copied().filter(|i| !out.contains(i)).collect();
+    let mut cuts = 0;
+    while !run(&[9001, 9002, 9003], true, cuts) {
+        let (n, found) = made(&mut &card, 0, 0, &kept);
+        assert_eq!(found, kept.len(), "after {cuts} writes");
+        assert!(usize::from(n) <= kept.len() + 3, "after {cuts} writes: {n}");
+        // It can go on from there.
+        assert!(
+            run(&[9001, 9002, 9003], true, usize::MAX),
+            "after {cuts} writes"
+        );
+        assert_eq!(made(&mut &card, 0, 0, &kept), (full as u16, kept.len()));
+        card.0.borrow_mut().copy_from_slice(&was);
+        cuts += 1;
+    }
+    assert!(cuts > 4, "{cuts}");
+}

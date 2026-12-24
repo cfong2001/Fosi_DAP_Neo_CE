@@ -59,7 +59,7 @@ pub fn parse_curve<'a>(text: &str, out: &'a mut [Point]) -> Result<&'a [Point], 
             .next()
             .unwrap_or("");
         for pair in line.split(';') {
-            let mut parts = pair.split_whitespace();
+            let mut parts = pair.split_ascii_whitespace();
             if let (Some(f), Some(g), None) = (parts.next(), parts.next(), parts.next()) {
                 push(number(f)?, number(g)?)?;
             }

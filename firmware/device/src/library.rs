@@ -1052,8 +1052,8 @@ impl Staged {
 pub enum Edit {
     /// Library position `position`, at the queue's head when `next`.
     Put { position: u16, next: bool },
-    /// The queue's track `i` leaves it.
-    Remove(u8),
+    /// The queue's track `i`, library position `position`, leaves it.
+    Remove { i: u8, position: u16 },
 }
 
 /// Queue changes waiting for the player to settle: an album that fills the
@@ -1899,6 +1899,8 @@ impl Library {
     #[inline(never)]
     pub fn sync_queue(&mut self, settled: bool, cursor: usize) -> bool {
         if settled && self.resumed.is_none() && matches!(self.job, Job::Stale(_)) {
+            // The edits name positions of the index that goes.
+            self.edits = [None; EDITS];
             return give_way(self, cursor);
         }
         let up = self.ready && self.resumed.is_none();
@@ -1910,21 +1912,36 @@ impl Library {
         }
         let queue = &mut self.settings.queue;
         let mut moved = up && self.up_next.follow(&mut self.index, queue, cursor);
-        for i in 0..EDITS {
-            let Some(edit) = self.edits[i].take() else {
+        let mut came = 0;
+        'edits: for slot in 0..EDITS {
+            let Some(edit) = self.edits[slot].take() else {
                 continue;
             };
             let order = &mut self.index;
             match edit {
-                // A position is of the index: none to queue until it is up.
                 Edit::Put { position, next } if up => {
                     moved |= self.up_next.put(order, queue, usize::from(position), next);
                     queue.index = self.fingerprint;
+                    came += usize::from(next);
                 }
+                // The index is up, and its play order comes soon.
+                Edit::Put { .. } if self.ready => self.edits[slot] = Some(edit),
                 Edit::Put { .. } => {}
-                Edit::Remove(i) if up => moved |= self.up_next.remove(order, queue, usize::from(i)),
-                Edit::Remove(i) => {
-                    queue.remove(usize::from(i));
+                Edit::Remove { i, position } => {
+                    // Since it was asked for, tracks may have left from
+                    // before it, and `came` have come there.
+                    let mut k = usize::from(i) + came;
+                    while queue.tracks().get(k) != Some(&position) {
+                        if k == 0 {
+                            continue 'edits;
+                        }
+                        k -= 1;
+                    }
+                    if up {
+                        moved |= self.up_next.remove(order, queue, k);
+                    } else {
+                        queue.remove(k);
+                    }
                 }
             }
         }
@@ -2281,6 +2298,11 @@ impl Library {
             let mut write = |at: u64, b: &[u8; 512]| neo_rt::engine(|| rewrite(at, b));
             marks::clear(&mut write, region, list);
             self.made[usize::from(list)] = marks::made(&mut Shy, region, list, &[]).0;
+            // The next list made takes its number: not what plays now.
+            if matches!(self.settings.scope, ScopeKind::Auto(Auto::Made(own)) if own == list) {
+                self.settings.scope = ScopeKind::All;
+                crate::settings_changed();
+            }
         }
         #[cfg(feature = "read-only")]
         let _ = list;

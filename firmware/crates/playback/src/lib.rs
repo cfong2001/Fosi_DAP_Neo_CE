@@ -316,8 +316,9 @@ pub struct Player<C: Core1, S, Q, K> {
     restart: Option<(usize, u32)>,
     /// A frame to seek to once the opening track opens.
     seek_after_open: Option<u32>,
-    /// The frame a seek landed on, for the position.
-    seek_base: Option<(usize, u64)>,
+    /// Where a seek, or a reopened track, goes on: the position until its
+    /// first PCM goes to the sink.
+    sought: Option<Audible>,
     close_wanted: bool,
     /// Failures since a track last opened, to stop when every track fails.
     failures: usize,
@@ -381,7 +382,7 @@ where
             prepared: None,
             restart: None,
             seek_after_open: None,
-            seek_base: None,
+            sought: None,
             close_wanted: false,
             failures: 0,
             sink_format: None,
@@ -440,23 +441,25 @@ where
 
     /// The track playback stands at, and the frame of it sent to the sink.
     pub fn position(&self) -> (usize, u64) {
-        match self.audible {
-            Some(a) if a.track == self.cursor => (a.track, a.frame),
-            _ => {
-                let sought = self.seek_base.filter(|&(t, _)| t == self.cursor);
-                (self.cursor, sought.map_or(0, |(_, frame)| frame))
-            }
-        }
+        (self.cursor, self.stands().map_or(0, |a| a.frame))
+    }
+
+    /// The cursor's track as the sink has it, or as a seek left it.
+    fn stands(&self) -> Option<&Audible> {
+        [&self.audible, &self.sought]
+            .into_iter()
+            .flatten()
+            .find(|a| a.track == self.cursor)
     }
 
     pub fn event(&mut self) -> Option<Notice> {
         self.notices.pop()
     }
 
-    /// The audible stream's format and its length in frames, if its
+    /// The rate of the cursor's track and its length in frames, if its
     /// container gave one.
     pub fn audible(&self) -> Option<(u32, Option<u32>)> {
-        let a = self.audible.filter(|a| a.track == self.cursor)?;
+        let a = self.stands()?;
         let length = self
             .lengths
             .iter()
@@ -529,39 +532,49 @@ where
         if let Some(a) = &mut self.audible {
             a.track = place;
         }
-        if let Some((track, frame)) = self.seek_base {
-            self.seek_base = Some((if track == old { place } else { track }, frame));
+        if let Some(s) = self.sought.as_mut().filter(|s| s.track == old) {
+            s.track = place;
         }
         self.prepared = None;
-        if current.is_some() {
-            self.stage = Stage::Decoding(place);
-            self.prepared = self.prepare_after(place);
-        } else if self.stage == Stage::Following(old) {
-            self.stage = Stage::Following(place);
+        match self.stage {
+            Stage::Decoding(_) => {
+                self.stage = Stage::Decoding(place);
+                self.prepared = self.prepare_after(place);
+            }
+            Stage::Following(_) => self.stage = Stage::Following(place),
+            // It was the last track, and the stream of it is closed: what
+            // follows it now starts once it has played out.
+            Stage::Closing => {
+                if let Some(p) = self.prepare_after(place) {
+                    self.stage = Stage::Reloading(p.track);
+                    self.prepared = Some(p);
+                }
+            }
+            _ => {}
         }
         true
     }
 
-    /// The stream core 1 decodes for the cursor's track, if it is the
-    /// last one opened.
+    /// The stream core 1 decodes or has decoded for the cursor's track, if
+    /// it is the last one opened.
     fn current(&self) -> Option<Tag> {
-        self.opened
-            .filter(|_| self.stage == Stage::Decoding(self.cursor))
+        let tag = self.opened?;
+        let own = match self.stage {
+            Stage::Decoding(t) | Stage::Following(t) => t == self.cursor,
+            Stage::Closing => self.track_of(tag) == self.cursor,
+            _ => false,
+        };
+        own.then_some(tag)
     }
 
     /// No start, seek or change of stream is under way: the queue after
     /// the cursor may change, followed by [`Player::requeue`] at the
     /// cursor. Nothing after the cursor's track is opened in core 1 then.
     pub fn settled(&self) -> bool {
-        let settled = match self.stage {
-            Stage::Idle => true,
-            Stage::Decoding(_) => self
+        let settled = self.stage == Stage::Idle
+            || self
                 .current()
-                .is_some_and(|tag| self.audible.is_none_or(|a| a.tag == tag)),
-            // The cursor's stream ended and nothing after it is open yet.
-            Stage::Following(t) => t == self.cursor,
-            _ => false,
-        };
+                .is_some_and(|tag| self.audible.is_none_or(|a| a.tag == tag));
         settled && self.restart.is_none()
     }
 
@@ -585,8 +598,7 @@ where
     /// has played for less than [`RESTART_THRESHOLD_US`].
     pub fn previous(&mut self) {
         let played_us = self
-            .audible
-            .filter(|a| a.track == self.cursor)
+            .stands()
             .map_or(0, |a| a.frame * 1_000_000 / u64::from(a.rate));
         if played_us < RESTART_THRESHOLD_US {
             self.jump(self.cursor.saturating_sub(1));
@@ -595,28 +607,30 @@ where
         }
     }
 
-    /// While paused with core 1 already on the next track, or on the same
-    /// one again under a repeat, the queue after the cursor cannot change
-    /// ([`Player::settled`]) until that is heard. Reopens the cursor's
-    /// track at the frame heard instead; its stream then waits at its end
-    /// until play resumes, so a queue edit made while paused applies at
-    /// once. Nothing is heard while paused. Whether it reopened.
+    /// While paused with core 1 past the cursor's track, on the next one or
+    /// on the same one again under a repeat, the queue after the cursor
+    /// cannot change ([`Player::settled`]) until that is heard. Reopens the
+    /// cursor's track at the frame heard last instead; its stream then
+    /// waits at its end until play resumes, so a queue edit made while
+    /// paused applies at once, and no frame is lost. Whether it reopened.
     pub fn settle_paused(&mut self) -> bool {
-        let decoding = self
-            .opened
-            .filter(|_| matches!(self.stage, Stage::Decoding(_)));
-        match self.audible {
-            Some(a)
-                if self.transport == Transport::Paused
-                    && self.restart.is_none()
-                    && decoding.is_some_and(|tag| tag != a.tag)
-                    && a.track == self.cursor =>
-            {
-                self.seek(u32::try_from(a.frame).unwrap_or(u32::MAX));
-                true
-            }
-            _ => false,
+        let Some(a) = self.audible.filter(|a| a.track == self.cursor) else {
+            return false;
+        };
+        if self.transport != Transport::Paused
+            || self.settled()
+            || self.restart.is_some()
+            || matches!(self.stage, Stage::Seeking(..))
+            // What is pending still plays, down to silence.
+            || self.sink.fading()
+        {
+            return false;
         }
+        let bytes = self.sink_format.map_or(4, |f| f.frame_bytes());
+        let pending = self.sink.pending() / bytes as usize;
+        // Not a seek of the stream core 1 is on, which may be another lap.
+        self.restart = Some((a.track, (a.frame as u32).saturating_sub(pending as u32)));
+        true
     }
 
     /// Moves the current track to `frame`: SEEK when core 1 still decodes
@@ -708,6 +722,10 @@ where
 
     pub fn set_repeat(&mut self, repeat: Repeat) {
         self.repeat = repeat;
+        // What was opened to follow the track may be another one now.
+        if let Stage::Decoding(_) = self.stage {
+            self.prepared = None;
+        }
     }
 
     pub fn repeat(&self) -> Repeat {
@@ -911,7 +929,9 @@ where
             {
                 self.hand_off(track, false);
             }
-            Stage::Reloading(track) if self.core1.pcm_held() == 0 => self.boot(track),
+            Stage::Reloading(track) if self.core1.pcm_held() == 0 && !self.core1.busy() => {
+                self.boot(track);
+            }
             Stage::Closing
                 if !self.core1.busy() && self.core1.pcm_held() == 0 && self.sink.pending() == 0 =>
             {
@@ -934,13 +954,17 @@ where
         self.sink.flush();
         self.fresh = true;
         self.segment = None;
+        // Until its PCM comes, the track stands where it is to go on.
+        self.sought = self.stands().filter(|a| a.track == track).map(|a| Audible {
+            frame: frame.into(),
+            ..*a
+        });
         self.audible = None;
         self.started = None;
         self.opened = None;
         self.alias = None;
         self.close_wanted = false;
         let ready = self.prepared.take().filter(|p| p.track == track);
-        self.seek_base = None;
         let Some(p) = ready.or_else(|| self.prepare(track)) else {
             return self.end_queue();
         };
@@ -1101,7 +1125,12 @@ where
                 if stage == Stage::Seeking(track, frame) {
                     self.stage = Stage::Decoding(track);
                     self.audible = None;
-                    self.seek_base = Some((track, u64::from(frame)));
+                    self.sought = self.last_format.map(|f| Audible {
+                        tag,
+                        track,
+                        frame: frame.into(),
+                        rate: f.rate,
+                    });
                 }
             }
             Event::SeekFailed { status, .. } => {
@@ -1184,8 +1213,8 @@ where
                 if self.alias.is_some_and(|(t, _)| t != tag) {
                     self.alias = None;
                 }
-                let base = self.seek_base.take().filter(|&(t, _)| t == track);
-                let frame = base.map_or(0, |(_, f)| f);
+                let sought = self.sought.take().filter(|s| s.track == track);
+                let frame = sought.map_or(0, |s| s.frame);
                 self.audible = Some(Audible {
                     tag,
                     track,

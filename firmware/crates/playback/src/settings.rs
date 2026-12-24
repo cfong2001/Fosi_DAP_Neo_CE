@@ -356,13 +356,13 @@ impl Settings {
         let version = lines
             .next()
             .and_then(|l| l.strip_prefix(MAGIC))
-            .and_then(|v| int::<u32>(v.trim()));
+            .and_then(|v| int::<u32>(v.trim_ascii()));
         if version != Some(VERSION) {
             return;
         }
         for line in lines {
             let (key, value) = line.split_once(' ').unwrap_or((line, ""));
-            let value = value.trim();
+            let value = value.trim_ascii();
             let tenths = || int::<i16>(value);
             match key {
                 "volume" | "bt-volume" => {
@@ -491,7 +491,7 @@ impl Settings {
                 "clock" => s.look.clock_24h = value != "12h",
                 "bt-device" => s.bt_device = bt_device(value),
                 "queue" => {
-                    let mut words = value.split_whitespace();
+                    let mut words = value.split_ascii_whitespace();
                     let mut q = Queued::EMPTY;
                     q.index = words.next().and_then(int).unwrap_or(0);
                     for w in words {
@@ -694,7 +694,7 @@ fn int<T: TryFrom<i64>>(text: &str) -> Option<T> {
 /// 31 gains in tenths of a dB, clamped; `None` unless all 31 are there.
 fn gains(value: &str) -> Option<[i16; 31]> {
     let mut gains = [0i16; 31];
-    let mut words = value.split_whitespace();
+    let mut words = value.split_ascii_whitespace();
     for g in gains.iter_mut() {
         let v = int::<i16>(words.next()?)?;
         *g = v.clamp(-neo_eq::MAX_GAIN, neo_eq::MAX_GAIN);

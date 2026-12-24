@@ -1092,33 +1092,111 @@ fn a_track_queued_after_the_playing_one_follows_it_gapless() {
     assert_eq!(started(&notices), [0, 1, 2]);
 }
 
-/// Paused with core 1 already on what follows, be it the next track or the
-/// same one again under a repeat, the player settles for a queue edit.
+/// A queue edit while paused applies at once, whatever core 1 has gone on
+/// to, and playback goes on from the frame heard last: the track, the one
+/// queued, then the rest, not a word lost or played twice.
 #[test]
-fn a_paused_player_settles_for_a_queue_edit() {
-    for repeat in [Repeat::Off, Repeat::One] {
-        let a = track(1, Codec::Flac, F44, 2600);
-        let b = track(2, Codec::Flac, F44, 3000);
-        let mut p = player(vec![Some(a), Some(b)]);
-        p.set_repeat(repeat);
-        let mut notices = Vec::new();
-        p.play();
-        run_until(&mut p, &mut notices, |p| {
-            p.position().1 > 0 && p.stage() != Stage::Following(0) && !p.settled()
-        });
-        p.pause();
-        for _ in 0..50 {
-            step(&mut p, &mut notices);
+fn a_queue_edit_while_paused_applies_and_loses_nothing() {
+    let a = track(1, Codec::Flac, F44, 2600);
+    let x = track(9, Codec::Flac, F44, 700);
+    let next = |codec, frames| Some(track(2, codec, F44, frames));
+    let cases = [
+        ("core 1 decodes the next track", next(Codec::Flac, 3000)),
+        ("it has decoded a short next track", next(Codec::Flac, 100)),
+        (
+            "the next track needs another program",
+            next(Codec::Mp3, 3000),
+        ),
+        ("it was the last track", None),
+    ];
+    for (what, b) in cases {
+        for repeat in [Repeat::Off, Repeat::One] {
+            let mut p = player([Some(a), b].into_iter().filter(Option::is_some).collect());
+            p.set_repeat(repeat);
+            p.sink_mut().slow = true;
+            let mut notices = Vec::new();
+            p.play();
+            run_until(&mut p, &mut notices, |p| {
+                p.position().1 >= 1800
+                    && p.position().0 == 0
+                    && (!p.settled() || p.stage() == Stage::Closing)
+                    && !matches!(p.stage(), Stage::Opening(..))
+            });
+            let what = format!("{what}, {repeat:?}, {:?}", p.stage());
+            p.pause();
+            for _ in 0..50 {
+                step(&mut p, &mut notices);
+            }
+            let heard = (p.position().1 - p.sink().pending.len() as u64 / 4) as u32;
+            let mut waited = 0;
+            while !p.settled() {
+                p.settle_paused();
+                assert_eq!(p.position().0, 0, "{what}");
+                assert_eq!(p.audible(), Some((44100, Some(2600))), "{what}");
+                step(&mut p, &mut notices);
+                waited += 1;
+                assert!(waited < 100, "{what}: never settled");
+            }
+            // Reopened, it stands at the frame heard; what is still to
+            // come of a track not reopened waits in the sink.
+            let staged = p.sink().pending.len() as u64 / 4;
+            assert_eq!(p.position(), (0, u64::from(heard) + staged), "{what}");
+            p.queue_mut().0.insert(1, Some(x));
+            assert!(p.requeue(0), "{what}");
+            p.set_repeat(Repeat::Off);
+            assert!(p.sink().played == pcm(&a, 0..heard), "{what}");
+            p.play();
+            run_until(&mut p, &mut notices, |_| false);
+            let mut want = [pcm(&a, 0..2600), pcm(&x, 0..700)].concat();
+            if let Some(b) = b {
+                want.extend(pcm(&b, 0..b.frames));
+            }
+            assert!(
+                p.sink().played == want,
+                "{what}: {} bytes, not {}",
+                p.sink().played.len(),
+                want.len()
+            );
         }
-        let at = p.position();
-        assert!(!p.settled(), "{repeat:?}: core 1 is on what follows");
-        assert!(p.settle_paused(), "{repeat:?}");
-        let mut waited = 0;
-        while !p.settled() {
-            step(&mut p, &mut notices);
-            waited += 1;
-            assert!(waited < 100, "{repeat:?}: never settled");
-        }
-        assert_eq!(p.position(), at, "{repeat:?}");
     }
+}
+
+/// Previous after a seek while paused starts the same track again.
+#[test]
+fn a_paused_seek_keeps_the_place_and_the_length() {
+    let t = |id| Some(track(id, Codec::Flac, F8K, 40_000));
+    let mut p = player(vec![t(1), t(2)]);
+    let mut notices = Vec::new();
+    p.jump(1);
+    p.play();
+    run_until(&mut p, &mut notices, |p| p.position().1 > 0);
+    p.pause();
+    p.seek(30_000);
+    for _ in 0..20 {
+        step(&mut p, &mut notices);
+    }
+    assert_eq!(p.position(), (1, 30_000));
+    assert_eq!(p.audible(), Some((8000, Some(40_000))));
+    p.previous();
+    assert_eq!(p.position().0, 1);
+}
+
+/// A track queued while the last one plays out still plays.
+#[test]
+fn a_track_queued_after_the_last_ones_stream_ended_plays() {
+    let a = track(1, Codec::Flac, F44, 2600);
+    let x = track(9, Codec::Flac, F44, 700);
+    let mut p = player(vec![Some(a)]);
+    p.sink_mut().slow = true;
+    let mut notices = Vec::new();
+    p.play();
+    run_until(&mut p, &mut notices, |p| p.stage() == Stage::Closing);
+    assert!(p.settled());
+    p.queue_mut().0.push(Some(x));
+    assert!(p.requeue(0));
+    run_until(&mut p, &mut notices, |_| false);
+    assert_eq!(
+        p.sink().played,
+        [pcm(&a, 0..2600), pcm(&x, 0..700)].concat()
+    );
 }
