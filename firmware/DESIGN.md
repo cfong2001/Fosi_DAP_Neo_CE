@@ -215,13 +215,15 @@ Core 0's and core 1's clocks, and the instructions each runs a second; dev ran e
 | State | Core 0 | Core 0 load | Core 0 in `wfi` | Core 1 | Core 1 load | Dev's loads |
 | --- | --- | --- | --- | --- | --- | --- |
 | FLAC 44.1 kHz, screen off | 96 MHz | 5.02 M | 94.5 % | 96 MHz | 5.89 M | 8.58 M, 5.88 M |
-| Paused, screen off | 96 MHz | 0.39 M | 99.6 % | 96 MHz | 0.05 M | 5.07 M, 0.04 M |
+| Paused, screen off | 24 MHz | 0.98 M | 95.9 % | 24 MHz | 0.05 M | 5.07 M, 0.04 M |
 | MP3 320 kbit/s, screen off | 96 MHz | 5.61 M | 93.6 % | 96 MHz | 27.80 M | 9.08 M, 27.81 M |
 | FLAC 192 kHz, screen off | 100 MHz | 34.20 M | 57.1 % | 200 MHz | 33.01 M | 39.73 M, 33.01 M |
 | AAC 44.1 kHz, screen off | 150 MHz | 6.11 M | 94.6 % | 300 MHz | 36.88 M | 9.60 M, 36.88 M |
 | FLAC 96 kHz, 31 bands, screen off | 100 MHz | 14.54 M | 82.9 % | 400 MHz | 99.21 M | 18.74 M, 99.21 M |
 | Paused, screen lit, no input | 96 MHz | 15.28 M | 84.1 % | 96 MHz | 0.05 M | 15.16 M, 0.04 M |
 | Browsing while FLAC plays | 205.7 MHz | 23.90 M | 88.0 % | 480 MHz | 5.90 M | 24.30 M, 5.88 M |
+
+The paused row was measured again when `REST` came in. OK lights the screen from there in 35 ms.
 
 The doze cuts the key reads and engine runs from 1,000 to about 300 a second with the screen off.
 Pulling the headphones out reaches silence in 7 to 10 ms at every profile, OK lights the screen in 22 to 25 ms (the panel's 10 ms wake, then the change to the top profile), and with the screen lit at the floor a Vol+ tap and a wheel detent reach the DAC in 1 ms and OK resumes in 7 ms.
