@@ -21,8 +21,9 @@ CE is a firmware for the Fosi Audio DAP Neo, written in Rust, from scratch, and 
 CE also adds these, which stock V137 lacks:
 
 - **Resume.** At power-on the last track starts at the frame you last heard, with the same volume, EQ and queue.
-- **A queue.** OK held with Vol+ plays a track next, and OK held with Vol- queues it, up to 32 tracks.
-- **An album wall.** Albums show as a grid of their covers, kept on the card once made.
+- **Up next.** OK held with the wheel on Now Playing shows every track still to come, the queued ones first. OK plays one now. In any list, OK held with Vol+ plays a track next, and OK held with Vol- queues it, up to 32 tracks.
+- **An album wall, or a shelf.** Albums show as a grid of their covers, kept on the card once made. A [second image](firmware/release/shelf/README.md) shows them as a shelf of spines that you turn through, for those who choose it when they flash.
+- **One hold to the player.** OK held goes back, and held on for a second it goes to Now Playing from anywhere. Artists, Albums, Genres and Folders open where you left them.
 - **Favourites.** OK and Power held together mark a track. The marks and the play counts are kept on the card and survive a rescan.
 - **Jump by letter.** In a long list, OK held with the wheel jumps to the next or previous initial.
 - **Covers.** Baseline and progressive JPEG covers show with rounded corners. In theater mode the player takes its colour from the cover. Focus mode hides the controls after 5 s without input and shows the spectrum in their place, and the first key press already does what it says.

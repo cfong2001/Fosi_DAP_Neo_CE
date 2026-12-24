@@ -473,6 +473,18 @@ A frame can still be late when the next track opens in the middle of a page's sl
 
 `tests/test_albums.py` compares each cover on the panel with the picture it came from, then deletes an album and requires the rest to come back without a write.
 
+### The album shelf
+
+`build.sh --shelf` builds the interface with the album shelf (`neo_ui::shelf`, `device/src/shelf.rs`) in place of the grid, by the features `shelf` and `grid` of the device, of which a build has one. The simulator has both.
+
+**The pixels.** An album has a whole cover of 144 px and a spine, which is the cover's middle 8 columns, 112 rows of them, both in the grid's 4-bit form (`crates/core/src/tile.rs`). An album between the two shows as much of the middle of its cover as it is wide, so it opens without a jump. A closed one keeps 184/256 of its light. The page's ground is the cover's main colour, held dark enough for white text, and it melts from one album's to the next's as the wheel turns.
+
+**Frames.** The shelf draws the whole screen for each frame it moves. `tile::row_of` unpacks four pixels at a time and mixes a block's two colours in one word. In `tests/test_shelf.py` the longest frame takes 12.9 ms, while the shelf runs and covers are read. It took 18 to 25 ms with a call for each pixel.
+
+**In RAM.** COVER holds 20 spines and 5 covers, the spines by row, so a step of the wheel reads one more. A decode for the shelf has the space of the last three covers, which are read again after it.
+
+**On the card.** The region in `/NEOCE.IDX` is the grid's, with slots of 11,264 bytes (`crates/cover/src/sleeve.rs`). The first sector holds the identity, the ground, the spine and its checksums, so one sector is all that an album needs to stand on the shelf, and 21 more open it. The index's fingerprint includes the size of a slot, so an image never reads an index made for the other.
+
 ## The guard
 
 A hang in any context, a fault or a panic restarts the player (`device/src/guard.rs`, unit 4n).
@@ -646,7 +658,10 @@ The initial comes from the file name the folder is sorted by, not the title tag 
 A playlist's own order is not sorted, so it has no jump; the Playlists screen (at most 32 names, held in RAM) is searched row by row.
 The row landed on goes to the top of the list, and a tile shows the initial, the body face magnified three times, while OK stays down.
 
-### The queue
+### Up next
+
+The page shows the places after the player's cursor: the queued tracks, marked, then the rest of the play order. It reads eight rows at a time like any list (`Library::after`).
+OK on a row moves that track to before the rest of the queue (`UpNext::ahead`) and jumps to it, so what was queued still plays after it.
 
 "Play next" and "Add to queue" put a track into the play order itself, right after the track playing, as 2 bytes a place like any other (`crates/playback/src/upnext.rs`).
 The queued tracks stay one run of places just after the cursor: a queued track the cursor reaches or passes leaves the queue, and when the cursor goes back (a previous track, a repeat starting over) the run moves to stay after it.

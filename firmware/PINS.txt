@@ -2,6 +2,8 @@
 # Built by build.sh with the toolchain in rust-toolchain.toml and arm-none-eabi-gcc
 # 13.2.1 (the core-1 programs) from DP3_V137.img.
 neo.img a13e640937104e6782ef5c7c145119ffdf461c2087cb55ccacddbae0c6e52235
+# The same with albums as a shelf (release/shelf/README.md), by build.sh --shelf.
+shelf/neo.img 0000000000000000000000000000000000000000000000000000000000000000
 # The experiment with the panel's refresh (release/test-119hz/README.md), by
 # build.sh --test-119hz.
 test-119hz/neo.img 83970c933101bef912b721265c4ad9b008cce1cf43d548e7b1a5bcc69fd42cd5

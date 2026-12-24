@@ -11,8 +11,9 @@ RELEASE = FIRMWARE / 'release'
 sys.path.insert(0, str(FIRMWARE / 'tools'))
 import flash_gate  # noqa: E402
 
-# The current image, and the experiment with the panel's refresh.
-IMAGES = ['neo.img', 'test-119hz/neo.img']
+# The current image, the one with the album shelf, and the experiment with
+# the panel's refresh.
+IMAGES = ['neo.img', 'shelf/neo.img', 'test-119hz/neo.img']
 
 
 def pins():

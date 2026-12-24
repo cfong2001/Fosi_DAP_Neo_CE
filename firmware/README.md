@@ -36,7 +36,7 @@ Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `
 | Equalizer | Settings, Equalizer lists Off, 16 built-in curves, your presets, "Card EQ" and "Edit current" under a graph of the realised curve. The row plays once the wheel has rested 100 ms, crossfaded in. The editor offers Tone (5 bands) or all 31 Bands, moves 0.5 dB a detent, and sets the preamp. |
 | Crossfeed | Settings, Crossfeed: Off, Light, Medium or Strong. Each ear hears the other channel's low frequencies 9.5, 6 or 4.5 dB under its own. Mono and the middle of the mix do not change. |
 | Output | The limiter and the dither sit after the EQ on core 1. With the EQ, crossfeed, ReplayGain and preamp off, the output is the decoded PCM bit for bit. A pause fades out and a resume fades in over 40 ms; a skip fades out over 20 ms. |
-| Keys | The wheel moves lists and sets the volume. OK opens, pauses and resumes. Vol+ and Vol- step the volume, and held for 0.35 s they skip. OK held for 0.35 s goes back. Power takes longer, since a slip there costs more: a tap closes the player or opens it, held for 0.7 s and let go it switches Bluetooth, and held for 2 s it switches the player off and leaves Bluetooth as it was. The player also closes when the screen goes dark. Closed, OK still pauses and Vol+ and Vol- set the volume and skip, from a pocket and without a look, while the wheel and every other key do nothing. Bluetooth headphones have a volume of their own. OK held is a shift. On a list, the wheel jumps by initial, Vol+ plays the track next and Vol- queues it. On Now Playing, Vol+ and Vol- seek 10 s, or 30 s from the fourth press in a row, the wheel opens the queue, and Power flips lyrics and cover. OK and Power held 0.7 s mark a favourite. Settings, Shortcuts lists the keys on the player itself. [`crates/ui/src/input.rs`](crates/ui/src/input.rs) holds the map. |
+| Keys | The wheel moves lists and sets the volume. OK opens, pauses and resumes. Vol+ and Vol- step the volume, and held for 0.35 s they skip. OK held for 0.35 s goes back, and held on for a second it goes to Now Playing, or from Now Playing to Home. Power takes longer, since a slip there costs more: a tap closes the player or opens it, held for 0.7 s and let go it switches Bluetooth, and held for 2 s it switches the player off and leaves Bluetooth as it was. The player also closes when the screen goes dark. Closed, OK still pauses and Vol+ and Vol- set the volume and skip, from a pocket and without a look, while the wheel and every other key do nothing. Bluetooth headphones have a volume of their own. OK held is a shift. On a list, the wheel jumps by initial, Vol+ plays the track next and Vol- queues it. On Now Playing, Vol+ and Vol- seek 10 s, or 30 s from the fourth press in a row, the wheel opens Up next, and Power flips lyrics and cover. OK and Power held 0.7 s mark a favourite. Settings, Shortcuts lists the keys on the player itself. [`crates/ui/src/input.rs`](crates/ui/src/input.rs) holds the map. |
 | Power | The screen darkens after the Power Profile's idle time. A 2 s hold of Power mutes, powers the DAC down, holds core 1 in reset and switches off on release. At 3.35 V or less for 10 s off USB it saves its place and switches off. Settings, Sleep timer does the same after 15 to 90 minutes. |
 | Bluetooth | Settings, Bluetooth scans, pairs and connects. The player reconnects to the saved headphones, their keys pause and skip, and the wired output is silent while they are linked. It switches off after 5 minutes without a link. |
 | Clock | The clock chip sets the status bar's time at boot. Settings, Clock sets the date, the time and 12 or 24-hour time. |
@@ -132,7 +132,7 @@ Limits: the controller runs at full speed in DAC mode. The high-speed descriptor
    - With the screen dark, does Vol+ or Vol- change the volume and light the screen? Does OK held with Vol+ seek on Now Playing? Does the sleep timer switch the player off?
    - Under Settings, Equalizer: does the graph follow the wheel, and does each preset sound as its name says? With the EQ on, at 96 kHz, is there any dropout?
    - Under Settings, Crossfeed: does an old stereo mix with instruments hard left and right sit closer to the middle on headphones at Strong? Do pause and resume fade without a click?
-   - Do a `.lrc` file's lyrics scroll in time on Now Playing (OK held with Power)? Does the queue (OK held with the wheel on Now Playing) add, play and remove tracks?
+   - Do a `.lrc` file's lyrics scroll in time on Now Playing (OK held with Power)? Does Up next (OK held with the wheel on Now Playing) show the queued tracks and then the rest, play the one you press OK on, and take a queued one out with OK held and Vol-?
    - Switch off and on: does it resume the same track at the same place, with the same volume, EQ and queue? Is `/NEOCE.CFG` on the card readable afterwards, and does a PC's disk check find no errors?
    - Does a progressive JPEG cover show? Do the covers of your Ogg Vorbis and Opus files, on Now Playing and in the album grid?
    - Under Music, are your artists, albums and genres right? How long does a screen of nine covers take the first time, and is it at once the second time? Does the grid scroll without stutter while a track plays?
@@ -175,7 +175,7 @@ A connected Bluetooth link holds the DAC in reset, so the DAC line shows "Held f
 | `tests` | The emulated player (`machine.py`) and the 26 `test_*.py` suites; `stock_*.py` record stock's routines |
 | `fuzz` | 6 fuzz targets |
 | `ref` | Inputs: the stock V137 image, the two old CE images the asset generator reads, the Rockusb recovery review, the reverse-engineering notes the code cites, and the font files |
-| `release` | The current image, `neo.img`, and its `sha256sum` file; `test-119hz` holds an experiment with the panel's refresh ([its README](release/test-119hz/README.md)) |
+| `release` | The current image, `neo.img`, and its `sha256sum` file; `shelf` holds the image with albums as a shelf ([its README](release/shelf/README.md)), and `test-119hz` holds an experiment with the panel's refresh ([its README](release/test-119hz/README.md)) |
 | `PINS.txt` | The image hashes a build must reproduce |
 
 The fixture generators in `crates/eq/tools`, `crates/playlist/tools` and `crates/theater/tools` read the earlier binary-patch tree, which is no longer in the repository. It is at commit `a790264` on `dev`. The committed fixtures stay valid without it.
@@ -190,6 +190,7 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo clippy --release -p neo-device --target thumbv7m-none-eabi -- -D warnings
 cargo clippy --release -p neo-device --target thumbv7m-none-eabi --features read-only -- -D warnings
+cargo clippy --release -p neo-device --target thumbv7m-none-eabi --no-default-features --features shelf -- -D warnings
 cargo clippy --release -p neo-device --target thumbv7m-none-eabi --features panel-119hz -- -D warnings
 cargo test
 cargo test -p neo-hal --no-default-features
@@ -209,7 +210,7 @@ python3 tests/test_eq.py
 cargo run -p neo-ui-sim -- --check
 ```
 
-`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree. `./build.sh --test-119hz` builds the image of `release/test-119hz` into `out/test-119hz.img`, and its pin moves with it the same way.
+`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree. `./build.sh --shelf` builds the image of `release/shelf` into `out/shelf.img`, and `./build.sh --test-119hz` the one of `release/test-119hz` into `out/test-119hz.img`. Their pins move with them the same way.
 
 ## Documentation
 
