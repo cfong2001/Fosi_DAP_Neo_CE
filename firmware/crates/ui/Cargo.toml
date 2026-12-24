@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Frames 8 ms apart, for a panel at 119 Hz (src/ui.rs, FRAME_MS).
+panel-119hz = []
+
 [dependencies]
 neo-core = { path = "../core" }
 neo-eq = { path = "../eq" }

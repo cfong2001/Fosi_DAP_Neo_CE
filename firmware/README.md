@@ -175,8 +175,8 @@ A connected Bluetooth link holds the DAC in reset, so the DAC line shows "Held f
 | `tests` | The emulated player (`machine.py`) and the 26 `test_*.py` suites; `stock_*.py` record stock's routines |
 | `fuzz` | 6 fuzz targets |
 | `ref` | Inputs: the stock V137 image, the two old CE images the asset generator reads, the Rockusb recovery review, the reverse-engineering notes the code cites, and the font files |
-| `release` | The current image, `neo.img`, and its `sha256sum` file |
-| `PINS.txt` | The image hash a build must reproduce |
+| `release` | The current image, `neo.img`, and its `sha256sum` file; `test-119hz` holds an experiment with the panel's refresh ([its README](release/test-119hz/README.md)) |
+| `PINS.txt` | The image hashes a build must reproduce |
 
 The fixture generators in `crates/eq/tools`, `crates/playlist/tools` and `crates/theater/tools` read the earlier binary-patch tree, which is no longer in the repository. It is at commit `a790264` on `dev`. The committed fixtures stay valid without it.
 
@@ -190,6 +190,7 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo clippy --release -p neo-device --target thumbv7m-none-eabi -- -D warnings
 cargo clippy --release -p neo-device --target thumbv7m-none-eabi --features read-only -- -D warnings
+cargo clippy --release -p neo-device --target thumbv7m-none-eabi --features panel-119hz -- -D warnings
 cargo test
 cargo test -p neo-hal --no-default-features
 ./build.sh --check
@@ -208,7 +209,7 @@ python3 tests/test_eq.py
 cargo run -p neo-ui-sim -- --check
 ```
 
-`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree.
+`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree. `./build.sh --test-119hz` builds the image of `release/test-119hz` into `out/test-119hz.img`, and its pin moves with it the same way.
 
 ## Documentation
 

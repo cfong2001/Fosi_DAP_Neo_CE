@@ -36,3 +36,6 @@ neo-usb = { path = "../crates/usb" }
 read-only = []
 # The panel bus at the ST7789V's datasheet limit (crates/hal fast-panel).
 fast-panel = ["neo-hal/fast-panel"]
+# The experiment of release/test-119hz: the panel refreshes at the ST7789V's
+# 119 Hz and a frame may come every 8 ms.
+panel-119hz = ["neo-hal/panel-119hz", "neo-ui/panel-119hz"]

@@ -62,11 +62,13 @@ use neo_playback::settings::BtDevice;
 #[path = "grid.rs"]
 mod grid;
 
-/// The interface redraws at most this often without an input: 62.5 frames
-/// a second, at or above the panel's own 58 Hz refresh (`panel::INIT`).
-/// Nothing tells the frames from the panel's scan: stock never enables the
-/// ST7789V's tearing signal and wires no pin for it.
-pub const FRAME_MS: u32 = 16;
+// Nothing tells the frames from the panel's scan: stock never enables the
+// ST7789V's tearing signal and wires no pin for it.
+pub use neo_ui::ui::FRAME_MS;
+/// The spectrum's bars move this often, and a cover's decode has until this
+/// long after a frame, however soon the next may come: a frame can take
+/// longer than the 8 ms of `panel-119hz`.
+const STEP_MS: u32 = 16;
 /// The browse window: the rows a list shows, and one either side.
 const WINDOW: usize = 9;
 const SUBFOLDERS: usize = 256;
@@ -841,6 +843,9 @@ pub struct View {
     seed: u32,
     /// The last frame showed the spectrum ([`Ui::hears`]).
     hears: bool,
+    /// When the spectrum's bars last moved.
+    #[cfg(feature = "panel-119hz")]
+    heard: u32,
 }
 
 /// When the sleep timer switches off, in [`crate::board::now_ms`]'s
@@ -960,6 +965,8 @@ impl View {
             sliced: false,
             seed: 0x9E37_79B9,
             hears: false,
+            #[cfg(feature = "panel-119hz")]
+            heard: 0,
         }
     }
 
@@ -1584,12 +1591,28 @@ impl View {
         levels.step();
     }
 
+    /// Whether the spectrum's bars move in the frame at `now`: in each one,
+    /// unless they come faster than [`STEP_MS`].
+    #[cfg(not(feature = "panel-119hz"))]
+    fn bars_due(&mut self, _now: u32) -> bool {
+        const { assert!(FRAME_MS == STEP_MS) };
+        true
+    }
+    #[cfg(feature = "panel-119hz")]
+    fn bars_due(&mut self, now: u32) -> bool {
+        let due = now.wrapping_sub(self.heard) >= STEP_MS;
+        if due {
+            self.heard = now;
+        }
+        due
+    }
+
     #[inline(never)]
     fn frame(&mut self, now: u32, headphones: bool, bus: &mut Board, panel: &Panel) {
         let snap = Snap::take();
         self.refresh(&snap);
         self.prepare(&snap);
-        if self.hears {
+        if self.hears && self.bars_due(now) {
             self.listen(&snap);
         }
         let mut scratch = Scratch::new();
@@ -1703,7 +1726,7 @@ impl View {
     /// Decodes, then fits, the cover on its way for the rest of the pass
     /// that started at `pass`: until [`PASS_MS`] after it (at least
     /// [`SHARE_MS`] while the library comes up), and a millisecond before
-    /// the next frame is due, so the frames keep their pace and a pass
+    /// the next frame is due ([`STEP_MS`]), so the frames keep their pace and a pass
     /// stays short. Not while a frame must be drawn at once, nor on the
     /// EQ screens, whose frames need their own overlay. Whether it ran.
     #[inline(never)]
@@ -1718,7 +1741,7 @@ impl View {
         if library::get().coming_up() && before(until, now.wrapping_add(SHARE_MS)) {
             until = now.wrapping_add(SHARE_MS);
         }
-        let frame = self.last_frame.wrapping_add(FRAME_MS - 1);
+        let frame = self.last_frame.wrapping_add(STEP_MS - 1);
         if before(frame, until) {
             until = frame;
         }
