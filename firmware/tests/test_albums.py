@@ -261,15 +261,17 @@ def songs(raw, blocks, total):
     p.do('press ok\nhold volup 800\nwait 1500\npress ok')
     keys = p.settings()
     assert (keys['scope'], keys['last']) == ('songs', '/MUSIC/J.FLA'), keys
-    # OK held and the wheel left: the album J is on, which then plays.
-    p.do('down ok\nwheel -1\nup ok\nwait 500')
+    # About, its Album row: the album J is on, which then plays.
+    p.do('press power\npress power\npress power\nwheel 1\npress ok\nwait 500')
     p.shot('its_album')
     p.do('press ok\nwait 1500\npress ok')
     keys = p.settings()
     assert (keys['scope'], keys['last']) == ('album', '/MUSIC/J.FLA'), keys
     # Two albums of the grid queued whole.
     p.do('hold ok 1400\nwheel 1\npress ok\nwheel 1\npress ok\nwait 500')
-    p.do('down ok\npress voldown\nup ok\nwheel 2\ndown ok\npress voldown\nup ok\nwait 500')
+    # Add, turned to Up next, then OK held to leave it.
+    p.do('press power\npress power\npress volup\npress ok\nwheel 2\npress ok\nwait 500\n'
+         'hold ok 800\nwait 300')
     queue = p.settings()['queue'].split()
     assert len(queue) == 3 and queue[1] != queue[2], queue
     p.do('hold ok 1200\nwait 300\npress ok\nhold volup 800\nwait 1500\npress ok')

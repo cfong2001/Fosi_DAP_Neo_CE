@@ -3,10 +3,10 @@
 core 1, on a card of four one-second tracks (DESIGN.md, "Lists that fill
 themselves"; crates/playback/src/marks.rs).
 
-1. The resumed track repeats, and each time round counts as a play. OK and
-   Power held mark it on Now Playing and two others in the browser, one of
-   which is unmarked again. OK and Power tapped add to a list: C, A and B
-   go in and B out. The marks and the list in /NEOCE.IDX say just that. No other
+1. The resumed track repeats, and each time round counts as a play. Add,
+   turned to Favourites, marks it on Now Playing and two others in the
+   browser, one of which is unmarked again. Add, turned to the new list,
+   puts C, A and B in and takes B out. The marks and the list in /NEOCE.IDX say just that. No other
    block of the card changes but /NEOCE.CFG's, fsck.fat passes the card,
    and passes it as a power cut after each write would leave it.
 2. Booted again with one track deleted from the card, so the index is built
@@ -39,8 +39,12 @@ IDX, CFG = 'NEOCE   IDX', 'NEOCE   CFG'
 CONFIG = b'neo-settings 1\nfocus off\nmotion off\nrepeat one\nlast /MUSIC/A.FLA\n'.ljust(4096, b'\n')
 # The FAT date each track carries: B came to the card last.
 DATES = {'A': 0x5781, 'B': 0x5B21, 'C': 0x5782, 'D': 0x5783}
-MARK = 'down ok\nhold power 800\nup ok\nwait 300'
-ADD = 'down ok\npress power\nup ok\nwait 300'
+# Power tapped twice is Add (Find is the first step); Vol- held to its end
+# is Play next, from where Vol+ counts. OK held leaves the mode.
+ADD = 'press power\nwait 300\npress power\nwait 300\n' + 'press voldown\n' * 11
+MARK = f'{ADD}press volup\npress volup\npress ok\nwait 300\nhold ok 800\nwait 300'
+NEW_LIST = ADD + 'press volup\n' * 11 + 'wait 300'
+DONE = 'hold ok 800\nwait 300'
 SAVED_MS = 3600                     # the settings are written 3 s after the last change
 # Some plays of the track just started, a second long and repeated; then a
 # pause, since each play counts as a change and puts the settings' write off.
@@ -172,9 +176,9 @@ def marking(raw):
     p.laps(1500)
     assert marks(p.card()) == got, 'a paused track was counted'
     # The cursor is on D: C, A and B into the first list, B out again.
-    p.do(f'{ADD}\nwheel -1\npress ok\nwheel -2\npress ok\nwheel 1\npress ok\nwait 300')
+    p.do(f'{NEW_LIST}\nwheel -1\npress ok\nwheel -2\npress ok\nwheel 1\npress ok\nwait 300')
     assert made(p.card()) == ['C', 'A', 'B'], made(p.card())
-    p.do(f'press ok\nwait 300\n{ADD}')
+    p.do(f'press ok\nwait 300\n{DONE}')
     after = p.card()
     assert (made(after), marks(after)) == (['C', 'A'], got), (made(after), marks(after))
     tw.check_clean(after, total, 'the marked card')
@@ -231,8 +235,9 @@ def resumed(raw, blocks, total):
     p.do(f'press ok\nhold voldown 800\n{PLAYS}')     # on Now Playing
     keys = p.settings()
     assert (keys['scope'], keys['last']) == ('favourites', '/MUSIC/A.FLA'), keys
-    # Up next: its first row, C, plays.
-    p.do('down ok\nwheel 1\nup ok\nwait 500\npress ok\nwait 500\npress ok')
+    # About, its Up next row, and there the first row, C, plays.
+    p.do('press power\npress power\npress power\nwait 500\npress ok\nwait 500\n'
+         'press ok\nwait 500\npress ok')
     assert p.settings()['last'] == '/MUSIC/C.FLA', 'Up next did not play its row'
     p.do(f'press ok\nhold voldown 800\n{PLAYS}')
     assert p.settings()['last'] == '/MUSIC/A.FLA', 'Previous did not go back from it'
@@ -252,10 +257,10 @@ def resumed(raw, blocks, total):
     p.do(f'hold ok 800\nhold ok 800\nwheel 1\npress ok\nwheel 3\npress ok\npress ok\n{PLAYS}')
     keys = p.settings()
     assert keys['scope'] == 'list-1' and keys['last'] in ('/MUSIC/C.FLA', '/MUSIC/A.FLA'), keys
-    # Deleted from its name while it plays: once asks, twice does it.
-    p.do('hold ok 800\nhold ok 800\ndown ok\npress voldown\nup ok\nwait 300')
+    # Deleted from its last row while it plays: once asks, twice does it.
+    p.do('hold ok 800\nwheel 20\npress ok\nwait 300')
     assert made(p.card()) == ['C', 'A'], 'one press deleted the list'
-    p.do('down ok\npress voldown\nup ok\nwait 300')
+    p.do('press ok\nwait 300')
     after = p.card()
     assert made(after) == [], made(after)
     tw.check_clean(after, total, 'the made list deleted')

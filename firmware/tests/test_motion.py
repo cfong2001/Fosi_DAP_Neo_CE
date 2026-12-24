@@ -11,7 +11,7 @@ process each:
   list of 14 rows scrolls down and back, and pages slide back out.
 - player: the cover grows from Home's card into Now Playing, and the lock
   screen drops over it and leaves.
-- moments: a favourite's heart, the cover shrinking back to Home, and a skip,
+- moments: a favourite's spine dropping into Add's panel, the cover shrinking back to Home, and a skip,
   whose cover comes in from the side. A skip fills the audio's buffer for
   the new track first, so one frame of it may be late, by less than a third.
 - focus: Now Playing's wave travels. After five idle seconds focus mode
@@ -20,7 +20,7 @@ process each:
   controls hidden.
 - grid: the album grid scrolls while its covers are made, and back over
   covers that are there.
-- dark: OK held with Vol+ seeks, here past the end of the one-second
+- dark: a detent in Find seeks, here past the end of the one-second
   track, which must go on playing. The lock screen's bars must fall to
   rest within a second of a pause. With the screen dark, Vol+ must reach
   the DAC.
@@ -168,23 +168,25 @@ def player(image, elf):
     w = Walk(image, elf)
     dev = w.dev
     w.page('the cover grows', lambda: dev.ok(60))
-    w.page('the lock drops', dev.power)
+    w.page('the lock drops', lambda: dev.power(800))
     w.page('and leaves', dev.power)
     w.end()
 
 
 def moments(image, elf):
     w = Walk(image, elf)
-    dev, pins = w.dev, w.board.pins
+    dev = w.dev
     dev.ok(60)
     dev.laps(300)
-
-    def mark():
-        pins[test_ui.OK_KEY] = 0
-        dev.laps(30)
-        dev.power(760)
-        pins[test_ui.OK_KEY] = 1
-    w.page('a favourite', mark)
+    # Find, Add, turned from Play next to Favourites.
+    dev.power()
+    dev.power()
+    w.tap_volume()
+    w.tap_volume()
+    dev.laps(300)
+    w.page('a favourite', lambda: dev.ok(60))
+    dev.ok(500)                         # leaves Add
+    dev.laps(300)
     w.page('the cover shrinks', lambda: dev.ok(760))
     dev.ok(60)
     dev.laps(300)
@@ -224,21 +226,21 @@ def dark(image, elf):
     """The lock screen, a pause under it, and the volume in the dark."""
     w = Walk(image, elf, screen_off=2)
     dev = w.dev
-    w.during('the lock screen', dev.power)
+    w.during('the lock screen', lambda: dev.power(800))
     dev.power()
     # Home's first tile is Now Playing: OK there, then OK to pause.
     dev.ok(60)
     dev.laps(300)
-    # OK held with Vol+: past the end of the one-second track, which the
-    # queue starts again.
-    dev.key('ok', True)
-    w.tap_volume()
-    dev.key('ok', False)
+    # A detent in Find: past the end of the one-second track, which the
+    # queue starts again. OK ends Find.
+    dev.power()
+    dev.wheel(1)
     dev.laps(400)
     assert w.report()[0] == 1 and any(v for v, _ in w.board.played[-400:]), \
         'a seek past the end stopped the player'
+    dev.ok(60)                          # done with Find
     dev.ok(60)
-    dev.power()
+    dev.power(800)
     dev.laps(1000)
     rest = w.bars()
     dev.laps(100)
