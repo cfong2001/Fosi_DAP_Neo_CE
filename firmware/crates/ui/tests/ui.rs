@@ -1687,3 +1687,52 @@ fn about_opens_over_now_playing_with_up_next_selected() {
     );
     assert_eq!(ui.screen(), Screen::Browse);
 }
+
+/// With no made list, Playlists says how to make one, keeps the selected
+/// row above that line, and the keys it names do it.
+#[test]
+fn playlists_says_how_to_make_the_first_list() {
+    let lists = [neo_ui::state::Playlist {
+        name: "Card",
+        stats: Default::default(),
+    }; 9];
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    s.playlists = &lists;
+    let says = |ui: &Ui, s: &AppState| {
+        let mut scene = Scene::default();
+        screens::build(ui, s, 0, &Fonts::NONE, &mut scene);
+        scene.nodes().any(|n| {
+            matches!(n.paint, Paint::Text { text, .. } if text.as_str().starts_with("On a song"))
+        })
+    };
+    let mut ui = at(Screen::Playlists, &s);
+    ui.tick(10, &s);
+    for i in 0..11 {
+        ui.raw(Raw::Wheel(1), 1_000 * i, &s);
+        let level = ui.level();
+        assert!(level.cursor < level.top + 5, "{level:?}");
+    }
+    assert!(says(&ui, &s));
+    s.made[0] = 1;
+    ui.tick(20_000, &s);
+    assert!(!says(&ui, &s));
+
+    // A sorted list: two taps to Add, up to the new list, OK.
+    let mut s = state(&e, 0, None);
+    s.library.split = Some(1);
+    let mut ui = at(Screen::Browse, &s);
+    ui.raw(Raw::Wheel(1), 0, &s);
+    tap_power(&mut ui, 100, &s);
+    tap_power(&mut ui, 200, &s);
+    for _ in 0..3 {
+        press(&mut ui, Button::VolUp, 300, &s);
+    }
+    assert_eq!(
+        press(&mut ui, Button::Ok, 400, &s),
+        Some(Command::Keep {
+            list: 0,
+            entry: Some(1)
+        })
+    );
+}

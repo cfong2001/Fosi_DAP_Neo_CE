@@ -1539,7 +1539,22 @@ fn list_screen<'a>(
                 r.sub = Some(sub);
                 r.chevron = true;
                 r
-            })
+            });
+            // Lists are made from Add: under the rows, or over the place
+            // of the one the list leaves out, how to.
+            if crate::ui::unmade(state) {
+                let y = HEADER + TALL * ((HEIGHT - HEADER) / TALL - 1);
+                scene.push(Rect::new(0, y, WIDTH, HEIGHT - y), Paint::Fill(p.bg));
+                text(
+                    scene,
+                    Rect::new(0, 290, WIDTH, 15),
+                    Label::Str(MAKE),
+                    Face::Small,
+                    p.dim,
+                    Align::Center,
+                    Overflow::Clip,
+                );
+            }
         }
         Screen::Settings => list(scene, &ctx, p, &|i| {
             let item = SETTINGS[i];
@@ -1612,6 +1627,8 @@ fn list_screen<'a>(
 
 /// Where nothing is yet: what puts it there.
 const HOW: &str = "Add songs with Power";
+/// The way to a first made list: Add's panel, turned to the new one.
+const MAKE: &str = "On a song: Power to Add, + to New playlist";
 
 /// "1 track", "12 tracks".
 fn tracks(n: u32) -> Label<'static> {

@@ -452,6 +452,9 @@ pub struct Ui {
     record: bool,
     /// The list browsed is [`crate::state::Folder::mixed`].
     mixed: bool,
+    /// There is no made list yet: Playlists keeps its last row's place for
+    /// the line that says how to make one.
+    bare: bool,
     mode: Mode,
     /// Where Add puts things, as last chosen.
     dest: u8,
@@ -572,6 +575,7 @@ impl Ui {
             shelf: false,
             record: false,
             mixed: false,
+            bare: false,
             mode: Mode::Play,
             dest: PLAY_NEXT,
             added: (now, now.wrapping_sub(FLASH_MS)),
@@ -1997,6 +2001,7 @@ impl Ui {
 
     /// Taller rows are fewer: the selected one stays on screen.
     fn follow_rows(&mut self, state: &AppState, now: u32) {
+        self.bare = unmade(state);
         if self.mixed != state.library.mixed {
             self.mixed = state.library.mixed;
             self.set_cursor(self.level().cursor, usize::from(u16::MAX), now);
@@ -2031,6 +2036,7 @@ impl Ui {
         } else {
             match self.screen() {
                 Screen::Eq | Screen::EqEdit => 4,
+                Screen::Playlists if self.bare => ((HEIGHT - HEADER) / TALL) as u16 - 1,
                 _ if self.mode == Mode::Add => ((ADD_Y - HEADER) / self.row()) as u16,
                 _ => ((HEIGHT - HEADER) / self.row()) as u16,
             }
@@ -2106,6 +2112,11 @@ pub(crate) fn offers(dest: u8, state: &AppState) -> bool {
 /// A song or an album.
 pub(crate) fn addable(kind: EntryKind) -> bool {
     matches!(kind, EntryKind::Track | EntryKind::Album)
+}
+
+/// The card can keep a list, and has none made here yet.
+pub(crate) fn unmade(state: &AppState) -> bool {
+    state.favourites.is_some() && state.made.iter().all(|&n| n == 0)
 }
 
 pub fn playlist_row(state: &AppState, row: usize) -> PlaylistRow {
