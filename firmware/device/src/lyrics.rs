@@ -1,6 +1,6 @@
 //! The playing track's lyrics, for Now Playing.
 //!
-//! When a track starts with lyrics on, the "lyrics" overlay looks for a
+//! When Find asks for a track's words, the "lyrics" overlay looks for a
 //! sidecar file beside it, its name with `.lrc` in place of the
 //! extension, else takes the lyrics its tags hold (located when the cover
 //! was, [`Lyrics::tagged`]). It parses up to [`MAX_FILE`] bytes of them,
@@ -166,6 +166,16 @@ impl Lyrics {
             changed = true;
         }
         changed
+    }
+
+    /// Where the line `steps` after the one playing starts, ms.
+    pub fn line_start(&self, steps: i8, (elapsed_ms, duration_ms): (u32, u32)) -> Option<u32> {
+        let source = self.source.as_ref()?;
+        let lines = &table()[..source.parsed.len];
+        let current = source.parsed.find(lines, elapsed_ms, duration_ms);
+        let to = current.map_or(-1, |c| c as i32) + i32::from(steps);
+        let to = to.clamp(0, lines.len() as i32 - 1) as usize;
+        Some(source.parsed.start(lines, to, duration_ms))
     }
 
     /// What Now Playing shows of the lyrics of the track at `position`,

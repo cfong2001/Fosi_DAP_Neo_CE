@@ -16,7 +16,7 @@ use crate::screens::{
 };
 use crate::state::{AppState, Grid, Record, Sleeve, Small, Spot};
 use crate::text::{Face, Fonts};
-use crate::ui::{Screen, Ui};
+use crate::ui::{Mode, Screen, Ui};
 
 /// The cover's side, a spine's width and height, and the gap between.
 const COVER: i32 = 144;
@@ -115,9 +115,15 @@ pub fn draw<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, covers: Gr
     let running = ((behind.abs() - 256) / 4).clamp(0, 256);
     // Coming back from an album: its neighbours close in, its cover opens.
     let shut = ui.shutting(now);
+    // Find closes it to spines, so more albums stand under the wheel.
+    let find = ui.mode() == Mode::Find;
     let line = Line {
         at,
-        cover: COVER + (RUNNING - COVER) * running / 256,
+        cover: if find {
+            SPINE
+        } else {
+            COVER + (RUNNING - COVER) * running / 256
+        },
     };
     let sleeve = |i: i32| covers.0.sleeve(i as usize);
     let spot = |i: i32| covers.0.spot(i as usize);
@@ -178,6 +184,11 @@ pub fn draw<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, covers: Gr
                 Overflow::Clip,
             );
         }
+        if find && starts(i).is_some() {
+            // A divider card stands where the letter changes.
+            let card = Rect::new(left as i16 - 5, MIDDLE - 78, 2, 134);
+            scene.push(card, Paint::Fill(p.dim));
+        }
     };
     // The point between the two albums in the middle that is `part` of the
     // way from one's middle to the next's stands at the screen's.
@@ -213,6 +224,11 @@ pub fn draw<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, covers: Gr
         label(scene, 236, Label::Str(entry.label()), Face::Body, p.fg);
         let artist = entry.sub.unwrap_or("");
         label(scene, 260, Label::Str(artist), Face::Body, p.dim);
+    }
+    if find {
+        let small = Face::Small;
+        let l = Label::Str("OK when done");
+        text(scene, Rect::new(PAD, 281, WIDTH - 2 * PAD, 15), l, small, p.dim, Align::Left, Overflow::Clip);
     }
     // How far along the shelf this is.
     let track = Rect::new(PAD, 299, WIDTH - 2 * PAD, 2);

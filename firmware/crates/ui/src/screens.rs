@@ -15,7 +15,7 @@ use crate::state::{
 use crate::text::{Face, Fonts};
 use crate::ui::{
     ADD_Y, BT_ROWS, BtRow, CLOCK_ROWS, ClockRow, EQ_ROWS, EqMode, EqRow, HOME, HOME_SOUND,
-    HomeItem, LYRIC_PITCH, PlaylistRow, Queued, SETTINGS, Screen, SettingsItem, Toast, Ui,
+    HomeItem, LYRIC_PITCH, PlaylistRow, SETTINGS, Screen, SettingsItem, Toast, Ui, FAVOURITES, LISTS, PLAY_NEXT, UP_NEXT, addable, new_list, offers,
     first_cell, list_len, scroll_offset,
 };
 
@@ -221,8 +221,6 @@ pub fn tiles(p: &Palette) -> &'static [u16; 6] {
     &TILES[(p.bg == LIGHT.bg) as usize]
 }
 
-/// Soft focus's large header, and the rows under it: seven fill the rest
-/// of the screen but 4 px.
 pub const HEADER: i16 = 64;
 pub const ROW: i16 = 36;
 /// Rows with a smaller line under their label, six on a screen.
@@ -235,11 +233,8 @@ const PAD: i16 = 14;
 /// The player's art box, in focus mode too: the cover never moves when the
 /// controls go. A cover is kept fitted to it (`neo_cover::cache::BOX`).
 pub const ART: Rect = Rect::new(32, 34, 176, 176);
-/// Where the lyrics show instead: the art box's band, full width, and in
-/// focus mode the status row's too.
-pub const LYRICS: Rect = Rect::new(8, 34, 224, 176);
-pub const LYRICS_FOCUS: Rect = Rect::new(8, 8, 224, 202);
-/// Home's cover, on its first card.
+/// Now playing's lyrics, which fill the screen over Find's line.
+pub const LYRICS: Rect = Rect::new(8, 8, 224, 264);
 pub const ART_HOME: Rect = Rect::new(18, 40, 60, 60);
 const HERO: Rect = Rect::new(8, 30, 224, 80);
 /// The cover shadow's strength (255 full black).
@@ -1000,7 +995,9 @@ pub fn browse_screens<'a>(
     fonts: &Fonts,
 ) {
     match ui.screen() {
-        Screen::TrackInfo => track_info(scene, state, &ui.look(now, state)),
+        Screen::TrackInfo => {
+            track_info(scene, state, ui.level().cursor, &ui.look(now, state))
+        }
         screen => lists(scene, ui, state, screen, now, &menu_palette(state), fonts),
     }
 }
@@ -1211,145 +1208,144 @@ fn lists<'a>(
     fonts: &Fonts,
 ) {
     list_screen(scene, ui, state, screen, now, p, fonts);
-    if let Some(list) = ui.adding() {
-        add_panel(scene, ui, state, usize::from(list), now, fonts);
+    if let Some(dest) = ui.adding() {
+        add_panel(scene, ui, state, dest, now, fonts);
     }
 }
 
 /// Songs of a made list its panel shows as spines.
 const SPINES: u16 = 22;
 
-/// How long its panel says one thing.
-const HINT_MS: u32 = 3000;
+/// What OK does in Find, and where its line stands on Now Playing and the
+/// shelf.
+const DONE: &str = "OK when done";
+const FOOT: Rect = Rect::new(PAD, 284, WIDTH - 2 * PAD, 15);
 
-/// The made list tracks are being added to, under the list they come from:
-/// its songs as a row of spines, the place the next one takes, its name,
-/// what OK does, and which of the lists it is.
+/// The panel of Add, under what is being added: the destination's name, the
+/// largest text there, on its colour; what OK does; what the destination
+/// holds; and a dot for each destination. Inlined, so that the lists' and
+/// Now playing's overlays each hold it and module 0 does not.
+#[inline(always)]
 fn add_panel<'a>(
     scene: &mut Scene<'a>,
     ui: &Ui,
     state: &AppState<'a>,
-    target: usize,
+    dest: u8,
     now: u32,
     fonts: &Fonts,
 ) {
-    let (name, colour) = MADE[target];
+    let colour = |d: u8| match d {
+        PLAY_NEXT => [70, 72, 78],
+        UP_NEXT => [60, 84, 104],
+        FAVOURITES => [196, 48, 80],
+        d => MADE[usize::from(d - LISTS)].1,
+    };
+    let own = colour(dest);
     let (rise, bright) = ui.added(now);
-    let lit = crate::shelf::tamed(colour.map(|v| v / 5 * 3));
-    let p = Palette::between(&lit, &theater(colour), (bright * 200 / 256) as u8);
+    let lit = crate::shelf::tamed(own.map(|v| v / 5 * 3));
+    let p = Palette::between(&lit, &theater(own), (bright * 200 / 256) as u8);
     let y = ADD_Y + ((HEIGHT - ADD_Y) as i32 * rise / 256) as i16;
     scene.push(Rect::new(0, y, WIDTH, HEIGHT - y), Paint::Fill(p.bg));
-    let n = state.made[target];
-    let shown = n.min(SPINES) as i16;
-    let shade = [p.fg, p.dim, p.panel, p.dim, p.panel];
-    let light = |c: [u8; 3]| {
-        let [r, g, b] = c.map(u32::from);
-        rgb(mix(r << 16 | g << 8 | b, 0xffffff, 70))
+    let list = dest.checked_sub(LISTS).map(usize::from);
+    let n = match list {
+        Some(list) => state.made[list],
+        None if dest == FAVOURITES => state.favourites.unwrap_or(0),
+        None => state.queued as u16,
     };
-    let own = light(colour);
-    for i in 0..shown {
-        let tall = [26, 22, 26, 24, 20][i as usize % 5];
-        let at = Rect::new(PAD + 8 * i, y + 34 - tall, 7, tall);
-        let c = if i % 3 == 0 {
-            own
-        } else {
-            shade[i as usize % 5]
-        };
-        scene.push(at, Paint::Fill(c));
-    }
-    if state.has != Some(true) {
-        // It takes the place of the last one shown, once there are more.
-        let at = Rect::new(PAD + 8 * shown, y + 8, 9, 26);
-        scene.push(
-            at,
-            Paint::Outline {
-                color: p.fg,
-                radius: 2,
-                width: 1,
-            },
-        );
-    }
-    scene.push(Rect::new(PAD, y + 35, 186, 1), Paint::Fill(p.line));
-    if n == 0 {
-        let area = Rect::new(PAD + 17, y + 13, 169, Face::Small.line_height());
-        let new = Label::Str("New playlist");
-        text(
-            scene,
-            area,
-            new,
-            Face::Small,
-            p.dim,
-            Align::Left,
-            Overflow::Clip,
-        );
-    }
-    let mut line = |y: i16, w: i16, l, face: Face, color, align| {
-        let area = Rect::new(PAD, y, w, face.line_height());
+    let name = match dest {
+        PLAY_NEXT => "Play next",
+        UP_NEXT => "Up next",
+        FAVOURITES => "Favourites",
+        _ if n == 0 => "New playlist",
+        _ => MADE[usize::from(dest - LISTS)].0,
+    };
+    let mut line = |y: i16, x: i16, w: i16, l, face: Face, color, align| {
+        let area = Rect::new(x, y, w, face.line_height());
         text(scene, area, l, face, color, align, Overflow::Ellipsis);
     };
+    let wide = WIDTH - 2 * PAD;
     let face = fonts.title_face(name);
-    line(y + 39, 120, Label::Str(name), face, p.fg, Align::Left);
+    line(y + 5, PAD, wide, Label::Str(name), face, p.fg, Align::Left);
+    let cursor = usize::from(ui.level().cursor);
+    let what = match ui.screen() {
+        Screen::Browse => state.library.entry(cursor).filter(|e| addable(e.kind)),
+        Screen::Queue => state.queue.entry(cursor),
+        _ => None,
+    };
+    let what = what.map(|e| e.label()).or_else(|| {
+        let playing = ui.screen() == Screen::NowPlaying;
+        state.playing.filter(|_| playing).map(|p| p.label())
+    });
+    // Only what is queued is on the queue's screen, so it comes out.
+    let out = state.has == Some(true) || ui.screen() == Screen::Queue;
+    let does = match what {
+        None => "Choose songs or albums",
+        _ if out => "OK takes out",
+        _ => "OK adds",
+    };
+    let w = fonts.measure(Face::Body, does);
+    line(y + 34, PAD, wide, Label::Str(does), Face::Body, p.fg, Align::Left);
+    if let Some(what) = what {
+        let label = Label::Str(what);
+        let x = PAD + w + 5;
+        line(y + 34, x, wide - w - 5, label, Face::Body, p.dim, Align::Left);
+    }
     line(
-        y + 46,
-        186,
+        y + 62,
+        PAD,
+        wide,
         tracks(n.into()),
         Face::Small,
         p.dim,
         Align::Right,
     );
-    let what = match ui.screen() {
-        Screen::Browse => state.library.entry(ui.level().cursor.into()),
-        _ => None,
-    };
-    let what = what.filter(|e| matches!(e.kind, EntryKind::Track | EntryKind::Album));
-    // At rest, the other keys in turn.
-    let turn = ui.scroll_elapsed(now) / HINT_MS % 2;
-    let album = what.is_some_and(|e| e.kind == EntryKind::Album);
-    let hint = match turn {
-        1 if album => "Hold OK, tap Vol+: its songs",
-        1 => "Vol+ or Vol-: other playlist",
-        _ => "Hold OK, tap Power: done",
-    };
-    line(
-        y + 87,
-        190,
-        Label::Str(hint),
-        Face::Small,
-        p.dim,
-        Align::Left,
-    );
-    let does = match (what, state.has) {
-        (None, _) => "Choose songs or albums",
-        (_, Some(true)) => "OK takes out",
-        _ => "OK adds",
-    };
-    let w = fonts.measure(Face::Body, does);
-    line(y + 67, 190, Label::Str(does), Face::Body, p.fg, Align::Left);
-    if let Some(e) = what {
-        let area = Rect::new(PAD + w + 5, y + 67, 186 - w - 5, Face::Body.line_height());
-        text(
-            scene,
-            area,
-            Label::Str(e.label()),
-            Face::Body,
-            p.dim,
-            Align::Left,
-            Overflow::Ellipsis,
-        );
+    // A list's songs stand as spines, with the place the next one takes.
+    if list.is_some() {
+        let shown = n.min(SPINES) as i16;
+        for i in 0..shown {
+            let tall = [22, 19, 22, 20, 17][i as usize % 5];
+            let at = Rect::new(PAD + 6 * i, y + 76 - tall, 5, tall);
+            let color = if i % 2 == 0 { p.fg } else { p.dim };
+            scene.push(at, Paint::Fill(color));
+        }
+        if !out {
+            let at = Rect::new(PAD + 6 * shown, y + 54, 8, 22);
+            let (color, radius) = (p.fg, 2);
+            scene.push(
+                at,
+                Paint::Outline {
+                    color,
+                    radius,
+                    width: 1,
+                },
+            );
+        }
     }
-    let mut at = y + 8;
-    for (i, (_, c)) in MADE.iter().enumerate() {
-        let d = if i == target { 16 } else { 8 };
-        let color = if i == target { p.fg } else { light(*c) };
-        let dot = Rect::new(222 - d / 2, at, d, d);
-        scene.push(
-            dot,
-            Paint::RoundRect {
-                color,
-                radius: d as u8 / 2,
-            },
-        );
-        at += d + 3;
+    // The dots, in the order Vol+ steps them, the new playlist last.
+    let new = new_list(state).map(|list| LISTS + list);
+    let all = (0..LISTS + MADE.len() as u8).filter(|&d| {
+        Some(d) != new
+            && if ui.screen() == Screen::Queue {
+                d == UP_NEXT
+            } else {
+                offers(d, state)
+            }
+    });
+    let all = all.chain(new.filter(|_| ui.screen() != Screen::Queue));
+    let count = all.clone().count() as i16;
+    let mut x = (WIDTH - 12 * count - 4) / 2;
+    for d in all {
+        let size: i16 = if d == dest { 16 } else { 8 };
+        let color = if d == dest {
+            p.fg
+        } else {
+            let [r, g, b] = colour(d).map(u32::from);
+            rgb(mix(r << 16 | g << 8 | b, 0xffffff, 70))
+        };
+        let dot = Rect::new(x, y + 90 - size / 2, size, size);
+        let radius = size as u8 / 2;
+        scene.push(dot, Paint::RoundRect { color, radius });
+        x += size + 4;
     }
 }
 
@@ -1428,7 +1424,7 @@ fn list_screen<'a>(
         Screen::Browse => {
             if ctx.len == 0 && state.library.split.is_none() {
                 let mark = state.library.title == Auto::Favourites.name();
-                let how = mark.then_some("Hold OK and Power on a track");
+                let how = mark.then_some(HOW);
                 hint(scene, p, "Nothing here yet", how);
             } else if ctx.len == 0 {
                 let tags = Tag::ALL.iter().any(|t| t.name() == title);
@@ -1448,7 +1444,7 @@ fn list_screen<'a>(
                     scene,
                     p,
                     "Nothing after this",
-                    Some("Hold OK, press Vol+ or Vol- on a track"),
+                    Some(HOW),
                 );
             } else {
                 rows(scene, &ctx, p, &state.queue, state.queued);
@@ -1464,7 +1460,7 @@ fn list_screen<'a>(
                         icons::TILE_HEART,
                         0,
                         match state.favourites {
-                            Some(0) => Label::Str("Hold OK and Power on a track"),
+                            Some(0) => Label::Str(HOW),
                             Some(n) => tracks(n.into()),
                             None => Label::Str("Needs a FAT32 card"),
                         },
@@ -1482,17 +1478,8 @@ fn list_screen<'a>(
                         let [r, g, b] = MADE[n].1.map(u32::from);
                         let own = Badge::Tile(icons::TILE_LISTS, rgb(r << 16 | g << 8 | b));
                         r_badge = Some(own);
-                        // Selected and at rest, its keys in turn.
-                        let on = i == usize::from(ui.level().cursor);
-                        let sub = match ui.scroll_elapsed(now) / HINT_MS % 3 {
-                            1 if on => Label::Str("Hold OK, tap Power: change"),
-                            2 if on => Label::Str("Hold OK, tap Vol-: delete"),
-                            _ => tracks(state.made[n].into()),
-                        };
+                        let sub = tracks(state.made[n].into());
                         (icons::TILE_LISTS, 2, sub)
-                    }
-                    PlaylistRow::New(_) => {
-                        (icons::TILE_ADD, 3, Label::Str("Choose its songs here"))
                     }
                     PlaylistRow::Card(i) => {
                         let stats = state
@@ -1584,6 +1571,9 @@ fn list_screen<'a>(
         | Screen::Shortcuts => {}
     }
 }
+
+/// Where nothing is yet: what puts it there.
+const HOW: &str = "Add songs with Power";
 
 /// "1 track", "12 tracks".
 fn tracks(n: u32) -> Label<'static> {
@@ -1872,27 +1862,16 @@ fn check_row<'a>(c: &SelfCheck, check: Check) -> Row<'a> {
     r
 }
 
-/// What a held key does, and under it what that is good for: the Shortcuts
+/// What the keys do, and under it what that is good for: the Shortcuts
 /// screen's rows. `crate::input` holds the map.
-pub(crate) const SHORTCUTS: [(&str, &str); 10] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 8] = [
+    ("Tap Power", "Find, then Add, then back"),
+    ("Turn in Find", "Next letter; in a song, seek"),
+    ("Vol+ or Vol- in Add", "Choose where it goes"),
     ("Hold OK", "Go back; keep holding for the player"),
+    ("Hold OK on Now Playing", "In Home: track info"),
     ("Hold Vol+ or Vol-", "Next or previous track"),
-    ("Hold OK and Power", "Mark a favourite"),
-    ("Hold OK, tap Power", "Lyrics; in a list, make a playlist"),
-    (
-        "Hold OK, tap Vol+/-",
-        "Seek; play next or queue, or take out",
-    ),
-    (
-        "Hold OK, turn right",
-        "What plays next; in a list, next letter",
-    ),
-    (
-        "Hold OK, turn left",
-        "The song's album; in a list, letter before",
-    ),
-    ("Power", "Close or open; OK and Vol work closed"),
-    ("Hold Power, let go", "Bluetooth on or off"),
+    ("Hold Power, let go", "Lock"),
     ("Hold Power for 2 s", "Switch off"),
 ];
 
@@ -2176,6 +2155,8 @@ fn eq_edit<'a>(
                     EqRow::Bands => "Bands",
                     EqRow::Preamp => "Preamp",
                     EqRow::Flat => "Reset to flat",
+                    EqRow::Compare if u.compare => "Hear the EQ again",
+                    EqRow::Compare => "Compare with EQ off",
                     EqRow::Delete if u.armed => "OK again to delete",
                     EqRow::Delete => "Delete",
                 }));
@@ -2341,7 +2322,12 @@ fn rows<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, folder: &Folder<'
             }
             r
         }
-        None => Row::new(Label::Str("")),
+        // Past an opened made list's last track.
+        None => Row::new(Label::Str(if i == folder.len {
+            "Delete this playlist"
+        } else {
+            ""
+        })),
     });
 }
 
@@ -2405,6 +2391,7 @@ fn player<'a>(
     let ground = p.bg;
     let ink = p.fg;
     let hidden = ui.focus_hidden();
+    let find = ui.seeking();
     scene.push(Rect::SCREEN, p.ground());
     if !hidden {
         let mode = match state.settings.play_mode {
@@ -2442,20 +2429,24 @@ fn player<'a>(
         }
         status_icons(scene, state, 8, ink, ground);
     }
-    let lyrics = np.lyrics.filter(|l| state.settings.lyrics && l.len > 0);
-    if let Some(lyrics) = lyrics {
-        let area = if hidden { LYRICS_FOCUS } else { LYRICS };
+    // Find on a song with words: they fill the screen.
+    if let Some(lyrics) = np.lyrics.filter(|l| find && l.len > 0) {
         lyric_lines(
             scene,
             ui,
             (np.track, &lyrics),
-            area,
+            LYRICS,
             (ground, ink),
             now,
             fonts,
         );
-    } else {
-        art(scene, (ui, now), np, (ground, ink), p);
+        let small = Face::Small;
+        text(scene, FOOT, Label::Str(DONE), small, ink, Align::Center, Overflow::Clip);
+        return;
+    }
+    art(scene, (ui, now), np, (ground, ink), p);
+    if let Some(dest) = ui.adding() {
+        return add_panel(scene, ui, state, dest, now, fonts);
     }
     // The words come up into place while the cover grows.
     let up = (ui.growing(now) * 24 / 256) as i16;
@@ -2463,6 +2454,16 @@ fn player<'a>(
     let title = np.label();
     let over = fonts.measure(Face::Body, title) - box_w;
     let scroll = scrolled(over, ui.scroll_elapsed(now));
+    if find {
+        // The place in the track, large, in the words' stead.
+        let at = Rect::new(12, 217, box_w, Face::Large.line_height());
+        let l = Label::Buf(time(np.elapsed_ms));
+        text(scene, at, l, Face::Large, ink, Align::Center, Overflow::Clip);
+        let small = Face::Small;
+        text(scene, FOOT, Label::Str(DONE), small, ink, Align::Center, Overflow::Clip);
+        let at = Rect::new(20 - KNOB, 264, 200 + 2 * KNOB, 12);
+        return progress(scene, ui, state, np, now, at, (ground, ink));
+    }
     text(
         scene,
         Rect::new(12, 219 + up, box_w, 20),
@@ -2738,7 +2739,7 @@ fn rate(hz: u32) -> Buf {
     }
 }
 
-fn track_info<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, p: &Palette) {
+fn track_info<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, cursor: u16, p: &Palette) {
     header(scene, state, "Track info", p);
     scene.push(Rect::new(0, BAR, WIDTH, 320 - BAR), Paint::Fill(p.bg));
     let Some(np) = state.playing else { return };
@@ -2751,27 +2752,41 @@ fn track_info<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, p: &Palette) {
             rate(hz).as_str()
         ))),
     };
-    let bitrate = match np.bitrate_kbps {
-        0 => Label::Str("Unknown"),
-        k => Label::Buf(Buf::format(format_args!("{k} kbps"))),
-    };
     let tenths = (np.size_bytes + 50_000) / 100_000;
     let size = Label::Buf(Buf::format(format_args!(
-        "{}.{} MB",
+        "{} kbps, {}.{} MB",
+        np.bitrate_kbps,
         tenths / 10,
         tenths % 10
     )));
+    let queued = tracks(state.queue.len as u32);
     let rows: [(&str, Label<'a>); 7] = [
         ("Title", Label::Str(np.label())),
         ("Artist", unknown(np.artist)),
         ("Album", unknown(np.album)),
         ("Format", unknown(Some(np.format))),
         ("Resolution", resolution),
-        ("Bitrate", bitrate),
-        ("Size", size),
+        ("Bitrate and size", size),
+        ("Up next", queued),
     ];
+    // The two rows that lead on, the one OK opens lit.
+    let lit = if cursor == 0 { 2 } else { 6 };
     for (i, (label, value)) in rows.into_iter().enumerate() {
         let y = BAR + BAR_ROW * i as i16;
+        if i == lit {
+            let at = Rect::new(CARD_X, y, WIDTH - 2 * CARD_X, BAR_ROW - 1);
+            let (color, radius) = (p.panel, 8);
+            scene.push(at, Paint::RoundRect { color, radius });
+        }
+        if i == 2 || i == 6 {
+            scene.push(
+                Rect::new(WIDTH - PAD - 7, y + 14, 7, 12),
+                Paint::Icon {
+                    icon: icons::CHEVRON,
+                    color: p.accent,
+                },
+            );
+        }
         text(
             scene,
             Rect::new(PAD, y + 3, 200, 15),
@@ -2910,10 +2925,7 @@ fn long_date(year: u16, month: u8, day: u8) -> Buf {
     Buf::format(format_args!("{weekday}, {day} {month}"))
 }
 
-/// The Bluetooth hold indicator and toast, over any screen.
-/// A new favourite's heart: red, whatever the cover's colours.
-const HEART: u16 = rgb(0xf0355b);
-
+/// Find's letter and the toast, over any screen.
 fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p: &Palette) {
     // A toast comes up from under the screen, clear of the cover and of
     // the list's first rows, or above the selected row if that is one of
@@ -2922,14 +2934,15 @@ fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p
     let low = matches!(ui.screen(), Screen::Browse | Screen::Queue)
         && !state.shelved()
         && level.cursor + 2 >= level.top + ui.shown_rows();
-    let still = Rect::new(40, if low { 188 } else { 272 }, 160, 40);
-    let drop = ui.toast_drop(now, HEIGHT - still.y + 12);
-    let pill = Rect::new(40, still.y + drop, 160, 40);
+    let at: i16 = if low { 188 } else { 272 };
+    let drop = ui.toast_drop(now, HEIGHT - at + 12);
+    let pill = Rect::new(40, at + drop, 160, 40);
     let player = ui.screen() == Screen::NowPlaying;
     if let Some(initial) = ui.letter() {
         let label = initial_label(initial);
         // A letter or two digits in a square-ish tile; "10000+" across.
-        let tile = if state.shelved() && state.library.grid.is_some() {
+        let shelf = state.shelved() && state.library.grid.is_some();
+        let tile = if shelf {
             // Over the shelf, clear of the covers.
             Rect::new(80, 6, 80, 46)
         } else if label.as_str().chars().count() <= 2 {
@@ -2937,67 +2950,26 @@ fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p
         } else {
             Rect::new(10, 112, 220, 96)
         };
+        // Under the letter, what OK does; the shelf has a line for it.
+        let under = if shelf { 0 } else { 18 };
+        let back = Rect::new(tile.x, tile.y, tile.w, tile.h + under);
         scene.push(
-            tile,
+            back,
             Paint::RoundRect {
                 color: p.panel,
                 radius: 16,
             },
         );
+        if !shelf {
+            let line = Rect::new(tile.x, tile.bottom(), tile.w, 15);
+            let small = Face::Small;
+            text(scene, line, Label::Str(DONE), small, p.dim, Align::Center, Overflow::Clip);
+        }
         scene.push(
             tile,
             Paint::Big {
                 text: Label::Buf(label),
                 color: p.fg,
-            },
-        );
-    } else if let Some((progress, marks)) = ui
-        .power_hold(now)
-        .map(|held| (held, false))
-        .or_else(|| Some((ui.favourite_hold(now, state)?, true)))
-    {
-        scene.push(
-            still,
-            Paint::RoundRect {
-                color: p.panel,
-                radius: 20,
-            },
-        );
-        scene.push(
-            Rect::new(still.x + 12, still.y + 10, 12, 20),
-            Paint::Icon {
-                icon: if marks {
-                    icons::TILE_HEART
-                } else {
-                    icons::BLUETOOTH
-                },
-                color: p.fg,
-            },
-        );
-        let label = if marks {
-            "Hold: favourite"
-        } else if progress == 1000 {
-            "Let go: Bluetooth"
-        } else if state.bluetooth {
-            "Hold: Bluetooth off"
-        } else {
-            "Hold: Bluetooth on"
-        };
-        text(
-            scene,
-            Rect::new(still.x + 32, still.y + 6, 120, 15),
-            Label::Str(label),
-            Face::Small,
-            p.fg,
-            Align::Left,
-            Overflow::Clip,
-        );
-        scene.push(
-            Rect::new(still.x + 32, still.y + 25, 112, 5),
-            Paint::Meter {
-                fraction: progress,
-                fill: p.accent,
-                track: dim(p.panel, p.fg, 60),
             },
         );
     } else if let Some(Toast::Volume) = ui.toast(now).filter(|_| !player) {
@@ -3059,24 +3031,16 @@ fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p
             Align::Left,
             Overflow::Clip,
         );
-    } else if let Some(Toast::Favourite(Some(true))) = ui.toast(now).filter(|_| player) {
-        // A heart over the cover, edged so it shows on any.
-        for (size, color) in [(92, 0xFFFF), (78, HEART)] {
-            let size = (size * ui.heart(now) / 256) as i16;
-            let at = Rect::new(120 - size / 2, 122 - size / 2, size, size);
-            scene.push(at, Paint::Heart { color });
-        }
     } else if let Some(
-        toast @ (Toast::Queue(_)
-        | Toast::Lyrics(_)
-        | Toast::Favourite(_)
+        toast @ (Toast::QueueFull
         | Toast::Skip
         | Toast::Battery
         | Toast::ListFull
-        | Toast::ListSaved
+        | Toast::Unkept
         | Toast::Sure(_)
         | Toast::ListGone
-        | Toast::Reading),
+        | Toast::Reading
+        | Toast::Hold),
     ) = ui.toast(now)
     {
         scene.push(
@@ -3087,22 +3051,15 @@ fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p
             },
         );
         let label = match toast {
-            Toast::Queue(Queued::Next) => "Plays next",
-            Toast::Queue(Queued::Added) => "Added to queue",
-            Toast::Queue(Queued::Full) => "Queue full",
-            Toast::Queue(Queued::Removed) => "Taken out",
+            Toast::QueueFull => "Queue full",
             Toast::Skip => state.playing.map_or("", |p| p.title.unwrap_or(p.file_name)),
             Toast::Battery => "Battery low",
             Toast::ListFull => "No room for it",
             Toast::Sure(_) => "Again to delete",
             Toast::ListGone => "Deleted",
-            Toast::ListSaved => "Saved in Playlists",
             Toast::Reading => "Reading the card…",
-            Toast::Lyrics(true) => "Lyrics on",
-            Toast::Favourite(Some(true)) => "Favourite",
-            Toast::Favourite(Some(false)) => "Not a favourite",
-            Toast::Favourite(None) => "Can't be kept",
-            _ => "Lyrics off",
+            Toast::Hold => "Hold Power to lock",
+            _ => "Can't be kept",
         };
         text(
             scene,

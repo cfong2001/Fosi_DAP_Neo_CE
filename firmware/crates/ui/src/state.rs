@@ -72,8 +72,8 @@ pub struct AppState<'a> {
     pub made: [u16; MADE.len()],
     /// The one of them that is browsed.
     pub opened: Option<u8>,
-    /// While tracks are added to a list: whether it has what is selected,
-    /// once that is known.
+    /// In Add: whether the destination has what is selected, once that is
+    /// known.
     pub has: Option<bool>,
     /// The artists, albums, songs and genres there are ([`Tag::ALL`]);
     /// `None` until the card is indexed.
@@ -795,9 +795,6 @@ pub struct Settings {
     pub focus: bool,
     pub play_mode: PlayMode,
     pub bt_auto_off: BtAutoOff,
-    /// Now Playing shows the lyrics instead of the cover, when the track
-    /// has them.
-    pub lyrics: bool,
     /// The DAC's high output gain, for high-impedance headphones.
     pub gain_high: bool,
     /// -12 (left louder) to 12 (right louder) dB between the channels.
@@ -980,18 +977,21 @@ pub enum Command {
     Favourite(Option<usize>),
     /// Take every track out of the made list.
     Clear(u8),
-    /// Put `library.entries[entry]`, a track or an album, into the made list
-    /// `list`, or take it out if it is all there. [`crate::Ui::kept`]
-    /// answers.
+    /// Put `library.entries[entry]`, a track or an album, or with `None`
+    /// the track playing, into the made list `list`, or take it out if it
+    /// is all there. [`crate::Ui::kept`] answers.
     Keep {
         list: u8,
-        entry: usize,
+        entry: Option<usize>,
     },
     TogglePause,
     Next,
     Prev,
     /// Seek by this many seconds.
     Seek(i16),
+    /// Seek to the start of the lyric line this many after the one playing
+    /// (before it when negative).
+    SeekLine(i8),
     Volume(i8),
     /// Commit preset list row `row` (0 for Off).
     SetEq(usize),
@@ -1011,7 +1011,6 @@ pub enum Command {
     SetMenu(Ground),
     SetPlayer(Ground),
     SetFocus(bool),
-    SetLyrics(bool),
     SetMotion(bool),
     SetVisualizer(bool),
     /// Switch off after this many minutes, or never with 0.
@@ -1034,10 +1033,11 @@ pub enum Command {
     SetClock24(bool),
     /// Run the self-check again.
     SelfCheck,
-    /// Queue `library.entries[entry]`, a track: at the queue's head when
-    /// `next` ("Play next"), else at its tail ("Add to queue").
+    /// Queue `library.entries[entry]`, a track or an album, or with `None`
+    /// the track playing: at the queue's head when `next` ("Play next"),
+    /// else at its tail ("Up next").
     Enqueue {
-        entry: usize,
+        entry: Option<usize>,
         next: bool,
     },
     /// Take row `i` of [`AppState::queue`], a queued one, out of it.

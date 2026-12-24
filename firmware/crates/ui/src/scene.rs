@@ -173,10 +173,6 @@ pub enum Paint<'a> {
     Note {
         color: u16,
     },
-    /// A filled heart as large as the rectangle.
-    Heart {
-        color: u16,
-    },
     /// 31 band gains in tenths of a dB as bars about a zero line, band
     /// `select` in `hi`.
     EqBars {
@@ -289,7 +285,7 @@ impl Hash for Paint<'_> {
                 charging,
                 ink,
             } => (percent, charging, ink).hash(h),
-            Paint::Note { color } | Paint::Heart { color } => color.hash(h),
+            Paint::Note { color } => color.hash(h),
             Paint::EqBars {
                 gains,
                 bar,
@@ -635,7 +631,6 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
             ..
         } => c.sleeve(r, picture, usize::from(across), shade),
         Paint::Ground { top, bottom } => c.gradient(r, top, bottom),
-        Paint::Heart { color } => c.heart(r, color),
         Paint::Wave {
             fraction,
             phase,
