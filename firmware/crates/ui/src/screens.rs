@@ -3117,7 +3117,7 @@ fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p
                 color: p.fg,
             },
         );
-    } else if let Some(Toast::Volume) = ui.toast(now).filter(|_| !player) {
+    } else if let Some(Toast::Volume) = ui.toast(now).filter(|_| !player || ui.mode() != Mode::Play) {
         scene.push(
             pill,
             Paint::RoundRect {

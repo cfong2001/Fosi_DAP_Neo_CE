@@ -1083,6 +1083,7 @@ impl Ui {
             self.pop(now);
             self.slide = None;
         }
+        self.queued = !0;
         self.show(Toast::Reading, now);
     }
 
@@ -1253,6 +1254,10 @@ impl Ui {
             let idle = !follows && now.wrapping_sub(self.last_input) >= MODE_MS;
             if idle || !self.has_mode(self.mode, state) {
                 self.leave(now, state);
+            }
+            // The list was emptied, or is another card's.
+            if self.mode == Mode::Add && !offers(self.dest, state) {
+                self.dest = new_list(state).map_or(PLAY_NEXT, |list| LISTS + list);
             }
         }
         self.motion = state.settings.motion;

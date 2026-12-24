@@ -1494,6 +1494,15 @@ impl View {
             }
             return;
         }
+        // The track playing is not known until the library is.
+        if let Command::Enqueue { entry: None, .. }
+        | Command::Keep { entry: None, .. }
+        | Command::Favourite(None) = cmd
+            && self.track(None).is_none()
+        {
+            self.ui.reading(now);
+            return;
+        }
         // The marks and their lists read more of the card than one hold of
         // the engine may last.
         match cmd {
@@ -1540,25 +1549,13 @@ impl View {
                 self.m.changes = self.m.changes.wrapping_add(1);
             }
             Command::Favourite(entry) => {
-                let track = match entry {
-                    // A list of tracks: no read of the card.
-                    _ if self.m.browser.strings().is_some() && entry.is_some() => None,
-                    Some(i) => {
-                        match neo_rt::engine(|| self.m.browser.entry(library::get().index(), i)) {
-                            Some((_, Item::Track(p))) => Some(p),
-                            _ => None,
-                        }
-                    }
-                    None => self.m.window.playing(),
-                };
-                let marked = track
-                    .filter(|&p| p != library::RESUMED)
-                    .and_then(|p| library::change_mark(p, Change::Turn));
-                if marked.is_some() && self.m.window.playing() == track {
-                    self.m.window.favourite = marked.is_some_and(|m| m.favourite);
-                }
-                self.ui.marked(now, marked.map(|m| m.favourite));
+                let has = self.keeps(library::FAVOURITES, entry, true);
+                self.ui.marked(now, has);
                 self.m.has = None;
+                if let Some(p) = self.track(None) {
+                    self.m.window.favourite =
+                        neo_rt::engine(|| library::get().mark_of(p).favourite);
+                }
             }
             _ if input::applied(cmd, now) => {}
             _ => crate::with_player(|player| self.apply(cmd, player)),
@@ -1605,7 +1602,11 @@ impl View {
             self.m.has = None;
             return;
         };
-        let row = self.ui.level().cursor;
+        let row = match self.ui.screen() {
+            // The track, which goes by itself.
+            neo_ui::Screen::NowPlaying => self.m.window.playing().unwrap_or(0) as u16,
+            _ => self.ui.level().cursor,
+        };
         let at = (self.m.changes, self.m.browser.place, row, dest);
         if self.m.has.is_some_and(|(of, _)| of == at) {
             return;
@@ -1622,9 +1623,7 @@ impl View {
         };
         let has = match dest.checked_sub(LISTS) {
             Some(list) => self.keeps(list, entry, false),
-            None if dest == FAVOURITES => self
-                .track(entry)
-                .map(|p| neo_rt::engine(|| library::get().mark_of(p).favourite)),
+            None if dest == FAVOURITES => self.keeps(library::FAVOURITES, entry, false),
             None => None,
         };
         self.m.has = Some((at, has));
@@ -2549,7 +2548,7 @@ impl View {
                 let library = library::get_mut();
                 let item = match entry {
                     Some(entry) => self.m.browser.entry(library.index(), entry).map(|r| r.1),
-                    None => playing.filter(|&p| p != library::RESUMED).map(Item::Track),
+                    None => playing.map(Item::Track),
                 };
                 if let Some(Item::Track(p)) = item {
                     let position = p as u16;
@@ -2558,6 +2557,9 @@ impl View {
                 crate::sync_queue(player);
             }
             Command::Unqueue(i) => {
+                // A queued track may have begun since: then the rows are
+                // one up from the queue.
+                crate::sync_queue(player);
                 let library = library::get_mut();
                 if let Some(&position) = library.settings.queue.tracks().get(i) {
                     library.edit_queue(Edit::Remove {
