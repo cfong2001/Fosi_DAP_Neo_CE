@@ -43,7 +43,7 @@ fn soft(t: i32) -> i32 {
 pub fn tamed([r, g, b]: [u8; 3]) -> Palette {
     let light = (u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29) >> 8;
     let keep = if light > 72 { 72 * 256 / light } else { 256 };
-    theater([r, g, b].map(|v| (u32::from(v) * keep >> 8) as u8))
+    theater([r, g, b].map(|v| ((u32::from(v) * keep) >> 8) as u8))
 }
 
 fn colours(c: Option<u16>) -> Palette {

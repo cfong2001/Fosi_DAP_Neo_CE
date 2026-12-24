@@ -196,7 +196,7 @@ pub fn row_of(
             *four = choices(end(0), end(2));
             if colours.shade < 256 {
                 let s = i32::from(colours.shade);
-                *four = four.map(|c| whole(parts(c).map(|v| v * s >> 8)));
+                *four = four.map(|c| whole(parts(c).map(|v| (v * s) >> 8)));
             }
         }
     }
