@@ -7,7 +7,9 @@
 //! slot (3,072 bytes, 6 sectors)
 //!   0   "NTH1"
 //!   4   whose cover it is, 4 words (`crate::cache::Identity`)
-//!   20  1 with a cover, 0 for an album known to have none
+//!   20  1 with a cover, 2 for an album known to have none. Before covers
+//!       in Ogg files showed, theirs were kept as none, by a 0 here: that
+//!       says nothing now, so those albums are looked at again.
 //!   24  CRC-32 of the pixels
 //!   28  CRC-32 of bytes 0 to 27
 //!   32  the pixels (`neo_core::tile`), 2,592 bytes
@@ -26,6 +28,9 @@ pub const SLOT: usize = SECTORS * SECTOR;
 /// Where the pixels start.
 pub const PIXELS: usize = 32;
 const MAGIC: &[u8; 4] = b"NTH1";
+/// The word at 20.
+const COVER: u32 = 1;
+const NONE: u32 = 2;
 
 const _: () = assert!(PIXELS + tile::BYTES <= SLOT);
 
@@ -79,8 +84,8 @@ pub fn check(slot: &[u8], id: &Identity) -> Kept {
         return Kept::Nothing;
     }
     match word(slot, 20) {
-        0 => Kept::None,
-        1 if word(slot, 24) == crc32(0, &slot[PIXELS..PIXELS + tile::BYTES]) => Kept::Cover,
+        NONE => Kept::None,
+        COVER if word(slot, 24) == crc32(0, &slot[PIXELS..PIXELS + tile::BYTES]) => Kept::Cover,
         _ => Kept::Nothing,
     }
 }
@@ -98,7 +103,8 @@ pub fn keep(slot: &mut [u8], id: &Identity, cover: bool) {
     } else {
         0
     };
-    slot[20..24].copy_from_slice(&u32::from(cover).to_le_bytes());
+    let kept = if cover { COVER } else { NONE };
+    slot[20..24].copy_from_slice(&kept.to_le_bytes());
     slot[24..28].copy_from_slice(&crc.to_le_bytes());
     let head = crc32(0, &slot[..28]);
     slot[28..32].copy_from_slice(&head.to_le_bytes());

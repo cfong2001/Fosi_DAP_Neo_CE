@@ -6,7 +6,7 @@ This workspace builds the Rust firmware for the Fosi Audio DAP Neo and packs it 
 
 The workspace replaces module 0 of the stock V137 package, the system core's resident code, and keeps every other stock byte except the decoders, the overlays and the asset blob. It holds 20 host-testable crates, the `device` binary for core 0, ten decoder programs for core 1, and the Python tools that pack and gate the image. The design is in [DESIGN.md](DESIGN.md).
 
-Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `497470abdec14bb2f889300031acb0c422da0dfcc344cc37a385515174c74f92`, pinned in [PINS.txt](PINS.txt). `build.sh` writes it to `out/neo.img`, and a clean build gives the same bytes.
+Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `0ec06c0466ccdecfa3f73393179c814f84d06de0c7c0dc993fd2113809d3f17c`, pinned in [PINS.txt](PINS.txt). `build.sh` writes it to `out/neo.img`, and a clean build gives the same bytes.
 
 > **Not a release.** This image has not run on a player. Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release. Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM.
 
@@ -27,7 +27,7 @@ Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `
 | --- | --- |
 | Interface | Home, Music, Playlists, Settings and Now Playing in the Soft focus look, drawn in strips and sent to the panel as the rectangles that changed. Pages slide, the selection glides, and Now Playing's ground melts from one cover's colours to the next at 60 frames a second. Settings, Animations stops the motion. The goldens in [`crates/ui-sim`](crates/ui-sim/goldens) show every screen. |
 | Visualizer | Focus mode and the lock screen show the spectrum of the sound in 24 bars, worked out from the samples on their way to the DAC. Settings, Visualizer switches it off. |
-| Covers | The cover is read from the tags and decoded once per track, in slices while the frames go on. A cover that took 300 ms or more to decode is kept in `/NEOCE.IDX`, up to 12 of them, and shows in about 22 ms the next time. Baseline and progressive JPEG show; PNG and Ogg covers show the no-art tile. |
+| Covers | The cover is read from the tags and decoded once per track, in slices while the frames go on. A cover that took 300 ms or more to decode is kept in `/NEOCE.IDX`, up to 12 of them, and shows in about 22 ms the next time. Baseline and progressive JPEG show, from the tags of every format, Ogg Vorbis and Opus included; PNG covers show the no-art tile. |
 | Lyrics | A `.lrc` file beside the track, else the tags (ID3v2 `USLT` or `SYLT`, FLAC `LYRICS` or `UNSYNCEDLYRICS`, MP4 `©lyr`), replace the cover when lyrics are on. The line playing sits in the middle and each new line scrolls in over 300 ms. Limits: 64 KiB of text, 512 lines, 255 bytes a line. |
 | Artists, albums, genres | Music opens on Artists, Albums, Genres and Folders. Albums show as a grid of their covers, three to a row, with the name and artist of the one selected. A cover is made the first time its album is on screen and kept in `/NEOCE.IDX`. An album is a name and an album artist; without that tag, tracks by several artists show as an album for each. |
 | Library | Natural order, so `Disc 2` comes before `Disc 10`. RAM keeps 2 bytes a track. A changed card rebuilds its index in slices while the interface runs. |
@@ -103,6 +103,7 @@ Limits: the controller runs at full speed in DAC mode. The high-speed descriptor
 | [test_update.py](tests/test_update.py) | Stock's boot detection and module 8 install an update file and write none of the RAM this image took | `python3 tests/test_update.py` |
 | [test_settings_write.py](tests/test_settings_write.py) | `/NEOCE.IDX` and `/NEOCE.CFG` are created and grown, fsck.fat accepts the card after every block, and the `read-only` build writes nothing | `python3 tests/test_settings_write.py` |
 | [test_lists.py](tests/test_lists.py) | Favourites and play counts reach `/NEOCE.IDX` and survive a rebuild, the three lists play, and fsck.fat accepts the card after every block | `python3 tests/test_lists.py` |
+| [test_ogg_cover.py](tests/test_ogg_cover.py) | Covers in the comments of Ogg Vorbis, Opus and FLAC files show the same pixels as from a FLAC picture block, with no underrun | `python3 tests/test_ogg_cover.py` |
 | [test_albums.py](tests/test_albums.py) | Each cover of the album grid matches the picture it came from, a rebuild keeps them, an album plays, and fsck.fat accepts the card after every block | `python3 tests/test_albums.py` |
 | [test_latency.py](tests/test_latency.py) | Both cores at 205.7 and 480 MHz: a volume step reaches the DAC within 1 ms, a pause starts to fade 7 to 9 ms after OK comes up, a skip plays the next track 25 to 27 ms after the hold counts, no underrun | `python3 tests/test_latency.py` |
 | [`crates/playback/tests`](crates/playback/tests) | The DSP stays within 6 LSB RMS of an f64 model at 24 bits over 28 bands, and the library behaves over every `crates/fs` fixture volume | `cargo test` |
@@ -133,7 +134,7 @@ Limits: the controller runs at full speed in DAC mode. The high-speed descriptor
    - Under Settings, Crossfeed: does an old stereo mix with instruments hard left and right sit closer to the middle on headphones at Strong? Do pause and resume fade without a click?
    - Do a `.lrc` file's lyrics scroll in time on Now Playing (OK held with Power)? Does the queue (OK held with the wheel on Now Playing) add, play and remove tracks?
    - Switch off and on: does it resume the same track at the same place, with the same volume, EQ and queue? Is `/NEOCE.CFG` on the card readable afterwards, and does a PC's disk check find no errors?
-   - Does a progressive JPEG cover show?
+   - Does a progressive JPEG cover show? Do the covers of your Ogg Vorbis and Opus files, on Now Playing and in the album grid?
    - Under Music, are your artists, albums and genres right? How long does a screen of nine covers take the first time, and is it at once the second time? Does the grid scroll without stutter while a track plays?
    - Does the battery figure look right, and does it show charging on USB?
    - Does Bluetooth find, pair with and play to your headphones, and do their keys pause and skip? Does the wired output come back when you switch Bluetooth off?
@@ -171,7 +172,7 @@ A connected Bluetooth link holds the DAC in reset, so the DAC line shows "Held f
 | `core1` | The decoder programs ([ABI.md](core1/ABI.md), [PORTING.md](core1/PORTING.md)) |
 | `device` | The module 0 binary and its linker script `neo.ld` |
 | `tools` | `pack.py` packs the device ELF and ten core-1 programs into a DP3 image; `core1_programs.py` and `overlays.py` place modules 71 to 80 and 39; `build-device.sh` and `overlay_link.py` link module 0 twice and check the overlays; `ram_map.py`, `flash_gate.py`; `gen_font.py`, `gen_ui_assets.py`, `gen_sort_fixture.py`, `ui_review_sheet.py`, `readme_screens.py` and `readme_motion.py` write generated sources and figures |
-| `tests` | The emulated player (`machine.py`) and the 25 `test_*.py` suites; `stock_*.py` record stock's routines |
+| `tests` | The emulated player (`machine.py`) and the 26 `test_*.py` suites; `stock_*.py` record stock's routines |
 | `fuzz` | 6 fuzz targets |
 | `ref` | Inputs: the stock V137 image, the two old CE images the asset generator reads, the Rockusb recovery review, the reverse-engineering notes the code cites, and the font files |
 | `release` | The current image, `neo.img`, and its `sha256sum` file |

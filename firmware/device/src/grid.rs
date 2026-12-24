@@ -318,7 +318,7 @@ impl View {
             self.no_tile(false);
             return;
         };
-        match media.cover.and_then(|at| Picture::of(media.file, at)) {
+        match media.cover.map(|at| Picture::of(media.file, at)) {
             Some(host) => self.m.job = Some(Job::Decoding(host)),
             None => self.no_tile(true),
         }

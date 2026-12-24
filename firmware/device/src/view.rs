@@ -2046,9 +2046,7 @@ impl View {
         let Some(location) = media.cover else {
             return;
         };
-        let Some(host) = Picture::of(file, location) else {
-            return;
-        };
+        let host = Picture::of(file, location);
         // The cover cache holds covers fitted to the normal box only.
         let id = if focus {
             None
@@ -2360,92 +2358,54 @@ fn cached(id: &Identity) -> Option<(u8, cache::Entry)> {
     Some((slot as u8, entry))
 }
 
+/// A track's file, each read of it inside its own engine lock.
+struct Locked(neo_fs::File);
+
+impl neo_tags::Source for Locked {
+    type Error = ();
+    fn size(&self) -> u64 {
+        self.0.size()
+    }
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, ()> {
+        let file = &mut self.0;
+        neo_rt::engine(|| {
+            let volume = library::volume()?;
+            file.seek(offset);
+            volume.read(file, buf).ok()
+        })
+        .ok_or(())
+    }
+}
+
 /// A cover picture's bytes in the track's file, as the decoder reads
 /// them, each read inside the engine lock, and when its slice ends.
 struct Picture {
-    file: neo_fs::File,
-    at: u64,
-    end: u64,
-    /// ID3v2 unsynchronisation: drop a 0x00 after each 0xFF.
-    unsync: bool,
-    ff: bool,
+    file: Locked,
+    bytes: neo_tags::Stream,
     /// The millisecond the slice ends.
     until: u32,
 }
 
 impl Picture {
     /// The picture at `location` of `file`, to be read from its start.
-    fn of(file: neo_fs::File, location: Location) -> Option<Self> {
-        let (offset, len, unsync) = match location {
-            Location::Plain { offset, len } => (offset, len, false),
-            Location::Unsync { offset, raw_len } => (offset, raw_len, true),
-            // Base64 pictures (Vorbis comments) are not streamed yet.
-            _ => return None,
-        };
-        Some(Self {
-            file,
-            at: offset,
-            end: offset + len,
-            unsync,
-            ff: false,
+    fn of(file: neo_fs::File, location: Location) -> Self {
+        Self {
+            file: Locked(file),
+            bytes: neo_tags::Stream::new(location),
             until: 0,
-        })
+        }
     }
 }
 
 impl neo_cover::Host for Picture {
-    /// A read that ends on a sector boundary, so that from the second
-    /// on each starts on one and the card sends it whole in one
-    /// multiple-block read (`neo_fs::Volume::read`).
+    /// The picture's bytes, base64 or not: at most what one read of the
+    /// card gives (`neo_tags::Stream`).
     fn read(&mut self, buf: &mut [u8]) -> usize {
-        let mut want = buf.len().min((self.end - self.at) as usize);
-        let over = ((self.at + want as u64) % 512) as usize;
-        if want > over {
-            want -= over;
-        }
-        let file = &mut self.file;
-        let at = self.at;
-        let read = neo_rt::engine(|| {
-            let volume = library::volume()?;
-            file.seek(at);
-            volume.read(file, &mut buf[..want]).ok()
-        });
-        let Some(got) = read else {
-            return 0;
-        };
-        self.at += got as u64;
-        if !self.unsync {
-            return got;
-        }
-        let mut kept = 0;
-        for i in 0..got {
-            let b = buf[i];
-            if !(self.ff && b == 0) {
-                buf[kept] = b;
-                kept += 1;
-            }
-            self.ff = b == 0xFF;
-        }
-        kept
+        self.bytes.read(&mut self.file, buf).unwrap_or(0)
     }
 
-    /// A seek, unless unsynchronisation makes the bytes differ from the
-    /// file's: then a read.
-    fn skip(&mut self, mut n: u32) -> bool {
-        if !self.unsync {
-            let to = self.at + u64::from(n);
-            self.at = to.min(self.end);
-            return to <= self.end;
-        }
-        let mut buf = [0u8; 64];
-        while n > 0 {
-            let got = self.read(&mut buf[..(n as usize).min(64)]);
-            if got == 0 {
-                return false;
-            }
-            n -= got as u32;
-        }
-        true
+    fn skip(&mut self, n: u32) -> bool {
+        self.bytes.skip(u64::from(n))
     }
 
     fn more(&mut self) -> bool {
