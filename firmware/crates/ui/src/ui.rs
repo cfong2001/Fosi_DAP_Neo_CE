@@ -466,6 +466,9 @@ pub struct Ui {
     added: (u32, u32),
     /// The last of them was a song taken out.
     took: bool,
+    /// What Add last put in the queue, until a key moves on: the row, or
+    /// the track playing. All ones for nothing.
+    queued: u32,
     gestures: Gestures,
     last_input: u32,
     hidden: bool,
@@ -584,6 +587,7 @@ impl Ui {
             dest: PLAY_NEXT,
             added: (now, now.wrapping_sub(FLASH_MS)),
             took: false,
+            queued: !0,
             gestures: Gestures::default(),
             last_input: now,
             hidden: false,
@@ -701,16 +705,17 @@ impl Ui {
             && !self.locked
             && !self.hidden
             && self.toast(now).is_none()
-            && now.wrapping_sub(self.last_input) >= TEACH_MS;
+            && now.wrapping_sub(self.last_input) >= TEACH_MS
+            // A list's line takes its last row's place, so it waits
+            // while the selection is there.
+            && (self.grid && self.screen() == Screen::Browse
+                || self.level().cursor + 1 < self.level().top + self.shown_rows());
         let add = resting && self.has_mode(Mode::Add, state);
         if !add && !(resting && self.has_mode(Mode::Find, state)) {
             return None;
         }
         Some(match self.screen() {
-            Screen::NowPlaying if state.playing.is_some_and(|p| p.lyrics.is_some()) => {
-                "Power: lyrics, add, about"
-            }
-            Screen::NowPlaying => "Power: seek, add, about",
+            Screen::NowPlaying => "Power: find, add, about",
             _ if add => "Power: find or add",
             _ => "Power: find",
         })
@@ -802,11 +807,16 @@ impl Ui {
         };
         match self.dest {
             PLAY_NEXT | UP_NEXT => {
+                // A second OK would queue a copy without a word.
+                if self.done(state) {
+                    return None;
+                }
                 if state.queued >= QUEUE {
                     self.show(Toast::QueueFull, now);
                     return None;
                 }
                 (self.added.1, self.took) = (now, false);
+                self.queued = self.at_hand(state);
                 let next = self.dest == PLAY_NEXT;
                 Some(Command::Enqueue { entry, next })
             }
@@ -816,6 +826,20 @@ impl Ui {
                 entry,
             }),
         }
+    }
+
+    /// What OK in Add would take: the row, or on Now Playing the track.
+    fn at_hand(&self, state: &AppState) -> u32 {
+        if self.screen() == Screen::NowPlaying {
+            state.playing.map_or(0, |p| p.track)
+        } else {
+            self.level().cursor.into()
+        }
+    }
+
+    /// Add has just queued what is at hand.
+    pub(crate) fn done(&self, state: &AppState) -> bool {
+        matches!(self.dest, PLAY_NEXT | UP_NEXT) && self.queued == self.at_hand(state)
     }
 
     /// The EQ screens' state.
@@ -1036,6 +1060,7 @@ impl Ui {
 
     /// The queue took only some of an album, or none.
     pub fn full(&mut self, now: u32) {
+        self.queued = !0;
         self.show(Toast::QueueFull, now);
     }
 
@@ -1359,6 +1384,10 @@ impl Ui {
         }
         self.last_input = now;
         self.low_battery(now, state);
+        // Any other key moves on from what OK queued.
+        if !matches!(input, Input::Press(Button::Ok)) {
+            self.queued = !0;
+        }
         let lists = match input {
             Input::Press(Button::Power) => true,
             Input::Press(Button::VolUp | Button::VolDown | Button::Ok) => self.mode == Mode::Add,

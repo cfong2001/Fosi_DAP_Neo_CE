@@ -31,7 +31,7 @@ The screen names the mode you are in. Until you have tapped Power into one, a sm
 | See the lyrics | Find on Now Playing |
 | Mark a favourite | Add, then choose Favourites |
 | Make a playlist | Add on a song or album, press Vol+ until New playlist, then OK |
-| Change a playlist | Open it and tap Power for Add. OK takes a song out. To put more in, choose the list in Add on any song |
+| Change a playlist | Open it and tap Power twice for Add. OK takes a song out. To put more in, choose the list in Add on any song |
 | Delete a playlist made on the player | Open it, choose the last row and press OK twice. The songs stay on the card |
 | Lock the keys in a pocket | Hold Power for a second and let go. Tap Power to open |
 | Switch off | Hold Power for 2 seconds |

@@ -317,7 +317,7 @@ fn album<'a>(
 const RECORD: Rect = Rect::new(PAD, 36, 80, 80);
 /// The same in the grid's image, whose covers are 72 px, under the header.
 const TILE: Rect = Rect::new(PAD - 2, 48, 72, 72);
-const TRACKS: i16 = 128;
+pub(crate) const TRACKS: i16 = 128;
 pub const TRACK_ROWS: u16 = 5;
 
 pub fn record<'a>(
@@ -345,11 +345,18 @@ pub fn record<'a>(
         p
     };
     scene.push(Rect::new(0, 0, WIDTH, HEIGHT), Paint::Fill(p.bg));
+    let find = ui.mode() == Mode::Find;
     if shelf {
         status_icons(scene, state, 8, p.fg, p.bg);
+        // No header here: Find's name stands in the corner.
+        if find {
+            let at = Rect::new(PAD, 8, 64, 20);
+            let (l, face, over) = (Label::Str(crate::screens::FIND), Face::Body, Overflow::Clip);
+            text(scene, at, l, face, p.fg, Align::Left, over);
+        }
     } else {
-        let find = ui.mode() == Mode::Find;
-        header(scene, state, if find { "Find" } else { "Album" }, p);
+        let title = if find { crate::screens::FIND } else { "Album" };
+        header(scene, state, title, p);
     }
     let plays = state
         .playing
@@ -360,7 +367,7 @@ pub fn record<'a>(
     let ctx = ListCtx {
         // The tracks come up from below as the cover makes room.
         top_y: TRACKS + (opening * 192 / 256) as i16,
-        rows: TRACK_ROWS,
+        rows: TRACK_ROWS - u16::from(ui.teaches(now, state).is_some()),
         len: library.len,
         first: level.top,
         cursor: level.cursor,

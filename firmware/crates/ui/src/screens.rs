@@ -234,9 +234,8 @@ const PAD: i16 = 14;
 /// The player's art box, in focus mode too: the cover never moves when the
 /// controls go. A cover is kept fitted to it (`neo_cover::cache::BOX`).
 pub const ART: Rect = Rect::new(32, 34, 176, 176);
-/// Now playing's lyrics, which fill the screen between the status row and
-/// Find's line.
-pub const LYRICS: Rect = Rect::new(8, 32, 224, 240);
+/// Now playing's lyrics, between the status row and Find's time.
+pub const LYRICS: Rect = Rect::new(8, 32, 224, 182);
 pub const ART_HOME: Rect = Rect::new(18, 40, 60, 60);
 const HERO: Rect = Rect::new(8, 30, 224, 80);
 /// The cover shadow's strength (255 full black).
@@ -1266,7 +1265,7 @@ fn song_row(
 /// shelf.
 const DONE: &str = "OK when done";
 /// The large title of a list while Find lasts.
-const FIND: &str = "Find";
+pub(crate) const FIND: &str = "Find";
 /// The line that names Find where a screen has no large title.
 pub(crate) const FINDING: &str = "Find: OK when done";
 const FOOT: Rect = Rect::new(PAD, 284, WIDTH - 2 * PAD, 15);
@@ -1330,6 +1329,7 @@ fn add_panel<'a>(
     let out = state.has == Some(true) || ui.screen() == Screen::Queue;
     let does = match what {
         None => "Choose songs or albums",
+        _ if ui.done(state) => "Added",
         _ if out => "OK takes out",
         _ => "OK adds",
     };
@@ -1488,12 +1488,13 @@ fn list_screen<'a>(
     big_header(scene, state, (title, back), p, fonts);
     // The header and seven rows end 4 px short of the panel.
     let row = ui.row();
-    let end = HEADER + row * ui.shown_rows() as i16;
+    let rows_shown = ui.shown_rows() - u16::from(ui.teaches(now, state).is_some());
+    let end = HEADER + row * rows_shown as i16;
     scene.push(Rect::new(0, end, WIDTH, HEIGHT - end), Paint::Fill(p.bg));
     let level = ui.level();
     let ctx = ListCtx {
         top_y: HEADER,
-        rows: ui.shown_rows(),
+        rows: rows_shown,
         len: list_len(screen, state),
         first: level.top,
         cursor: level.cursor,
@@ -2546,7 +2547,7 @@ fn player<'a>(
         }
         status_icons(scene, state, 8, ink, ground);
     }
-    // Find on a song with words: they fill the screen.
+    // Find on a song with words: they stand where the cover did.
     if let Some(lyrics) = np.lyrics.filter(|l| find && l.len > 0) {
         lyric_lines(
             scene,
@@ -2557,21 +2558,11 @@ fn player<'a>(
             now,
             fonts,
         );
-        let small = Face::Small;
-        text(
-            scene,
-            FOOT,
-            Label::Str("Lyrics: OK when done"),
-            small,
-            ink,
-            Align::Center,
-            Overflow::Clip,
-        );
-        return;
-    }
-    art(scene, (ui, now), np, (ground, ink), p);
-    if let Some(dest) = ui.adding() {
-        return add_panel(scene, ui, state, dest, now, fonts);
+    } else {
+        art(scene, (ui, now), np, (ground, ink), p);
+        if let Some(dest) = ui.adding() {
+            return add_panel(scene, ui, state, dest, now, fonts);
+        }
     }
     // The words come up into place while the cover grows.
     let up = (ui.growing(now) * 24 / 256) as i16;
@@ -3185,71 +3176,59 @@ fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p
             Align::Left,
             Overflow::Clip,
         );
-    } else if let Some(
-        toast @ (Toast::QueueFull
-        | Toast::Skip
-        | Toast::Battery
-        | Toast::ListFull
-        | Toast::Unkept
-        | Toast::Sure(_)
-        | Toast::ListGone
-        | Toast::Reading
-        | Toast::Hold),
-    ) = ui.toast(now)
-    {
-        // The longest of them needs nearly the screen.
-        let pill = if toast == Toast::Hold {
-            Rect::new(8, pill.y, WIDTH - 16, pill.h)
+    } else {
+        // A toast that says something, or the line that teaches Power.
+        let said = match ui.toast(now) {
+            Some(Toast::QueueFull) => "Queue full",
+            Some(Toast::Skip) => state.playing.map_or("", |p| p.title.unwrap_or(p.file_name)),
+            Some(Toast::Battery) => "Battery low",
+            Some(Toast::ListFull) => "No room for it",
+            Some(Toast::Sure(_)) => "Again to delete",
+            Some(Toast::ListGone) => "Deleted",
+            Some(Toast::Reading) => "Reading the card…",
+            Some(Toast::Hold) => "Tap Power on a song or album",
+            Some(Toast::Unkept) => "Can't be kept",
+            _ => "",
+        };
+        let (label, pill, face) = if !said.is_empty() {
+            // The longest of them needs nearly the screen.
+            let pill = if said.len() > 20 {
+                Rect::new(8, pill.y, WIDTH - 16, pill.h)
+            } else {
+                pill
+            };
+            (said, pill, Face::Body)
         } else {
-            pill
+            // In the last row's place, which the list leaves to it. Now
+            // playing, the grid and the shelf hold the line in their own
+            // layout.
+            let Some(line) = ui.teaches(now, state) else {
+                return;
+            };
+            if player || state.library.grid.is_some() && ui.screen() == Screen::Browse {
+                return;
+            }
+            let top = if state.library.record.is_some() && ui.screen() == Screen::Browse {
+                crate::shelf::TRACKS
+            } else {
+                HEADER
+            };
+            let y = top + ui.row() * (ui.shown_rows() as i16 - 1);
+            (line, Rect::new(40, y, 160, 36), Face::Small)
         };
-        scene.push(
-            pill,
-            Paint::RoundRect {
-                color: p.panel,
-                radius: 20,
-            },
-        );
-        let label = match toast {
-            Toast::QueueFull => "Queue full",
-            Toast::Skip => state.playing.map_or("", |p| p.title.unwrap_or(p.file_name)),
-            Toast::Battery => "Battery low",
-            Toast::ListFull => "No room for it",
-            Toast::Sure(_) => "Again to delete",
-            Toast::ListGone => "Deleted",
-            Toast::Reading => "Reading the card…",
-            Toast::Hold => "Tap Power on a song or album",
-            _ => "Can't be kept",
-        };
+        let (color, radius) = (p.panel, pill.h as u8 / 2);
+        scene.push(pill, Paint::RoundRect { color, radius });
+        let area = Rect::new(pill.x + 4, pill.y + 10, pill.w - 8, 20);
+        let label = Label::Str(label);
         text(
             scene,
-            Rect::new(pill.x + 4, pill.y + 10, pill.w - 8, 20),
-            Label::Str(label),
-            Face::Body,
+            area,
+            label,
+            face,
             p.fg,
             Align::Center,
             Overflow::Ellipsis,
         );
-    } else if let Some(line) = ui.teaches(now, state) {
-        // A list's bottom row, in the toast's shape. Now playing, the grid
-        // and the shelf hold the line in their own layout.
-        let own = player || state.library.grid.is_some() && ui.screen() == Screen::Browse;
-        if !own {
-            let pill = Rect::new(40, at, 160, 40);
-            let (color, radius) = (p.panel, 20);
-            scene.push(pill, Paint::RoundRect { color, radius });
-            let area = Rect::new(pill.x, pill.y + 12, pill.w, 15);
-            let (face, over) = (Face::Small, Overflow::Clip);
-            text(
-                scene,
-                area,
-                Label::Str(line),
-                face,
-                p.fg,
-                Align::Center,
-                over,
-            );
-        }
     }
 }
 

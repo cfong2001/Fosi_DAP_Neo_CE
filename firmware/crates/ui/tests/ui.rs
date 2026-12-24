@@ -1810,7 +1810,7 @@ fn power_is_taught_once() {
     assert_eq!(says(&ui, &s, TEACH_MS - 100), None);
     assert_eq!(
         says(&ui, &s, TEACH_MS + 100).as_deref(),
-        Some("Power: seek, add, about")
+        Some("Power: find, add, about")
     );
     assert_eq!(ui.raw(Raw::Down(Button::Power), 2_000, &s), None);
     assert_eq!(

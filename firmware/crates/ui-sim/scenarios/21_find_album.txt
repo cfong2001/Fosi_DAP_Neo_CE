@@ -1,0 +1,17 @@
+# An album's tracks in Find, which the shelf's record names in its corner,
+# and the grid's under its header.
+shelf on
+play 0
+wheel 1
+press ok                    # Music
+wheel 1
+press ok                    # Albums
+press ok                    # one of them
+wait 2000
+press power
+shot shelf_record_find
+hold ok 500
+shelf off
+wait 500
+press power
+shot grid_record_find
