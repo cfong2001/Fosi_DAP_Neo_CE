@@ -457,6 +457,8 @@ pub struct Ui {
     dest: u8,
     /// When the panel came up, and when something was last put in.
     added: (u32, u32),
+    /// The last of them was a song taken out.
+    took: bool,
     gestures: Gestures,
     last_input: u32,
     hidden: bool,
@@ -573,6 +575,7 @@ impl Ui {
             mode: Mode::Play,
             dest: PLAY_NEXT,
             added: (now, now.wrapping_sub(FLASH_MS)),
+            took: false,
             gestures: Gestures::default(),
             last_input: now,
             hidden: false,
@@ -754,7 +757,7 @@ impl Ui {
                     return None;
                 }
                 self.set_cursor(cursor as u16, state.queue.len - 1, now);
-                self.added.1 = now;
+                (self.added.1, self.took) = (now, true);
                 return Some(Command::Unqueue(cursor));
             }
             Screen::Browse => {
@@ -770,7 +773,7 @@ impl Ui {
                     self.show(Toast::QueueFull, now);
                     return None;
                 }
-                self.added.1 = now;
+                (self.added.1, self.took) = (now, false);
                 let next = self.dest == PLAY_NEXT;
                 Some(Command::Enqueue { entry, next })
             }
@@ -924,9 +927,10 @@ impl Ui {
         self.mode == Mode::Find && self.screen() == Screen::NowPlaying
     }
 
-    /// How far its panel still is from standing, and how bright it is from
-    /// the last addition, of 256.
-    pub(crate) fn added(&self, now: u32) -> (i32, i32) {
+    /// How far its panel still is from standing, how bright it is from the
+    /// last addition and how far that song still is from where it goes, of
+    /// 256, and whether it was taken out.
+    pub(crate) fn added(&self, now: u32) -> (i32, i32, i32, bool) {
         let left = |since: u32, ms: u32| {
             let gone = now.wrapping_sub(since).min(ms);
             if self.motion {
@@ -935,14 +939,19 @@ impl Ui {
                 0
             }
         };
-        (left(self.added.0, SLIDE_MS), left(self.added.1, FLASH_MS))
+        (
+            left(self.added.0, SLIDE_MS),
+            left(self.added.1, FLASH_MS),
+            left(self.added.1, SONG_MS),
+            self.took,
+        )
     }
 
     /// What became of [`Command::Keep`]: whether the list has it now, or
     /// `None` when it had no room or the card cannot keep it.
     pub fn kept(&mut self, now: u32, has: Option<bool>) {
         match has {
-            Some(_) => self.added.1 = now,
+            Some(has) => (self.added.1, self.took) = (now, !has),
             None => self.show(Toast::ListFull, now),
         }
     }
@@ -983,7 +992,7 @@ impl Ui {
     /// no more, or the card cannot keep it.
     pub fn marked(&mut self, now: u32, favourite: Option<bool>) {
         match favourite {
-            Some(_) => self.added.1 = now,
+            Some(is) => (self.added.1, self.took) = (now, !is),
             None => self.show(Toast::Unkept, now),
         }
     }
@@ -2116,6 +2125,8 @@ pub(crate) const ADD_Y: i16 = 214;
 
 /// How long it stays bright from an addition.
 const FLASH_MS: u32 = 320;
+/// A song drops into the panel's row, or leaves it, in this long.
+const SONG_MS: u32 = 130;
 
 /// The name of row `row` of Playlists.
 pub(crate) fn playlist_name<'a>(state: &AppState<'a>, row: usize) -> &'a str {

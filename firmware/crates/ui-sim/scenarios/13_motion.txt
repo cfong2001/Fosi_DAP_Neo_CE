@@ -74,6 +74,10 @@ press ok
 wait 60
 shot motion_panel_flashes
 wait 400
+press ok                    # and out again, the spine rising from its slot
+wait 60
+shot motion_song_leaves
+wait 400
 hold ok 500                 # Play
 press volup
 wait 100

@@ -1214,6 +1214,48 @@ fn lists<'a>(
 
 /// Songs of a made list its panel shows as spines.
 const SPINES: u16 = 22;
+/// The height of the tallest of them, and how far one drops into place.
+const SONG: i32 = 24;
+
+/// The panel's songs as spines on the line `foot`, the last of them when
+/// there are more than fit, and after them the slot the next one takes.
+/// `moving` is how far above its place a song is, and whether it is on its
+/// way out, from the slot.
+#[inline(always)]
+fn song_row(
+    scene: &mut Scene,
+    foot: i16,
+    n: u16,
+    slot: bool,
+    moving: (i16, bool),
+    tints: [u16; 2],
+) {
+    let (above, out) = moving;
+    let shown = n.min(SPINES);
+    let mut x = PAD;
+    for i in 0..shown {
+        let tall = [24, 21, 23, 22, 20][usize::from((n - shown + i) % 5)];
+        let drop = if !out && i + 1 == shown { above } else { 0 };
+        let at = Rect::new(x, foot - tall - drop, 5, tall);
+        scene.push(at, Paint::Fill(tints[usize::from((n - shown + i) % 2)]));
+        x += 6;
+    }
+    let at = Rect::new(x, foot - SONG as i16, 8, SONG as i16);
+    if slot {
+        let (color, radius) = (tints[0], 2);
+        scene.push(
+            at,
+            Paint::Outline {
+                color,
+                radius,
+                width: 1,
+            },
+        );
+    }
+    if out && above > 0 {
+        scene.push(Rect::new(x, at.y - above, 5, at.h), Paint::Fill(tints[0]));
+    }
+}
 
 /// What OK does in Find, and where its line stands on Now Playing and the
 /// shelf.
@@ -1240,7 +1282,7 @@ fn add_panel<'a>(
         d => MADE[usize::from(d - LISTS)].1,
     };
     let own = colour(dest);
-    let (rise, bright) = ui.added(now);
+    let (rise, bright, fall, took) = ui.added(now);
     let lit = crate::shelf::tamed(own.map(|v| v / 5 * 3));
     let p = Palette::between(&lit, &theater(own), (bright * 200 / 256) as u8);
     let y = ADD_Y + ((HEIGHT - ADD_Y) as i32 * rise / 256) as i16;
@@ -1314,28 +1356,14 @@ fn add_panel<'a>(
         p.dim,
         Align::Right,
     );
-    // A list's songs stand as spines, with the place the next one takes.
-    if list.is_some() {
-        let shown = n.min(SPINES) as i16;
-        for i in 0..shown {
-            let tall = [22, 19, 22, 20, 17][i as usize % 5];
-            let at = Rect::new(PAD + 6 * i, y + 76 - tall, 5, tall);
-            let color = if i % 2 == 0 { p.fg } else { p.dim };
-            scene.push(at, Paint::Fill(color));
-        }
-        if !out {
-            let at = Rect::new(PAD + 6 * shown, y + 54, 8, 22);
-            let (color, radius) = (p.fg, 2);
-            scene.push(
-                at,
-                Paint::Outline {
-                    color,
-                    radius,
-                    width: 1,
-                },
-            );
-        }
-    }
+    let [r, g, b] = own.map(u32::from);
+    let base = r << 16 | g << 8 | b;
+    let tints = [160, 110].map(|n| rgb(mix(base, 0xffffff, n)));
+    // How far the song just put in is above its place, or the one taken
+    // out above the slot it left.
+    let fall = (SONG * if took { 256 - fall } else { fall } / 256) as i16;
+    let moving = if took && fall == SONG as i16 { 0 } else { fall };
+    song_row(scene, y + 80, n, !out, (moving, took), tints);
     // The dots, in the order Vol+ steps them, the new playlist last.
     let new = new_list(state).map(|list| LISTS + list);
     let all = (0..LISTS + MADE.len() as u8).filter(|&d| {
