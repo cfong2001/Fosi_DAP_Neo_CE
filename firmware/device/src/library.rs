@@ -2322,6 +2322,7 @@ impl Library {
 
     /// An empty made list is gone, and the next one made takes its number:
     /// it is not what plays now.
+    #[cfg(not(feature = "read-only"))]
     fn let_go(&mut self, list: u8) {
         if self.made[usize::from(list)] == 0
             && matches!(self.settings.scope, ScopeKind::Auto(Auto::Made(own)) if own == list)
