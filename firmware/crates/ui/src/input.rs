@@ -5,11 +5,14 @@
 //! screen works with the Neo's keys alone (`crate::ui`): holding OK goes
 //! back (and on Home's Now Playing row opens the track info), OK on Now
 //! Playing pauses and resumes, holding Vol+ or Vol− skips, a tap steps the
-//! volume, and Power locks (held, it switches Bluetooth).
+//! volume, and Power closes the player and opens it (held and let go, it
+//! switches Bluetooth; held on, it switches off).
 //!
 //! A button reports a short press when it is released before
 //! [`LONG_PRESS_MS`], or a long press the moment it has been held that
-//! long (its release is then silent). With Power in it the hold is
+//! long (its release is then silent). Power alone reports its long press
+//! when it is let go, and nothing once it has switched off
+//! ([`POWER_OFF_MS`]), so switching off does only that. With Power in it the hold is
 //! [`POWER_PRESS_MS`], since what it does costs more to undo: Power alone,
 //! Power with OK, and a key pressed while Power is down. Wheel steps pass
 //! straight through.
@@ -55,6 +58,8 @@
 pub const LONG_PRESS_MS: u32 = 350;
 /// The same for Power, and for a press that has Power in it.
 pub const POWER_PRESS_MS: u32 = 700;
+/// Power held this long switches the player off (`neo_hal::keys`).
+pub const POWER_OFF_MS: u32 = 2000;
 
 /// How fast the wheel turns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -210,13 +215,16 @@ impl Gestures {
                 let held = core::mem::take(&mut self.held);
                 // The times decide, not when `tick` last ran: the keys'
                 // handler and the thread read one press alike.
-                (held.button == Some(button) && !held.fired).then(|| {
-                    if now.wrapping_sub(held.since) >= held.long {
-                        Input::Long(button)
-                    } else {
-                        Input::Press(button)
-                    }
-                })
+                if held.button != Some(button) || held.fired {
+                    return None;
+                }
+                let time = now.wrapping_sub(held.since);
+                if time < held.long {
+                    Some(Input::Press(button))
+                } else {
+                    let off = button == Button::Power && time >= POWER_OFF_MS;
+                    (!off).then_some(Input::Long(button))
+                }
             }
         }
     }
@@ -229,7 +237,7 @@ impl Gestures {
             return Some(Input::HoldWithOk);
         }
         let button = held.button?;
-        if held.fired || now.wrapping_sub(held.since) < held.long {
+        if held.fired || button == Button::Power || now.wrapping_sub(held.since) < held.long {
             return None;
         }
         held.fired = true;

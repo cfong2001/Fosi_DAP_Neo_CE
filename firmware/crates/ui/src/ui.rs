@@ -472,18 +472,29 @@ fn next_auto_off(v: BtAutoOff) -> BtAutoOff {
     }
 }
 
-/// The command `input` gives with the interface neither locked nor hidden
-/// by focus mode, where it is the same on every screen, or on Now Playing
-/// (`now_playing`): the keys' handler acts on it before the interface has
-/// seen the input, so the sound changes at once.
-pub fn audible(input: Input, now_playing: bool) -> Option<Command> {
+/// What the player's keys act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum On {
+    /// A list, or any screen but the player's.
+    List,
+    Player,
+    /// Nothing: the player is closed, in a pocket perhaps. The keys still
+    /// play, pause, skip and set the volume; the wheel, which a pocket
+    /// turns, does nothing.
+    Closed,
+}
+
+/// The command `input` gives where it is the same on every screen, on Now
+/// Playing or with the player closed: the keys' handler acts on it before
+/// the interface has seen the input, so the sound changes at once.
+pub fn audible(input: Input, on: On) -> Option<Command> {
     match input {
         Input::Long(Button::VolUp) => Some(Command::Next),
         Input::Long(Button::VolDown) => Some(Command::Prev),
         Input::Press(Button::VolUp) => Some(Command::Volume(1)),
         Input::Press(Button::VolDown) => Some(Command::Volume(-1)),
-        Input::Wheel(steps) if now_playing => Some(Command::Volume(steps)),
-        Input::Press(Button::Ok) if now_playing => Some(Command::TogglePause),
+        Input::Wheel(steps) if on == On::Player => Some(Command::Volume(steps)),
+        Input::Press(Button::Ok) if on != On::List => Some(Command::TogglePause),
         _ => None,
     }
 }
@@ -644,8 +655,23 @@ impl Ui {
         self.hidden
     }
 
+    /// The player is closed: the lock screen shows, when the screen is lit.
     pub fn locked(&self) -> bool {
         self.locked
+    }
+
+    /// Closes the player (its screen went dark) or opens it, with no move.
+    pub fn close(&mut self, closed: bool) {
+        self.locked = closed;
+    }
+
+    /// What the keys act on now.
+    pub fn on(&self) -> On {
+        match self.screen() {
+            _ if self.locked => On::Closed,
+            Screen::NowPlaying => On::Player,
+            _ => On::List,
+        }
     }
 
     /// Milliseconds since the scrolling text last restarted.
@@ -951,7 +977,7 @@ impl Ui {
                 self.show(Toast::Bluetooth(!state.bluetooth), now);
                 return Some(Command::ToggleBluetooth);
             }
-            _ if self.locked => return None,
+            _ if self.locked && audible(input, On::Closed).is_none() => return None,
             _ => {}
         }
         self.last_input = now;
@@ -986,6 +1012,7 @@ impl Ui {
             Input::Press(Button::Prev) => return Some(Command::Prev),
             Input::Long(Button::Next) => return Some(Command::Seek(10)),
             Input::Long(Button::Prev) => return Some(Command::Seek(-10)),
+            Input::Press(Button::Ok) if self.locked => return Some(Command::TogglePause),
             // The Neo's hold-to-skip, as NeoPod has it.
             Input::Long(Button::VolUp) => return Some(Command::Next),
             Input::Long(Button::VolDown) => return Some(Command::Prev),

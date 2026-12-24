@@ -1181,7 +1181,7 @@ impl Model {
                 usb_audio: crate::usb::audio_counts(),
                 ..self.check
             },
-            volume: s.volume.min(neo_ui::state::VOLUME_MAX),
+            volume: if bt.on() { s.bt_volume } else { s.volume }.min(neo_ui::state::VOLUME_MAX),
             sleep_min: sleep_left(crate::board::now_ms()),
             spectrum: self.levels.now,
         }
@@ -1525,11 +1525,19 @@ impl View {
 
     /// What the keys' handler must know of the interface to act on a key
     /// before it does.
-    pub fn publish(&self, dark: bool, seen: u32) {
+    /// The player is closed: the keys only play, skip and set the volume.
+    pub fn closed(&self) -> bool {
+        self.ui.locked()
+    }
+
+    pub fn close(&mut self, closed: bool) {
+        self.ui.close(closed);
+    }
+
+    pub fn publish(&self, seen: u32) {
         let s = &library::get().settings;
         input::publish(input::Mode {
-            open: !dark && !self.ui.locked(),
-            now_playing: self.ui.screen() == neo_ui::Screen::NowPlaying,
+            on: Some(self.ui.on()),
             jack_pause: s.jack_pause,
             seen,
         });

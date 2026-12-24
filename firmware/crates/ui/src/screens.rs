@@ -1598,7 +1598,7 @@ fn check_row<'a>(c: &SelfCheck, check: Check) -> Row<'a> {
 
 /// What a held key does, and under it what that is good for: the Shortcuts
 /// screen's rows. `crate::input` holds the map.
-pub(crate) const SHORTCUTS: [(&str, &str); 8] = [
+pub(crate) const SHORTCUTS: [(&str, &str); 9] = [
     ("Hold OK", "Go back"),
     ("Hold Vol+ or Vol-", "Next or previous track"),
     ("Hold OK and Power", "Mark a favourite"),
@@ -1608,7 +1608,8 @@ pub(crate) const SHORTCUTS: [(&str, &str); 8] = [
         "Hold OK, turn wheel",
         "Open the queue; in a list, next letter",
     ),
-    ("Hold Power", "Bluetooth on or off"),
+    ("Power", "Close or open; OK and Vol work closed"),
+    ("Hold Power, let go", "Bluetooth on or off"),
     ("Hold Power for 2 s", "Switch off"),
 ];
 
@@ -2551,7 +2552,8 @@ fn lock<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, p: &Palette) {
         return;
     };
     let passed = Buf::format(format_args!(
-        "{} / {}",
+        "{}{} / {}",
+        if !np.playing { "Paused at " } else { "" },
         time(np.elapsed_ms).as_str(),
         time(np.duration_ms).as_str()
     ));
@@ -2587,7 +2589,7 @@ fn lock<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, p: &Palette) {
     }
 }
 
-const UNLOCK: &str = "Press Power to unlock";
+const UNLOCK: &str = "Press Power to open";
 
 /// "Friday, 4 December".
 fn long_date(year: u16, month: u8, day: u8) -> Buf {
@@ -2676,6 +2678,8 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
         );
         let label = if marks {
             "Hold: favourite"
+        } else if progress == 1000 {
+            "Let go: Bluetooth"
         } else if state.bluetooth {
             "Hold: Bluetooth off"
         } else {

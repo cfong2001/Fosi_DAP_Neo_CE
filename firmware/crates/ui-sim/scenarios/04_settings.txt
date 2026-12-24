@@ -26,8 +26,9 @@ down power
 wait 380                    # held 400 ms: the down took 20
 shot bt_hold
 wait 400
-shot bt_toast_on
+shot bt_let_go
 up power
+shot bt_toast_on
 wait 1500
 shot settings_bt_on
 theme light

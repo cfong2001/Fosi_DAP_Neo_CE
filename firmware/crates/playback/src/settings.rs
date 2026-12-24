@@ -84,6 +84,8 @@ impl core::fmt::Debug for Path {
 pub struct Settings {
     /// Stock's volume steps, 0 to 120.
     pub volume: u8,
+    /// The Bluetooth headphones' own, in the same steps.
+    pub bt_volume: u8,
     pub eq: EqSettings,
     /// The preset list's name for `eq` (`eq-preset`), which picks between
     /// presets with the same gains; empty when the file has none.
@@ -285,6 +287,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             volume: 50,
+            bt_volume: 120,
             eq: EqSettings::FLAT,
             eq_preset: Name::EMPTY,
             eq_bank: Bank::EMPTY,
@@ -350,9 +353,10 @@ impl Settings {
             let value = value.trim();
             let tenths = || value.parse::<i16>().ok();
             match key {
-                "volume" => {
+                "volume" | "bt-volume" => {
                     if let Some(v) = value.parse::<u8>().ok().filter(|&v| v <= 120) {
-                        s.volume = v;
+                        let own = key.len() > "volume".len();
+                        *(if own { &mut s.bt_volume } else { &mut s.volume }) = v;
                     }
                 }
                 "eq" => s.eq.enabled = on_off(value).unwrap_or(s.eq.enabled),
@@ -509,6 +513,7 @@ impl Settings {
         let l = &self.look;
         w.line(MAGIC, Value::Number(VERSION.into()));
         w.line("volume", Value::Number(self.volume.into()));
+        w.line("bt-volume", Value::Number(self.bt_volume.into()));
         w.line("eq", Value::Text(on(self.eq.enabled)));
         w.put("eq-gains");
         for g in self.eq.gains {

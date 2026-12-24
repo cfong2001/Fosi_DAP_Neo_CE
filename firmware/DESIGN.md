@@ -187,6 +187,9 @@ While the thread dozes the handler runs every 4 ms and moves at most 46 bytes, s
 So streaming runs at the profile the stream needs (the floor for FLAC at 44.1 kHz) and the screen-off doze goes on with the link up.
 `tests/test_bt.py` keeps the link up through 12 s with the screen off after the doze starts, checks that the queries are still answered and that a headphone key (`CP`) pauses within 100 ms.
 
+The headphones have a volume of their own, `bt-volume` in `/NEOCE.CFG`, full until it is changed, and the keys and the wheel move it while Bluetooth is on.
+No DAC plays then, so the DMA's refill scales the words (`neo_playback::output::Level`): half a decibel a step as at the DAC, moving to each new value over one half of the ring, which is no jump the ear can pick out. At full volume the words are copied as they are.
+
 ### Measured
 
 `tests/test_power.py` measures each state over 3 emulated seconds once it settles, at one instruction a cycle.

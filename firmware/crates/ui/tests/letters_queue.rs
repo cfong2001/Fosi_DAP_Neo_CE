@@ -526,7 +526,8 @@ fn ok_and_power_held_mark_a_favourite_and_pressed_do_what_they_did() {
     // Neither key alone changed.
     g.raw(Raw::Down(Button::Power), 5000);
     let long = Some(Input::Long(Button::Power));
-    assert_eq!(g.tick(5000 + POWER_PRESS_MS), long);
+    assert_eq!(g.tick(5000 + POWER_PRESS_MS), None);
+    assert_eq!(g.raw(Raw::Up(Button::Power), 5000 + POWER_PRESS_MS), long);
 
     let v = library();
     let s = state(Folder::whole("Music", 0, &v), &[], &[]);

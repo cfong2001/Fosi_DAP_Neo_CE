@@ -70,6 +70,38 @@ pub fn scale(word: u32, width: Width, gain: i32) -> u32 {
     }
 }
 
+/// The Bluetooth headphones' volume, which no DAC sets: a gain on the words
+/// on their way out, moving to each new value over one block, so a step
+/// never clicks.
+pub struct Level(i32);
+
+impl Level {
+    pub const FULL: Level = Level(UNIT);
+
+    /// The gain (Q24) `steps` half decibels down, 0 from 115 on (muted).
+    pub fn gain(steps: u8) -> i32 {
+        /// Half a decibel down, Q32.
+        const HALF_DB: u64 = 4_054_711_172;
+        if steps >= 115 {
+            return 0;
+        }
+        (0..steps).fold(UNIT as u64, |g, _| (g * HALF_DB) >> 32) as i32
+    }
+
+    /// Scales `words` (whole frames) toward `target`.
+    pub fn apply(&mut self, words: &mut [u32], width: Width, target: i32) {
+        if self.0 == target && target == UNIT || words.is_empty() {
+            return;
+        }
+        let step = (target - self.0) / words.len() as i32;
+        for word in words.iter_mut() {
+            self.0 += step;
+            *word = scale(*word, width, self.0);
+        }
+        self.0 = target;
+    }
+}
+
 /// What the output does with the queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -309,6 +341,10 @@ impl Feed {
         }
     }
 
+    pub fn width(&self) -> Width {
+        self.width
+    }
+
     /// The gain step `up` or down by `step`, a frame.
     fn step(&mut self, up: bool, step: i32) -> i32 {
         self.gain = if up {
@@ -457,6 +493,30 @@ mod tests {
     extern crate std;
     use super::*;
     use std::vec::Vec;
+
+    #[test]
+    fn a_level_is_half_a_decibel_a_step_and_moves_without_a_jump() {
+        assert_eq!(Level::gain(0), UNIT);
+        assert_eq!(Level::gain(115), 0);
+        for steps in 1..115 {
+            let db = 20.0 * (f64::from(Level::gain(steps)) / f64::from(UNIT)).log10();
+            assert!((db + f64::from(steps) / 2.0).abs() < 0.01, "{steps}: {db}");
+        }
+        let mut level = Level::FULL;
+        let loud = 0x7FFF_FF00;
+        let mut words = [loud; 512];
+        level.apply(&mut words, Width::Word24, UNIT);
+        assert_eq!(words, [loud; 512], "full is a copy");
+        level.apply(&mut words, Width::Word24, Level::gain(40));
+        assert!(
+            words
+                .windows(2)
+                .all(|w| w[1] <= w[0] && w[0] - w[1] < loud / 256)
+        );
+        let mut next = [loud; 4];
+        level.apply(&mut next, Width::Word24, Level::gain(40));
+        assert!(words[511].abs_diff(next[0]) < loud / 256);
+    }
 
     fn push(s: &Staging<64>, words: &[u32]) {
         s.push(words.len(), |i| words[i]);

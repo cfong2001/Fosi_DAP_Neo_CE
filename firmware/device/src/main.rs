@@ -66,7 +66,7 @@ use input::Keyboard;
 use library::{Library, SdFile, Tracks};
 use neo_playback::dsp::Design;
 use neo_playback::settings::Path;
-use neo_ui::input::{Button, Raw};
+use neo_ui::input::Raw;
 use output::{Output, Rising};
 use programs::Store;
 use view::View;
@@ -194,6 +194,8 @@ const SAVE_AFTER_MS: u32 = 3000;
 /// The backlight dims this long before the screen goes off (at most half
 /// the time to it).
 const DIM_MS: u32 = 5000;
+/// How long a key lights the screen while the player is closed.
+const LOOK_MS: u32 = 5000;
 
 static PLAYER: Slot<Play> = Slot::new();
 static VIEW: Slot<View> = Slot::new();
@@ -475,17 +477,17 @@ fn run(mut bus: Board) -> ! {
             seen = seen.wrapping_add(1);
             input_at = at;
             if dark {
-                // The first input after the screen went dark only wakes it,
-                // but a volume key also does its work.
-                dark &= !matches!(raw, Raw::Down(_));
-                if !matches!(raw, Raw::Down(Button::VolUp | Button::VolDown)) {
+                // A key lights the screen, closed as it is, and does what
+                // it does closed; the wheel, which a pocket turns, neither.
+                if matches!(raw, Raw::Wheel(_)) {
                     continue;
                 }
+                dark &= !matches!(raw, Raw::Down(_));
             }
             view.timers(at, plugged);
             view.input(raw, at, plugged);
         }
-        view.publish(dark, seen);
+        view.publish(seen);
         if asleep && !dark {
             // Before the frame and the light: the panel kept its memory.
             panel.wake(&mut bus);
@@ -502,6 +504,7 @@ fn run(mut bus: Board) -> ! {
             let took = usb.poll(bus, ms, ready && !asleep, &panel, &mut light, view);
             if took.is_some() {
                 (dark, input_at) = (false, board::now_ms());
+                view.close(false);
             }
             took
         });
@@ -585,9 +588,16 @@ fn run(mut bus: Board) -> ! {
         ]);
         // An input can come after `ms` was read: no idle time then.
         let idle_ms = (board::now_ms().wrapping_sub(input_at) as i32).max(0) as u32;
+        // Closed, the screen stays lit only for a look.
         let off_ms = View::screen_off_ms();
+        let off_ms = if view.closed() {
+            off_ms.min(LOOK_MS)
+        } else {
+            off_ms
+        };
         if !dark && off_ms > 0 && idle_ms >= off_ms {
             dark = true;
+            view.close(true);
         }
         output::DARK.store(dark, Ordering::Relaxed);
         // The clocks for what comes, before the frame: the top profile
@@ -752,7 +762,8 @@ fn start_card(view: &mut View) {
     view.card_changed();
     with_player(|player| {
         let settings = library::get().settings;
-        player.set_volume(settings.volume);
+        let output = player.sink_mut();
+        output.set_volumes(settings.volume, settings.bt_volume);
         player.set_eq(settings.eq);
         player.set_replay_gain(settings.rg);
         player.set_crossfeed(settings.crossfeed);
@@ -823,7 +834,7 @@ pub fn sync_queue(player: &mut Play) {
 pub(crate) fn note(player: &mut Play) {
     let (place, frame) = player.position();
     let heard = frame.saturating_sub(player.sink().pending_frames());
-    let volume = player.sink().volume().level();
+    let volumes = player.sink().volumes();
     let library = library::get_mut();
     let mut path = [0u8; 384];
     let last = library.path_of(place, &mut path);
@@ -831,7 +842,7 @@ pub(crate) fn note(player: &mut Play) {
         library.settings.last = Path::new(last);
         library.settings.last_frame = heard;
     }
-    library.settings.volume = volume;
+    (library.settings.volume, library.settings.bt_volume) = volumes;
 }
 
 pub fn step_volume(player: &mut Play, up: bool) {

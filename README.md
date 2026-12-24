@@ -28,7 +28,7 @@ CE also adds these, which stock V137 lacks:
 - **Covers.** Baseline and progressive JPEG covers show with rounded corners. In theater mode the player takes its colour from the cover. Focus mode hides the controls after 5 s without input and shows the spectrum in their place, and the first key press already does what it says.
 - **Fast keys.** In emulation a volume step reaches the DAC within 1 ms, a pause starts to fade 7 to 9 ms after OK comes up, and a skip fades out and plays the next track 25 to 27 ms after the hold counts.
 - **Power profiles.** Settings, Power Profile offers three profiles that set brightness, screen-off and power-off together.
-- **A lock screen with the track.** With the player locked, the screen shows the title, artist and elapsed time.
+- **A lock screen with the track.** With the player closed, the screen shows the title, artist and elapsed time. OK and the volume keys still pause, skip and set the volume, and a pocket cannot turn the wheel.
 - **A self-check.** Settings, Self-check reads 8 hardware lines in about 2 s and shows one hex code that holds every result.
 - **Safe card writes.** The image writes only `/NEOCE.CFG` and `/NEOCE.IDX`, and a power cut during any write leaves a volume that `fsck.fat` accepts. It never writes the internal flash.
 - **Stock's boot and installer.** The boot validator, the installer and every resource are stock bytes, so stock's recovery paths still work.
