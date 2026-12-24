@@ -128,6 +128,9 @@ function shelf() {
       const w = (far - near) * .86, h = 112 * unit * 1.05 ** d;
       const left = side > 0 ? mid + near : mid - far + (far - near) * .14;
       const cut = Math.min(picture.width, picture.height * w / h);
+      // The keys on the left side stand clear of the spines.
+      const body = p.left - box.left;
+      if (side < 0 && left < body && left + w > body - p.width * .085 - 10) continue;
       r.globalAlpha = dim * Math.min(1, d + .2);
       r.drawImage(picture, (picture.width - cut) / 2, 0, cut, picture.height, left, middle - h / 2, w, h);
       // Lit from the middle, where the player stands.

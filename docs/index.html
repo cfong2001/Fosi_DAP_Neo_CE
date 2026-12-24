@@ -25,12 +25,13 @@
     <button class="side" id="power" aria-label="Power">⏻</button>
     <button class="side" id="plus" aria-label="Volume up">+</button>
     <button class="side" id="minus" aria-label="Volume down">−</button>
+    <p id="how">OK opens. Hold OK to go back. Hold + to skip.</p>
     <button id="keep" aria-pressed="false">Keep OK down for the next key</button>
   </div>
   <div id="say">
     <h1>Turn the wheel.</h1>
-    <p>This is new software for the Fosi DAP Neo, running here as it would on the player. Everything on the screen comes from the firmware's own code. The music is made up, and there is no sound. You <a href="#ready">cannot install it yet</a>.</p>
-    <div class="pick" role="group" aria-label="How albums show"><button data-shelf="1" aria-pressed="true">Album shelf</button><button data-shelf="0" aria-pressed="false">Cover grid</button></div>
+    <p>This is unofficial, community-made software for the Fosi DAP Neo, running here as it would on the player. Everything on the screen comes from the firmware's own code. The music is made up, and there is no sound. You <a href="#ready">cannot install it yet</a>.</p>
+    <div class="pick" role="group" aria-label="How albums show"><button data-shelf="1" aria-pressed="true">Album shelf</button><button data-shelf="0" aria-pressed="false">Standard grid</button></div>
   </div>
   <div id="show">
     <h2>Or watch it do something</h2>
@@ -87,8 +88,9 @@
 <section id="ready">
   <h2>Not ready to install yet</h2>
   <div class="cols">
-    <p>The player's chips are imitated on a computer, and the whole firmware runs there: it boots, plays, saves and installs its own updates. It has not run on a real player. Installing it needs a full backup and a way back that you have tried, so for now it is for developers.</p>
-    <p>What it lacks next to stock: the e-book reader and 21 menu languages. What is untested on real hardware: all of it, Bluetooth and battery life above all.</p>
+    <div><p>The player's chips are imitated on a computer, and the whole firmware runs there: it boots, plays, saves and installs its own updates. It has not run on a real player.</p>
+    <p>What it lacks next to stock: the e-book reader and 21 menu languages. What is untested on real hardware: all of it, Bluetooth and battery life above all.</p></div>
+    <p>If installing goes wrong, the player may not switch on. The way back is to write a full backup of the player over USB from a computer. Nobody has tried that after installing this version, and Fosi Audio does not make or support it. For now it is for developers who have tested their way back first.</p>
   </div>
   <p class="go"><a href="https://github.com/cfong2001/Fosi_DAP_Neo_CE/tree/dev#how-you-use-it">Every key, explained</a><a href="https://github.com/cfong2001/Fosi_DAP_Neo_CE/blob/dev/firmware/README.md#testing-it-on-a-player">Test it on a player</a><a href="https://github.com/cfong2001/Fosi_DAP_Neo_CE/blob/dev/firmware/DESIGN.md">How it is built</a></p>
 </section>

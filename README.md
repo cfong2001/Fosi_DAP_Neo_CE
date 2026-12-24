@@ -1,10 +1,10 @@
 # Fosi DAP Neo CE
 
-CE is replacement software for the Fosi Audio DAP Neo, a small music player with a click wheel.
+CE is unofficial, community-made replacement software for the Fosi Audio DAP Neo, a small music player with a click wheel.
 It takes the place of the software Fosi ships, which this page calls stock.
 It plays more formats without a gap between songs, finds your music by artist, album, song, genre or folder, and lets you make playlists on the player itself.
 
-> **Not ready to install.** This version has run only in emulation, on a computer that imitates the player's chips. It has never run on a real player. The photos further down show an older build, which was different code. If you are not a developer, wait for a release: installing needs a full backup of the player and a way back that you have tried, and there is no beginner's method yet. Developers find the steps in [Testing it on a player](firmware/README.md#testing-it-on-a-player).
+> **Not ready to install.** This version has run only in emulation, on a computer that imitates the player's chips. It has never run on a real player. The photos further down show an older build, which was different code. If you are not a developer, wait for a release: there is no beginner's method yet. If installing goes wrong, the player may not switch on. The way back is to write a full backup of the player over USB from a computer, and nobody has tried that after installing this version. Fosi Audio does not make or support it. Developers find the steps in [Testing it on a player](firmware/README.md#testing-it-on-a-player).
 
 **Try it in your browser.** The [web page](https://cfong2001.github.io/Fosi_DAP_Neo_CE/) runs the player's own interface code, with made-up music and no sound. Turn the wheel with the mouse, a finger or the left and right arrow keys.
 
