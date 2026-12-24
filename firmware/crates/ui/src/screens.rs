@@ -1392,6 +1392,31 @@ fn add_panel<'a>(
     }
 }
 
+/// Row `i` of Music.
+///
+/// Out of line, here and in [`entry_row`]: the list takes its rows as a
+/// closure, whose body the device's build would otherwise hold twice.
+#[inline(never)]
+fn music_row<'a>(state: &AppState<'a>, p: &Palette, i: usize) -> Row<'a> {
+    let colours = tiles(p);
+    let (label, icon, colour) = match Tag::ALL.get(i) {
+        Some(Tag::Artist) => (Tag::Artist.name(), icons::TILE_ARTIST, 0),
+        Some(Tag::Album) => (Tag::Album.name(), icons::TILE_ALBUM, 1),
+        Some(Tag::Song) => (Tag::Song.name(), icons::TILE_MUSIC, 4),
+        Some(Tag::Genre) => (Tag::Genre.name(), icons::TILE_GENRE, 2),
+        None if i == Tag::ALL.len() => (title_of(Screen::Browse), icons::TILE_FOLDER, 3),
+        None => ("Shuffle all", icons::TILE_SHUFFLE, 5),
+    };
+    let mut r = Row::new(Label::Str(label));
+    r.badge = Some(Badge::Tile(icon, colours[colour]));
+    r.chevron = i <= Tag::ALL.len();
+    r.value = state
+        .tags
+        .and_then(|n| n.get(i).copied())
+        .map(|n| Label::Buf(Buf::format(format_args!("{n}"))));
+    r
+}
+
 fn list_screen<'a>(
     scene: &mut Scene<'a>,
     ui: &Ui,
@@ -1441,29 +1466,7 @@ fn list_screen<'a>(
     let s = state.settings;
     match screen {
         Screen::Home => home(scene, (ui, now), state, &ctx, p),
-        Screen::Music => {
-            let colours = tiles(p);
-            list(scene, &ctx, p, &|i| {
-                let (label, icon, colour) = match Tag::ALL.get(i) {
-                    Some(Tag::Artist) => (Tag::Artist.name(), icons::TILE_ARTIST, 0),
-                    Some(Tag::Album) => (Tag::Album.name(), icons::TILE_ALBUM, 1),
-                    Some(Tag::Song) => (Tag::Song.name(), icons::TILE_MUSIC, 4),
-                    Some(Tag::Genre) => (Tag::Genre.name(), icons::TILE_GENRE, 2),
-                    None if i == Tag::ALL.len() => {
-                        (title_of(Screen::Browse), icons::TILE_FOLDER, 3)
-                    }
-                    None => ("Shuffle all", icons::TILE_SHUFFLE, 5),
-                };
-                let mut r = Row::new(Label::Str(label));
-                r.badge = Some(Badge::Tile(icon, colours[colour]));
-                r.chevron = i <= Tag::ALL.len();
-                r.value = state
-                    .tags
-                    .and_then(|n| n.get(i).copied())
-                    .map(|n| Label::Buf(Buf::format(format_args!("{n}"))));
-                r
-            })
-        }
+        Screen::Music => list(scene, &ctx, p, &|i| music_row(state, p, i)),
         Screen::Browse => {
             if ctx.len == 0 && state.library.split.is_none() {
                 let mark = state.library.title == Auto::Favourites.name();
@@ -2364,14 +2367,21 @@ fn eq_hint<'a>(scene: &mut Scene<'a>, p: &Palette, hint: &'a str) {
 /// A list of folder entries, by label; off a card, each with its initial.
 /// A folder's rows; the first `queued` of what is up next are marked.
 fn rows<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, folder: &Folder<'a>, queued: usize) {
-    list(scene, ctx, p, &|i| match folder.entry(i) {
+    let card = ctx.card;
+    list(scene, ctx, p, &|i| entry_row(folder, i, queued, card));
+}
+
+/// Row `i` of a folder's list.
+#[inline(never)]
+fn entry_row<'a>(folder: &Folder<'a>, i: usize, queued: usize, card: bool) -> Row<'a> {
+    match folder.entry(i) {
         Some(e) => {
             let mut r = Row::new(Label::Str(e.label()));
             r.chevron = e.kind != EntryKind::Track;
             r.sub = e.sub.map(Label::Str);
             if i < queued {
                 r.badge = Some(Badge::Mark(icons::TILE_QUEUE));
-            } else if e.kind != EntryKind::Track && !ctx.card {
+            } else if e.kind != EntryKind::Track && !card {
                 r.badge = initial(e.label()).map(Badge::Letter);
             }
             r
@@ -2382,7 +2392,7 @@ fn rows<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, folder: &Folder<'
         } else {
             ""
         })),
-    });
+    }
 }
 
 /// An empty list's message, and a smaller line under it.
