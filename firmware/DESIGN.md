@@ -113,6 +113,16 @@ The eMMC keeps the CSD's legacy rate until high-speed timing is on, as before.
 `apply` leaves out what stock's apply does around the switch, because at boot nothing runs yet: it holds core 1 and the DMA, retimes the VOP, restarts SysTick and marks the card clocks for setting again (0x03067ba4).
 There is no voltage scaling, as stock has none, and the SDK's core voltage switch on GPIO2A3 must never be added: on the Neo that pin is the charge input.
 
+### Clocks that stay off
+
+Before it sets the clocks, boot stops the clock of every block the player does not use (`clock::stop_unused`): SPI, the serial flash, the spare UARTs, I2C buses and timers, I2S0, the e-paper port, the MP3 blocks and the lossless accelerator.
+It also stops those a driver opens when it starts: I2C0, the SARADC, the card, the eMMC, USB, I2S1 and the watchdog.
+The ten words are stock's own (module 1, 0x0307d442), and 45 clocks are off once the player idles after boot.
+Stock also stops core 1's memories, its bus and the mailbox there, switches their power domain off (PMU + 0x0C bit 1), and brings them back before each decoder (0x0306ccdc).
+This image leaves that group on, so a decoder starts as before.
+What this saves in battery life is not measured.
+The emulator fails any access to a block whose clock is off, any start of core 1 or of the I2S output without its clocks, and `tests/test_boot.py` reads stock's words from `DP3_V137.img` to compare.
+
 Boot starts at this profile; since unit 4p the thread then moves between it and stock's four lower ones ("Power").
 
 The emulator (`tests/machine.py`) runs each core at one instruction per cycle of the clock the CRU words describe at that moment, so the timing tests measure the clocks this image sets, not an assumed 200 MHz.
