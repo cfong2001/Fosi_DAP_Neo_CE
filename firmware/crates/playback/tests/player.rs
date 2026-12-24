@@ -1200,3 +1200,175 @@ fn a_track_queued_after_the_last_ones_stream_ended_plays() {
         [pcm(&a, 0..2600), pcm(&x, 0..700)].concat()
     );
 }
+
+fn settle(p: &mut P, n: &mut Vec<Notice>) -> bool {
+    for _ in 0..3000 {
+        if p.settled() {
+            return true;
+        }
+        p.settle_paused();
+        step(p, n);
+    }
+    false
+}
+
+/// settle_paused just after a gapless boundary: the last frames of the
+/// track before still wait in the sink.
+#[test]
+fn settle_paused_keeps_the_previous_tracks_tail() {
+    let a = track(1, Codec::Flac, F44, 3000);
+    let b = track(2, Codec::Flac, F44, 60);
+    let c = track(3, Codec::Flac, F44, 3000);
+    let mut p = player(vec![Some(a), Some(b), Some(c)]);
+    p.sink_mut().slow = true;
+    let mut n = Vec::new();
+    p.play();
+    run_until(&mut p, &mut n, |p| p.position().0 == 1);
+    p.pause();
+    assert!(!p.settled());
+    assert!(settle(&mut p, &mut n));
+    p.play();
+    run_until(&mut p, &mut n, |_| false);
+    let want: Vec<u8> = [a, b, c].iter().flat_map(|t| pcm(t, 0..t.frames)).collect();
+    assert_eq!(p.sink().played.len() / 4, want.len() / 4);
+    assert!(p.sink().played == want);
+}
+
+/// Repeat one chosen while the track's stream has ended and its follower
+/// waits (paused): the follower opened ahead must not play.
+#[test]
+fn set_repeat_after_the_stream_ended_drops_the_file_opened_ahead() {
+    let a = track(1, Codec::Flac, F44, 900);
+    let b = track(2, Codec::Flac, F44, 400);
+    let mut p = player(vec![Some(a), Some(b)]);
+    let mut n = Vec::new();
+    p.play();
+    run_until(&mut p, &mut n, |p| !p.sink().played.is_empty());
+    p.pause();
+    for _ in 0..200 {
+        step(&mut p, &mut n);
+    }
+    assert_eq!(p.stage(), Stage::Following(0));
+    p.set_repeat(Repeat::One);
+    p.play();
+    let two = 2 * 900 * 4;
+    run_until(&mut p, &mut n, |p| p.sink().played.len() >= two);
+    assert_eq!(p.position().0, 0, "repeat one went on to the next track");
+}
+
+/// A paused reopen at the very end of the track gives no PCM, so
+/// `audible` stays empty; once core 1 is on the next track, a paused
+/// queue edit never settles.
+#[test]
+fn a_reopen_at_the_tracks_end_can_still_settle_paused() {
+    let a = track(1, Codec::Flac, F44, 100);
+    let b = track(2, Codec::Mp3, F44, 1100);
+    let mut p = player(vec![Some(a), Some(b)]);
+    let mut n = Vec::new();
+    p.play();
+    run_until(&mut p, &mut n, |p| p.position().1 == 100);
+    p.pause();
+    // A queue edit: reopens `a` at its end.
+    assert!(settle(&mut p, &mut n));
+    assert_eq!(p.position(), (0, 100));
+    // Play for a moment, pause again while the next program loads.
+    p.play();
+    run_until(&mut p, &mut n, |p| matches!(p.stage(), Stage::Booting(1)));
+    p.pause();
+    assert!(
+        settle(&mut p, &mut n),
+        "wedged: stage {:?} position {:?}",
+        p.stage(),
+        p.position()
+    );
+}
+
+/// Random keys, queue edits and repeat changes: no wedge, no frame of a
+/// track lost, doubled or out of place but where a key moved it.
+#[test]
+fn any_order_of_keys_and_edits_keeps_every_frame() {
+    for seed in 1..=FUZZ {
+        let mut s = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut r = move |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 20) % n
+        };
+        let codec = |n| if n == 0 { Codec::Mp3 } else { Codec::Flac };
+        let mut id = 0;
+        let mut one = |r: &mut dyn FnMut(u64) -> u64| {
+            id += 1;
+            let long = [60, 400, 900, 3000][r(4) as usize];
+            track(id, codec(r(4)), F44, long + r(40) as u32)
+        };
+        let tracks: Vec<Track> = (0..3).map(|_| one(&mut r)).collect();
+        let mut p = player(tracks.into_iter().map(Some).collect());
+        p.sink_mut().slow = r(2) == 0;
+        let (mut n, mut keys, moves) = (Vec::new(), 0, r(2) == 0);
+        p.play();
+        for _ in 0..40 {
+            for _ in 0..r(30) {
+                step(&mut p, &mut n);
+            }
+            if p.transport() == Transport::Stopped {
+                break;
+            }
+            match r(if moves { 8 } else { 5 }) {
+                0 => p.pause(),
+                1 | 2 => p.play(),
+                3 | 4 => {
+                    // A queue edit, as the device makes it.
+                    for _ in 0..300 {
+                        if p.settled() || p.transport() == Transport::Playing {
+                            break;
+                        }
+                        p.settle_paused();
+                        step(&mut p, &mut n);
+                    }
+                    let here = p.position().0;
+                    if p.transport() == Transport::Paused {
+                        assert!(p.settled(), "seed {seed}: {:?} never settled", p.stage());
+                    }
+                    if p.settled() {
+                        let new = one(&mut r);
+                        p.queue_mut().0.insert(here + 1, Some(new));
+                        assert!(p.requeue(here));
+                    }
+                }
+                5 => p.next(),
+                6 => p.previous(),
+                _ => p.seek(r(900) as u32),
+            }
+            keys += 1;
+        }
+        if p.transport() != Transport::Stopped {
+            n.clear();
+            p.play();
+            run_until(&mut p, &mut n, |_| false);
+        }
+        assert_eq!(
+            p.transport(),
+            Transport::Stopped,
+            "seed {seed}, {keys} keys"
+        );
+        if !moves {
+            let want: Vec<u8> = p
+                .queue_mut()
+                .0
+                .iter()
+                .flatten()
+                .flat_map(|t| pcm(t, 0..t.frames))
+                .collect();
+            let got = &p.sink().played;
+            let same = got.iter().zip(&want).take_while(|(a, b)| a == b).count();
+            assert!(
+                *got == want,
+                "seed {seed}: {} bytes, not {}; the first {same} are right",
+                got.len(),
+                want.len()
+            );
+        }
+    }
+}
+const FUZZ: u64 = 2_000;

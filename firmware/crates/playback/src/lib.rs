@@ -319,6 +319,9 @@ pub struct Player<C: Core1, S, Q, K> {
     /// Where a seek, or a reopened track, goes on: the position until its
     /// first PCM goes to the sink.
     sought: Option<Audible>,
+    /// The start or seek under way goes on from what the sink holds, which
+    /// still plays: it is not flushed.
+    keep: bool,
     close_wanted: bool,
     /// Failures since a track last opened, to stop when every track fails.
     failures: usize,
@@ -383,6 +386,7 @@ where
             restart: None,
             seek_after_open: None,
             sought: None,
+            keep: false,
             close_wanted: false,
             failures: 0,
             sink_format: None,
@@ -494,6 +498,7 @@ where
     /// Stops and drops what was buffered. The cursor stays on its track.
     pub fn stop(&mut self) {
         self.transport = Transport::Stopped;
+        self.keep = false;
         self.sink.flush();
         self.sink.pause(false);
         self.restart = None;
@@ -510,6 +515,7 @@ where
             return;
         }
         self.cursor = track;
+        self.keep = false;
         if self.transport != Transport::Stopped {
             self.failures = 0;
             self.restart = Some((track, 0));
@@ -610,11 +616,14 @@ where
     /// While paused with core 1 past the cursor's track, on the next one or
     /// on the same one again under a repeat, the queue after the cursor
     /// cannot change ([`Player::settled`]) until that is heard. Reopens the
-    /// cursor's track at the frame heard last instead; its stream then
+    /// cursor's track where the sink's PCM ends instead; its stream then
     /// waits at its end until play resumes, so a queue edit made while
     /// paused applies at once, and no frame is lost. Whether it reopened.
     pub fn settle_paused(&mut self) -> bool {
-        let Some(a) = self.audible.filter(|a| a.track == self.cursor) else {
+        // A track reopened at its very end gives no PCM of its own.
+        let past = self.stage.track() != Some(self.cursor);
+        let at = self.audible.or(self.sought.filter(|_| past));
+        let Some(a) = at.filter(|a| a.track == self.cursor) else {
             return false;
         };
         if self.transport != Transport::Paused
@@ -626,16 +635,20 @@ where
         {
             return false;
         }
-        let bytes = self.sink_format.map_or(4, |f| f.frame_bytes());
-        let pending = self.sink.pending() / bytes as usize;
         // Not a seek of the stream core 1 is on, which may be another lap.
-        self.restart = Some((a.track, (a.frame as u32).saturating_sub(pending as u32)));
+        self.restart = Some((a.track, a.frame as u32));
+        self.keep = true;
         true
     }
 
     /// Moves the current track to `frame`: SEEK when core 1 still decodes
     /// it, else a fresh OPEN and then SEEK.
     pub fn seek(&mut self, frame: u32) {
+        self.keep = false;
+        self.go_on_at(frame);
+    }
+
+    fn go_on_at(&mut self, frame: u32) {
         if self.transport == Transport::Stopped {
             return;
         }
@@ -643,7 +656,9 @@ where
         if self.stage == Stage::Decoding(track) && self.restart.is_none() && !self.core1.busy() {
             match self.core1.seek(frame) {
                 Ok(()) => {
-                    self.sink.flush();
+                    if !core::mem::take(&mut self.keep) {
+                        self.sink.flush();
+                    }
                     // The stream keeps its format: its EQ goes out with
                     // the SEEK, so core 1 need not wait for it.
                     if let Some(s) = self.segment.take()
@@ -723,8 +738,15 @@ where
     pub fn set_repeat(&mut self, repeat: Repeat) {
         self.repeat = repeat;
         // What was opened to follow the track may be another one now.
-        if let Stage::Decoding(_) = self.stage {
-            self.prepared = None;
+        match self.stage {
+            Stage::Decoding(_) | Stage::Seeking(..) | Stage::Following(_) => self.prepared = None,
+            Stage::Reloading(_) => {
+                if let Some(tag) = self.opened {
+                    self.prepared = None;
+                    self.stage = Stage::Following(self.track_of(tag));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -951,7 +973,10 @@ where
     /// skip to the track already opened to follow this one reuses it, so
     /// its OPEN goes out without reading the card first.
     fn start(&mut self, track: usize, frame: u32) {
-        self.sink.flush();
+        if !self.keep {
+            self.sink.flush();
+        }
+        self.keep &= frame != 0;
         self.fresh = true;
         self.segment = None;
         // Until its PCM comes, the track stands where it is to go on.
@@ -1098,7 +1123,7 @@ where
                 self.failures = 0;
                 self.stage = Stage::Decoding(track);
                 if let Some(frame) = self.seek_after_open.take() {
-                    self.seek(frame);
+                    self.go_on_at(frame);
                 }
                 // Open the next file now, so its OPEN can follow END at once.
                 if self.prepared.is_none() {

@@ -2560,13 +2560,14 @@ impl View {
                     && library::get().ready()
                     && let Some(position) = self.m.now.map(|n| n.position)
                 {
-                    let (_, frame) = player.position();
-                    let playing = player.transport() == Transport::Playing;
                     let place = library::reorder(position, seed);
-                    player.jump(place);
-                    if playing {
-                        player.play();
-                        player.seek(u32::try_from(frame).unwrap_or(u32::MAX));
+                    // The track goes on without a break, or, in the middle
+                    // of a change, from where it is heard.
+                    if !player.requeue(place) {
+                        let (_, frame) = player.position();
+                        let heard = frame.saturating_sub(player.sink().pending_frames());
+                        player.jump(place);
+                        player.seek(heard as u32);
                     }
                 }
             }
