@@ -1,73 +1,58 @@
-# The jump by letter and the play queue. OK held is a shift: with the
-# wheel it jumps by initial, with Vol+ it plays a track next, with Vol- it
-# adds one to the queue. (The demo's root tracks all play Untitled.wav.)
+# Find and Add in a list, and the queue. Power tapped steps to Find, where
+# the wheel jumps by initial, then to Add, where OK puts the row where the
+# panel says. (The demo's root tracks all play Untitled.wav.)
 play 0
 wheel 1
 press ok                    # Music
 wheel 4
 press ok                    # Folders
-down ok
+press power                 # Find
 wheel 4                     # Kind of Blue, Café, Dvořák, then Naïve
 shot letter_overlay
-up ok
-shot letter_landed          # the row at the top, the letter gone
-down ok
+press ok                    # stays there
+shot letter_landed
+press power
 wheel -2                    # back to C
-up ok
 shot letter_back
+press ok
 wheel 1                     # Dvořák
-down ok
-press volup                 # play next
-up ok
+press power
+press power                 # Add
 shot queue_play_next
+press ok
+shot queue_play_next_in
+press volup                 # Up next
 wheel 1                     # Naïve Melody
-down ok
-press voldown               # add to queue
-up ok
+press ok
+shot queue_added
+press power                 # Play
 wait 2500
 hold ok 800
 hold ok 800                 # Home
 wheel -1
 press ok                    # Now Playing
-down ok
-press voldown               # the track playing, added too
-wheel 1                     # the queue view
-up ok
-wait 2500
+press power
+press power                 # Add, the track playing
+shot queue_np_add
+press ok
+press power
+hold ok 800                 # Home
+wheel 3
+press ok                    # Up next
+wait 500
 shot queue_view
 wheel 1
-down ok
-press voldown               # take the second out
-up ok
+press power                 # a queued track can come out
+shot queue_take_out
+press ok                    # take the second out
 wait 500
 shot queue_removed
 wheel -1
-down ok
-press voldown
-up ok
-wait 2500
+press ok
+press ok
+wait 500
 shot queue_empty
 wheel 2
 press ok                    # plays it
 wait 500
 shot queue_ahead
-down ok
-wheel 1
-up ok
-wait 500
-hold ok 800                 # Now Playing
-# On one of the last rows on show the message stands above it.
-press back
-press back
-press back
-press back                  # Home
-wheel 1
-press ok                    # Music
-press ok                    # Folders, where Music was left
-wheel -20
-wheel 6
-down ok
-press volup
-up ok
-wait 400
-shot queue_low_row

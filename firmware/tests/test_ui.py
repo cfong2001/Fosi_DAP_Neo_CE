@@ -10,9 +10,8 @@ read from the package on the eMMC), a folder of untagged tracks with
 varied initials for the jump by letter, an M3U with a missing entry, a
 sidecar .lrc beside the first track (UTF-8 with a byte order mark, CRLF,
 an offset, Cyrillic and CJK lines), and /NEOCE.CFG (focus mode off,
-resume at the first track). OK held with Power turns the lyrics on and
-off on Now Playing, and the settings written in between say so. The steps end
-with the jump's overlay, "Play next", "Add to queue", the queue view, a
+resume at the first track). Find on Now Playing shows the lyrics. The steps end
+with Find's letter, "Play next", "Add to queue", the queue view, a
 skip to the queued track, a track after the queue played before it, and
 the queue again after a second boot on the
 card as the first left it (the settings written, the power cut). On the
@@ -81,26 +80,24 @@ shot dev_home
 press ok
 press ok
 shot dev_now_playing
-down ok
 press power
-up ok
 wait 2000
 shot dev_lyrics
-wait 3500
-down ok
-press power
-up ok
+press ok
 wait 2000
 shot dev_lyrics_off
-down ok
-hold power 800
-up ok
+press power
+press power
+press volup
+press volup
+press ok
 shot dev_favourite
 wait 2000
 hold ok 800
 hold ok 800
+hold ok 800
 shot dev_track_info
-press ok
+hold ok 800
 wheel 1
 press ok
 shot dev_music
@@ -174,58 +171,51 @@ press ok
 press ok
 wheel 1
 press ok
-down ok
+press power
 wheel 4
 shot dev_letter
-up ok
+press ok
 shot dev_letter_landed
-down ok
-press volup
-up ok
+press power
+press power
+press voldown
+press voldown
+press ok
 shot dev_queue_next
 wheel 2
-down ok
-press voldown
-up ok
-wheel -1
-down ok
-press voldown
-up ok
-wait 2000
-hold ok 800
-hold ok 800
-hold ok 800
+press volup
+press ok
 wheel -1
 press ok
-down ok
-wheel 1
-up ok
+hold ok 800
 wait 2000
+hold ok 800
+hold ok 800
+hold ok 800
+wheel 2
+press ok
 shot dev_queue
 wheel 1
-down ok
-press voldown
-up ok
+press power
+press ok
+hold ok 800
 wait 2000
 shot dev_queue_removed
 hold ok 800
 hold volup 800
 shot dev_queue_plays
-down ok
-wheel 1
-up ok
+press ok
 wait 2000
 shot dev_queue_after
 EQ_AGAIN
 hold ok 800
-press power
+hold power 800
 shot dev_lock
 '''
 # From the queue view to the preset list, which shows the preset the
 # first boot made, read back from /NEOCE.CFG on the second.
 EQ_AGAIN = '''hold ok 800
-hold ok 800
-wheel 5
+wheel 2
 press ok
 press ok
 shot dev_eq_saved
@@ -233,10 +223,8 @@ shot dev_eq_saved
 STEPS = STEPS.replace('EQ_AGAIN\n', EQ_AGAIN)
 
 # After a power cut: the second boot's steps, to the same queue view.
-AFTER = '''press ok
-down ok
-wheel 1
-up ok
+AFTER = '''wheel 3
+press ok
 wait 2000
 shot dev_queue_after
 ''' + EQ_AGAIN
@@ -597,9 +585,6 @@ def main():
         for line in steps.splitlines():
             cmd, *rest = line.split()
             dev.step(line)
-            if line == 'wait 3500':
-                # 3 s after the change, the settings are written: lyrics on.
-                assert b'\nlyrics on\n' in saved(), 'the settings written do not hold lyrics on'
             if cmd != 'shot':
                 continue
             shots += 1
@@ -639,7 +624,7 @@ def main():
     cfg = text(lba).split(b'\n\n')[0] + b'\n'   # padded with newlines
     assert b'\nqueue ' in cfg, 'the settings written hold no queue'
     # The resumed track lasts 0.2 s: repeated, so the queue stays to be seen.
-    assert b'\nrepeat off\n' in cfg and b'\nlyrics off\n' in cfg
+    assert b'\nrepeat off\n' in cfg
     custom = next(line for line in cfg.decode().splitlines() if line.startswith('eq-custom-'))
     assert custom.startswith('eq-custom-1 Bass boost edit: '), custom
     assert b'\neq-preset Bass boost edit\n' in cfg

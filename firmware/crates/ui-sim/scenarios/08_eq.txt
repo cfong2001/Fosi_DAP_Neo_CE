@@ -41,10 +41,8 @@ press ok
 wheel -2                    # fixed, 1 dB under Auto
 shot eq_preamp_fixed
 press ok
-down ok                     # OK with Power: flat, to compare
-down power
-up power
-up ok
+wheel 2                     # Compare with EQ off
+press ok
 shot eq_compare
 press back                  # the list: the edit made "Vocal edit"
 shot eq_list_custom

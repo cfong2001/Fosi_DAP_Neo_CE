@@ -1869,7 +1869,7 @@ pub(crate) const SHORTCUTS: [(&str, &str); 8] = [
     ("Turn in Find", "Next letter; in a song, seek"),
     ("Vol+ or Vol- in Add", "Choose where it goes"),
     ("Hold OK", "Go back; keep holding for the player"),
-    ("Hold OK on Now Playing", "In Home: track info"),
+    ("Hold OK on Home's player", "Track info: album, Up next"),
     ("Hold Vol+ or Vol-", "Next or previous track"),
     ("Hold Power, let go", "Lock"),
     ("Hold Power for 2 s", "Switch off"),

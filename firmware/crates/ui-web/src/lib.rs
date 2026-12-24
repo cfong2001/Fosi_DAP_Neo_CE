@@ -33,7 +33,6 @@ impl Page {
         run.sim.clear_world("Folders");
         run.sim.shelf = true;
         run.sim.settings.motion = true;
-        run.sim.settings.lyrics = false;
         Self {
             run,
             rgba: vec![255; 4 * neo_ui_sim::PIXELS],

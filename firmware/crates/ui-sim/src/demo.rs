@@ -5,6 +5,7 @@
 use neo_eq::presets::{self, Bank, Choice};
 use neo_eq::response;
 use neo_ui::scene::BARS;
+use neo_ui::ui::{FAVOURITES, LISTS};
 use neo_ui::state::{
     AppState, Auto, Battery, BtAutoOff, BtLink, BtView, Command, Cover, Crossfeed, DacFilter,
     Entry, EntryKind, EqEdit, EqView, Folder, Grid, Ground, LYRIC_BYTES, LYRIC_WINDOW, Lyrics,
@@ -544,7 +545,6 @@ impl Sim {
                 focus: true,
                 play_mode: PlayMode::All,
                 bt_auto_off: BtAutoOff::Min10,
-                lyrics: false,
                 gain_high: false,
                 balance: 0,
                 crossfeed: Crossfeed::Off,
@@ -655,14 +655,29 @@ impl Sim {
         self.tracks[track].cover
     }
 
-    /// Whether the list `ui` adds to has all of what is selected.
+    /// Whether Add's destination has all of what is selected.
     pub fn look(&mut self, ui: &neo_ui::Ui) {
-        self.has = ui.adding().and_then(|list| {
-            let items = self.items();
-            let tracks = self.tracks_of(items.get(usize::from(ui.level().cursor))?);
-            let own = &self.made[usize::from(list)];
+        let row = match ui.screen() {
+            neo_ui::Screen::Browse => Some(usize::from(ui.level().cursor)),
+            _ => None,
+        };
+        self.has = ui.adding().and_then(|dest| {
+            let own = match dest.checked_sub(LISTS) {
+                Some(list) => &self.made[usize::from(list)],
+                None if dest == FAVOURITES => self.favourites.as_ref()?,
+                None => return None,
+            };
+            let tracks = self.chosen(&self.items(), row);
             (!tracks.is_empty()).then(|| tracks.iter().all(|t| own.contains(t)))
         });
+    }
+
+    /// The tracks of row `entry` of `items`, or with `None` the one playing.
+    fn chosen(&self, items: &[Item], entry: Option<usize>) -> Vec<usize> {
+        match entry {
+            Some(i) => items.get(i).map_or(Vec::new(), |it| self.tracks_of(it)),
+            None => self.playing.into_iter().collect(),
+        }
     }
 
     /// The list open is a playlist's.
@@ -1042,7 +1057,10 @@ impl Sim {
                 }
             }
             Command::Keep { list, entry } => {
-                let tracks = self.tracks_of(items.get(entry)?);
+                let tracks = self.chosen(&items, entry);
+                if tracks.is_empty() {
+                    return None;
+                }
                 let own = &mut self.made[usize::from(list)];
                 let all = tracks.iter().all(|t| own.contains(t));
                 own.retain(|t| !(all && tracks.contains(t)));
@@ -1056,7 +1074,7 @@ impl Sim {
             }
             Command::Clear(list) => self.made[usize::from(list)].clear(),
             Command::Enqueue { entry, next } => {
-                let tracks = self.tracks_of(items.get(entry)?);
+                let tracks = self.chosen(&items, entry);
                 let at = if next { 0 } else { self.queue.len() };
                 let room = QUEUE - self.queue.len();
                 self.queue.splice(at..at, tracks.into_iter().take(room));
@@ -1076,6 +1094,15 @@ impl Sim {
                 };
                 (self.playing, self.paused, self.elapsed_ms) = (Some(track), false, 0);
             }
+            Command::SeekLine(steps) => {
+                let track = &self.tracks[self.playing?];
+                let lyrics = &self.lyrics[track.lyrics?];
+                let (duration, elapsed) = (track.duration_ms, self.elapsed_ms);
+                let at = lyrics.parsed.find(&lyrics.lines, elapsed, duration);
+                let to = at.map_or(-1, |c| c as i32) + i32::from(steps);
+                let to = to.clamp(0, lyrics.parsed.len as i32 - 1) as usize;
+                self.elapsed_ms = lyrics.parsed.start(&lyrics.lines, to, duration);
+            }
             Command::Seek(s) => {
                 self.elapsed_ms = (self.elapsed_ms as i64 + i64::from(s) * 1000).max(0) as u32
             }
@@ -1092,7 +1119,6 @@ impl Sim {
             Command::SetMenu(g) => s.menu = g,
             Command::SetPlayer(g) => s.player = g,
             Command::SetFocus(on) => s.focus = on,
-            Command::SetLyrics(on) => s.lyrics = on,
             Command::SetMotion(on) => s.motion = on,
             Command::SetVisualizer(on) => s.visualizer = on,
             Command::SetGain(high) => s.gain_high = high,

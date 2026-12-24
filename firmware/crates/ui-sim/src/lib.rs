@@ -16,7 +16,7 @@
 //! eq off|<row>              dac <filter>         gain low|high
 //! balance <-12..12>
 //! preamp auto|<tenths>      (the EQ's preamp)
-//! lyrics on|off             lrc <track> <file>   (lyrics/<file> for a track)
+//! lrc <track> <file>        (lyrics/<file> for a track)
 //! motion on|off             visualizer on|off    volume <0..120>
 //! spectrum <level> ...      (the bars, 0 to 255; the last fills the rest)
 //! elapsed-ms <ms>
@@ -495,7 +495,6 @@ impl<'f> Run<'f> {
             }
             "shelf" => s.shelf = on(arg.unwrap_or(""))?,
             "noart" => s.no_art = on(arg.unwrap_or(""))?,
-            "lyrics" => s.settings.lyrics = on(arg.unwrap_or(""))?,
             "lrc" => {
                 let t: usize = num(arg)?;
                 let file = words.next().ok_or("lrc TRACK FILE")?;

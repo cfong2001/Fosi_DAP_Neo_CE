@@ -2,7 +2,7 @@
 play 0
 elapsed 72
 press ok
-press power
+hold power 800
 shot lock_playing
 press ok                    # pauses while closed
 shot lock_paused

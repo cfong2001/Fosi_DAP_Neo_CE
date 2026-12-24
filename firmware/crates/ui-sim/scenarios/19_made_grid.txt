@@ -22,17 +22,20 @@ press ok                    # Music
 wheel 1
 press ok                    # Albums
 wheel 7
-down ok
-press power
-up ok
+press power                 # Find
+press power                 # Add
 shot made_grid
-press ok
 press volup
+press volup
+press volup                 # a new list
 press ok
+hold ok 500                 # Play
 hold ok 500
 wheel 1
 press ok                    # Songs
 wheel 6
+press power
+press power
 shot made_songs
 press ok
 shot made_songs_in

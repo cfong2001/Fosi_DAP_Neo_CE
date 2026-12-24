@@ -32,10 +32,9 @@ shot tags_way_back          # Music, on Genres
 hold ok 800
 hold ok 800
 wheel -9
-press ok                    # Now Playing
-down ok
-wheel -1
-up ok
+hold ok 800                 # its track's info
+shot track_rows
+press ok                    # Album
 wait 500
 shot np_album               # the album it is on
 hold ok 800

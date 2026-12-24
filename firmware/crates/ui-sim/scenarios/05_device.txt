@@ -41,30 +41,28 @@ press ok
 press ok
 wait 500
 shot dev_now_playing
-down ok
 press power
-up ok
 wait 2000
 wait 500
 shot dev_lyrics
-wait 3500
-down ok
-press power
-up ok
+press ok
 wait 2000
 wait 500
 shot dev_lyrics_off
-down ok
-hold power 800
-up ok
+press power
+press power
+press volup
+press volup
+press ok
 wait 500
 shot dev_favourite
 wait 2000
 hold ok 800
 hold ok 800
+hold ok 800
 wait 500
 shot dev_track_info
-press ok
+hold ok 800
 wheel 1
 press ok
 wait 500
@@ -156,42 +154,38 @@ press ok
 press ok
 wheel 1
 press ok
-down ok
+press power
 wheel 4
 wait 500
 shot dev_letter
-up ok
+press ok
 wait 500
 shot dev_letter_landed
-down ok
-press volup
-up ok
+press power
+press power
+press voldown
+press voldown
+press ok
 wait 500
 shot dev_queue_next
 wheel 2
-down ok
-press voldown
-up ok
-wheel -1
-down ok
-press voldown
-up ok
-wait 2000
-hold ok 800
-hold ok 800
-hold ok 800
+press volup
+press ok
 wheel -1
 press ok
-down ok
-wheel 1
-up ok
+hold ok 800
 wait 2000
+hold ok 800
+hold ok 800
+hold ok 800
+wheel 2
+press ok
 wait 500
 shot dev_queue
 wheel 1
-down ok
-press voldown
-up ok
+press power
+press ok
+hold ok 800
 wait 2000
 wait 500
 shot dev_queue_removed
@@ -199,20 +193,17 @@ hold ok 800
 hold volup 800
 wait 500
 shot dev_queue_plays
-down ok
-wheel 1
-up ok
+press ok
 wait 2000
 wait 500
 shot dev_queue_after
 hold ok 800
-hold ok 800
-wheel 5
+wheel 2
 press ok
 press ok
 wait 500
 shot dev_eq_saved
 hold ok 800
-press power
+hold power 800
 wait 500
 shot dev_lock
