@@ -1826,3 +1826,44 @@ fn power_is_taught_once() {
     let list = at(Screen::Browse, &s);
     assert!(says(&list, &s, 10_000).is_some_and(|l| l.starts_with("Power: find")));
 }
+
+#[test]
+fn add_leaves_a_destination_that_is_gone() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    s.made[1] = 1;
+    let mut ui = at(Screen::NowPlaying, &s);
+    tap_power(&mut ui, 100, &s);
+    tap_power(&mut ui, 200, &s);
+    for i in 0..3 {
+        press(&mut ui, Button::VolUp, 300 + 100 * i, &s);
+    }
+    assert_eq!(ui.adding(), Some(LISTS + 1));
+    // Its last track came out, so the next new list is the first.
+    s.made[1] = 0;
+    ui.tick(700, &s);
+    assert_eq!(ui.adding(), Some(LISTS));
+}
+
+#[test]
+fn what_could_not_be_queued_is_not_called_added() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = at(Screen::NowPlaying, &s);
+    tap_power(&mut ui, 100, &s);
+    tap_power(&mut ui, 200, &s);
+    let put = Some(Command::Enqueue {
+        entry: None,
+        next: true,
+    });
+    assert_eq!(press(&mut ui, Button::Ok, 300, &s), put);
+    assert_eq!(press(&mut ui, Button::Ok, 400, &s), None, "one copy");
+    // The library was not up: the device says so, and the next try counts.
+    ui.reading(500);
+    assert_eq!((ui.screen(), ui.mode()), (Screen::Home, Mode::Play));
+    press(&mut ui, Button::Ok, 550, &s);
+    assert_eq!(ui.screen(), Screen::NowPlaying);
+    tap_power(&mut ui, 600, &s);
+    tap_power(&mut ui, 700, &s);
+    assert_eq!(press(&mut ui, Button::Ok, 800, &s), put);
+}

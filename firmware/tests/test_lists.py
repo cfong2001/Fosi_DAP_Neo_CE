@@ -16,6 +16,10 @@ themselves"; crates/playback/src/marks.rs).
    before it, not to the track before it in the folder. Most played starts
    with the track of the most plays, and the made list plays its own two.
 
+4. On a card of two albums of two tracks: an album becomes favourites with
+   one OK and gives them up with the next. Add open on Now Playing says
+   "adds" or "takes out" for the track that plays, as they go by.
+
 No case has an underrun.
 
 Needs: ./build.sh (out/neo.img, target/core1), the core-1 vectors and
@@ -30,6 +34,7 @@ from pathlib import Path
 
 FIRMWARE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FIRMWARE / 'tests'))
+import panel  # noqa: E402
 import test_boot  # noqa: E402
 import test_play as tp  # noqa: E402
 import test_settings_write as tw  # noqa: E402
@@ -77,9 +82,10 @@ def poke(blocks, lba, at, data):
     blocks[lba] = bytes(b)
 
 
-def card():
-    tracks = [(f'{n}       FLA', tu.flac(tu.LONG, [f'TITLE={n}'])) for n in DATES]
-    blocks, total = tw.card([(CFG, CONFIG), ('MUSIC      ', tracks)])
+def card(config=CONFIG, albums=None):
+    tags = {n: [f'TITLE={n}'] + ([f'ALBUM={albums[n]}'] if albums else []) for n in DATES}
+    tracks = [(f'{n}       FLA', tu.flac(tu.LONG, tags[n])) for n in DATES]
+    blocks, total = tw.card([(CFG, config), ('MUSIC      ', tracks)])
     for n, date in DATES.items():
         lba, at = record_of(blocks, f'{n}       FLA')
         poke(blocks, lba, at + 16, struct.pack('<H', date))
@@ -270,12 +276,38 @@ def resumed(raw, blocks, total):
           f'plays and is deleted; 0 underruns')
 
 
+def albums(raw):
+    before, total = card(CONFIG.replace(b'repeat one', b'repeat all'),
+                         {'A': 'One', 'B': 'One', 'C': 'Two', 'D': 'Two'})
+    p = Player(raw, before, total)
+    p.laps(2600)
+    p.do(f'wheel 1\npress ok\nwheel 1\npress ok\nwait 500\n{MARK}')     # Music, Albums, One
+    got = {n for n, m in marks(p.card()).items() if m[0]}
+    assert got == {'A', 'B'}, f'the album gave the favourites {got}'
+    p.do(f'wheel 1\nwait 300\n{MARK}\n{MARK}')
+    got = {n for n, m in marks(p.card()).items() if m[0]}
+    assert got == {'A', 'B'}, f'the other album came and went: {got}'
+    # Now Playing, with Add open on Favourites while all four go by.
+    p.do(f'hold ok 2000\nwait 300\n{ADD}press volup\npress volup\nwait 500')
+    said = set()
+    for _ in range(50):
+        p.laps(100)
+        shown = p.frame()
+        # After "OK ": "adds" or "takes out".
+        said.add(tuple(tuple(shown[y * panel.WIDTH + 36:y * panel.WIDTH + 60]) for y in range(248, 266)))
+    assert len(said) == 2, f'{len(said)} states of the panel over tracks that differ'
+    tw.check_clean(p.card(), total, 'the albums marked')
+    assert p.underruns() == 0
+    print('albums: one OK makes an album favourites, the next takes it out; Add follows the track playing; 0 underruns')
+
+
 def main():
     started = time.monotonic()
     raw = (FIRMWARE / 'out' / 'neo.img').read_bytes()
     blocks, total, got = marking(raw)
     blocks = rebuilt(raw, blocks, total, got)
     resumed(raw, blocks, total)
+    albums(raw)
     print(f'test_lists: passed; {time.monotonic() - started:.0f} s')
 
 
