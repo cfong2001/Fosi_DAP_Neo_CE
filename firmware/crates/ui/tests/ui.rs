@@ -14,7 +14,8 @@ use neo_ui::state::{
 use neo_ui::text::{Bitmap, Face, Fonts, GlyphImage, GlyphSource};
 use neo_ui::ui::{
     COVER_MS, DWELL_MS, FAVOURITES, FOCUS_HIDE_MS, GLIDE_MS, GROW_MS, LISTS, MELT_MS, MODE_MS,
-    Mode, On, PLAY_NEXT, SCROLL_PX_PER_S, SLIDE_MS, Screen, Toast, UP_NEXT, audible, scroll_offset,
+    Mode, On, PLAY_NEXT, SCROLL_PX_PER_S, SLIDE_MS, Screen, TEACH_MS, Toast, UP_NEXT, audible,
+    scroll_offset,
 };
 use neo_ui::{Band, Ui};
 
@@ -103,6 +104,7 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
             clock_24h: true,
             motion: false,
             visualizer: true,
+            taught: true,
         },
         eq: EQ,
         playlists: &[],
@@ -1416,7 +1418,7 @@ fn now_playing_has_find_and_add() {
 }
 
 #[test]
-fn a_list_has_find_and_add_and_a_playlist_order_only_add() {
+fn every_list_of_songs_has_find_then_add() {
     let e = entries();
     let mut s = state(&e, 0, None);
     s.library.split = Some(1);
@@ -1443,12 +1445,18 @@ fn a_list_has_find_and_add_and_a_playlist_order_only_add() {
     s.library.split = None;
     let mut ui = at(Screen::Browse, &s);
     ui.raw(Raw::Wheel(1), 50, &s); // past the folder, onto a track
-    assert_eq!(tap_power(&mut ui, 100, &s), Mode::Add);
-    assert_eq!(tap_power(&mut ui, 200, &s), Mode::Play);
+    assert_eq!(tap_power(&mut ui, 100, &s), Mode::Find);
+    assert_eq!(ui.letter(), None, "no letters in an order of its own");
+    let row = ui.level().cursor;
+    ui.raw(Raw::Wheel(1), 150, &s);
+    assert!(ui.level().cursor > row, "a screenful on");
+    ui.raw(Raw::Wheel(-1), 160, &s);
+    assert_eq!(tap_power(&mut ui, 200, &s), Mode::Add);
+    assert_eq!(tap_power(&mut ui, 300, &s), Mode::Play);
 }
 
 #[test]
-fn playlists_has_find_only_and_up_next_add_only() {
+fn playlists_has_find_only_and_up_next_find_then_add() {
     let e = entries();
     let mut s = state(&e, 0, None);
     let mut ui = at(Screen::Playlists, &s);
@@ -1459,6 +1467,7 @@ fn playlists_has_find_only_and_up_next_add_only() {
     assert_eq!(tap_power(&mut ui, 300, &s), Mode::Play);
 
     let mut ui = at(Screen::Queue, &s);
+    assert_eq!(tap_power(&mut ui, 90, &s), Mode::Find);
     assert_eq!(tap_power(&mut ui, 100, &s), Mode::Add);
     assert_eq!(press(&mut ui, Button::VolUp, 150, &s), None);
     assert_eq!(ui.adding(), Some(UP_NEXT), "only out of the queue");
@@ -1470,8 +1479,7 @@ fn playlists_has_find_only_and_up_next_add_only() {
     s.queued = 0;
     ui.tick(400, &s);
     assert_eq!(ui.mode(), Mode::Play, "nothing left to take out");
-    assert_eq!(tap_power(&mut ui, 500, &s), Mode::Play);
-    assert_eq!(ui.toast(500), Some(Toast::Hold));
+    assert_eq!(tap_power(&mut ui, 500, &s), Mode::Find);
 }
 
 #[test]
@@ -1609,6 +1617,7 @@ fn random_keys_keep_the_interface_sound() {
     let mut scene = Scene::default();
     let mut now = 0;
     let mut modes = [0u32; 3];
+    let mut lists = 0;
     for step in 0..6_000 {
         now += 1 + random(400);
         match random(40) {
@@ -1635,6 +1644,22 @@ fn random_keys_keep_the_interface_sound() {
         }
         ui.tick(now, &s);
         screens::build(&ui, &s, now, &Fonts::NONE, &mut scene);
+        // From any list with songs, a tap is Find and another is Add.
+        let songs = match ui.screen() {
+            Screen::Browse => usize::from(ui.level().cursor) < s.library.len,
+            Screen::Queue => usize::from(ui.level().cursor) < s.queued.min(s.queue.len),
+            _ => false,
+        };
+        let entry = s.library.entry(usize::from(ui.level().cursor));
+        let song = ui.screen() == Screen::Queue
+            || entry.is_some_and(|e| matches!(e.kind, EntryKind::Track | EntryKind::Album));
+        if songs && song && ui.mode() == Mode::Play && !ui.locked() {
+            let mut tapped = ui.clone();
+            let first = tap_power(&mut tapped, now, &s);
+            let second = tap_power(&mut tapped, now + 100, &s);
+            assert_eq!((first, second), (Mode::Find, Mode::Add), "step {step}");
+            lists += 1;
+        }
         let mode = ui.mode();
         modes[mode as usize] += 1;
         assert!(
@@ -1647,6 +1672,7 @@ fn random_keys_keep_the_interface_sound() {
         }
     }
     assert!(modes.iter().all(|&m| m > 50), "{modes:?}");
+    assert!(lists > 100, "{lists}");
     if ui.locked() {
         ui.input(Input::Press(Button::Power), now, &s);
     }
@@ -1735,4 +1761,68 @@ fn playlists_says_how_to_make_the_first_list() {
             entry: Some(1)
         })
     );
+}
+
+/// A made list's last song taken out in Add leaves the cursor on the song
+/// before it, not on the row that deletes the list; the question that row
+/// asks goes when the screen does.
+#[test]
+fn the_last_song_row_taken_out_leaves_the_cursor_on_a_song() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    s.opened = Some(0);
+    s.made[0] = e.len() as u16;
+    let mut ui = at(Screen::Browse, &s);
+    ui.raw(Raw::Wheel(127), 50, &s);
+    ui.raw(Raw::Wheel(-1), 60, &s);
+    assert_eq!(usize::from(ui.level().cursor), e.len() - 1);
+    tap_power(&mut ui, 100, &s);
+    assert_eq!(tap_power(&mut ui, 200, &s), Mode::Add);
+    s.has = Some(true);
+    assert!(press(&mut ui, Button::Ok, 300, &s).is_some());
+    assert_eq!(usize::from(ui.level().cursor), e.len() - 2);
+    press(&mut ui, Button::Back, 400, &s);
+    ui.raw(Raw::Wheel(127), 500, &s);
+    assert_eq!(press(&mut ui, Button::Ok, 600, &s), None);
+    assert_eq!(ui.toast(600), Some(Toast::Sure(0)));
+    ui.input(Input::Long(Button::Ok), 700, &s);
+    assert_eq!(ui.toast(700), None);
+}
+
+/// The line that says what Power does: after a rest, on a screen with
+/// modes, until Power has been tapped into one.
+#[test]
+fn power_is_taught_once() {
+    let e = entries();
+    let mut s = state(&e, 0, None);
+    s.settings.taught = false;
+    let mut ui = at(Screen::NowPlaying, &s);
+    let says = |ui: &Ui, s: &AppState, now: u32| {
+        let mut scene = Scene::default();
+        screens::build(ui, s, now, &Fonts::NONE, &mut scene);
+        scene.nodes().find_map(|n| match n.paint {
+            Paint::Text { text, .. } if text.as_str().starts_with("Power:") => {
+                Some(text.as_str().to_string())
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(says(&ui, &s, TEACH_MS - 100), None);
+    assert_eq!(
+        says(&ui, &s, TEACH_MS + 100).as_deref(),
+        Some("Power: seek, add, about")
+    );
+    assert_eq!(ui.raw(Raw::Down(Button::Power), 2_000, &s), None);
+    assert_eq!(
+        ui.raw(Raw::Up(Button::Power), 2_000, &s),
+        Some(Command::Taught)
+    );
+    s.settings.taught = true;
+    press(&mut ui, Button::Ok, 2_100, &s);
+    assert_eq!(says(&ui, &s, 10_000), None);
+    // Home has no modes to tell of.
+    s.settings.taught = false;
+    assert_eq!(says(&at(Screen::Home, &s), &s, 10_000), None);
+    let list = at(Screen::Browse, &s);
+    assert!(says(&list, &s, 10_000).is_some_and(|l| l.starts_with("Power: find")));
 }

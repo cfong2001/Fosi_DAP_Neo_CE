@@ -73,7 +73,7 @@ LYRICS = {'Horizons/01 Ember.flac': 'ember.lrc'}
 LADDER = {'volup': 20, 'voldown': 150}
 PLAYLIST = ('Road trip.m3u', 'Road trip', ['Horizons/02 Tide.flac', 'Horizons/01 Ember.flac',
                                           'missing.flac'])
-CFG = b'neo-settings 1\nfocus off\nlast /Horizons/01 Ember.flac\n'.ljust(1024, b'\n')
+CFG = b'neo-settings 1\ntaught on\nfocus off\nlast /Horizons/01 Ember.flac\n'.ljust(1024, b'\n')
 # The steps, as simulator script lines; the emulation does the same.
 STEPS = '''\
 shot dev_home
@@ -198,6 +198,7 @@ wheel 2
 press ok
 shot dev_queue
 wheel 1
+press power
 press power
 press ok
 hold ok 800

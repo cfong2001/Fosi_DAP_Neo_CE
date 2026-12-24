@@ -53,6 +53,7 @@ wait 500
 hold ok 500                 # Play
 press ok                    # the album
 wait 500
+press power                 # Find
 press power                 # Add, on its first track
 press voldown
 press ok
@@ -70,6 +71,7 @@ wheel 3
 press ok                    # the first made list
 wait 500
 shot made_open
+press power                 # Find
 press power                 # Add: the list opened is the destination
 wait 400
 shot made_change

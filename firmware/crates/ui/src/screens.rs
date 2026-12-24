@@ -15,8 +15,8 @@ use crate::state::{
 use crate::text::{Face, Fonts};
 use crate::ui::{
     ADD_Y, BT_ROWS, BtRow, CLOCK_ROWS, ClockRow, EQ_ROWS, EqMode, EqRow, FAVOURITES, HOME,
-    HOME_SOUND, HomeItem, LISTS, LYRIC_PITCH, PLAY_NEXT, PlaylistRow, SETTINGS, Screen,
-    SettingsItem, Toast, UP_NEXT, Ui, addable, first_cell, list_len, new_list, offers,
+    HOME_SOUND, HomeItem, LISTS, LYRIC_PITCH, Mode, PLAY_NEXT, PlaylistRow, SETTINGS, Screen,
+    SettingsItem, Toast, UP_NEXT, Ui, addable, beside, first_cell, list_len, new_list, offers,
     scroll_offset,
 };
 
@@ -234,8 +234,9 @@ const PAD: i16 = 14;
 /// The player's art box, in focus mode too: the cover never moves when the
 /// controls go. A cover is kept fitted to it (`neo_cover::cache::BOX`).
 pub const ART: Rect = Rect::new(32, 34, 176, 176);
-/// Now playing's lyrics, which fill the screen over Find's line.
-pub const LYRICS: Rect = Rect::new(8, 8, 224, 264);
+/// Now playing's lyrics, which fill the screen between the status row and
+/// Find's line.
+pub const LYRICS: Rect = Rect::new(8, 32, 224, 240);
 pub const ART_HOME: Rect = Rect::new(18, 40, 60, 60);
 const HERO: Rect = Rect::new(8, 30, 224, 80);
 /// The cover shadow's strength (255 full black).
@@ -766,10 +767,7 @@ fn home<'a>(
                 list_len(Screen::Playlists, state)
                     - usize::from(crate::ui::new_list(state).is_some())
             )))),
-            HomeItem::Queue if state.queued > 0 => Some(Label::Buf(Buf::format(format_args!(
-                "{} queued",
-                state.queued
-            )))),
+            HomeItem::Queue => Some(coming(state)),
             HomeItem::Equalizer => Some(Label::Str(state.eq.row_name(state.eq.committed))),
             _ => None,
         };
@@ -985,8 +983,8 @@ fn overlaid_screens<'a>(
     }
 }
 
-/// The library's lists (Library, Music, Playlists, Settings and Queue) and
-/// Track info: the screens [`Ui::browse`] names, which the device keeps in
+/// The library's lists (Library, Music, Playlists, Settings and Queue): the
+/// screens [`Ui::browse`] names, which the device keeps in
 /// its "browse" overlay.
 pub fn browse_screens<'a>(
     scene: &mut Scene<'a>,
@@ -995,10 +993,8 @@ pub fn browse_screens<'a>(
     now: u32,
     fonts: &Fonts,
 ) {
-    match ui.screen() {
-        Screen::TrackInfo => track_info(scene, state, ui.level().cursor, &ui.look(now, state)),
-        screen => lists(scene, ui, state, screen, now, &menu_palette(state), fonts),
-    }
+    let p = &menu_palette(state);
+    lists(scene, ui, state, ui.screen(), now, p, fonts);
 }
 
 /// What draws every screen but the closed player's: [`overlaid_screens`] or the
@@ -1103,7 +1099,12 @@ fn grid<'a>(
     p: &Palette,
 ) {
     let library = &state.library;
-    header(scene, state, library.title, p);
+    let title = if ui.mode() == Mode::Find {
+        FIND
+    } else {
+        library.title
+    };
+    header(scene, state, title, p);
     let level = ui.level();
     let cursor = usize::from(level.cursor);
     let first = usize::from(first_cell(level.top, level.cursor));
@@ -1185,7 +1186,11 @@ fn grid<'a>(
         Overflow::Ellipsis,
     );
     let under = Rect::new(PAD, line.bottom() + 1, line.w, 15);
-    let sub = entry.sub.unwrap_or(library.title);
+    // A new listener reads here what Power does.
+    let sub = match ui.teaches(now, state) {
+        Some(line) => line,
+        None => entry.sub.unwrap_or(library.title),
+    };
     text(
         scene,
         under,
@@ -1260,6 +1265,10 @@ fn song_row(
 /// What OK does in Find, and where its line stands on Now Playing and the
 /// shelf.
 const DONE: &str = "OK when done";
+/// The large title of a list while Find lasts.
+const FIND: &str = "Find";
+/// The line that names Find where a screen has no large title.
+pub(crate) const FINDING: &str = "Find: OK when done";
 const FOOT: Rect = Rect::new(PAD, 284, WIDTH - 2 * PAD, 15);
 
 /// The panel of Add, under what is being added: the destination's name, the
@@ -1377,6 +1386,36 @@ fn add_panel<'a>(
     let all = all.chain(new.filter(|_| ui.screen() != Screen::Queue));
     let count = all.clone().count() as i16;
     let mut x = (WIDTH - 12 * count - 4) / 2;
+    // Beside the dots, where Vol- and Vol+ go from here.
+    if ui.screen() != Screen::Queue {
+        let room = x - 10;
+        for up in [false, true] {
+            let Some(d) = beside(dest, up, state) else {
+                continue;
+            };
+            let name = match d {
+                PLAY_NEXT => "Play next",
+                UP_NEXT => "Up next",
+                FAVOURITES => "Favourites",
+                d if Some(d) == new => "New playlist",
+                // The colour is enough to tell them apart.
+                d => {
+                    let name = MADE[usize::from(d - LISTS)].0;
+                    name.strip_suffix(" playlist").unwrap_or(name)
+                }
+            };
+            let sign = if up { '+' } else { '-' };
+            let label = Label::Buf(Buf::format(format_args!("{sign} {name}")));
+            let (at, align) = if up {
+                (WIDTH - 6 - room, Align::Right)
+            } else {
+                (6, Align::Left)
+            };
+            let area = Rect::new(at, y + 83, room, 15);
+            let (face, over) = (Face::Small, Overflow::Ellipsis);
+            text(scene, area, label, face, p.dim, align, over);
+        }
+    }
     for d in all {
         let size: i16 = if d == dest { 16 } else { 8 };
         let color = if d == dest {
@@ -1436,6 +1475,7 @@ fn list_screen<'a>(
         return crate::shelf::record(scene, ui, state, record, now, p, fonts);
     }
     let title = match screen {
+        _ if ui.mode() == Mode::Find => FIND,
         Screen::Browse if !state.library.title.is_empty() => state.library.title,
         _ => title_of(screen),
     };
@@ -1633,6 +1673,16 @@ const HOW: &str = "Add songs with Power";
 /// The way to a first made list: Add's panel, turned to the new one.
 const MAKE: &str = "On a song: Power to Add, + to New playlist";
 
+/// What Home and About say of Up next: what is queued, else what is to come.
+#[inline(never)]
+fn coming(state: &AppState) -> Label<'static> {
+    if state.queued > 0 {
+        Label::Buf(Buf::format(format_args!("{} queued", state.queued)))
+    } else {
+        tracks(state.queue.len as u32)
+    }
+}
+
 /// "1 track", "12 tracks".
 fn tracks(n: u32) -> Label<'static> {
     let s = if n == 1 { "" } else { "s" };
@@ -1685,8 +1735,11 @@ pub fn setup_screens<'a>(
     now: u32,
     fonts: &Fonts,
 ) {
-    let p = &menu_palette(state);
     let screen = ui.screen();
+    if screen == Screen::TrackInfo {
+        return track_info(scene, state, ui.level().cursor, &ui.look(now, state));
+    }
+    let p = &menu_palette(state);
     header(scene, state, title_of(screen), p);
     let level = ui.level();
     let ctx = ListCtx {
@@ -1924,7 +1977,7 @@ fn check_row<'a>(c: &SelfCheck, check: Check) -> Row<'a> {
 /// screen's rows. `crate::input` holds the map.
 pub(crate) const SHORTCUTS: [(&str, &str); 7] = [
     ("Tap Power", "Find, Add, About, then back"),
-    ("Turn in Find", "Next letter; in a song, seek"),
+    ("Turn in Find", "Letter or page; in a song, seek"),
     ("Vol+ or Vol- in Add", "Choose where it goes"),
     ("Hold OK", "Go back; keep holding for the player"),
     ("Hold Vol+ or Vol-", "Next or previous track"),
@@ -2508,7 +2561,7 @@ fn player<'a>(
         text(
             scene,
             FOOT,
-            Label::Str(DONE),
+            Label::Str("Lyrics: OK when done"),
             small,
             ink,
             Align::Center,
@@ -2543,7 +2596,7 @@ fn player<'a>(
         text(
             scene,
             FOOT,
-            Label::Str(DONE),
+            Label::Str(FINDING),
             small,
             ink,
             Align::Center,
@@ -2611,9 +2664,16 @@ fn player<'a>(
         }
         return;
     }
-    side(scene, Label::Buf(time(np.elapsed_ms)), Align::Left);
-    side(scene, Label::Buf(time(np.duration_ms)), Align::Right);
-    quality(scene, np, 284 + up, (ground, ink), p, fonts);
+    if let Some(line) = ui.teaches(now, state) {
+        // In the times' row, where Find's line goes.
+        let small = Face::Small;
+        let line = Label::Str(line);
+        text(scene, FOOT, line, small, ink, Align::Center, Overflow::Clip);
+    } else {
+        side(scene, Label::Buf(time(np.elapsed_ms)), Align::Left);
+        side(scene, Label::Buf(time(np.duration_ms)), Align::Right);
+        quality(scene, np, 284 + up, (ground, ink), p, fonts);
+    }
     let at = Rect::new(20 - KNOB, 264 + up, 200 + 2 * KNOB, 12);
     progress(scene, ui, state, np, now, at, (ground, ink));
 }
@@ -2847,10 +2907,9 @@ fn track_info<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, cursor: u16, p: &
         tenths / 10,
         tenths % 10
     )));
-    let queued = tracks(state.queue.len as u32);
     // The two rows that lead on, then the facts.
     let rows: [(&str, Label<'a>); 7] = [
-        ("Up next", queued),
+        ("Up next", coming(state)),
         ("Album", unknown(np.album)),
         ("Title", Label::Str(np.label())),
         ("Artist", unknown(np.artist)),
@@ -3138,6 +3197,12 @@ fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p
         | Toast::Hold),
     ) = ui.toast(now)
     {
+        // The longest of them needs nearly the screen.
+        let pill = if toast == Toast::Hold {
+            Rect::new(8, pill.y, WIDTH - 16, pill.h)
+        } else {
+            pill
+        };
         scene.push(
             pill,
             Paint::RoundRect {
@@ -3153,18 +3218,38 @@ fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p
             Toast::Sure(_) => "Again to delete",
             Toast::ListGone => "Deleted",
             Toast::Reading => "Reading the card…",
-            Toast::Hold => "Hold Power to lock",
+            Toast::Hold => "Tap Power on a song or album",
             _ => "Can't be kept",
         };
         text(
             scene,
-            Rect::new(pill.x + 10, pill.y + 10, pill.w - 20, 20),
+            Rect::new(pill.x + 4, pill.y + 10, pill.w - 8, 20),
             Label::Str(label),
             Face::Body,
             p.fg,
             Align::Center,
             Overflow::Ellipsis,
         );
+    } else if let Some(line) = ui.teaches(now, state) {
+        // A list's bottom row, in the toast's shape. Now playing, the grid
+        // and the shelf hold the line in their own layout.
+        let own = player || state.library.grid.is_some() && ui.screen() == Screen::Browse;
+        if !own {
+            let pill = Rect::new(40, at, 160, 40);
+            let (color, radius) = (p.panel, 20);
+            scene.push(pill, Paint::RoundRect { color, radius });
+            let area = Rect::new(pill.x, pill.y + 12, pill.w, 15);
+            let (face, over) = (Face::Small, Overflow::Clip);
+            text(
+                scene,
+                area,
+                Label::Str(line),
+                face,
+                p.fg,
+                Align::Center,
+                over,
+            );
+        }
     }
 }
 

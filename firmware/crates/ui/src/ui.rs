@@ -22,6 +22,10 @@ pub const TOAST_MS: u32 = 1_500;
 pub const DONE_MS: u32 = 1_000;
 /// A mode left alone this long goes back to Play.
 pub const MODE_MS: u32 = 25_000;
+/// The rest after which a new listener is told what Power does.
+pub const TEACH_MS: u32 = 1_500;
+/// Albums a detent moves the shelf in Find, where they have no letters.
+const SHELF_PAGE: u16 = 5;
 /// How long the question before a list is deleted stands.
 const SURE_MS: u32 = 3_000;
 pub const VOLUME_MS: u32 = 800;
@@ -616,7 +620,7 @@ impl Ui {
     /// modes and puts things in Add.
     pub fn lists_input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
         match input {
-            Input::Press(Button::Power) => self.cycle(now, state),
+            Input::Press(Button::Power) => return self.cycle(now, state),
             Input::Press(Button::VolUp) if self.mode == Mode::Add => self.choose(true, state),
             Input::Press(Button::VolDown) if self.mode == Mode::Add => self.choose(false, state),
             Input::Press(Button::Ok) if self.mode == Mode::Add => return self.put(now, state),
@@ -635,13 +639,17 @@ impl Ui {
             (_, Mode::Play) => true,
             (Screen::NowPlaying, _) => state.playing.is_some(),
             (Screen::Playlists, Mode::Find) => true,
-            // A list in an order of its own has no letters to step by.
-            (Screen::Browse, Mode::Find) => library.len > 1 && library.split.is_some(),
-            // In, it stays as the wheel passes what cannot be added.
+            (Screen::Browse, Mode::Find) => library.len > 0,
+            // In, it stays as the wheel passes what cannot be added. So it
+            // is on a made list's last row, and on a folder among songs.
             (Screen::Browse, Mode::Add) => {
                 library.len > 0
-                    && (self.mode == mode || library.entry(cursor).is_some_and(|e| addable(e.kind)))
+                    && (self.mode == mode
+                        || state.opened.is_some()
+                        || library.split.is_some_and(|s| s > 0 && s < library.len)
+                        || library.entry(cursor).is_some_and(|e| addable(e.kind)))
             }
+            (Screen::Queue, Mode::Find) => state.queue.len > 0,
             // A queued track can be taken out.
             (Screen::Queue, Mode::Add) => {
                 let queued = state.queued.min(state.queue.len);
@@ -654,10 +662,10 @@ impl Ui {
     /// Power tapped: on to the next mode that means something here. Now
     /// Playing has a fourth step, About: Track info over it, which the next
     /// tap closes.
-    fn cycle(&mut self, now: u32, state: &AppState) {
+    fn cycle(&mut self, now: u32, state: &AppState) -> Option<Command> {
         if self.screen() == Screen::TrackInfo {
             self.pop(now);
-            return;
+            return None;
         }
         let mut next = self.mode;
         loop {
@@ -672,14 +680,40 @@ impl Ui {
         }
         if next == self.mode {
             self.show(Toast::Hold, now);
-            return;
+            return None;
         }
         if next == Mode::Play && self.mode == Mode::Add && self.screen() == Screen::NowPlaying {
             self.leave(now, state);
             self.push(Screen::TrackInfo, now);
-            return;
+            return None;
         }
         self.enter(next, now, state);
+        // Power has been found: the line that teaches it is done with.
+        (!state.settings.taught).then_some(Command::Taught)
+    }
+
+    /// The line that says what a tap of Power does here: after a rest, on a
+    /// screen with modes, until Power has been tapped into one.
+    #[inline(never)]
+    pub(crate) fn teaches(&self, now: u32, state: &AppState) -> Option<&'static str> {
+        let resting = self.mode == Mode::Play
+            && !state.settings.taught
+            && !self.locked
+            && !self.hidden
+            && self.toast(now).is_none()
+            && now.wrapping_sub(self.last_input) >= TEACH_MS;
+        let add = resting && self.has_mode(Mode::Add, state);
+        if !add && !(resting && self.has_mode(Mode::Find, state)) {
+            return None;
+        }
+        Some(match self.screen() {
+            Screen::NowPlaying if state.playing.is_some_and(|p| p.lyrics.is_some()) => {
+                "Power: lyrics, add, about"
+            }
+            Screen::NowPlaying => "Power: seek, add, about",
+            _ if add => "Power: find or add",
+            _ => "Power: find",
+        })
     }
 
     fn enter(&mut self, mode: Mode, now: u32, state: &AppState) {
@@ -737,19 +771,7 @@ impl Ui {
         if self.screen() == Screen::Queue {
             return;
         }
-        let new = new_list(state).map(|list| LISTS + list);
-        let place = |d: u8| if Some(d) == new { u8::MAX } else { d };
-        let here = place(self.dest);
-        let mut best: Option<u8> = None;
-        for d in 0..LISTS + MADE.len() as u8 {
-            let at = place(d);
-            let past = if up { at > here } else { at < here };
-            let closer = best.is_none_or(|b| if up { at < place(b) } else { at > place(b) });
-            if past && closer && offers(d, state) {
-                best = Some(d);
-            }
-        }
-        self.dest = best.unwrap_or(self.dest);
+        self.dest = beside(self.dest, up, state).unwrap_or(self.dest);
     }
 
     /// OK in Add: the selection goes where the panel says, or comes out.
@@ -766,6 +788,13 @@ impl Ui {
             }
             Screen::Browse => {
                 state.library.entry(cursor).filter(|e| addable(e.kind))?;
+                // The last song row is about to go from the made list open:
+                // the cursor goes to the song before, not to Delete.
+                let own = state.opened == self.dest.checked_sub(LISTS);
+                let len = state.library.len;
+                if own && state.opened.is_some() && state.has == Some(true) && cursor + 1 == len {
+                    self.set_cursor(cursor.saturating_sub(1) as u16, len, now);
+                }
                 Some(cursor)
             }
             // The track playing.
@@ -811,8 +840,8 @@ impl Ui {
         self.screen() != Screen::NowPlaying
     }
 
-    /// The library's lists, Settings, the queue and Track info, whose code
-    /// is in the device's "browse" overlay.
+    /// The library's lists, Settings and the queue, whose code is in the
+    /// device's "browse" overlay.
     pub fn browse(&self) -> bool {
         matches!(
             self.screen(),
@@ -822,16 +851,20 @@ impl Ui {
                 | Screen::Playlists
                 | Screen::Settings
                 | Screen::Queue
-                | Screen::TrackInfo
         )
     }
 
-    /// The Bluetooth and Clock screens, whose code is in the device's
-    /// "setup" overlay.
+    /// The Bluetooth, Clock and Self-check screens and About, whose code is
+    /// in the device's "setup" overlay. About is here because "browse" is
+    /// full.
     pub fn setup(&self) -> bool {
         matches!(
             self.screen(),
-            Screen::Bluetooth | Screen::BtScan | Screen::Clock | Screen::SelfCheck
+            Screen::Bluetooth
+                | Screen::BtScan
+                | Screen::Clock
+                | Screen::SelfCheck
+                | Screen::TrackInfo
         )
     }
 
@@ -1865,25 +1898,36 @@ impl Ui {
         }
     }
 
-    /// The jump by letter, `steps` initials on from the cursor: the row it
-    /// lands on goes to the top of the list.
+    /// Find's wheel, `steps` initials on from the cursor, or screenfuls in a
+    /// list with none: the row it lands on goes to the top of the list.
     fn jump(&mut self, steps: i8, state: &AppState, now: u32) -> Option<Command> {
         let screen = self.screen();
         let len = list_len(screen, state);
         let cursor = usize::from(self.level().cursor);
+        if len == 0 {
+            return None;
+        }
         let (row, initial) = match screen {
-            _ if len == 0 => return None,
-            Screen::Browse => {
+            Screen::Browse if state.library.split.is_some() => {
                 let library = &state.library;
                 let split = library.split?;
-                crate::jump::sorted(len, split, cursor, steps, &mut |i| library.initial(i))
+                let (row, initial) =
+                    crate::jump::sorted(len, split, cursor, steps, &mut |i| library.initial(i));
+                (row, Some(initial))
             }
-            Screen::Playlists => crate::jump::any(len, cursor, steps, &mut |i| {
-                Initial::of_utf8(playlist_name(state, i))
-            }),
-            _ => return None,
+            // A list in an order of its own has no letters: a screenful a
+            // detent. The shelf shows one album large and a few beside it.
+            _ => {
+                let page = if self.shelved() {
+                    SHELF_PAGE
+                } else {
+                    self.shown_rows()
+                };
+                let by = isize::from(steps) * page as isize;
+                (cursor.saturating_add_signed(by).min(len - 1), None)
+            }
         };
-        self.letter = Some(initial);
+        self.letter = initial;
         if steps == 0 {
             // Find has just begun: the list stays where it is.
             return None;
@@ -1938,8 +1982,11 @@ impl Ui {
     }
 
     fn turn_page(&mut self, side: Side, now: u32) {
-        // A mode is its screen's.
+        // A mode is its screen's, and so is a question.
         self.mode = Mode::Play;
+        if matches!(self.toast, Some((Toast::Sure(_), ..))) {
+            self.toast = None;
+        }
         self.slide = Some((side, now));
         self.glide = Glide::default();
     }
@@ -2093,6 +2140,25 @@ pub enum PlaylistRow {
 pub(crate) fn new_list(state: &AppState) -> Option<u8> {
     let list = state.made.iter().position(|&n| n == 0)?;
     state.favourites.map(|_| list as u8)
+}
+
+/// The destination Vol+ (`up`) or Vol- goes to from `dest`, if it is not at
+/// that end. Inlined, so module 0 does not hold it for two overlays.
+#[inline(always)]
+pub(crate) fn beside(dest: u8, up: bool, state: &AppState) -> Option<u8> {
+    let new = new_list(state).map(|list| LISTS + list);
+    let place = |d: u8| if Some(d) == new { u8::MAX } else { d };
+    let here = place(dest);
+    let mut best: Option<u8> = None;
+    for d in 0..LISTS + MADE.len() as u8 {
+        let at = place(d);
+        let past = if up { at > here } else { at < here };
+        let closer = best.is_none_or(|b| if up { at < place(b) } else { at > place(b) });
+        if past && closer && offers(d, state) {
+            best = Some(d);
+        }
+    }
+    best
 }
 
 /// Whether Add has destination `dest` on this card: the favourites and the

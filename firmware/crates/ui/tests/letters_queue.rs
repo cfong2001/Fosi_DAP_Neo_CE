@@ -7,7 +7,6 @@ use neo_ui::Ui;
 use neo_ui::input::{
     Button, FAR_PRESS_MS, Gestures, Input, LONG_PRESS_MS, OK_PRESS_MS, POWER_PRESS_MS, Raw,
 };
-use neo_ui::jump;
 use neo_ui::scene::{Paint, Scene};
 use neo_ui::screens::{self, initial_label};
 use neo_ui::state::{
@@ -105,6 +104,7 @@ fn state<'a>(
             clock_24h: true,
             motion: false,
             visualizer: true,
+            taught: true,
         },
         eq: EqView::EMPTY,
         playlists: lists,
@@ -199,7 +199,8 @@ fn the_sorted_jump_lands_on_each_initials_first_row() {
     );
     let folder = Folder::whole("Music", 0, &v);
     assert_eq!(folder.split, Some(2));
-    let jump = |from, steps| jump::sorted(v.len(), 2, from, steps, &mut |i| folder.initial(i)).0;
+    let jump =
+        |from, steps| neo_ui::jump::sorted(v.len(), 2, from, steps, &mut |i| folder.initial(i)).0;
     // Forward: Alpha, Beta, then the files: 7, 10, 20, A, B, D, and stays.
     let mut row = 0;
     let mut seen = vec![row];
@@ -302,7 +303,7 @@ fn a_jump_in_a_long_list_reads_a_few_rows_and_tops_the_list() {
 }
 
 #[test]
-fn a_playlist_has_no_letter_order_and_the_playlists_screen_is_searched_whole() {
+fn a_list_in_its_own_order_is_found_by_the_screenful() {
     let v = library();
     let mut folder = Folder::whole("Road trip", 0, &v);
     folder.split = None;
@@ -324,13 +325,14 @@ fn a_playlist_has_no_letter_order_and_the_playlists_screen_is_searched_whole() {
     let mut ui = Ui::new(0);
     browse(&mut ui, &s);
     tap(&mut ui, 1, 0, &s);
-    assert_eq!(
-        ui.mode(),
-        Mode::Play,
-        "no Find, and the folder is not added"
-    );
-    assert_eq!(ui.letter(), None);
-    // Playlists, unsorted, after Favourites, Recently added and Most played.
+    assert_eq!((ui.mode(), ui.letter()), (Mode::Find, None));
+    ui.raw(Raw::Wheel(1), 0, &s);
+    let page = usize::from(ui.level().cursor);
+    assert!(page > 1, "a screenful: {page}");
+    ui.raw(Raw::Wheel(-1), 0, &s);
+    assert_eq!(ui.level().cursor, 0);
+    // Playlists, after Favourites, Recently added and Most played: the same.
+    press(&mut ui, Button::Back, 0, &s); // out of Find
     for at in [1000, 2000] {
         ui.raw(Raw::Down(Button::Ok), at, &s);
         ui.tick(at + OK_PRESS_MS, &s);
@@ -339,21 +341,10 @@ fn a_playlist_has_no_letter_order_and_the_playlists_screen_is_searched_whole() {
     ui.raw(Raw::Wheel(1), 0, &s);
     press(&mut ui, Button::Ok, 0, &s);
     assert_eq!(ui.screen(), Screen::Playlists);
-    assert_eq!(
-        jump::any(3, 0, -1, &mut |i| Initial::of_utf8(lists[i].name)).0,
-        2
-    );
     tap(&mut ui, 1, 0, &s);
-    ui.raw(Raw::Wheel(-1), 0, &s);
-    assert_eq!(ui.level().cursor, 4, "Favourites back to Ambient");
     ui.raw(Raw::Wheel(1), 0, &s);
-    assert_eq!(ui.level().cursor, 0);
-    ui.raw(Raw::Wheel(1), 0, &s);
-    assert_eq!(ui.level().cursor, 2, "Most played, before Motown");
-    ui.raw(Raw::Wheel(1), 0, &s);
-    assert_eq!(ui.level().cursor, 1, "on to Recently added");
-    ui.raw(Raw::Wheel(1), 0, &s);
-    assert_eq!(ui.level().cursor, 3, "Zydeco");
+    assert!(ui.level().cursor > 1, "a screenful");
+    assert_eq!(ui.letter(), None);
 }
 
 /// Add over a list: the panel takes rows, the volume keys choose where,
@@ -431,11 +422,11 @@ fn play_next_and_up_next_take_a_track_or_an_album() {
     let s = state(Folder::whole("Music", 0, &v), &queued, &[]);
     let mut ui = Ui::new(0);
     browse(&mut ui, &s);
-    // A folder row has nothing to add.
+    // Add stands on a folder among songs, with nothing to add there.
     tap(&mut ui, 2, 0, &s);
-    assert_eq!(ui.mode(), Mode::Play);
-    ui.raw(Raw::Wheel(3), 0, &s);
-    tap(&mut ui, 2, 10, &s);
+    assert_eq!(ui.mode(), Mode::Add);
+    assert_eq!(press(&mut ui, Button::Ok, 5, &s), None);
+    ui.raw(Raw::Wheel(3), 5, &s);
     let queue = |next| {
         Some(Command::Enqueue {
             entry: Some(3),
@@ -494,8 +485,8 @@ fn the_queue_view_opens_from_about_and_ok_plays_a_track() {
         Some(Command::PlayAhead(1))
     );
     assert_eq!(played.screen(), Screen::NowPlaying);
-    // Add takes a queued one out, and nothing else.
-    tap(&mut ui, 1, 55, &s);
+    // Find, then Add, which takes a queued one out and nothing else.
+    tap(&mut ui, 2, 55, &s);
     assert_eq!(ui.mode(), Mode::Add);
     assert_eq!(
         press(&mut ui, Button::Ok, 60, &s),

@@ -186,6 +186,7 @@ wait 500
 shot dev_queue
 wheel 1
 press power
+press power
 press ok
 hold ok 800
 wait 2000

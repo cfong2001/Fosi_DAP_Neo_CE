@@ -18,6 +18,7 @@
 //! preamp auto|<tenths>      (the EQ's preamp)
 //! lrc <track> <file>        (lyrics/<file> for a track)
 //! motion on|off             visualizer on|off    volume <0..120>
+//! taught on|off             (off: the line that teaches Power shows)
 //! spectrum <level> ...      (the bars, 0 to 255; the last fills the rest)
 //! elapsed-ms <ms>
 //! at <ms>                   wait <ms>            (advance the clock, then tick)
@@ -427,6 +428,7 @@ impl<'f> Run<'f> {
             "focus" => s.settings.focus = on(arg.unwrap_or(""))?,
             "motion" => s.settings.motion = on(arg.unwrap_or(""))?,
             "visualizer" => s.settings.visualizer = on(arg.unwrap_or(""))?,
+            "taught" => s.settings.taught = on(arg.unwrap_or(""))?,
             "volume" => s.volume = num(arg)?,
             // The bars' heights, 0 to 255, the last one for the rest.
             "spectrum" => {

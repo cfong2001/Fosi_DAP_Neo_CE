@@ -43,7 +43,7 @@ import test_settings_write as tw  # noqa: E402
 import test_ui as tu  # noqa: E402
 
 IDX, CFG = 'NEOCE   IDX', 'NEOCE   CFG'
-CONFIG = b'neo-settings 1\nfocus off\nmotion off\nrepeat one\nlast /MUSIC/A.FLA\n'.ljust(4096, b'\n')
+CONFIG = b'neo-settings 1\ntaught on\nfocus off\nmotion off\nrepeat one\nlast /MUSIC/A.FLA\n'.ljust(4096, b'\n')
 NAMES = 'Amber Blue Cold Drift Ember Far Glass Half Inland Juniper Kestrel Low Morning Night'.split()
 ARTISTS = ['Ensemble', 'Quiet', 'Zither']
 BARE, PNG = 3, 8                    # an album without a cover, one with a PNG

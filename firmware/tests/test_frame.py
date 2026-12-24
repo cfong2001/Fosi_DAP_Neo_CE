@@ -190,7 +190,7 @@ def main():
     [plays] = [i for i, t in enumerate(tracks) if t[0].endswith('01 Ember.flac')]
     tracks[plays] = tracks[plays][:2] + (LONG_TITLE,) + tracks[plays][3:]
     test_ui.TRACKS[:] = tracks
-    test_ui.CFG = b'neo-settings 1\nfocus off\nrepeat one\nlast /Horizons/01 Ember.flac\n'.ljust(1024, b'\n')
+    test_ui.CFG = b'neo-settings 1\ntaught on\nfocus off\nrepeat one\nlast /Horizons/01 Ember.flac\n'.ljust(1024, b'\n')
     test_ui.LYRICS['Horizons/01 Ember.flac'] = LRC
     volume, _ = test_ui.card()
     dev = Device(path.read_bytes(), volume, entry)

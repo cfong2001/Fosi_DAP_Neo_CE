@@ -51,7 +51,7 @@ import test_play  # noqa: E402
 import test_ui  # noqa: E402
 from machine import NO_KEY, symbols  # noqa: E402
 
-CFG = b'neo-settings 1\npower-off 0\nrepeat one\nplayer theater\nlast /Horizons/01 Ember.flac\n'
+CFG = b'neo-settings 1\ntaught on\npower-off 0\nrepeat one\nplayer theater\nlast /Horizons/01 Ember.flac\n'
 NOISE = 'flac_96k_s24_2ch_noise'
 # crates/ui screens.rs SPECTRUM.
 BARS = (12, 268, 216, 44)

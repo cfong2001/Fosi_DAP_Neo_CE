@@ -551,6 +551,9 @@ impl Sim {
                 clock_24h: true,
                 motion: false,
                 visualizer: true,
+                // The demo's listener has found Power; `taught off` for one
+                // who has not.
+                taught: true,
             },
             tracks,
             covers: crate::covers::all()
@@ -1121,6 +1124,7 @@ impl Sim {
             Command::SetFocus(on) => s.focus = on,
             Command::SetMotion(on) => s.motion = on,
             Command::SetVisualizer(on) => s.visualizer = on,
+            Command::Taught => s.taught = true,
             Command::SetGain(high) => s.gain_high = high,
             Command::SetBalance(b) => s.balance = b,
             Command::SetCrossfeed(c) => s.crossfeed = c,

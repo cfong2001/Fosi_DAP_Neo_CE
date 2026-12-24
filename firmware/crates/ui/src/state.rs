@@ -806,6 +806,8 @@ pub struct Settings {
     pub motion: bool,
     /// Focus mode and the lock screen show the sound's spectrum.
     pub visualizer: bool,
+    /// Power has been tapped into a mode, so no line says what it does.
+    pub taught: bool,
 }
 
 /// Points on the EQ graph (`neo_eq::response::GRAPH`): 61 about a sixth
@@ -899,14 +901,14 @@ pub enum Auto {
 
 /// The lists made on the player, each known by its colour.
 pub const MADE: [(&str, [u8; 3]); 8] = [
-    ("Red", [196, 48, 52]),
-    ("Orange", [214, 104, 24]),
-    ("Yellow", [190, 150, 20]),
-    ("Green", [52, 142, 66]),
-    ("Teal", [20, 140, 140]),
-    ("Blue", [44, 98, 206]),
-    ("Violet", [126, 72, 200]),
-    ("Pink", [206, 66, 140]),
+    ("Red playlist", [196, 48, 52]),
+    ("Orange playlist", [214, 104, 24]),
+    ("Yellow playlist", [190, 150, 20]),
+    ("Green playlist", [52, 142, 66]),
+    ("Teal playlist", [20, 140, 140]),
+    ("Blue playlist", [44, 98, 206]),
+    ("Violet playlist", [126, 72, 200]),
+    ("Pink playlist", [206, 66, 140]),
 ];
 
 impl Auto {
@@ -1012,6 +1014,8 @@ pub enum Command {
     SetPlayer(Ground),
     SetFocus(bool),
     SetMotion(bool),
+    /// Power has been tapped into a mode: keep it.
+    Taught,
     SetVisualizer(bool),
     /// Switch off after this many minutes, or never with 0.
     SetSleep(u16),

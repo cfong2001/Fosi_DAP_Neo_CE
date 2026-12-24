@@ -25,7 +25,8 @@ press ok
 wheel 1
 press ok                    # Recently added
 wheel 1
-press power                 # not sorted by name: Add at once
+press power                 # Find, a screenful a detent here
+press power                 # Add
 press ok                    # Favourites, as last chosen
 shot lists_recent
 hold ok 500
@@ -34,6 +35,7 @@ shot lists_count
 wheel -1
 press ok
 shot lists_favourites
+press power
 press power
 press ok                    # and off again: Favourites opened is the destination
 wait 500

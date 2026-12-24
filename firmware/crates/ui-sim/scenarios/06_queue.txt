@@ -43,7 +43,8 @@ press ok                    # Up next
 wait 500
 shot queue_view
 wheel 1
-press power                 # a queued track can come out
+press power                 # Find
+press power                 # Add: a queued track can come out
 shot queue_take_out
 press ok                    # take the second out
 wait 500

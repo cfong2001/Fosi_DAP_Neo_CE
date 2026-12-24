@@ -7,8 +7,7 @@
 //! initials never decrease down a run of rows sorted by
 //! `neo_core::sort::compare` (`Initial`), so the first row of each
 //! initial is where a monotone test turns. A folder sorts in two runs,
-//! its folders, then its files and playlists. A short list held whole in
-//! any order (the Playlists screen) is searched row by row ([`any`]).
+//! its folders, then its files and playlists.
 
 use neo_core::sort::Initial;
 
@@ -75,33 +74,6 @@ pub fn sorted(
         };
         here = read(before);
         row = first(lo, before, read, |i| i >= here);
-    }
-    (row, here)
-}
-
-/// [`sorted`]'s moves for a short list in any order, each a look at every
-/// row: forward to the first row of the lowest initial above the
-/// cursor's, back to the first row of the highest below it.
-pub fn any(
-    len: usize,
-    cursor: usize,
-    steps: i8,
-    read: &mut dyn FnMut(usize) -> Initial,
-) -> (usize, Initial) {
-    let mut row = cursor.min(len.saturating_sub(1));
-    let mut here = read(row);
-    for _ in 0..steps.unsigned_abs() {
-        let mut best: Option<(Initial, usize)> = None;
-        for i in 0..len {
-            let x = read(i);
-            let closer = best.is_none_or(|(b, _)| if steps > 0 { x < b } else { x > b });
-            if (if steps > 0 { x > here } else { x < here }) && closer {
-                best = Some((x, i));
-            }
-        }
-        if let Some((x, i)) = best {
-            (here, row) = (x, i);
-        }
     }
     (row, here)
 }

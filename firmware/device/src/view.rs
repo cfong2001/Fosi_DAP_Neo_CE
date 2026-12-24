@@ -1327,6 +1327,7 @@ impl Model {
                 clock_24h: look.clock_24h,
                 motion: look.motion,
                 visualizer: look.visualizer,
+                taught: look.taught,
             },
             eq: self.eq.view(s, &scratch.eq_rows[..eq_rows]),
             playlists: &scratch.lists[..lists],
@@ -2471,7 +2472,7 @@ impl View {
                         .1
                         .saturating_sub(player.sink().pending_frames());
                     let ms = |f: u64| (f * 1000 / per_s) as u32;
-                    let at = (ms(u64::from(heard)), frames.map_or(0, |f| ms(u64::from(f))));
+                    let at = (ms(heard), frames.map_or(0, |f| ms(u64::from(f))));
                     if let Some(to) = self.m.lyrics.line_start(steps, at) {
                         player.seek((u64::from(to) * per_s).div_ceil(1000) as u32);
                     }
@@ -2512,6 +2513,7 @@ impl View {
             Command::SetFocus(on) => library::get_mut().settings.look.focus = on,
             Command::SetMotion(on) => library::get_mut().settings.look.motion = on,
             Command::SetVisualizer(on) => library::get_mut().settings.look.visualizer = on,
+            Command::Taught => library::get_mut().settings.look.taught = true,
             Command::SetSleep(minutes) => set_sleep(minutes, crate::board::now_ms()),
             Command::SetGain(high) => {
                 library::get_mut().settings.look.dac_gain_high = high;

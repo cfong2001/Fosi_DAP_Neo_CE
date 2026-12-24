@@ -225,9 +225,14 @@ pub fn draw<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, covers: Gr
         let artist = entry.sub.unwrap_or("");
         label(scene, 260, Label::Str(artist), Face::Body, p.dim);
     }
-    if find {
+    let line = if find {
+        Some(crate::screens::FINDING)
+    } else {
+        ui.teaches(now, state)
+    };
+    if let Some(line) = line {
         let small = Face::Small;
-        let l = Label::Str("OK when done");
+        let l = Label::Str(line);
         text(
             scene,
             Rect::new(PAD, 281, WIDTH - 2 * PAD, 15),
@@ -343,7 +348,8 @@ pub fn record<'a>(
     if shelf {
         status_icons(scene, state, 8, p.fg, p.bg);
     } else {
-        header(scene, state, "Album", p);
+        let find = ui.mode() == Mode::Find;
+        header(scene, state, if find { "Find" } else { "Album" }, p);
     }
     let plays = state
         .playing

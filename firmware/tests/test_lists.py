@@ -36,7 +36,7 @@ import test_settings_write as tw  # noqa: E402
 import test_ui as tu  # noqa: E402
 
 IDX, CFG = 'NEOCE   IDX', 'NEOCE   CFG'
-CONFIG = b'neo-settings 1\nfocus off\nmotion off\nrepeat one\nlast /MUSIC/A.FLA\n'.ljust(4096, b'\n')
+CONFIG = b'neo-settings 1\ntaught on\nfocus off\nmotion off\nrepeat one\nlast /MUSIC/A.FLA\n'.ljust(4096, b'\n')
 # The FAT date each track carries: B came to the card last.
 DATES = {'A': 0x5781, 'B': 0x5B21, 'C': 0x5782, 'D': 0x5783}
 # Power tapped twice is Add (Find is the first step); Vol- held to its end
