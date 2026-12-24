@@ -334,7 +334,7 @@ Sizes are bytes in the pinned image, from the build's check.
 - `update`, 7,449: the whole update path (`device/src/update.rs` and `neo_update`, the DAP Sys walk, the checks, module 8's linking and its imports). It runs once at each boot.
 - `boot`, 3,132: what boot builds once after the overlays open, the interface and the player in their statics (`make_view`, the asset load, `make_player`, `Library::start`). The empty scene is made in place a node at a time (`Scene::make`), with no copy of it on the stack or in the image.
 - `eq`, 15,696: the EQ design (`neo_playback::dsp::Design::update` and the band design under it), the graph, matching what plays to a preset, a preset's gains, an edit (`device/src/eq.rs`) and the scene code of the EQ screens and of the lists Settings opens, DAC filter, Power Profile and Balance (`neo_ui::screens::eq_screens`). The thread runs it when the EQ or the stream's rate changes, and on every frame of those screens. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat, and its screens show only their header.
-- `browse`, 15,980: the library's lists, Settings, the queue, Playlists and Track info (`neo_ui::screens::browse_screens`: the rows, the cover tiles of Home, the initials, the Settings rows) and the inputs of those lists, the jump by letter and the clock being set (`Ui::lists_input`, through a hook the interface keeps, `Ui::set_lists`), and the way through the artists, albums and genres (`Browser::follow`). The thread runs it on every frame of those screens and on each wheel step or key they take. The lock screen, the volume and the toasts stay in module 0, since they draw over every screen.
+- `browse`, 15,980: the library's lists, Settings, the queue, Playlists and Track info (`neo_ui::screens::browse_screens`: the rows, the cover tiles of Home, the initials, the Settings rows) and the inputs of those lists, Find, Add and the clock being set (`Ui::lists_input`, through a hook the interface keeps, `Ui::set_lists`), and the way through the artists, albums and genres (`Browser::follow`). The thread runs it on every frame of those screens and on each wheel step or key they take. The lock screen, the volume and the toasts stay in module 0, since they draw over every screen.
 - `player`, 2,609: Now playing (`neo_ui::screens::player_screen`: the cover, the lyrics, the times and the bars). The thread runs it on every frame of that screen. While a cover decodes, a pass that draws loads it and then the decoder again.
 - `setup`, 8,457: the Bluetooth link (`neo_bt::Bt`'s step and commands, through `device/src/bt.rs`), the clock chip's read and write (`neo_hal::rtc`) and the Bluetooth, device scan, Clock and Self-check screens (`neo_ui::screens::setup_screens`). The thread runs it about once a second while Bluetooth is on, at once when the module sent bytes or playback started or stopped, on a Bluetooth or clock command, on each frame of those screens, and once at boot to read the clock. Nothing of it runs while Bluetooth is off.
 - `library`, 17,620: what a card's coming up runs (`device/src/library.rs`): opening and listing the card (`mount`, `follow_card`), the settings parser (`Settings::read`), the resumed track (`resume`), the census and the index's build a slice at a time (`step`, with `neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it) and the hand-over to a rebuild (`give_way`). A build's last part, taking the index file's room and swapping it in, is `order`'s. The thread runs it at boot, when a card goes in and for each build slice. A build whose overlay does not load fails, and the library comes up empty. A track start or a frame that loads another overlay meanwhile displaces it, and the next slice loads it again (about 2 ms).
@@ -371,7 +371,7 @@ Splitting the build to call the reader for each file from the thread would load 
 The FAT code that both the settings writer, the index file's commit and the library overlay use (about 10 KB) stays for the same reason: two overlays reach it.
 The loader, the directory and the eMMC and card drivers must be there to load anything.
 
-With lyrics on, the EQ design and the lyrics share the window, so a track start that also needs a design (another rate, not designed ahead) loads both in turn. `tests/test_latency.py` records every load from power-on and its walk shows each overlay it loads, its size and its cost.
+With lyrics showing, the EQ design and the lyrics share the window, so a track start that also needs a design (another rate, not designed ahead) loads both in turn. `tests/test_latency.py` records every load from power-on and its walk shows each overlay it loads, its size and its cost.
 The loader reads the eMMC a sector per engine lock (Font B's glyph reads take the lock too), since the engine reads core-1 programs from the same eMMC in its own context: the two never share the host, and the engine waits one sector's read at most. Before unit 4d the thread read it unlocked, which emulation cannot show going wrong, as its eMMC model answers each command at once.
 
 ## Bluetooth and the clock
@@ -666,15 +666,15 @@ An index of an older version fails the header check and is rebuilt: version 3 ad
 
 Then the play order is arranged as the settings say, the shuffle made again from its saved seed and first track, and the player renumbers the resumed track into it (`Player::requeue`): the sound goes on without a break, and what follows comes from the new order.
 
-### Jump by letter
+### Find by letter
 
-A long list jumps to the first row of the next or previous initial while OK is held and the wheel turns (`crates/ui/src/jump.rs`).
+In Find a long list jumps to the first row of the next or previous initial as the wheel turns (`crates/ui/src/jump.rs`). The modes are in [How you use it](../README.md#how-you-use-it).
 An initial is the first unit of the name's sort key (`neo_core::sort::Initial`): case and accents folded, a leading "The" dropped, and a leading digit run taken as its length and first digit, so "7" comes before "30" before "100".
 Initials never decrease down a list sorted by that key, so the first row of each initial is where a monotone test turns, and a binary search finds it.
 A folder sorts in two runs, its subfolders and then its files and playlists, each searched on its own; a jump reads about 2 log2(n) names, 20 for /Big's 1,000 rows, each from the index file's cache inside the engine lock, and no list is read whole.
 The initial comes from the file name the folder is sorted by, not the title tag a row may show.
 A playlist's own order is not sorted, so it has no jump; the Playlists screen (at most 32 names, held in RAM) is searched row by row.
-The row landed on goes to the top of the list, and a tile shows the initial, the body face magnified three times, while OK stays down.
+The row landed on goes to the top of the list, and a tile shows the initial, the body face magnified three times, while Find lasts.
 
 ### Up next
 
@@ -716,7 +716,7 @@ A sector that does not read back while the tables are made gives the file up, an
 A small library takes one pass for each table. A large one takes more passes, and the order is the same.
 
 Playing a track of an album makes the album the play order, with the scope `album`.
-On Now Playing, OK held and the wheel turned left opens the album the track is on, at that track; going back returns to the player, and then to Home.
+About on Now Playing opens the album the track is on, at that track. Going back returns to the player, and then to Home.
 Playing one from Songs makes every song by title the play order, with the scope `songs`.
 Both come back at power-on.
 
@@ -726,7 +726,7 @@ Both come back at power-on.
 
 Playlists opens with three lists the card does not hold as files (`crates/playback/src/marks.rs`):
 
-- **Favourites**, the tracks marked with OK and Power held together for 0.7 s, on Now Playing or on a list, in library order, up to 512.
+- **Favourites**, the tracks marked from Add, in library order, up to 512.
 - **Recently added**, the 100 tracks whose files came to the card last, newest day first. The date is the FAT creation date, or the date of the last change when the computer wrote none.
 - **Most played**, the 100 tracks played most. A track counts once half of it or 4 minutes were heard, and again when it starts over (`Heard`).
 
@@ -747,14 +747,12 @@ A list holds 504 tracks and a track once.
 An addition or a removal rewrites the sectors it changes, one for a track, and a rebuild copies them with the marks.
 Version 10 of the index gave the region its 96 sectors; `marks_in` still finds the 64 of an older file, so nothing marked is lost on the way.
 
-Playlists, New playlist starts one, OK held with a tap of Power on a list's name adds to it again (`Ui::fill`), and so does OK held with a tap of Power on any list of tracks or albums (`Ui::adding`).
-OK held with Vol- on its name asks, and pressed again within 3 s it deletes the list: `marks::clear` empties the list's sectors from the last to the first, and the other lists stay where they are. A power cut part way leaves the list with its first songs.
-The list then stands in a panel under what is browsed: its tracks as spines, the place the next one takes, its name, what OK does, and a dot for each of the eight.
-OK puts in the track or the whole album selected, or takes it out when all of it is there, and the panel is bright for 0.3 s when something went in.
-Vol+ and Vol- go to another list, so the keys' handler leaves them to the interface meanwhile (`Ui::on` gives none).
-OK held with Vol+ opens an album, for one of its tracks.
-OK and Power again end it, and so does leaving the lists.
-The panel says what OK does, and after 3 s at rest the other keys in turn.
+Add starts one, turned to New playlist. Opened from a list, Add begins on that list (`Ui::enter`).
+The list's last row asks, and pressed again within 3 s it deletes the list: `marks::clear` empties the list's sectors from the last to the first, and the other lists stay where they are. A power cut part way leaves the list with its first songs.
+The panel stands under what is browsed: the destination's name, what OK does, its songs as spines with the slot the next one takes, and a dot for each destination.
+OK puts in the track or the whole album selected, or takes it out when all of it is there. The panel is bright for 0.3 s, and the song drops into its slot in 130 ms.
+Vol+ and Vol- choose the destination, so the keys' handler leaves them to the interface meanwhile (`Ui::on` gives none).
+The panel also serves Play next, Up next and Favourites.
 Whether the list has what is selected takes a read of the card, so `View::look` asks once the wheel has rested for 120 ms.
 
 #### Where the lists work
@@ -769,7 +767,7 @@ If the last track has left its list by then, its folder plays on instead.
 
 ### Lyrics
 
-Now Playing shows a track's lyrics in place of its cover when `lyrics on` and the track has them; OK held with Power switches (`crates/ui/src/input.rs`, the OK shift of unit 4b).
+In Find, Now Playing shows a track's lyrics in place of its cover when the track has them. The wheel then steps a line.
 
 Where they come from, in order:
 

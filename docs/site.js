@@ -174,39 +174,16 @@ requestAnimationFrame(draw);
 
 // The visitor's hands.
 
-// A mouse has one button, so OK can be kept down for the next key or turn.
-let kept = false, letGo;
-function keep(on) {
-  kept = on;
-  $('keep').setAttribute('aria-pressed', on);
-}
-$('keep').addEventListener('click', () => { stop(); keep(!kept); });
-function press(k) {
-  if (!kept || k === OK) { keep(false); return key(k, true); }
-  keep(false);
-  key(OK, true);
-  key(k, true);
-  setTimeout(() => { key(k, false); key(OK, false); }, 160);
-}
-function spin(n) {
-  if (kept) {
-    key(OK, true);
-    clearTimeout(letGo);
-    letGo = setTimeout(() => { key(OK, false); keep(false); }, 700);
-  }
-  wheel(n);
-}
-
 keys.forEach((b, k) => {
   b.addEventListener('pointerdown', e => {
     stop();
     e.stopPropagation();
     b.setPointerCapture(e.pointerId);
-    press(k);
+    key(k, true);
   });
   for (const end of ['pointerup', 'pointercancel']) b.addEventListener(end, () => key(k, false));
   b.addEventListener('contextmenu', e => e.preventDefault());
-  b.addEventListener('keydown', e => { if (!e.repeat && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); stop(); press(k); } });
+  b.addEventListener('keydown', e => { if (!e.repeat && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); stop(); key(k, true); } });
   b.addEventListener('keyup', e => { if (e.key === 'Enter' || e.key === ' ') key(k, false); });
   b.addEventListener('blur', () => down[OK] && k === OK || key(k, false));
 });
@@ -224,8 +201,8 @@ const mine = e => {
 };
 document.addEventListener('keydown', e => {
   if (!mine(e)) return;
-  if (e.key in named) { e.preventDefault(); stop(); if (!e.repeat) press(named[e.key]); }
-  if (e.key in turns) { e.preventDefault(); stop(); spin(turns[e.key]); }
+  if (e.key in named) { e.preventDefault(); stop(); if (!e.repeat) key(named[e.key], true); }
+  if (e.key in turns) { e.preventDefault(); stop(); wheel(turns[e.key]); }
 });
 document.addEventListener('keyup', e => e.key in named && key(named[e.key], false));
 addEventListener('blur', () => keys.forEach((_, k) => key(k, false)));
@@ -240,7 +217,7 @@ $('wheel').addEventListener('pointermove', e => {
   const step = (bearing(e) - held + 540) % 360 - 180;
   held += step;
   rest += step;
-  for (; Math.abs(rest) >= 18; rest -= 18 * Math.sign(rest)) spin(Math.sign(rest));
+  for (; Math.abs(rest) >= 18; rest -= 18 * Math.sign(rest)) wheel(Math.sign(rest));
 });
 for (const end of ['pointerup', 'pointercancel']) $('wheel').addEventListener(end, () => held = null);
 let roll = 0;
@@ -248,9 +225,9 @@ $('player').addEventListener('wheel', e => {
   e.preventDefault();
   stop();
   const by = e.deltaY || e.deltaX;
-  if (e.deltaMode || Math.abs(by) >= 80) return spin(Math.sign(by));    // a mouse: a row a notch
+  if (e.deltaMode || Math.abs(by) >= 80) return wheel(Math.sign(by));    // a mouse: a row a notch
   roll += by;
-  for (; Math.abs(roll) >= 40; roll -= 40 * Math.sign(roll)) spin(Math.sign(roll));
+  for (; Math.abs(roll) >= 40; roll -= 40 * Math.sign(roll)) wheel(Math.sign(roll));
 }, {passive: false});
 document.querySelectorAll('[data-shelf]').forEach((b, _, both) => b.addEventListener('click', async () => {
   both.forEach(o => o.setAttribute('aria-pressed', o === b));
@@ -276,14 +253,13 @@ const hands = mine => {
   const h = {
     say: async (s, ms = 0) => { $('caption').textContent = s; await go(ms); },
     rest: go,
-    async tap(k) { key(k, true); await go(110); key(k, false); await go(520); },
+    async tap(k, after = 520) { key(k, true); await go(110); key(k, false); await go(after); },
     async hold(k, ms) { key(k, true); await go(ms); key(k, false); await go(450); },
     async turn(n, ms = 130) { for (let i = 0; i < Math.abs(n); i++) { wheel(Math.sign(n)); await go(ms); } await go(420); },
-    async with(k) { key(OK, true); await go(140); key(k, true); await go(140); key(k, false); await go(60); key(OK, false); await go(600); },
-    async letters(n) { key(OK, true); await go(120); for (let i = 0; i < n; i++) { wheel(1); await go(420); } key(OK, false); await go(500); },
     // Home, whatever is on: the player first, then its way out.
     async home() {
       if (x.place() === 3) await h.tap(POWER);
+      await h.hold(OK, 600);               // out of any mode
       if (x.place() !== 2) await h.hold(OK, 1250);
       await h.hold(OK, 1250);
       await h.turn(-6, 20);
@@ -312,57 +288,63 @@ const tours = {
     await h.say('Turn fast and the shelf closes up and runs.');
     await h.music(1);
     await h.turn(26, 45);
-    await h.say('Hold OK and turn to go letter by letter.');
+    await h.say('Tap Power for Find: each step of the wheel is a letter.');
     await h.turn(-40, 25);
-    await h.letters(8);
+    await h.tap(POWER);
+    await h.turn(8, 420);
+    await h.tap(OK);
     await h.say('OK opens the album.', 300);
     await h.tap(OK);
     await h.rest(2500);
   },
   'Make a playlist': async h => {
-    await h.say('Home, Playlists, New playlist.');
-    await h.home();
-    await h.turn(2);
-    await h.tap(OK);
-    await h.turn(-12, 20);
-    await h.turn(3 + x.made());           // after the lists that fill themselves
-    await h.tap(OK);
-    await h.turn(-6, 20);
+    await h.say('Home, Music, Albums.');
+    await h.music(1);
     await h.turn(1);
-    await h.tap(OK);
+    await h.say('Tap Power twice for Add, and Vol+ to New playlist.');
+    await h.tap(POWER);
+    await h.tap(POWER);
+    for (let i = x.made() + 3; i > 0; i--) await h.tap(PLUS);
     await h.say('OK on a cover puts the whole album in.');
-    await h.turn(1);
     await h.tap(OK);
     await h.turn(5);
     await h.tap(OK);
     await h.turn(4);
     await h.tap(OK);
-    await h.say('Hold OK and tap Power, and it is saved.', 900);
-    await h.with(POWER);
+    await h.say('Tap Power, and it is saved.', 900);
+    await h.tap(POWER);
     await h.rest(2200);
   },
   'Follow the lyrics': async h => {
     await h.say('Hold OK until Now Playing comes.');
+    await h.home();
     main.say(`play ${song}`);
-    main.say('lyrics off');
-    if (x.place() !== 2) await h.hold(OK, 1250);
-    await h.say('Hold OK and tap Power: the cover makes room for the words.', 700);
-    await h.with(POWER);
+    await h.tap(OK);
+    await h.say('Tap Power for Find: the cover makes room for the words.', 700);
+    await h.tap(POWER);
     await h.rest(7000);
-    await h.say('The same keys bring the cover back.');
-    await h.with(POWER);
+    await h.say('OK brings the cover back.');
+    await h.tap(OK);
     await h.rest(1200);
   },
   'Queue the next song': async h => {
-    await h.say('In Songs, hold OK and tap Vol+ to play one next, or Vol- to queue it.');
+    await h.say('In Songs, tap Power twice for Add.');
     await h.music(2);
     await h.turn(6);
-    await h.with(PLUS);
+    await h.tap(POWER);
+    await h.tap(POWER);
+    for (let i = 0; i < 12; i++) await h.tap(MINUS, 60);
+    await h.say('OK plays this one next.');
+    await h.tap(OK);
+    await h.say('Vol+ turns to Up next, which queues it.');
     await h.turn(9);
-    await h.with(MINUS);
-    await h.say('On Now Playing, hold OK and turn right to see what comes.');
+    await h.tap(PLUS);
+    await h.tap(OK);
+    await h.tap(POWER);
+    await h.say('On Now Playing, tap Power three times, then OK for Up next.');
     await h.hold(OK, 1250);
-    await h.letters(1);
+    for (let i = 0; i < 3; i++) await h.tap(POWER);
+    await h.tap(OK);
     await h.rest(2500);
   },
   'Shape the sound': async h => {
@@ -388,10 +370,10 @@ for (const [name, steps] of Object.entries(tours)) {
 // Four more players, each at one thing, awake only while they are seen.
 
 const scenes = {
-  words: {list: [6, 9, 21], start: ['play 1', 'lyrics on', 'press ok', 'wait 9000']},
+  words: {list: [6, 9, 21], start: ['play 1', 'press ok', 'press power', 'wait 9000']},
   sound: {list: [12, 30, 44], start: ['play 20', 'wheel 5', 'press ok', 'press ok', 'wait 400'], every: 1100, step: (p, n) => p.say(`wheel ${n % 28 < 14 ? 1 : -1}`)},
   focus: {list: [37, 14, 3], start: ['focus on', 'play 0', 'press ok', 'wait 6000'], every: 9000, step: p => { p.say('hold volup 500'); }},
-  list: {list: [2, 7, 11, 17, 25, 33, 41, 48, 55], start: ['play 0', 'wheel 2', 'press ok', 'wheel 3', 'press ok', 'wait 400', 'wheel 1', 'press ok', 'wait 400'], every: 900, step: (p, n) => p.say(n % 3 === 1 ? 'press ok' : `wheel ${n % 48 < 24 ? 1 : -1}`)},
+  list: {list: [2, 7, 11, 17, 25, 33, 41, 48, 55], start: ['play 0', 'wheel 1', 'press ok', 'wheel 1', 'press ok', 'wait 400', 'press power', 'press power', 'press volup', 'press volup', 'press volup'], every: 900, step: (p, n) => p.say(n % 3 === 1 ? 'press ok' : `wheel ${n % 48 < 24 ? 1 : -1}`)},
 };
 const seen = new IntersectionObserver(entries => entries.forEach(async ({target, isIntersecting}) => {
   target.awake = isIntersecting;

@@ -10,22 +10,30 @@ It plays more formats without a gap between songs, finds your music by artist, a
 
 ## How you use it
 
+The wheel moves, OK acts and Vol+ and Vol- set the volume. A tap of Power changes the mode. The shape of the screen shows which mode you are in.
+
+| Mode | How to get there | The wheel | OK | Vol+ and Vol- |
+| --- | --- | --- | --- | --- |
+| Play | Where you start | Moves, or sets the volume on Now Playing | Opens, or plays and pauses | Volume |
+| Find | Tap Power once | Jumps by letter in a list. Seeks in a song, or steps through its words | Done | Volume |
+| Add | Tap Power twice | Moves | Puts the selection in, or takes it out | Choose where it goes |
+| About | Tap Power three times on Now Playing | Picks Up next or Album | Opens it | Volume |
+
+A tap skips a mode that has nothing to do on that screen. A list in an order of its own has no Find, so one tap goes to Add. Hold OK to leave a mode. A mode also ends after 25 seconds without a key, except the words of a song that is playing and About.
+
 | To | Do this |
 | --- | --- |
-| Move through a list | Turn the wheel |
-| Open something, or play and pause | Press OK |
-| Go back | Hold OK. Keep holding for Now Playing. Let go and hold again for Home, the main menu |
-| Change the volume | Press Vol+ or Vol-, or turn the wheel on Now Playing |
+| Go back | Hold OK. Keep holding for Now Playing |
 | Skip a song | Hold Vol+ or Vol- |
-| Jump to the next letter of a list | Hold OK and turn the wheel |
-| Play a song next, or after those waiting | On the song, hold OK and tap Vol+, or Vol- |
-| See what plays next | On Now Playing, hold OK and turn right |
-| Make a playlist | Playlists, New playlist, then press OK on each album or song you want. OK on a cover adds the whole album. For one song, choose it under Songs, or hold OK and tap Vol+ on the cover to open the album. Hold OK and tap Power when you are done |
-| Change a playlist | In Playlists, on its name, hold OK and tap Power. OK adds what is selected, or takes it out if it is there |
-| Delete a playlist | In Playlists, on its name, hold OK and tap Vol-, twice. The songs stay on the card |
-| See the lyrics | On Now Playing, hold OK and tap Power. The same again brings the cover back |
-| Mark a favourite | On the song, press OK and Power together and hold them for a second |
-| Lock the keys in a pocket | Tap Power |
+| Play a song next, or after those waiting | Add, then choose Play next or Up next |
+| See what plays next | About, then Up next. Or Up next on Home |
+| Open the album of the song playing | About, then Album |
+| See the lyrics | Find on Now Playing |
+| Mark a favourite | Add, then choose Favourites |
+| Make a playlist | Add on a song or album, press Vol+ until New playlist, then OK |
+| Change a playlist | Open it and tap Power for Add. OK takes a song out. To put more in, choose the list in Add on any song |
+| Delete a playlist made on the player | Open it, choose the last row and press OK twice. The songs stay on the card |
+| Lock the keys in a pocket | Hold Power for a second and let go. Tap Power to open |
 | Switch off | Hold Power for 2 seconds |
 
 Settings, Shortcuts shows these on the player.
@@ -49,12 +57,12 @@ There are two versions, and you choose one when you install. The standard one, [
 CE also adds these, which stock V137 lacks:
 
 - **Resume.** At power-on the last track starts at the frame you last heard, with the same volume, EQ and queue.
-- **Up next.** OK held with the wheel on Now Playing shows every track still to come, the queued ones first. OK plays one now. In any list, OK held with Vol+ plays a track next, and OK held with Vol- queues it, up to 32 tracks.
+- **Up next.** Every track still to come, the queued ones first. OK plays one now. Add puts a track next or queues it, up to 32 tracks.
 - **An album wall, or a shelf.** Albums show as a grid of their covers, kept on the card once made. A [second image](firmware/release/shelf/README.md) shows them as a shelf of spines that you turn through, for those who choose it when they flash.
-- **One hold to the player.** OK held goes back, and held on for a second it goes to Now Playing from anywhere. Artists, Albums, Songs, Genres and Folders open where you left them.
-- **From the player to its album.** On Now Playing, hold OK and turn left for the album of the song, or right for what plays next.
-- **Favourites.** OK and Power held together mark a track. The marks and the play counts are kept on the card and survive a rescan.
-- **Jump by letter.** In a long list, OK held with the wheel jumps to the next or previous initial.
+- **One hold to the player.** Hold OK to go back. Keep holding for a second to reach Now Playing from anywhere. Artists, Albums, Songs, Genres and Folders open where you left them.
+- **From the player to its album.** About, over Now Playing, leads to what plays next and to the album of the song.
+- **Favourites.** Add marks a track as a favourite. The marks and the play counts are kept on the card and survive a rescan.
+- **Find.** In a long list each step of the wheel jumps to the next or previous initial.
 - **Covers.** Baseline and progressive JPEG covers show with rounded corners. In theater mode the player takes its colour from the cover. Focus mode hides the controls after 5 s without input and shows the spectrum in their place, and the first key press already does what it says.
 - **Fast keys.** In emulation a volume step reaches the DAC within 1 ms, a pause starts to fade 7 to 9 ms after OK comes up, and a skip fades out and plays the next track 25 to 27 ms after the hold counts.
 - **Power profiles.** Settings, Power Profile offers three profiles that set brightness, screen-off and power-off together.
@@ -73,7 +81,7 @@ Sources: [stock's decoder loader](firmware/ref/analysis/core1_loader_protocol.md
 
 The panels are the simulator's goldens at 2x. The emulated panel draws each one pixel for pixel ([test_ui.py](firmware/tests/test_ui.py)). [Every screen](firmware/crates/ui-sim/goldens)
 
-![Six looping panels: the cover growing from Home into the player and a favourite's heart, pages sliding and lists gliding, a skip with its cover and colours, focus mode with its spectrum, the lock screen dropping in, and seeking with OK held](firmware/crates/ui-sim/review/motion.webp)
+![Six looping panels: the cover growing from Home into the player, pages sliding and lists gliding, a skip with its cover and colours, focus mode with its spectrum, the lock screen dropping in, and seeking in Find](firmware/crates/ui-sim/review/motion.webp)
 
 The simulator runs the firmware's own interface code for these clips, at 50 frames a second. The player draws up to 60. The simulator plays no sound, so the spectrum's levels here are made up. On the player they come from the music.
 

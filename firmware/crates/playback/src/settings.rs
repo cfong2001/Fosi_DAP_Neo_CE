@@ -243,8 +243,8 @@ pub struct Look {
     /// `player NAME`: the player's background; theater by default.
     pub player: u8,
     pub focus: bool,
-    /// `lyrics on`: Now Playing shows a track's lyrics instead of its
-    /// cover; off by default.
+    /// `lyrics on`, as earlier builds wrote it: kept so their files stay
+    /// whole. Find on Now Playing shows the lyrics now.
     pub lyrics: bool,
     /// `neo_hal::dac::Filter::ALL` index.
     pub dac_filter: u8,

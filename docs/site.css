@@ -29,7 +29,6 @@ nav{display:flex;gap:clamp(12px,2.2vw,32px)}nav a{text-decoration:none;padding:1
 #power{top:12%}#plus{top:23%}#minus{top:calc(23% + 48px)}
 #ok.hit,.side.hit{background:#fff;color:#111}
 #how{position:absolute;top:calc(100% + 10px);left:-40px;right:-40px;text-align:center;font-weight:600}
-#keep{position:absolute;top:calc(100% + 44px);left:50%;translate:-50%;white-space:nowrap;min-height:44px;padding:0 18px;border-radius:22px;background:var(--fill);font-size:15px}#keep[aria-pressed=true]{background:var(--ink);color:var(--on)}
 #say,#show{position:relative;grid-row:1;padding-bottom:12px}
 #say{grid-column:1}#show{grid-column:3}
 #say p{max-width:34em;margin:18px 0 20px;color:var(--soft)}

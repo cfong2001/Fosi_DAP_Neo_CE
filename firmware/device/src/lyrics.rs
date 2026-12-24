@@ -112,7 +112,7 @@ impl Lyrics {
     }
 
     /// Follows the track at `position`, `elapsed_ms` into `duration_ms`:
-    /// with lyrics `on`, finds and parses its lyrics once, then reads the
+    /// with `on` (Find is showing them), finds and parses its lyrics once, then reads the
     /// window's lines that changed. True when what shows changed.
     #[inline(never)]
     pub fn follow(
