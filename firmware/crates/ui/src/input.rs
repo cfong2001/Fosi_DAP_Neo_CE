@@ -56,6 +56,8 @@
 
 /// Hold time that makes a press long.
 pub const LONG_PRESS_MS: u32 = 350;
+/// OK held this long goes on, from back to the player ([`Input::Far`]).
+pub const FAR_PRESS_MS: u32 = 1000;
 /// The same for Power, and for a press that has Power in it.
 pub const POWER_PRESS_MS: u32 = 700;
 /// Power held this long switches the player off (`neo_hal::keys`).
@@ -123,6 +125,8 @@ pub enum Input {
     Wheel(i8),
     Press(Button),
     Long(Button),
+    /// OK stayed down after its long press.
+    Far,
     /// The wheel turned while OK was held.
     Letter(i8),
     /// Vol+ or Vol- went down while OK was held, or Power was pressed.
@@ -138,6 +142,8 @@ struct Held {
     /// The hold that makes it long.
     long: u32,
     fired: bool,
+    /// OK's [`Input::Far`] may still come.
+    far: bool,
     /// OK held as a shift: the wheel or a volume key came with it.
     chord: bool,
     /// When Power went down under the shift, until it means something.
@@ -191,6 +197,7 @@ impl Gestures {
                     since: now,
                     long: if power { POWER_PRESS_MS } else { LONG_PRESS_MS },
                     fired: false,
+                    far: false,
                     chord: false,
                     power: None,
                 };
@@ -237,10 +244,14 @@ impl Gestures {
             return Some(Input::HoldWithOk);
         }
         let button = held.button?;
+        if held.far && now.wrapping_sub(held.since) >= FAR_PRESS_MS {
+            held.far = false;
+            return Some(Input::Far);
+        }
         if held.fired || button == Button::Power || now.wrapping_sub(held.since) < held.long {
             return None;
         }
-        held.fired = true;
+        (held.fired, held.far) = (true, button == Button::Ok);
         Some(Input::Long(button))
     }
 

@@ -429,8 +429,10 @@ pub(crate) enum Badge {
     Tile(neo_ui_assets::Icon, u16),
     /// An entry's initial in a circle.
     Letter(char),
-    /// A track's number, or the mark of the one playing.
-    Number(u16, bool),
+    /// A track's number.
+    Number(u16),
+    /// The track that plays, or one that was queued.
+    Mark(neo_ui_assets::Icon),
 }
 
 /// What one list row shows.
@@ -586,16 +588,16 @@ pub(crate) fn list<'a>(
                     );
                     left += 32;
                 }
-                Some(Badge::Number(n, plays)) => {
+                Some(Badge::Mark(icon)) => {
                     let at = Rect::new(left - 2, y + (h - 15) / 2, 20, 15);
-                    let icon = icons::TILE_NOW;
-                    if plays {
-                        scene.push(at, Paint::Icon { icon, color: ink });
-                    } else {
-                        let l = Label::Buf(Buf::format(format_args!("{n}")));
-                        let c = dim(ground, ink, 170);
-                        text(scene, at, l, Face::Small, c, Align::Center, Overflow::Clip);
-                    }
+                    scene.push(at, Paint::Icon { icon, color: ink });
+                    left += 26;
+                }
+                Some(Badge::Number(n)) => {
+                    let at = Rect::new(left - 2, y + (h - 15) / 2, 20, 15);
+                    let l = Label::Buf(Buf::format(format_args!("{n}")));
+                    let c = dim(ground, ink, 170);
+                    text(scene, at, l, Face::Small, c, Align::Center, Overflow::Clip);
                     left += 28;
                 }
                 None => {}
@@ -723,7 +725,7 @@ fn home<'a>(
             HomeItem::NowPlaying => ("Now playing", icons::TILE_NOW),
             HomeItem::Music => ("Music", icons::TILE_MUSIC),
             HomeItem::Playlists => ("Playlists", icons::TILE_LISTS),
-            HomeItem::Queue => ("Queue", icons::TILE_QUEUE),
+            HomeItem::Queue => ("Up next", icons::TILE_QUEUE),
             HomeItem::Equalizer => ("Equalizer", icons::TILE_EQ),
             HomeItem::Settings => ("Settings", icons::TILE_SETTINGS),
         };
@@ -735,9 +737,9 @@ fn home<'a>(
                 "{}",
                 list_len(Screen::Playlists, state)
             )))),
-            HomeItem::Queue if state.queue.len > 0 => Some(Label::Buf(Buf::format(format_args!(
-                "{} next",
-                state.queue.len
+            HomeItem::Queue if state.queued > 0 => Some(Label::Buf(Buf::format(format_args!(
+                "{} queued",
+                state.queued
             )))),
             HomeItem::Equalizer => Some(Label::Str(state.eq.row_name(state.eq.committed))),
             _ => None,
@@ -919,7 +921,7 @@ fn title_of(screen: Screen) -> &'static str {
         Screen::Balance => "Balance",
         Screen::NowPlaying => "Now playing",
         Screen::TrackInfo => "Track info",
-        Screen::Queue => "Queue",
+        Screen::Queue => "Up next",
         Screen::Bluetooth => "Bluetooth",
         Screen::BtScan => "Pair new device",
         Screen::Clock => "Clock",
@@ -1226,7 +1228,7 @@ fn lists<'a>(
                 };
                 hint(scene, p, msg, None);
             } else {
-                rows(scene, &ctx, p, &state.library);
+                rows(scene, &ctx, p, &state.library, 0);
             }
         }
         Screen::Queue => {
@@ -1234,11 +1236,11 @@ fn lists<'a>(
                 hint(
                     scene,
                     p,
-                    "Nothing queued",
+                    "Nothing after this",
                     Some("Hold OK, press Vol+ or Vol- on a track"),
                 );
             } else {
-                rows(scene, &ctx, p, &state.queue);
+                rows(scene, &ctx, p, &state.queue, state.queued);
             }
         }
         Screen::Playlists => {
@@ -1639,14 +1641,17 @@ fn check_row<'a>(c: &SelfCheck, check: Check) -> Row<'a> {
 /// What a held key does, and under it what that is good for: the Shortcuts
 /// screen's rows. `crate::input` holds the map.
 pub(crate) const SHORTCUTS: [(&str, &str); 9] = [
-    ("Hold OK", "Go back"),
+    ("Hold OK", "Go back; keep holding for the player"),
     ("Hold Vol+ or Vol-", "Next or previous track"),
     ("Hold OK and Power", "Mark a favourite"),
     ("Hold OK, tap Power", "Now Playing: lyrics or cover"),
-    ("Hold OK, tap Vol+/-", "Seek; in a list, play next or queue"),
+    (
+        "Hold OK, tap Vol+/-",
+        "Seek; play next or queue, or take out",
+    ),
     (
         "Hold OK, turn wheel",
-        "Open the queue; in a list, next letter",
+        "See what is up next; in a list, next letter",
     ),
     ("Power", "Close or open; OK and Vol work closed"),
     ("Hold Power, let go", "Bluetooth on or off"),
@@ -2084,13 +2089,16 @@ fn eq_hint<'a>(scene: &mut Scene<'a>, p: &Palette, hint: &'a str) {
 }
 
 /// A list of folder entries, by label; off a card, each with its initial.
-fn rows<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, folder: &Folder<'a>) {
+/// A folder's rows; the first `queued` of what is up next are marked.
+fn rows<'a>(scene: &mut Scene<'a>, ctx: &ListCtx, p: &Palette, folder: &Folder<'a>, queued: usize) {
     list(scene, ctx, p, &|i| match folder.entry(i) {
         Some(e) => {
             let mut r = Row::new(Label::Str(e.label()));
             r.chevron = e.kind != EntryKind::Track;
             r.sub = e.sub.map(Label::Str);
-            if !ctx.card {
+            if i < queued {
+                r.badge = Some(Badge::Mark(icons::TILE_QUEUE));
+            } else if e.kind != EntryKind::Track && !ctx.card {
                 r.badge = initial(e.label()).map(Badge::Letter);
             }
             r
@@ -2228,13 +2236,9 @@ fn player<'a>(
     );
     text(
         scene,
-        Rect::new(12, 240 + up, box_w, if state.shelved() { 20 } else { 15 }),
+        Rect::new(12, 240 + up, box_w, 20),
         Label::Str(np.artist_name()),
-        if state.shelved() {
-            Face::Body
-        } else {
-            Face::Small
-        },
+        Face::Body,
         dim(ground, ink, 200),
         Align::Center,
         Overflow::Ellipsis,
@@ -2611,7 +2615,7 @@ fn lock<'a>(scene: &mut Scene<'a>, state: &AppState<'a>, p: &Palette) {
         );
     }
     line(scene, 158, Label::Str(np.label()), Face::Body, p.fg);
-    line(scene, 180, Label::Str(np.artist_name()), Face::Small, soft);
+    line(scene, 180, Label::Str(np.artist_name()), Face::Body, soft);
     scene.push(
         Rect::new(40, 208, 160, 4),
         Paint::Meter {
@@ -2669,7 +2673,7 @@ fn long_date(year: u16, month: u8, day: u8) -> Buf {
 /// A new favourite's heart: red, whatever the cover's colours.
 const HEART: u16 = rgb(0xf0355b);
 
-fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) {
+fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p: &Palette) {
     // A toast comes up from under the screen, clear of the list's first
     // rows and of the cover.
     let still = Rect::new(40, 272, 160, 40);
@@ -2815,8 +2819,9 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
             let at = Rect::new(120 - size / 2, 122 - size / 2, size, size);
             scene.push(at, Paint::Heart { color });
         }
-    } else if let Some(toast @ (Toast::Queue(_) | Toast::Lyrics(_) | Toast::Favourite(_))) =
-        ui.toast(now)
+    } else if let Some(
+        toast @ (Toast::Queue(_) | Toast::Lyrics(_) | Toast::Favourite(_) | Toast::Skip),
+    ) = ui.toast(now)
     {
         scene.push(
             pill,
@@ -2829,6 +2834,8 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
             Toast::Queue(Queued::Next) => "Plays next",
             Toast::Queue(Queued::Added) => "Added to queue",
             Toast::Queue(Queued::Full) => "Queue full",
+            Toast::Queue(Queued::Removed) => "Taken out",
+            Toast::Skip => state.playing.map_or("", |p| p.title.unwrap_or(p.file_name)),
             Toast::Lyrics(true) => "Lyrics on",
             Toast::Favourite(Some(true)) => "Favourite",
             Toast::Favourite(Some(false)) => "Not a favourite",
@@ -2837,12 +2844,12 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
         };
         text(
             scene,
-            Rect::new(pill.x, pill.y + 10, pill.w, 20),
+            Rect::new(pill.x + 10, pill.y + 10, pill.w - 20, 20),
             Label::Str(label),
             Face::Body,
             p.fg,
             Align::Center,
-            Overflow::Clip,
+            Overflow::Ellipsis,
         );
     }
 }

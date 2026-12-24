@@ -672,23 +672,24 @@ impl Window {
     }
 
     /// Reads what changed since the last call, inside the engine lock:
-    /// the browser's rows, or the queue's when `queue`.
+    /// the browser's rows, or with `queue` the player's place in the play
+    /// order, those of what comes after it.
     #[inline(never)]
     fn refresh(
         &mut self,
         browser: &Browser,
-        queue: bool,
+        queue: Option<usize>,
         top: u16,
         serial: u32,
         playing: Option<usize>,
     ) {
-        let first = if queue {
+        let first = if queue.is_some() {
             usize::from(top).saturating_sub(1)
         } else {
             browser.window(top)
         };
         let (place, value) = match browser.place {
-            _ if queue => (QUEUE_ROWS, 0),
+            _ if queue.is_some() => (QUEUE_ROWS, queue.unwrap_or(0) as u32),
             Place::Folder(f) => (1, f),
             Place::Queue { playlist, depth } => (2 + u32::from(depth), playlist),
             Place::List(list) => (LIST_ROWS, list as u32),
@@ -707,18 +708,18 @@ impl Window {
             if self.key != key {
                 self.key = key;
                 self.count = 0;
-                let queued = library::get().queued();
                 for (i, row) in self.rows.iter_mut().enumerate() {
-                    let entry = match queued.get(first + i) {
-                        _ if !queue => browser.entry(index, first + i),
-                        Some(&p) => Some((EntryKind::Track, Item::Track(usize::from(p)))),
-                        None => None,
+                    let entry = match queue {
+                        None => browser.entry(index, first + i),
+                        Some(place) => library::get()
+                            .after(place, first + i)
+                            .map(|p| (EntryKind::Track, Item::Track(p))),
                     };
                     let Some((kind, item)) = entry else {
                         break;
                     };
                     row.0 = KINDS.iter().position(|&k| k == kind).unwrap_or(0) as u8;
-                    match browser.strings().filter(|_| !queue) {
+                    match browser.strings().filter(|_| queue.is_none()) {
                         Some(which) => {
                             row.1.lens = [0; 2];
                             for (i, by) in which.into_iter().enumerate() {
@@ -1026,7 +1027,7 @@ impl View {
         let library = library::get();
         let playing = library.position_at(snap.place);
         let top = self.ui.level().top;
-        let queue = self.ui.screen() == neo_ui::Screen::Queue;
+        let queue = (self.ui.screen() == neo_ui::Screen::Queue).then_some(snap.place);
         // The queue changes as tracks play too: its count goes in the key.
         let serial = self.m.changes ^ library.queue_serial << 16;
         let m = &mut self.m;
@@ -1161,9 +1162,9 @@ impl Model {
                 record: None,
             },
             queue: Folder {
-                title: "Queue",
+                title: "Up next",
                 depth: 0,
-                len: library.queued().len(),
+                len: library.after_len(snap.place),
                 first,
                 entries: queued,
                 split: None,
@@ -1171,6 +1172,7 @@ impl Model {
                 grid: None,
                 record: None,
             },
+            queued: library.queued().len(),
             shelf: cfg!(feature = "shelf"),
             playing: self.now_playing(snap),
             settings: Settings {
@@ -2279,6 +2281,12 @@ impl View {
             Command::Unqueue(i) => {
                 library::get_mut().edit_queue(Edit::Remove(i as u8));
                 crate::sync_queue(player);
+            }
+            Command::PlayAhead(i) => {
+                let place = library::get_mut().play_ahead(player.position().0, i);
+                if let Some(place) = place {
+                    start(player, place);
+                }
             }
             Command::SetPlayMode(mode) => {
                 let (shuffle, repeat) = match mode {

@@ -185,7 +185,9 @@ wait 2000
 wait 500
 shot dev_queue
 wheel 1
-press ok
+down ok
+press voldown
+up ok
 wait 500
 shot dev_queue_removed
 hold ok 800

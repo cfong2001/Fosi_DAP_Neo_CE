@@ -313,7 +313,7 @@ impl Level {
 pub enum Toast {
     /// Bluetooth switched on (true) or off.
     Bluetooth(bool),
-    /// A track was queued, or the queue was full.
+    /// A track was queued or taken out, or the queue was full.
     Queue(Queued),
     /// Now Playing shows the lyrics (true) or the cover.
     Lyrics(bool),
@@ -322,6 +322,8 @@ pub enum Toast {
     Favourite(Option<bool>),
     /// The volume moved.
     Volume,
+    /// Another track plays, by a key pressed away from the player.
+    Skip,
 }
 
 /// The interface redraws at most this often without an input: 62.5 frames
@@ -405,6 +407,8 @@ pub enum Queued {
     Next,
     /// "Add to queue": at its tail.
     Added,
+    /// No longer queued.
+    Removed,
     /// The queue holds [`QUEUE`] tracks already.
     Full,
 }
@@ -419,6 +423,10 @@ pub struct Ui {
     folder_cursors: [u16; DEPTH],
     /// The row of Music last opened, where it opens again.
     way: u16,
+    /// The row each of Music's lists was left on.
+    places: [u16; MUSIC_ROWS],
+    /// The hold of OK under way began on Now Playing.
+    from_player: bool,
     /// The list browsed is a grid of covers, as of the last input.
     grid: bool,
     /// It stands as a shelf.
@@ -532,6 +540,8 @@ impl Ui {
             depth: 1,
             folder_cursors: [0; DEPTH],
             way: 0,
+            places: [0; MUSIC_ROWS],
+            from_player: false,
             grid: false,
             shelf: false,
             record: false,
@@ -912,6 +922,11 @@ impl Ui {
     /// Call every frame: long presses, focus mode's idle hide, the scroll
     /// clock's restart on a new track.
     pub fn tick(&mut self, now: u32, state: &AppState) -> Option<Command> {
+        let len = state.library.len;
+        if self.screen() == Screen::Browse && len > 0 && usize::from(self.level().cursor) >= len {
+            // The card changed since the list was left.
+            self.set_cursor(u16::MAX, len, now);
+        }
         self.motion = state.settings.motion;
         self.follow_lyrics(now, state);
         self.follow_player(now, state);
@@ -1039,6 +1054,9 @@ impl Ui {
         };
         if side != 0 {
             self.skip = (side, now);
+            if !matches!(self.screen(), Screen::NowPlaying | Screen::Home) {
+                self.show(Toast::Skip, now);
+            }
         }
         if volume {
             self.show(Toast::Volume, now);
@@ -1091,6 +1109,8 @@ impl Ui {
                 return None;
             }
             Input::Letter(_) => return (self.lists)(self, input, now, state),
+            Input::Far => return self.far(now, state),
+            Input::Long(Button::Ok) => self.from_player = self.screen() == Screen::NowPlaying,
             _ => {}
         }
         match self.screen() {
@@ -1120,6 +1140,54 @@ impl Ui {
                 None
             }
             _ => (self.lists)(self, input, now, state),
+        }
+    }
+
+    /// OK still held after it went back: on to the player, or home when it
+    /// was the player that it left.
+    fn far(&mut self, now: u32, state: &AppState) -> Option<Command> {
+        let screen = self.screen();
+        if matches!(
+            screen,
+            Screen::NowPlaying | Screen::TrackInfo | Screen::EqEdit
+        ) || self.clock.is_some()
+        {
+            return None;
+        }
+        self.keep_place(state);
+        if state.playing.is_some() && !self.from_player {
+            self.to_player(now);
+        } else if screen != Screen::Home {
+            self.depth = 1;
+            self.turn_page(Side::Left, now);
+        }
+        match screen {
+            Screen::Eq => Some(Command::RestoreEq),
+            Screen::BtScan => Some(Command::BtScan(false)),
+            _ => None,
+        }
+    }
+
+    /// Now Playing: the one the screen was opened from, else a new one.
+    fn to_player(&mut self, now: u32) {
+        let below = &self.stack[..self.depth];
+        match below.iter().position(|l| l.screen == Screen::NowPlaying) {
+            Some(i) => {
+                self.depth = i + 2;
+                self.pop(now);
+            }
+            None => self.push(Screen::NowPlaying, now),
+        }
+    }
+
+    /// Notes where a list Music opened stands, so it opens there again.
+    fn keep_place(&mut self, state: &AppState) {
+        let from = self.depth.checked_sub(2).map(|i| self.stack[i].screen);
+        if self.screen() == Screen::Browse && from == Some(Screen::Music) {
+            self.places[usize::from(self.way)] = match state.library.depth {
+                0 => self.level().cursor,
+                _ => self.folder_cursors[0],
+            };
         }
     }
 
@@ -1241,6 +1309,7 @@ impl Ui {
                     self.turn_page(if self.record { Side::Shut } else { Side::Left }, now);
                     return Some(Command::ParentFolder);
                 }
+                self.keep_place(state);
                 self.pop(now);
                 None
             }
@@ -1307,6 +1376,8 @@ impl Ui {
             Screen::Music => {
                 self.way = cursor as u16;
                 self.push(Screen::Browse, now);
+                let place = self.places[cursor];
+                self.set_cursor(place, usize::from(place) + 1, now);
                 Some(match Tag::ALL.get(cursor) {
                     Some(&tag) => Command::OpenTags(tag),
                     None => Command::BrowseRoot,
@@ -1479,14 +1550,11 @@ impl Ui {
             Screen::Power => Some(Command::SetPower(PowerProfile::ALL[cursor])),
             Screen::Balance => Some(Command::SetBalance(cursor as i8 - 12)),
             Screen::Queue => {
-                let len = state.queue.len;
-                if cursor >= len {
+                if cursor >= state.queue.len {
                     return None;
                 }
-                if cursor + 1 == len && cursor > 0 {
-                    self.set_cursor(cursor as u16 - 1, len - 1, now);
-                }
-                Some(Command::Unqueue(cursor))
+                self.to_player(now);
+                Some(Command::PlayAhead(cursor))
             }
             Screen::NowPlaying | Screen::TrackInfo | Screen::Shortcuts => None,
         }
@@ -1507,9 +1575,19 @@ impl Ui {
     }
 
     /// "Play next" (`next`) or "Add to queue": the track row at the
-    /// cursor.
+    /// cursor. In the list of what is up next, `next` off takes a queued
+    /// track out.
     fn enqueue(&mut self, next: bool, state: &AppState, now: u32) -> Option<Command> {
         let entry = match self.screen() {
+            Screen::Queue => {
+                let cursor = usize::from(self.level().cursor);
+                if next || cursor >= state.queued {
+                    return None;
+                }
+                self.set_cursor(cursor as u16, state.queue.len - 1, now);
+                self.show(Toast::Queue(Queued::Removed), now);
+                return Some(Command::Unqueue(cursor));
+            }
             Screen::Browse => {
                 let cursor = usize::from(self.level().cursor);
                 let e = state.library.entry(cursor)?;
@@ -1517,7 +1595,7 @@ impl Ui {
             }
             _ => return None,
         };
-        let shown = match (state.queue.len >= QUEUE, next) {
+        let shown = match (state.queued >= QUEUE, next) {
             (true, _) => Queued::Full,
             (false, true) => Queued::Next,
             (false, false) => Queued::Added,

@@ -55,8 +55,11 @@ pub struct AppState<'a> {
     pub bluetooth: bool,
     pub bt: BtView<'a>,
     pub library: Folder<'a>,
-    /// The tracks queued to play next, in order.
+    /// What plays after the track playing: the tracks queued, then the rest
+    /// of the play order.
     pub queue: Folder<'a>,
+    /// How many of [`AppState::queue`]'s rows were queued.
+    pub queued: usize,
     /// Albums stand as a shelf ([`crate::shelf`]) instead of a grid.
     pub shelf: bool,
     pub playing: Option<NowPlaying<'a>>,
@@ -991,8 +994,11 @@ pub enum Command {
         entry: usize,
         next: bool,
     },
-    /// Take `queue.entries[i]` out of the queue.
+    /// Take row `i` of [`AppState::queue`], a queued one, out of it.
     Unqueue(usize),
+    /// Play row `i` of [`AppState::queue`] now, what else was queued after
+    /// it.
+    PlayAhead(usize),
 }
 
 impl AppState<'_> {

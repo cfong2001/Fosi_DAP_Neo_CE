@@ -159,7 +159,9 @@ pub fn draw<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, covers: Gr
         };
         let from = (i == cursor).then_some(shut).filter(|&s| s > 0);
         album(scene, sleeve(i), spot(i), (&place, from), &p);
-        if let Some(c) = starts(i).and_then(|c| c.letter()) {
+        // A letter only where it stands whole.
+        let whole = place.x >= 0 && place.x + 24 <= i32::from(WIDTH);
+        if let Some(c) = starts(i).and_then(|c| c.letter()).filter(|_| whole) {
             let y = MIDDLE - TALL as i16 / 2 - 22;
             // Clear of the open cover, which is taller.
             let y = y - ((COVER - TALL) / 2 * place.open / 256) as i16;
@@ -322,7 +324,11 @@ pub fn record<'a>(
         let e = library.entry(i);
         let mut r = Row::new(Label::Str(e.map_or("", |e| e.label())));
         let on = plays.is_some() && plays == e.map(|e| e.file_name);
-        r.badge = Some(Badge::Number(i as u16 + 1, on));
+        r.badge = Some(if on {
+            Badge::Mark(neo_ui_assets::TILE_NOW)
+        } else {
+            Badge::Number(i as u16 + 1)
+        });
         r
     });
     let cover = match sleeve {

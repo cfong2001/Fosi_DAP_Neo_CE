@@ -12,6 +12,10 @@ rust-version = "1.97"
 license = "GPL-3.0-or-later"
 publish = false
 
+# The host tests spend more time running than building.
+[profile.dev]
+opt-level = 1
+
 [profile.release]
 codegen-units = 1
 lto = "fat"

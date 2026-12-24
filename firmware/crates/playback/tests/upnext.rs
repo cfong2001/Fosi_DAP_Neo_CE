@@ -167,3 +167,30 @@ fn the_settings_keep_the_queue_and_cut_it_to_fit() {
     // No queue line: an empty queue.
     assert!(Settings::parse(b"neo-settings 1\n").queue.is_empty());
 }
+
+#[test]
+fn a_track_up_next_plays_now_and_the_queue_after_it() {
+    let make = || {
+        let (mut o, mut q, mut u) = (order(8), Queued::EMPTY, UpNext::new());
+        u.follow(&mut o, &mut q, 1);
+        for p in [50, 51, 52] {
+            assert!(u.put(&mut o, &mut q, p, false));
+        }
+        (o, q, u)
+    };
+    // The order: 0 1 | 50 51 52 | 2 3 4 5 6 7. Place 4 after the cursor
+    // is 3: 2 is skipped over, the queue stays next.
+    let (mut o, mut q, mut u) = make();
+    let place = u.ahead(&mut o, &mut q, 4);
+    assert_eq!(o.v[place], 3);
+    assert_eq!(o.v, [0, 1, 2, 3, 50, 51, 52, 4, 5, 6, 7]);
+    assert!(!u.follow(&mut o, &mut q, place));
+    assert_eq!(q.tracks(), [50, 51, 52]);
+    // A queued one goes before the others.
+    let (mut o, mut q, mut u) = make();
+    let place = u.ahead(&mut o, &mut q, 2);
+    assert_eq!(o.v, [0, 1, 52, 50, 51, 2, 3, 4, 5, 6, 7]);
+    assert!(!u.follow(&mut o, &mut q, place));
+    assert_eq!((o.v[place], q.tracks()), (52, &[50, 51][..]));
+    assert_eq!(o.v[u.places()], [50, 51]);
+}

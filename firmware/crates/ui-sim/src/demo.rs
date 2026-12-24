@@ -272,6 +272,10 @@ pub struct Sim {
     pub playlist_folders: Vec<usize>,
     /// Tracks queued to play next, in turn.
     pub queue: Vec<usize>,
+    /// The list on show ([`Sim::items`]) since the last command.
+    listed: Vec<Item>,
+    /// The tracks [`Sim::counts`] counted last, and its answer.
+    counted: std::cell::Cell<(usize, [u16; 3])>,
     /// The track of the play order the queue was put after; Next goes
     /// back to the order after it once the queue is played.
     pub base: usize,
@@ -557,6 +561,8 @@ impl Sim {
             playlists,
             playlist_folders: vec![3, 2],
             queue: Vec::new(),
+            listed: Vec::new(),
+            counted: Default::default(),
             base: 0,
             auto: None,
             tags: None,
@@ -608,6 +614,13 @@ impl Sim {
             Some(Auto::Recent) => of(&mut (0..self.tracks.len()).rev()),
             Some(Auto::Most) => of(&mut (0..self.tracks.len().min(4))),
         }
+    }
+
+    /// The artist, album and title of the track added as number `t`.
+    pub fn names_of(&self, t: usize) -> (String, String, String) {
+        let t = &self.tracks[t];
+        let own = |s: Option<&str>| s.unwrap_or("").to_string();
+        (own(t.artist), own(t.album), own(t.title))
     }
 
     /// A track's artist, album and genre, as [`Tag::ALL`], empty for none:
@@ -689,15 +702,26 @@ impl Sim {
         Some(on)
     }
 
+    /// How many artists, albums and genres there are, counted once.
+    fn counts(&self) -> [u16; 3] {
+        let (tracks, counts) = self.counted.get();
+        if tracks == self.tracks.len() {
+            return counts;
+        }
+        let counts = Tag::ALL.map(|t| self.tagged(t, &[]).len() as u16);
+        self.counted.set((self.tracks.len(), counts));
+        counts
+    }
+
     fn refresh(&mut self) {
-        let items = self.items();
+        self.listed = self.items();
+        let items = &self.listed;
         let albums = items.iter().any(|i| i.kind == EntryKind::Album);
         self.grid = albums.then(|| {
             let cover = |i: &Item| self.tracks[i.target].cover.filter(|_| !self.no_art);
             items.iter().map(cover).collect()
         });
-        self.entries = self
-            .items()
+        self.entries = items
             .iter()
             .map(|i| Entry {
                 kind: i.kind,
@@ -706,10 +730,14 @@ impl Sim {
                 sub: i.sub,
             })
             .collect();
+        // The queue, then the rest in turn.
+        let after = self.playing.map_or(self.tracks.len(), |_| self.base + 1);
         self.queued = self
             .queue
             .iter()
-            .map(|&t| Entry {
+            .copied()
+            .chain(after..self.tracks.len())
+            .map(|t| Entry {
                 kind: EntryKind::Track,
                 file_name: self.tracks[t].file,
                 title: self.tracks[t].title,
@@ -789,14 +817,18 @@ impl Sim {
                     &self.entries,
                 ),
             },
-            queue: Folder::whole("Queue", 0, &self.queued),
+            queue: Folder {
+                split: None,
+                ..Folder::whole("Up next", 0, &self.queued)
+            },
+            queued: self.queue.len(),
             shelf: self.shelf,
             playing,
             settings: self.settings,
             eq: self.eq.view(),
             playlists: &self.playlists,
             favourites: self.favourites.as_ref().map(|f| f.len() as u16),
-            tags: Some(Tag::ALL.map(|t| self.tagged(t, &[]).len() as u16)),
+            tags: Some(self.counts()),
             check: self.check,
             volume: self.volume,
             sleep_min: self.sleep,
@@ -829,7 +861,7 @@ impl Sim {
     /// answer.
     pub fn apply(&mut self, cmd: Command) -> Option<Option<bool>> {
         let mut answer = None;
-        let items = self.items();
+        let items = std::mem::take(&mut self.listed);
         let s = &mut self.settings;
         match cmd {
             Command::OpenEntry(i) => {
@@ -902,6 +934,16 @@ impl Sim {
                 if i < self.queue.len() {
                     self.queue.remove(i);
                 }
+            }
+            Command::PlayAhead(i) => {
+                let queued = i < self.queue.len();
+                let track = if queued {
+                    self.queue.remove(i)
+                } else {
+                    self.base = (self.base + 1 + i - self.queue.len()).min(self.tracks.len() - 1);
+                    self.base
+                };
+                (self.playing, self.paused, self.elapsed_ms) = (Some(track), false, 0);
             }
             Command::Seek(s) => {
                 self.elapsed_ms = (self.elapsed_ms as i64 + i64::from(s) * 1000).max(0) as u32

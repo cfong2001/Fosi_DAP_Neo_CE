@@ -1792,6 +1792,37 @@ impl Library {
         self.settings.queue.tracks()
     }
 
+    /// How many tracks play after place `at` of the play order. Before the
+    /// order is up, those queued.
+    pub fn after_len(&self, at: usize) -> usize {
+        if self.ready && self.resumed.is_none() {
+            self.index.order_len().saturating_sub(at + 1)
+        } else {
+            self.queued().len()
+        }
+    }
+
+    /// The library position of track `i` of those.
+    pub fn after(&self, at: usize, i: usize) -> Option<usize> {
+        if self.ready && self.resumed.is_none() {
+            self.index.order(at + 1 + i)
+        } else {
+            None
+        }
+    }
+
+    /// Puts track `i` after the player's `cursor` before the rest of the
+    /// queue, and gives the place to jump to.
+    pub fn play_ahead(&mut self, cursor: usize, i: usize) -> Option<usize> {
+        self.after(cursor, i)?;
+        let before = self.settings.queue;
+        let queue = &mut self.settings.queue;
+        self.up_next.follow(&mut self.index, queue, cursor);
+        let place = self.up_next.ahead(&mut self.index, queue, i);
+        self.queue_changed(&before);
+        Some(place)
+    }
+
     /// Follows the player's cursor and makes the changes asked for, when
     /// the player is `settled` (`Player::settled`). True when the places
     /// after the cursor changed: the player must requeue at `cursor`.
