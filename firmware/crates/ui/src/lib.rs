@@ -14,6 +14,7 @@ pub mod input;
 pub mod jump;
 pub mod scene;
 pub mod screens;
+pub mod shelf;
 pub mod state;
 pub mod text;
 pub mod ui;

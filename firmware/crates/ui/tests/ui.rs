@@ -1,7 +1,7 @@
 //! Navigation, focus-mode and scroll timing, long presses, the lock,
 //! theater colours and the retained model, through the public API.
 
-use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, POWER_PRESS_MS, Raw};
+use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, POWER_OFF_MS, POWER_PRESS_MS, Raw};
 use neo_ui::scene::{Paint, Retained, Scene, render};
 use neo_ui::screens::{self, ART, ROW};
 use neo_ui::state::{
@@ -11,7 +11,7 @@ use neo_ui::state::{
 };
 use neo_ui::text::{Bitmap, Face, Fonts, GlyphImage, GlyphSource};
 use neo_ui::ui::{
-    COVER_MS, DWELL_MS, FOCUS_HIDE_MS, GLIDE_MS, GROW_MS, MELT_MS, SCROLL_PX_PER_S, SLIDE_MS,
+    COVER_MS, DWELL_MS, FOCUS_HIDE_MS, GLIDE_MS, GROW_MS, MELT_MS, On, SCROLL_PX_PER_S, SLIDE_MS,
     Screen, Toast, audible, scroll_offset,
 };
 use neo_ui::{Band, Ui};
@@ -66,6 +66,8 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
         bt: BtView::OFF,
         library: Folder::whole("Music", depth, entries),
         queue: Folder::whole("Queue", 0, &entries[entries.len().saturating_sub(3)..]),
+        queued: 3,
+        shelf: false,
         playing: Some(NowPlaying {
             track: 1,
             file_name: "a.flac",
@@ -505,37 +507,61 @@ fn presses_are_short_until_held_long_enough() {
     assert_eq!(g.raw(Raw::Wheel(-2), 3_000), Some(Input::Wheel(-2)));
 }
 
+/// Closed, the keys work without a look at the screen, and what a pocket
+/// can turn or hold does nothing.
 #[test]
-fn power_locks_and_its_long_press_toggles_bluetooth_with_an_indicator() {
+fn power_closes_and_the_keys_still_play_skip_and_set_the_volume() {
     let e = entries();
     let s = state(&e, 0, None);
     let mut ui = Ui::new(0);
     press(&mut ui, Button::Power, 0, &s);
     assert!(ui.locked());
-    assert_eq!(
-        press(&mut ui, Button::Play, 10, &s),
-        None,
-        "keys do nothing while locked"
-    );
+    let does = [
+        (Input::Press(Button::Ok), Some(Command::TogglePause)),
+        (Input::Press(Button::VolUp), Some(Command::Volume(1))),
+        (Input::Press(Button::VolDown), Some(Command::Volume(-1))),
+        (Input::Long(Button::VolUp), Some(Command::Next)),
+        (Input::Long(Button::VolDown), Some(Command::Prev)),
+        (Input::Wheel(1), None),
+        (Input::Long(Button::Ok), None),
+        (Input::Letter(1), None),
+        (Input::WithOk(Button::VolUp), None),
+        (Input::WithOk(Button::Power), None),
+        (Input::HoldWithOk, None),
+    ];
+    for (input, does) in does {
+        assert_eq!(ui.input(input, 100, &s), does, "{input:?}");
+        assert_eq!(audible(input, On::Closed), does, "{input:?}");
+        assert!(ui.locked() && ui.screen() == Screen::Home, "{input:?}");
+    }
+    press(&mut ui, Button::Power, 3_000, &s);
+    assert!(!ui.locked(), "one press opens it");
+}
+
+/// Held, Power switches Bluetooth when it is let go. Held on, it switches
+/// the player off, and nothing else on the way.
+#[test]
+fn power_held_switches_bluetooth_or_the_player_never_both() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = Ui::new(0);
     ui.raw(Raw::Down(Button::Power), 1_000, &s);
     assert_eq!(ui.power_hold(1_100), None, "a tap shows nothing");
     assert_eq!(ui.power_hold(1_000 + POWER_PRESS_MS / 2), Some(500));
-    assert_eq!(
-        ui.tick(1_000 + POWER_PRESS_MS - 1, &s),
-        None,
-        "Power takes its own time"
-    );
-    assert_eq!(
-        ui.tick(1_000 + POWER_PRESS_MS, &s),
-        Some(Command::ToggleBluetooth)
-    );
-    assert_eq!(ui.power_hold(1_000 + POWER_PRESS_MS), None);
-    assert_eq!(ui.toast(2_000), Some(neo_ui::ui::Toast::Bluetooth(true)));
-    assert_eq!(ui.raw(Raw::Up(Button::Power), 2_000, &s), None);
-    assert!(ui.locked(), "the long press does not unlock");
-    press(&mut ui, Button::Power, 3_000, &s);
+    assert_eq!(ui.tick(1_000 + POWER_PRESS_MS, &s), None);
+    assert_eq!(ui.power_hold(1_000 + POWER_PRESS_MS), Some(1_000));
+    let up = ui.raw(Raw::Up(Button::Power), 1_000 + POWER_PRESS_MS, &s);
+    assert_eq!(up, Some(Command::ToggleBluetooth));
+    assert_eq!(ui.toast(1_800), Some(neo_ui::ui::Toast::Bluetooth(true)));
     assert!(!ui.locked());
-    assert_eq!(ui.toast(10_000), None);
+
+    let mut ui = Ui::new(0);
+    ui.raw(Raw::Down(Button::Power), 0, &s);
+    for now in 0..POWER_OFF_MS {
+        assert_eq!(ui.tick(now, &s), None);
+    }
+    assert_eq!(ui.raw(Raw::Up(Button::Power), POWER_OFF_MS, &s), None);
+    assert!(!ui.locked());
 }
 
 #[test]
@@ -779,7 +805,8 @@ fn audible_inputs_agree_with_the_interface() {
     for b in buttons {
         inputs.extend([Input::Press(b), Input::Long(b)]);
     }
-    for now_playing in [false, true] {
+    for on in [On::List, On::Player] {
+        let now_playing = on == On::Player;
         for &input in &inputs {
             let mut ui = Ui::new(0);
             if now_playing {
@@ -787,7 +814,7 @@ fn audible_inputs_agree_with_the_interface() {
             }
             assert_eq!(ui.screen() == Screen::NowPlaying, now_playing);
             let given = ui.input(input, 10, &s);
-            if let Some(cmd) = audible(input, now_playing) {
+            if let Some(cmd) = audible(input, on) {
                 assert_eq!(given, Some(cmd), "{input:?}, now playing {now_playing}");
                 assert_eq!(
                     ui.screen() == Screen::NowPlaying,

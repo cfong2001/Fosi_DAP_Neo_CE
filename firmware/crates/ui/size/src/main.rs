@@ -37,6 +37,7 @@ pub extern "C" fn _start() -> ! {
         bt: BtView::OFF,
         library: Folder::whole("Music", 0, black_box(&ENTRIES)),
         queue: Folder::whole("Queue", 0, black_box(&ENTRIES)),
+        shelf: false,
         playing: black_box(Some(NowPlaying {
             track: 1,
             file_name: "a.flac",

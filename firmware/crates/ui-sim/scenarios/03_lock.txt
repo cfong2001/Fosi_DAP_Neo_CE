@@ -4,8 +4,8 @@ elapsed 72
 press ok
 press power
 shot lock_playing
-press play                  # ignored while locked
-shot lock_ignores_keys
+press ok                    # pauses while closed
+shot lock_paused
 stop
 shot lock_idle
 theme light

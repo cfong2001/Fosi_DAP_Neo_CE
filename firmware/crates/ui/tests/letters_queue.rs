@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 
-use neo_ui::input::{Button, Gestures, Input, LONG_PRESS_MS, POWER_PRESS_MS, Raw};
+use neo_ui::input::{Button, FAR_PRESS_MS, Gestures, Input, LONG_PRESS_MS, POWER_PRESS_MS, Raw};
 use neo_ui::jump;
 use neo_ui::scene::{Paint, Scene};
 use neo_ui::screens::{self, initial_label};
@@ -86,7 +86,9 @@ fn state<'a>(
         bluetooth: false,
         bt: BtView::OFF,
         library,
-        queue: Folder::whole("Queue", 0, queue),
+        queue: Folder::whole("Up next", 0, queue),
+        queued: queue.len(),
+        shelf: false,
         playing: Some(playing()),
         settings: Settings {
             dac_filter: DacFilter::FastLowLatency,
@@ -270,6 +272,7 @@ fn a_jump_in_a_long_list_reads_a_few_rows_and_tops_the_list() {
         split: Some(0),
         initials: Some(Rows(&big)),
         grid: None,
+        record: None,
     };
     let s = state(folder, &[], &[]);
     let mut ui = Ui::new(0);
@@ -416,7 +419,7 @@ fn with_ok_full(ui: &mut Ui, s: &AppState) -> Option<Command> {
 }
 
 #[test]
-fn the_queue_view_opens_from_now_playing_and_ok_removes_a_track() {
+fn the_queue_view_opens_from_now_playing_and_ok_plays_a_track() {
     let v = library();
     let queued = [
         entry(EntryKind::Track, "One"),
@@ -430,18 +433,28 @@ fn the_queue_view_opens_from_now_playing_and_ok_removes_a_track() {
     ui.raw(Raw::Up(Button::Ok), 30, &s);
     assert_eq!(ui.screen(), Screen::Queue);
     ui.raw(Raw::Wheel(1), 40, &s);
+    // OK plays the row, on the Now Playing the list was opened from.
+    let mut played = ui.clone();
     assert_eq!(
-        press(&mut ui, Button::Ok, 50, &s),
-        Some(Command::Unqueue(1))
+        press(&mut played, Button::Ok, 50, &s),
+        Some(Command::PlayAhead(1))
     );
-    assert_eq!(ui.level().cursor, 0, "the cursor stays on a row");
-    let one = &queued[..1];
-    let s = state(Folder::whole("Music", 0, &v), one, &[]);
-    assert_eq!(
-        press(&mut ui, Button::Ok, 60, &s),
-        Some(Command::Unqueue(0))
-    );
+    assert_eq!(played.screen(), Screen::NowPlaying);
+    let mut hold = |button, at, s: &AppState| {
+        ui.raw(Raw::Down(Button::Ok), at, s);
+        let cmd = ui.raw(Raw::Down(button), at + 1, s);
+        ui.raw(Raw::Up(button), at + 2, s);
+        ui.raw(Raw::Up(Button::Ok), at + 3, s);
+        (cmd, ui.level().cursor)
+    };
+    // OK and Vol- take a queued one out, and leave one that was not.
+    let out = Some(Command::Unqueue(1));
+    assert_eq!(hold(Button::VolDown, 50, &s), (out, 0), "on a row still");
+    assert_eq!(hold(Button::VolUp, 55, &s).0, None);
+    let rest = AppState { queued: 0, ..s };
+    assert_eq!(hold(Button::VolDown, 60, &rest).0, None);
     let s = state(Folder::whole("Music", 0, &v), &[], &[]);
+    assert_eq!(hold(Button::VolDown, 65, &s).0, None);
     assert_eq!(press(&mut ui, Button::Ok, 70, &s), None);
     // The empty view says how to queue.
     let mut scene = Scene::default();
@@ -453,7 +466,10 @@ fn the_queue_view_opens_from_now_playing_and_ok_removes_a_track() {
             _ => None,
         })
         .collect();
-    assert!(texts.contains(&"Nothing queued".to_string()), "{texts:?}");
+    assert!(
+        texts.contains(&"Nothing after this".to_string()),
+        "{texts:?}"
+    );
     // Holding OK goes back to Now Playing.
     ui.raw(Raw::Down(Button::Ok), 100, &s);
     ui.tick(100 + LONG_PRESS_MS, &s);
@@ -526,7 +542,8 @@ fn ok_and_power_held_mark_a_favourite_and_pressed_do_what_they_did() {
     // Neither key alone changed.
     g.raw(Raw::Down(Button::Power), 5000);
     let long = Some(Input::Long(Button::Power));
-    assert_eq!(g.tick(5000 + POWER_PRESS_MS), long);
+    assert_eq!(g.tick(5000 + POWER_PRESS_MS), None);
+    assert_eq!(g.raw(Raw::Up(Button::Power), 5000 + POWER_PRESS_MS), long);
 
     let v = library();
     let s = state(Folder::whole("Music", 0, &v), &[], &[]);
@@ -649,4 +666,58 @@ fn the_album_grid_scrolls_by_rows() {
     screens::build(&ui, &s, 200_000, &Fonts::NONE, &mut scene);
     let cell = |n: &&neo_ui::scene::Node| n.rect.w == 72 && n.rect.h == 72;
     assert_eq!(scene.nodes().filter(cell).count(), 8);
+}
+
+#[test]
+fn ok_held_on_goes_to_the_player_and_from_the_player_home() {
+    let v = library();
+    let mut s = state(Folder::whole("Music", 0, &v), &[], &[]);
+    s.playing = Some(playing());
+    let mut ui = Ui::new(0);
+    let hold = |ui: &mut Ui, from: u32| {
+        ui.raw(Raw::Down(Button::Ok), from, &s);
+        ui.tick(from + LONG_PRESS_MS, &s);
+        let back = ui.screen();
+        ui.tick(from + FAR_PRESS_MS, &s);
+        ui.raw(Raw::Up(Button::Ok), from + FAR_PRESS_MS + 10, &s);
+        (back, ui.screen())
+    };
+    // Home, Settings, the DAC filters: back, then on to the player.
+    for _ in 0..5 {
+        ui.raw(Raw::Wheel(1), 300, &s);
+    }
+    press(&mut ui, Button::Ok, 400, &s);
+    assert_eq!(ui.screen(), Screen::Settings);
+    assert_eq!(hold(&mut ui, 1000), (Screen::Home, Screen::NowPlaying));
+    // The player's own hold goes back, and home.
+    assert_eq!(hold(&mut ui, 5000), (Screen::Home, Screen::Home));
+    // A turn after it went back ends the hold.
+    ui.raw(Raw::Down(Button::Ok), 8000, &s);
+    ui.tick(8000 + LONG_PRESS_MS, &s);
+    ui.raw(Raw::Wheel(1), 8500, &s);
+    ui.tick(8000 + FAR_PRESS_MS, &s);
+    assert_ne!(ui.screen(), Screen::NowPlaying);
+}
+
+#[test]
+fn the_cursor_stays_on_its_song_as_tracks_play() {
+    let v = library();
+    let mut s = state(Folder::whole("Music", 0, &v), &[], &[]);
+    s.queue = Folder::whole("Up next", 0, &v);
+    s.playing = Some(playing());
+    let mut ui = Ui::new(0);
+    press(&mut ui, Button::Ok, 0, &s);
+    ui.raw(Raw::Down(Button::Ok), 10, &s);
+    ui.raw(Raw::Wheel(1), 20, &s);
+    ui.raw(Raw::Up(Button::Ok), 30, &s);
+    ui.raw(Raw::Wheel(1), 400, &s);
+    ui.raw(Raw::Wheel(1), 800, &s);
+    ui.tick(900, &s);
+    assert_eq!((ui.screen(), ui.level().cursor), (Screen::Queue, 2));
+    s.playing = Some(NowPlaying {
+        track: 99,
+        ..playing()
+    });
+    ui.tick(1000, &s);
+    assert_eq!(ui.level().cursor, 1);
 }

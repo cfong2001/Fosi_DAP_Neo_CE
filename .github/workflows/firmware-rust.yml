@@ -59,10 +59,11 @@ jobs:
       - name: Clippy, host crates
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Clippy, device crate (card writes, the read-only build and the 119 Hz experiment)
+      - name: Clippy, device crate (card writes, the read-only build, the shelf and the 119 Hz experiment)
         run: |
           cargo clippy --locked --release -p neo-device --target thumbv7m-none-eabi -- -D warnings
           cargo clippy --locked --release -p neo-device --target thumbv7m-none-eabi --features read-only -- -D warnings
+          cargo clippy --locked --release -p neo-device --target thumbv7m-none-eabi --no-default-features --features shelf -- -D warnings
           cargo clippy --locked --release -p neo-device --target thumbv7m-none-eabi --features panel-119hz -- -D warnings
 
       - name: Clippy and tests, HAL without card writes

@@ -29,8 +29,12 @@ const _: () = assert!(
     "the decode has room for its pixels"
 );
 
+/// The side of the picture decoded.
+pub const SIDE: usize = tile::SIDE;
+
 /// `neo_core::tile::encode`, in the "cover" overlay.
 pub type Encode = fn(&[u16], (usize, usize), usize, &mut [u8; tile::BYTES]) -> bool;
+pub const ENCODE: Encode = tile::encode;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {

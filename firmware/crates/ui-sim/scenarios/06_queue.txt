@@ -36,9 +36,23 @@ up ok
 wait 2500
 shot queue_view
 wheel 1
-press ok                    # remove the second
+down ok
+press voldown               # take the second out
+up ok
+wait 500
 shot queue_removed
-press ok
-press ok
+wheel -1
+down ok
+press voldown
+up ok
+wait 2500
 shot queue_empty
+wheel 2
+press ok                    # plays it
+wait 500
+shot queue_ahead
+down ok
+wheel 1
+up ok
+wait 500
 hold ok 800                 # Now Playing

@@ -55,8 +55,13 @@ pub struct AppState<'a> {
     pub bluetooth: bool,
     pub bt: BtView<'a>,
     pub library: Folder<'a>,
-    /// The tracks queued to play next, in order.
+    /// What plays after the track playing: the tracks queued, then the rest
+    /// of the play order.
     pub queue: Folder<'a>,
+    /// How many of [`AppState::queue`]'s rows were queued.
+    pub queued: usize,
+    /// Albums stand as a shelf ([`crate::shelf`]) instead of a grid.
+    pub shelf: bool,
     pub playing: Option<NowPlaying<'a>>,
     pub settings: Settings,
     pub eq: EqView<'a>,
@@ -298,6 +303,16 @@ pub struct Folder<'a> {
     pub initials: Option<Rows<'a>>,
     /// The list shows as a grid of these covers: albums.
     pub grid: Option<Grid<'a>>,
+    /// The list is the album opened from the shelf.
+    pub record: Option<Record<'a>>,
+}
+
+/// What an opened album shows over its tracks.
+#[derive(Clone, Copy, Debug)]
+pub struct Record<'a> {
+    pub artist: &'a str,
+    /// Its cover, as far as it is known.
+    pub sleeve: Option<Sleeve<'a>>,
 }
 
 /// An album's small cover, as far as it is known.
@@ -314,6 +329,36 @@ pub enum Small<'a> {
 /// The small covers of a grid's rows (its cells), read as they show.
 pub trait Covers {
     fn small(&self, row: usize) -> Small<'_>;
+
+    /// What the shelf asks of the row at every frame, once it is known.
+    fn spot(&self, _row: usize) -> Option<Spot> {
+        None
+    }
+
+    /// The row's cover for the shelf, as far as it is known.
+    fn sleeve(&self, _row: usize) -> Option<Sleeve<'_>> {
+        None
+    }
+}
+
+/// An album's place on the shelf.
+#[derive(Clone, Copy, Debug)]
+pub struct Spot {
+    pub initial: Initial,
+    /// The track playing is from it.
+    pub plays: bool,
+}
+
+/// An album on the shelf (`neo_core::tile::SLEEVE`).
+#[derive(Clone, Copy, Debug)]
+pub struct Sleeve<'a> {
+    pub spine: &'a [u8],
+    /// Read once the album is near the middle.
+    pub cover: Option<&'a [u8]>,
+    /// The ground the cover's colours ask for.
+    pub ground: u16,
+    /// Changes with the pictures.
+    pub serial: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -358,6 +403,7 @@ impl<'a> Folder<'a> {
             ),
             initials: None,
             grid: None,
+            record: None,
         }
     }
 
@@ -455,6 +501,12 @@ pub struct Cover<'a> {
 }
 
 impl<'a> Cover<'a> {
+    /// The ground its album has on the shelf ([`Sleeve::ground`]).
+    pub fn ground(&self) -> u16 {
+        let [r, g, b] = self.frame.unwrap_or([40; 3]);
+        u16::from(r >> 3) << 11 | u16::from(g >> 2) << 5 | u16::from(b >> 3)
+    }
+
     pub fn new(width: u16, height: u16, pixels: &'a [u16], serial: u32) -> Self {
         Self {
             width,
@@ -942,6 +994,17 @@ pub enum Command {
         entry: usize,
         next: bool,
     },
-    /// Take `queue.entries[i]` out of the queue.
+    /// Take row `i` of [`AppState::queue`], a queued one, out of it.
     Unqueue(usize),
+    /// Play row `i` of [`AppState::queue`] now, what else was queued after
+    /// it.
+    PlayAhead(usize),
+}
+
+impl AppState<'_> {
+    /// Albums show as a shelf: a constant with one of the two features.
+    #[inline(always)]
+    pub fn shelved(&self) -> bool {
+        cfg!(feature = "shelf") && (self.shelf || !cfg!(feature = "grid"))
+    }
 }

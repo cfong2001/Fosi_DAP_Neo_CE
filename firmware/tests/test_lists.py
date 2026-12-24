@@ -212,6 +212,11 @@ def resumed(raw, blocks, total):
     p.do(f'press ok\nhold voldown 800\n{PLAYS}')     # on Now Playing
     keys = p.settings()
     assert (keys['scope'], keys['last']) == ('favourites', '/MUSIC/A.FLA'), keys
+    # Up next: its first row, C, plays.
+    p.do('down ok\nwheel 1\nup ok\nwait 500\npress ok\nwait 500\npress ok')
+    assert p.settings()['last'] == '/MUSIC/C.FLA', 'Up next did not play its row'
+    p.do(f'press ok\nhold voldown 800\n{PLAYS}')
+    assert p.settings()['last'] == '/MUSIC/A.FLA', 'Previous did not go back from it'
     # Paused, so the counts stand still: Playlists, Most played.
     p.do('hold ok 800')
     got = marks(p.card())

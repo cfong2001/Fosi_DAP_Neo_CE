@@ -56,7 +56,7 @@ use neo_playback::settings::UsbMode;
 use neo_ui::input::{Button, Gestures, Input};
 use neo_ui::screens::{self, DacView, UsbChoice, UsbView};
 use neo_ui::state::{Command, UsbAudio as AudioCounts};
-use neo_ui::ui::audible;
+use neo_ui::ui::{On, audible};
 use neo_usb::device::{Device, State};
 use neo_usb::msc::{Disk, MassStorage};
 use neo_usb::uac::{self, AudioRing, Pass, Playout, Stream};
@@ -359,8 +359,7 @@ fn session(mut bus: Board, panel: &Panel, light: &mut Backlight, view: &mut View
     }
     // Keys apply nothing to the player from here (`input::Keyboard`).
     input::publish(input::Mode {
-        open: false,
-        now_playing: false,
+        on: None,
         jack_pause: false,
         seen: 0,
     });
@@ -415,8 +414,7 @@ fn session(mut bus: Board, panel: &Panel, light: &mut Backlight, view: &mut View
 
 /// What the keys do while no player is behind them.
 const CLOSED: input::Mode = input::Mode {
-    open: false,
-    now_playing: false,
+    on: None,
     jack_pause: false,
     seen: 0,
 };
@@ -601,7 +599,7 @@ fn dac(mut bus: Board, panel: &Panel, light: &mut Backlight, view: &mut View) ->
                     crate::settings_changed();
                 }
                 other => {
-                    if let Some(Command::Volume(steps)) = audible(other, true) {
+                    if let Some(Command::Volume(steps)) = audible(other, On::Player) {
                         for _ in 0..steps.unsigned_abs() {
                             crate::with_player(|p| crate::step_volume(p, steps > 0));
                         }

@@ -21,14 +21,15 @@ CE is a firmware for the Fosi Audio DAP Neo, written in Rust, from scratch, and 
 CE also adds these, which stock V137 lacks:
 
 - **Resume.** At power-on the last track starts at the frame you last heard, with the same volume, EQ and queue.
-- **A queue.** OK held with Vol+ plays a track next, and OK held with Vol- queues it, up to 32 tracks.
-- **An album wall.** Albums show as a grid of their covers, kept on the card once made.
+- **Up next.** OK held with the wheel on Now Playing shows every track still to come, the queued ones first. OK plays one now. In any list, OK held with Vol+ plays a track next, and OK held with Vol- queues it, up to 32 tracks.
+- **An album wall, or a shelf.** Albums show as a grid of their covers, kept on the card once made. A [second image](firmware/release/shelf/README.md) shows them as a shelf of spines that you turn through, for those who choose it when they flash.
+- **One hold to the player.** OK held goes back, and held on for a second it goes to Now Playing from anywhere. Artists, Albums, Genres and Folders open where you left them.
 - **Favourites.** OK and Power held together mark a track. The marks and the play counts are kept on the card and survive a rescan.
 - **Jump by letter.** In a long list, OK held with the wheel jumps to the next or previous initial.
 - **Covers.** Baseline and progressive JPEG covers show with rounded corners. In theater mode the player takes its colour from the cover. Focus mode hides the controls after 5 s without input and shows the spectrum in their place, and the first key press already does what it says.
 - **Fast keys.** In emulation a volume step reaches the DAC within 1 ms, a pause starts to fade 7 to 9 ms after OK comes up, and a skip fades out and plays the next track 25 to 27 ms after the hold counts.
 - **Power profiles.** Settings, Power Profile offers three profiles that set brightness, screen-off and power-off together.
-- **A lock screen with the track.** With the player locked, the screen shows the title, artist and elapsed time.
+- **A lock screen with the track.** With the player closed, the screen shows the title, artist and elapsed time. OK and the volume keys still pause, skip and set the volume, and a pocket cannot turn the wheel.
 - **A self-check.** Settings, Self-check reads 8 hardware lines in about 2 s and shows one hex code that holds every result.
 - **Safe card writes.** The image writes only `/NEOCE.CFG` and `/NEOCE.IDX`, and a power cut during any write leaves a volume that `fsck.fat` accepts. It never writes the internal flash.
 - **Stock's boot and installer.** The boot validator, the installer and every resource are stock bytes, so stock's recovery paths still work.
@@ -58,7 +59,7 @@ The firmware replaces module 0 of the stock V137 update package, the code that r
 
 Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in 20 Rust crates. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
 
-The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `a13e640937104e6782ef5c7c145119ffdf461c2087cb55ccacddbae0c6e52235`. A clean build reproduces it byte for byte.
+The image is [`firmware/release/neo.img`](firmware/release/neo.img), 13,631,492 bytes, with SHA-256 `204d6426a873e0f75039fb6961efe249fc9c87b0372f8f785562c26918c21db2`. A clean build reproduces it byte for byte.
 
 ## The Rust port
 

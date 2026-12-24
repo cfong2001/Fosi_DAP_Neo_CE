@@ -59,7 +59,7 @@
 
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering};
 
 use neo_hal::board as pins;
 use neo_hal::dac::{self, Balance, Filter, Gain, Sequence, Settings, Step, Volume};
@@ -69,7 +69,7 @@ use neo_hal::i2s::{self, Rate};
 use neo_hal::{Bus, dma_irq, i2c, nvic};
 use neo_link::Format;
 use neo_playback::Sink;
-use neo_playback::output::{FADE_MS, Feed, Staging, Want, Width};
+use neo_playback::output::{self as feed, FADE_MS, Feed, Staging, Want, Width};
 use neo_playback::settings::Look;
 
 use crate::board::{self, Board};
@@ -164,6 +164,11 @@ impl Rising {
 
 /// What the engine asks of the refill, a [`Want`]: to play (0, so it lives
 /// in .bss), or a hold.
+/// The gain the interrupt puts on the words, Q24 ([`feed::Level`]).
+static LEVEL: AtomicI32 = AtomicI32::new(0);
+/// The output changed: its level counts from the first word, not by a ramp
+/// from the other's.
+static ROUTED: AtomicBool = AtomicBool::new(false);
 static WANT: AtomicU8 = AtomicU8::new(Want::Play as u8);
 /// Words in the two halves that came from the queue, not padding.
 static IN_RING: AtomicU32 = AtomicU32::new(0);
@@ -190,6 +195,7 @@ struct Ring {
     /// Queue words in each half.
     real: [u32; 2],
     bus: Option<Board>,
+    level: feed::Level,
 }
 
 struct Shared(UnsafeCell<MaybeUninit<Ring>>);
@@ -243,7 +249,13 @@ pub fn refill() {
             MUTE => Want::Mute,
             _ => Want::Play,
         };
-        feed.fill(words, &STAGED, want)
+        let filled = feed.fill(words, &STAGED, want);
+        let level = LEVEL.load(Ordering::Relaxed);
+        if ROUTED.swap(false, Ordering::Relaxed) {
+            ring.level = feed::Level::at(level);
+        }
+        ring.level.apply(words, feed.width(), level);
+        filled
     };
     ring.real[done] = filled.words as u32;
     IN_RING.store(ring.real[0] + ring.real[1], Ordering::Release);
@@ -332,6 +344,9 @@ pub struct Output {
     /// Offer the whole queue ([`Sink::reserve`]).
     deep: bool,
     volume: Volume,
+    /// The volume of the output not playing: the DAC's while Bluetooth
+    /// plays, the Bluetooth headphones' while the DAC does.
+    other: Volume,
     balance: Balance,
     filter: Filter,
     /// The gain asked for, and the one the DAC has.
@@ -354,7 +369,9 @@ impl Output {
             let ring = (*RING.0.get()).as_mut_ptr();
             (&raw mut (*ring).feed).write(None);
             (&raw mut (*ring).bus).write(None);
+            (&raw mut (*ring).level).write(feed::Level::FULL);
         }
+        LEVEL.store(feed::Level::gain(0), Ordering::Relaxed);
         Self {
             bus,
             format: None,
@@ -370,6 +387,7 @@ impl Output {
             start_words: 0,
             deep: false,
             volume: Volume::DEFAULT,
+            other: Volume::DEFAULT,
             balance: Balance::CENTRE,
             filter: BOOT_FILTER,
             gain: Gain::Low,
@@ -413,6 +431,9 @@ impl Output {
             return;
         }
         self.bluetooth = bluetooth;
+        core::mem::swap(&mut self.volume, &mut self.other);
+        self.level();
+        ROUTED.store(true, Ordering::Relaxed);
         if bluetooth {
             if self.dac_up {
                 let _ = dac::mute(&mut self.bus, true);
@@ -425,6 +446,37 @@ impl Output {
             self.dac_gain = Gain::Low;
             self.rising = Some(Rising::again());
         }
+    }
+
+    /// The volumes to keep: the DAC's, then the Bluetooth headphones'.
+    pub fn volumes(&self) -> (u8, u8) {
+        let (now, other) = (self.volume.level(), self.other.level());
+        if self.bluetooth {
+            (other, now)
+        } else {
+            (now, other)
+        }
+    }
+
+    /// Takes the kept volumes.
+    pub fn set_volumes(&mut self, dac: u8, bluetooth: u8) {
+        let (now, other) = if self.bluetooth {
+            (bluetooth, dac)
+        } else {
+            (dac, bluetooth)
+        };
+        self.other = Volume::new(other).unwrap_or(self.other);
+        self.set_volume(now);
+    }
+
+    /// The gain on the words: Bluetooth's volume, else none.
+    fn level(&self) {
+        let steps = if self.bluetooth {
+            self.volume.register()
+        } else {
+            0
+        };
+        LEVEL.store(feed::Level::gain(steps), Ordering::Relaxed);
     }
 
     pub fn volume(&self) -> Volume {
@@ -737,6 +789,7 @@ impl Sink for Output {
             return;
         };
         self.volume = volume;
+        self.level();
         if self.dac_up {
             let _ = dac::set_volume(&mut self.bus, volume, self.balance);
         }

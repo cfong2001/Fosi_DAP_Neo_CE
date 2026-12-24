@@ -132,6 +132,14 @@ pub enum Paint<'a> {
         serial: u32,
         radius: u8,
     },
+    /// The middle of a picture `across` blocks wide (`neo_core::tile`), as
+    /// much of it as the rectangle shows, with `shade` of 256 of its light.
+    Sleeve {
+        picture: &'a [u8],
+        across: u8,
+        serial: u32,
+        shade: u16,
+    },
     /// The ground of the player: `top` to `bottom`, dithered.
     Ground {
         top: u16,
@@ -260,6 +268,12 @@ impl Hash for Paint<'_> {
                 serial,
                 radius,
             } => (tile.as_ptr() as usize, serial, radius).hash(h),
+            Paint::Sleeve {
+                picture,
+                across,
+                serial,
+                shade,
+            } => (picture.as_ptr() as usize, across, serial, shade).hash(h),
             Paint::Ground { top, bottom } => (top, bottom).hash(h),
             Paint::Wave {
                 fraction,
@@ -598,6 +612,12 @@ fn paint<F: Framebuffer + ?Sized>(c: &mut Canvas<'_, F>, node: &Node, fonts: &Fo
             c.cover(art, &cover, i16::from(radius), ground, true);
         }
         Paint::Tile { tile, radius, .. } => c.tile(r, tile, i16::from(radius)),
+        Paint::Sleeve {
+            picture,
+            across,
+            shade,
+            ..
+        } => c.sleeve(r, picture, usize::from(across), shade),
         Paint::Ground { top, bottom } => c.gradient(r, top, bottom),
         Paint::Heart { color } => c.heart(r, color),
         Paint::Wave {

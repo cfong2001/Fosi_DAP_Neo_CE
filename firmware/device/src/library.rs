@@ -32,6 +32,9 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use neo_cover::cache::{Identity, REGION_BYTES};
+#[cfg(feature = "shelf")]
+use neo_cover::sleeve as thumb;
+#[cfg(not(feature = "shelf"))]
 use neo_cover::thumb;
 use neo_fs::{File, Volume};
 use neo_hal::card::{self, Detect, Drive, SdCard};
@@ -1346,7 +1349,12 @@ impl Library {
                 if !census.step(vol, CENSUS_STEP) {
                     return Up::Busy;
                 }
-                let counts = census.counts();
+                let mut counts = census.counts();
+                // The other image's covers have slots of another size, and its
+                // region is too small for these: a new index.
+                if cfg!(feature = "shelf") {
+                    counts.fingerprint ^= thumb::SLOT as u64;
+                }
                 self.listing.ms[2] = crate::board::now_ms();
                 if !matches!(self.job, Job::Check(_)) {
                     self.begin(counts, true);
@@ -1784,6 +1792,33 @@ impl Library {
         self.settings.queue.tracks()
     }
 
+    /// How many tracks play after place `at` of the play order: none before
+    /// the order is up.
+    pub fn after_len(&self, at: usize) -> usize {
+        if self.ready && self.resumed.is_none() {
+            self.index.order_len().saturating_sub(at + 1)
+        } else {
+            0
+        }
+    }
+
+    /// The library position of track `i` of those.
+    pub fn after(&self, at: usize, i: usize) -> Option<usize> {
+        (i < self.after_len(at)).then(|| self.index.order(at + 1 + i))?
+    }
+
+    /// Puts track `i` after the player's `cursor` before the rest of the
+    /// queue, and gives the place to jump to.
+    pub fn play_ahead(&mut self, cursor: usize, i: usize) -> Option<usize> {
+        self.after(cursor, i)?;
+        let before = self.settings.queue;
+        let queue = &mut self.settings.queue;
+        self.up_next.follow(&mut self.index, queue, cursor);
+        let place = self.up_next.ahead(&mut self.index, queue, i);
+        self.queue_changed(&before);
+        Some(place)
+    }
+
     /// Follows the player's cursor and makes the changes asked for, when
     /// the player is `settled` (`Player::settled`). True when the places
     /// after the cursor changed: the player must requeue at `cursor`.
@@ -2153,7 +2188,35 @@ impl Library {
         (idx().store == Store::File).then_some((at, len as usize / thumb::SLOT))
     }
 
+    /// Slot `way` of the ones the shelf's cover of `id` may be in.
+    #[cfg(feature = "shelf")]
+    pub fn sleeve_slot(&self, id: &Identity, way: usize) -> Option<u16> {
+        let (_, slots) = self.tiles()?;
+        Some(thumb::place(id, slots, way) as u16)
+    }
+
+    /// Reads a slot's sectors from `i` on.
+    #[cfg(feature = "shelf")]
+    pub fn sleeve_read(&self, slot: u16, i: usize, buf: &mut [u8]) -> bool {
+        self.tiles().is_some_and(|(at, _)| {
+            IdxCard.read(at + (usize::from(slot) * thumb::SLOT + 512 * i) as u64, buf)
+        })
+    }
+
+    /// Writes sector `i` of a slot in place, as [`Library::cover_write`]
+    /// does.
+    #[cfg(all(feature = "shelf", not(feature = "read-only")))]
+    pub fn sleeve_write(&self, slot: u16, i: usize, block: &[u8; 512]) -> bool {
+        self.tiles().is_some_and(|(at, _)| {
+            rewrite(
+                at + (usize::from(slot) * thumb::SLOT + 512 * i) as u64,
+                block,
+            )
+        })
+    }
+
     /// Reads slot `way` of the ones the small cover of `id` may be in.
+    #[cfg(not(feature = "shelf"))]
     pub fn tile_read(&self, id: &Identity, way: usize, slot: &mut [u8; thumb::SLOT]) -> bool {
         self.tiles().is_some_and(|(at, slots)| {
             let place = thumb::place(id, slots, way) * thumb::SLOT;
@@ -2163,7 +2226,7 @@ impl Library {
 
     /// Writes sector `i` of that slot in place, as [`Library::cover_write`]
     /// does.
-    #[cfg(not(feature = "read-only"))]
+    #[cfg(not(any(feature = "read-only", feature = "shelf")))]
     pub fn tile_write(&self, id: &Identity, way: usize, i: usize, block: &[u8; 512]) -> bool {
         self.tiles().is_some_and(|(at, slots)| {
             let place = thumb::place(id, slots, way) * thumb::SLOT + 512 * i;

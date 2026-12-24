@@ -16,7 +16,7 @@
 //! Each change goes to the interface as a raw event with its millisecond
 //! ([`RAWS`], read by the thread). Its audible part does not wait for the
 //! thread, which may be drawing a frame or walking the card: when the
-//! interface is neither locked nor dark, and has
+//! interface has
 //! seen every input that could change what a key means, an input that
 //! [`neo_ui::ui::audible`] maps to a command (volume, pause, skip) is
 //! applied here, inside the engine lock, and noted in [`APPLIED`] so the
@@ -33,7 +33,7 @@ use neo_playback::Transport;
 use neo_rt::Spsc;
 use neo_ui::input::{Button, Gestures, Input, Raw};
 use neo_ui::state::Command;
-use neo_ui::ui::audible;
+use neo_ui::ui::{On, audible};
 
 use crate::board::Board;
 use crate::{Play, view};
@@ -67,18 +67,19 @@ pub fn battery_mv() -> u32 {
     BATTERY.load(Ordering::Relaxed) >> 16
 }
 
-const OPEN: u32 = 1;
-const NOW_PLAYING: u32 = 2;
+/// The keys are the interface's.
+const LIVE: u32 = 1;
+const PLAYER: u32 = 2;
 const JACK_PAUSE: u32 = 4;
+const CLOSED: u32 = 8;
 static MODE: AtomicU32 = AtomicU32::new(0);
 /// Raw inputs the thread has handed to the interface.
 static SEEN: AtomicU32 = AtomicU32::new(0);
 
 /// The interface as of the thread's last raw input.
 pub struct Mode {
-    /// Not locked, the screen lit.
-    pub open: bool,
-    pub now_playing: bool,
+    /// None while the keys are not the interface's: a USB session.
+    pub on: Option<On>,
     pub jack_pause: bool,
     /// Raw inputs handed to the interface so far.
     pub seen: u32,
@@ -87,8 +88,9 @@ pub struct Mode {
 /// The thread, after the interface took its inputs.
 pub fn publish(mode: Mode) {
     let flag = |on: bool, bit: u32| if on { bit } else { 0 };
-    let bits = flag(mode.open, OPEN)
-        | flag(mode.now_playing, NOW_PLAYING)
+    let bits = flag(mode.on.is_some(), LIVE)
+        | flag(mode.on == Some(On::Player), PLAYER)
+        | flag(mode.on == Some(On::Closed), CLOSED)
         | flag(mode.jack_pause, JACK_PAUSE);
     MODE.store(bits, Ordering::Release);
     SEEN.store(mode.seen, Ordering::Release);
@@ -237,8 +239,13 @@ impl Keyboard {
     fn act(&mut self, input: Input, now: u32, after: u32) {
         let seen = SEEN.load(Ordering::Acquire);
         let mode = MODE.load(Ordering::Acquire);
-        let sure = mode & OPEN != 0 && self.unsure.wrapping_sub(seen) as i32 <= 0;
-        let cmd = audible(input, mode & NOW_PLAYING != 0).filter(|_| sure);
+        let sure = mode & LIVE != 0 && self.unsure.wrapping_sub(seen) as i32 <= 0;
+        let on = match mode & (PLAYER | CLOSED) {
+            0 => On::List,
+            PLAYER => On::Player,
+            _ => On::Closed,
+        };
+        let cmd = audible(input, on).filter(|_| sure);
         match cmd {
             Some(cmd) if crate::with_player(|p| fast(cmd, p)) => {
                 APPLIED.push((cmd, now));

@@ -146,6 +146,25 @@ impl UpNext {
         true
     }
 
+    /// Track `i` after the cursor is to play now: moves it to before the
+    /// rest of the queue, and gives its place for the player to jump to.
+    /// Call after [`UpNext::follow`].
+    pub fn ahead(&mut self, order: &mut impl Order, queued: &mut Queued, i: usize) -> usize {
+        let place = self.start + i;
+        if i < self.len {
+            order.rotate(self.start, place + 1, 1);
+            if let Some(&track) = queued.tracks().get(i) {
+                queued.remove(i);
+                queued.insert(0, track);
+            }
+            return self.start;
+        }
+        // The queue goes to after it, with what it is skipped to over.
+        order.rotate(self.start, place + 1, i + 1 - self.len);
+        self.start += i + 1 - self.len;
+        self.start - 1
+    }
+
     /// Takes queued track `i` out of the queue and the order.
     pub fn remove(&mut self, order: &mut impl Order, queued: &mut Queued, i: usize) -> bool {
         if i >= self.len {
