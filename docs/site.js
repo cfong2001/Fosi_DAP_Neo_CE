@@ -171,27 +171,61 @@ requestAnimationFrame(draw);
 
 // The visitor's hands.
 
+// A mouse has one button, so OK can be kept down for the next key or turn.
+let kept = false, letGo;
+function keep(on) {
+  kept = on;
+  $('keep').setAttribute('aria-pressed', on);
+}
+$('keep').addEventListener('click', () => { stop(); keep(!kept); });
+function press(k) {
+  if (!kept || k === OK) { keep(false); return key(k, true); }
+  keep(false);
+  key(OK, true);
+  key(k, true);
+  setTimeout(() => { key(k, false); key(OK, false); }, 160);
+}
+function spin(n) {
+  if (kept) {
+    key(OK, true);
+    clearTimeout(letGo);
+    letGo = setTimeout(() => { key(OK, false); keep(false); }, 700);
+  }
+  wheel(n);
+}
+
 keys.forEach((b, k) => {
   b.addEventListener('pointerdown', e => {
     stop();
     e.stopPropagation();
     b.setPointerCapture(e.pointerId);
-    key(k, true);
+    press(k);
   });
   for (const end of ['pointerup', 'pointercancel']) b.addEventListener(end, () => key(k, false));
   b.addEventListener('contextmenu', e => e.preventDefault());
-  b.addEventListener('keydown', e => { if (!e.repeat && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); stop(); key(k, true); } });
-  b.addEventListener('keyup', () => key(k, false));
-  b.addEventListener('blur', () => key(k, false));
+  b.addEventListener('keydown', e => { if (!e.repeat && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); stop(); press(k); } });
+  b.addEventListener('keyup', e => { if (e.key === 'Enter' || e.key === ' ') key(k, false); });
+  b.addEventListener('blur', () => down[OK] && k === OK || key(k, false));
 });
 const named = {Enter: OK, ' ': OK, '+': PLUS, '=': PLUS, '-': MINUS, p: POWER, P: POWER};
 const turns = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1};
-$('screen').addEventListener('keydown', e => {
-  if (e.key in named) { e.preventDefault(); stop(); if (!e.repeat) key(named[e.key], true); }
-  if (e.key in turns) { e.preventDefault(); stop(); wheel(turns[e.key]); }
+// The player has the keys while it is in view and nothing else is chosen. Up
+// and down scroll the page unless the player itself is chosen.
+const mine = e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return false;
+  const on = $('player').contains(e.target);
+  const free = on || e.target === document.body;
+  const {top, bottom} = $('screen').getBoundingClientRect();
+  if (top > innerHeight || bottom < 0) return false;
+  return e.key === 'ArrowUp' || e.key === 'ArrowDown' ? on : e.key.startsWith('Arrow') || free;
+};
+document.addEventListener('keydown', e => {
+  if (!mine(e)) return;
+  if (e.key in named) { e.preventDefault(); stop(); if (!e.repeat) press(named[e.key]); }
+  if (e.key in turns) { e.preventDefault(); stop(); spin(turns[e.key]); }
 });
-$('screen').addEventListener('keyup', e => e.key in named && key(named[e.key], false));
-$('screen').addEventListener('blur', () => keys.forEach((_, k) => key(k, false)));
+document.addEventListener('keyup', e => e.key in named && key(named[e.key], false));
+addEventListener('blur', () => keys.forEach((_, k) => key(k, false)));
 let held = null, rest = 0;
 const bearing = e => {
   const b = $('wheel').getBoundingClientRect();
@@ -203,15 +237,17 @@ $('wheel').addEventListener('pointermove', e => {
   const step = (bearing(e) - held + 540) % 360 - 180;
   held += step;
   rest += step;
-  for (; Math.abs(rest) >= 18; rest -= 18 * Math.sign(rest)) wheel(Math.sign(rest));
+  for (; Math.abs(rest) >= 18; rest -= 18 * Math.sign(rest)) spin(Math.sign(rest));
 });
 for (const end of ['pointerup', 'pointercancel']) $('wheel').addEventListener(end, () => held = null);
 let roll = 0;
 $('player').addEventListener('wheel', e => {
   e.preventDefault();
   stop();
-  roll += e.deltaY || e.deltaX;
-  for (; Math.abs(roll) >= 40; roll -= 40 * Math.sign(roll)) wheel(Math.sign(roll));
+  const by = e.deltaY || e.deltaX;
+  if (e.deltaMode || Math.abs(by) >= 80) return spin(Math.sign(by));    // a mouse: a row a notch
+  roll += by;
+  for (; Math.abs(roll) >= 40; roll -= 40 * Math.sign(roll)) spin(Math.sign(roll));
 }, {passive: false});
 document.querySelectorAll('[data-shelf]').forEach((b, _, both) => b.addEventListener('click', async () => {
   both.forEach(o => o.setAttribute('aria-pressed', o === b));
@@ -225,7 +261,9 @@ document.querySelectorAll('[data-shelf]').forEach((b, _, both) => b.addEventList
 let turn = 0;                             // the tour that runs; any key ends it
 const hint = $('caption').textContent;
 function stop() {
+  if (!document.querySelector('#tours .now') && !$('caption').classList.contains('run')) return;
   turn++;
+  $('caption').classList.remove('run');
   keys.forEach((_, k) => key(k, false));
   document.querySelectorAll('#tours .now').forEach(b => b.classList.remove('now'));
   $('caption').textContent = hint;
@@ -253,8 +291,11 @@ const hands = mine => {
 };
 async function tour(name, steps, button) {
   stop();
-  const mine = turn;
+  const mine = ++turn;
   button?.classList.add('now');
+  $('caption').classList.add('run');
+  const seat = $('player').getBoundingClientRect();
+  if (seat.top < -20 || seat.bottom > innerHeight + 60) $('hero').scrollIntoView({block: 'start'});
   try {
     await steps(hands(mine));
     if (turn === mine) stop();

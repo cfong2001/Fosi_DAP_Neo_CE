@@ -12,7 +12,7 @@
 <body>
 <header>
   <a class="name" href="#top">Neo CE</a>
-  <nav><a href="#screens">Screens</a><a href="#stock">Against stock</a><a href="#ready">Is it ready?</a><a href="https://github.com/cfong2001/Fosi_DAP_Neo_CE">GitHub</a></nav>
+  <nav><a href="#screens">Screens</a><a href="#keys">Keys</a><a href="#stock">Against stock</a><a href="#ready">Is it ready?</a><a href="https://github.com/cfong2001/Fosi_DAP_Neo_CE">GitHub</a></nav>
 </header>
 
 <main id="top">
@@ -25,16 +25,17 @@
     <button class="side" id="power" aria-label="Power">⏻</button>
     <button class="side" id="plus" aria-label="Volume up">+</button>
     <button class="side" id="minus" aria-label="Volume down">−</button>
+    <button id="keep" aria-pressed="false">Keep OK down for the next key</button>
   </div>
   <div id="say">
     <h1>Turn the wheel.</h1>
-    <p>This is new software for the Fosi DAP Neo, running here as it would on the player. Everything on the screen comes from the firmware's own code. The music is made up, and there is no sound.</p>
+    <p>This is new software for the Fosi DAP Neo, running here as it would on the player. Everything on the screen comes from the firmware's own code. The music is made up, and there is no sound. You <a href="#ready">cannot install it yet</a>.</p>
     <div class="pick" role="group" aria-label="How albums show"><button data-shelf="1" aria-pressed="true">Album shelf</button><button data-shelf="0" aria-pressed="false">Cover grid</button></div>
   </div>
   <div id="show">
     <h2>Or watch it do something</h2>
     <div id="tours"></div>
-    <p id="caption" aria-live="polite">Drag the wheel, scroll over the player, or use the arrow keys. OK opens. Hold OK to go back.</p>
+    <p id="caption" aria-live="polite">Drag the wheel, scroll over the player, or use the left and right arrow keys. OK opens. Hold OK to go back.</p>
   </div>
 </section>
 
@@ -47,6 +48,20 @@
     <figure><canvas width="240" height="320" data-scene="focus"></canvas><figcaption><b>Focus mode</b> puts the controls away after 5 seconds and lets the music draw.</figcaption></figure>
     <figure><canvas width="240" height="320" data-scene="list"></canvas><figcaption><b>Playlists</b> made on the player. Press OK on an album and it is in.</figcaption></figure>
   </div>
+</section>
+
+<section id="keys">
+  <h2>Seven things to know</h2>
+  <p class="lead">With a mouse, press "Keep OK down" for anything that needs OK and a second key. On a keyboard, Enter is OK, + and - are the volume keys, and P is Power.</p>
+  <dl>
+    <div><dt>Go back</dt><dd>Hold OK. Keep holding for Now Playing.</dd></div>
+    <div><dt>Volume</dt><dd>Tap + or -, or turn the wheel on Now Playing.</dd></div>
+    <div><dt>Skip</dt><dd>Hold + or -.</dd></div>
+    <div><dt>Queue a song</dt><dd>On the song, hold OK and tap + to play it next, or - to play it last.</dd></div>
+    <div><dt>See what plays next</dt><dd>On Now Playing, hold OK and turn right.</dd></div>
+    <div><dt>Finish a playlist</dt><dd>Hold OK and tap Power. In Playlists, hold OK and tap - twice to delete one.</dd></div>
+    <div><dt>Lyrics</dt><dd>On Now Playing, hold OK and tap Power.</dd></div>
+  </dl>
 </section>
 
 <section id="stock">

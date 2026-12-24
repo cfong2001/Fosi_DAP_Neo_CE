@@ -6,7 +6,7 @@ It plays more formats without a gap between songs, finds your music by artist, a
 
 > **Not ready to install.** This version has run only in emulation, on a computer that imitates the player's chips. It has never run on a real player. The photos further down show an older build, which was different code. If you are not a developer, wait for a release: installing needs a full backup of the player and a way back that you have tried, and there is no beginner's method yet. Developers find the steps in [Testing it on a player](firmware/README.md#testing-it-on-a-player).
 
-**Try it in your browser.** The [web page](https://cfong2001.github.io/Fosi_DAP_Neo_CE/) runs the player's own interface code, with made-up music and no sound. Turn the wheel with the mouse, a finger or the arrow keys.
+**Try it in your browser.** The [web page](https://cfong2001.github.io/Fosi_DAP_Neo_CE/) runs the player's own interface code, with made-up music and no sound. Turn the wheel with the mouse, a finger or the left and right arrow keys.
 
 ## How you use it
 
@@ -23,7 +23,8 @@ It plays more formats without a gap between songs, finds your music by artist, a
 | Make a playlist | Playlists, New playlist, then press OK on each album or song you want. OK on a cover adds the whole album. For one song, choose it under Songs, or hold OK and tap Vol+ on the cover to open the album. Hold OK and tap Power when you are done |
 | Change a playlist | In Playlists, on its name, hold OK and tap Power. OK adds what is selected, or takes it out if it is there |
 | Delete a playlist | In Playlists, on its name, hold OK and tap Vol-, twice. The songs stay on the card |
-| Mark a favourite | On the song, hold OK and Power together |
+| See the lyrics | On Now Playing, hold OK and tap Power. The same again brings the cover back |
+| Mark a favourite | On the song, press OK and Power together and hold them for a second |
 | Lock the keys in a pocket | Tap Power |
 | Switch off | Hold Power for 2 seconds |
 
