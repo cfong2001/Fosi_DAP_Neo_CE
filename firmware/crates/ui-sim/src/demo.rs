@@ -762,14 +762,13 @@ impl Sim {
             library: match (&self.tags, self.auto) {
                 (Some((tag, opened)), _) => Folder {
                     grid: self.grid.is_some().then_some(Grid(self)),
-                    artist: opened
-                        .last()
-                        .filter(|i| i.kind == EntryKind::Album)
-                        .and_then(|i| self.tracks[i.target].artist),
-                    sleeve: opened
+                    record: opened
                         .last()
                         .filter(|i| self.shelf && i.kind == EntryKind::Album)
-                        .and_then(|i| self.record(self.tracks[i.target].cover?)),
+                        .map(|i| neo_ui::state::Record {
+                            artist: self.tracks[i.target].artist.unwrap_or(""),
+                            sleeve: self.tracks[i.target].cover.and_then(|c| self.record(c)),
+                        }),
                     split: opened
                         .iter()
                         .all(|i| i.kind != EntryKind::Album)
@@ -1160,11 +1159,10 @@ impl Record {
         }
         let mut thin = [0u8; SPINE_BYTES];
         spine(&cover, &mut thin);
-        let [r, g, b] = Cover::new(w, h, pixels, 0).frame.unwrap_or([40; 3]);
         Record {
             spine: thin.to_vec(),
             cover: cover.to_vec(),
-            ground: u16::from(r >> 3) << 11 | u16::from(g >> 2) << 5 | u16::from(b >> 3),
+            ground: Cover::new(w, h, pixels, 0).ground(),
         }
     }
 }

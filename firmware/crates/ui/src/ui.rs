@@ -903,8 +903,8 @@ impl Ui {
         }
         self.motion = state.settings.motion;
         self.grid = state.library.grid.is_some();
-        self.shelf = state.shelf;
-        self.record = state.library.sleeve.is_some();
+        self.shelf = state.shelved();
+        self.record = cfg!(feature = "shelf") && state.library.record.is_some();
         let input = self.gestures.raw(raw, now)?;
         self.input(input, now, state)
     }
@@ -935,8 +935,8 @@ impl Ui {
             return Some(cmd);
         }
         self.grid = state.library.grid.is_some();
-        self.shelf = state.shelf;
-        self.record = state.library.sleeve.is_some();
+        self.shelf = state.shelved();
+        self.record = cfg!(feature = "shelf") && state.library.record.is_some();
         let input = self.gestures.tick(now)?;
         self.input(input, now, state)
     }

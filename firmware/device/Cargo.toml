@@ -26,11 +26,16 @@ neo-playback = { path = "../crates/playback", features = ["deferred-designs"] }
 neo-playlist = { path = "../crates/playlist" }
 neo-rt = { path = "../crates/rt" }
 neo-tags = { path = "../crates/tags" }
-neo-ui = { path = "../crates/ui" }
+neo-ui = { path = "../crates/ui", default-features = false }
 neo-update = { path = "../crates/update" }
 neo-usb = { path = "../crates/usb" }
 
 [features]
+default = ["grid"]
+# Albums as a grid of covers, or as a shelf of them (build.sh --shelf): one
+# of the two.
+grid = ["neo-ui/grid"]
+shelf = ["neo-ui/shelf"]
 # Compiles every card write out: the settings and the index file are only
 # read, and an index that is not on the card lives in RAM.
 read-only = []

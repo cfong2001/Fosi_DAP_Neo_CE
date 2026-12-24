@@ -32,6 +32,9 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use neo_cover::cache::{Identity, REGION_BYTES};
+#[cfg(feature = "shelf")]
+use neo_cover::sleeve as thumb;
+#[cfg(not(feature = "shelf"))]
 use neo_cover::thumb;
 use neo_fs::{File, Volume};
 use neo_hal::card::{self, Detect, Drive, SdCard};
@@ -2153,7 +2156,35 @@ impl Library {
         (idx().store == Store::File).then_some((at, len as usize / thumb::SLOT))
     }
 
+    /// Slot `way` of the ones the shelf's cover of `id` may be in.
+    #[cfg(feature = "shelf")]
+    pub fn sleeve_slot(&self, id: &Identity, way: usize) -> Option<u16> {
+        let (_, slots) = self.tiles()?;
+        Some(thumb::place(id, slots, way) as u16)
+    }
+
+    /// Reads a slot's sectors from `i` on.
+    #[cfg(feature = "shelf")]
+    pub fn sleeve_read(&self, slot: u16, i: usize, buf: &mut [u8]) -> bool {
+        self.tiles().is_some_and(|(at, _)| {
+            IdxCard.read(at + (usize::from(slot) * thumb::SLOT + 512 * i) as u64, buf)
+        })
+    }
+
+    /// Writes sector `i` of a slot in place, as [`Library::cover_write`]
+    /// does.
+    #[cfg(all(feature = "shelf", not(feature = "read-only")))]
+    pub fn sleeve_write(&self, slot: u16, i: usize, block: &[u8; 512]) -> bool {
+        self.tiles().is_some_and(|(at, _)| {
+            rewrite(
+                at + (usize::from(slot) * thumb::SLOT + 512 * i) as u64,
+                block,
+            )
+        })
+    }
+
     /// Reads slot `way` of the ones the small cover of `id` may be in.
+    #[cfg(not(feature = "shelf"))]
     pub fn tile_read(&self, id: &Identity, way: usize, slot: &mut [u8; thumb::SLOT]) -> bool {
         self.tiles().is_some_and(|(at, slots)| {
             let place = thumb::place(id, slots, way) * thumb::SLOT;
@@ -2163,7 +2194,7 @@ impl Library {
 
     /// Writes sector `i` of that slot in place, as [`Library::cover_write`]
     /// does.
-    #[cfg(not(feature = "read-only"))]
+    #[cfg(not(any(feature = "read-only", feature = "shelf")))]
     pub fn tile_write(&self, id: &Identity, way: usize, i: usize, block: &[u8; 512]) -> bool {
         self.tiles().is_some_and(|(at, slots)| {
             let place = thumb::place(id, slots, way) * thumb::SLOT + 512 * i;

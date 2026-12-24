@@ -196,7 +196,7 @@ fn ground_palette(ground: Ground, state: &AppState) -> Palette {
             .and_then(|c| c.frame)
             .map_or(
                 DARK,
-                if state.shelf {
+                if state.shelved() {
                     crate::shelf::tamed
                 } else {
                     theater
@@ -1150,13 +1150,15 @@ fn lists<'a>(
     fonts: &Fonts,
 ) {
     if let (Screen::Browse, Some(covers)) = (screen, state.library.grid) {
-        if state.shelf {
+        if state.shelved() {
             return crate::shelf::draw(scene, ui, state, covers, now);
         }
         return grid(scene, ui, state, covers, now, p);
     }
-    if let (Screen::Browse, Some(sleeve)) = (screen, state.library.sleeve) {
-        return crate::shelf::record(scene, ui, state, sleeve, now, fonts);
+    if let (Screen::Browse, Some(record)) = (screen, state.library.record)
+        && cfg!(feature = "shelf")
+    {
+        return crate::shelf::record(scene, ui, state, record, now, fonts);
     }
     let title = match screen {
         Screen::Browse if !state.library.title.is_empty() => state.library.title,
@@ -2226,9 +2228,13 @@ fn player<'a>(
     );
     text(
         scene,
-        Rect::new(12, 240 + up, box_w, if state.shelf { 20 } else { 15 }),
+        Rect::new(12, 240 + up, box_w, if state.shelved() { 20 } else { 15 }),
         Label::Str(np.artist_name()),
-        if state.shelf { Face::Body } else { Face::Small },
+        if state.shelved() {
+            Face::Body
+        } else {
+            Face::Small
+        },
         dim(ground, ink, 200),
         Align::Center,
         Overflow::Ellipsis,
@@ -2672,7 +2678,7 @@ fn overlay(scene: &mut Scene, ui: &Ui, state: &AppState, now: u32, p: &Palette) 
     if let Some(initial) = ui.letter() {
         let label = initial_label(initial);
         // A letter or two digits in a square-ish tile; "10000+" across.
-        let tile = if state.shelf && state.library.grid.is_some() {
+        let tile = if state.shelved() && state.library.grid.is_some() {
             // Over the shelf, clear of the covers.
             Rect::new(80, 6, 80, 46)
         } else if label.as_str().chars().count() <= 2 {

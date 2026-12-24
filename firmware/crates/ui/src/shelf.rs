@@ -13,7 +13,7 @@ use crate::scene::{Align, Buf, Label, Overflow, Paint, Scene};
 use crate::screens::{
     Badge, ListCtx, Palette, ROW, Row, list, part_way, status_icons, text, theater,
 };
-use crate::state::{AppState, Grid, Sleeve};
+use crate::state::{AppState, Grid, Record, Sleeve};
 use crate::text::{Face, Fonts};
 use crate::ui::{Screen, Ui, scroll_offset};
 
@@ -69,11 +69,11 @@ fn stands(ui: &Ui, len: i32, now: u32) -> i32 {
 /// The colours of what lies over the shelf or an album from it.
 pub fn palette(ui: &Ui, state: &AppState, now: u32) -> Option<Palette> {
     let library = &state.library;
-    if ui.screen() != Screen::Browse || !state.shelf {
+    if ui.screen() != Screen::Browse || !state.shelved() {
         return None;
     }
-    if let Some(s) = library.sleeve {
-        return Some(colours(Some(s.ground)));
+    if let Some(r) = library.record {
+        return Some(colours(r.sleeve.map(|s| s.ground)));
     }
     let len = library.len as i32;
     Some(ground(library.grid?, stands(ui, len, now), len))
@@ -292,11 +292,11 @@ pub fn record<'a>(
     scene: &mut Scene<'a>,
     ui: &Ui,
     state: &AppState<'a>,
-    sleeve: Sleeve<'a>,
+    Record { artist, sleeve }: Record<'a>,
     now: u32,
     fonts: &Fonts,
 ) {
-    let p = &colours(Some(sleeve.ground));
+    let p = &colours(sleeve.map(|s| s.ground));
     let library = &state.library;
     let opening = ui.opening(now);
     scene.push(Rect::new(0, 0, WIDTH, HEIGHT), Paint::Fill(p.bg));
@@ -327,15 +327,20 @@ pub fn record<'a>(
         r.badge = Some(Badge::Number(i as u16 + 1, on));
         r
     });
-    scene.push(
-        part_way(RECORD, whole, opening),
-        Paint::Sleeve {
-            picture: sleeve.cover.unwrap_or(sleeve.spine),
-            across: if sleeve.cover.is_some() { 36 } else { 2 },
-            serial: sleeve.serial,
+    let cover = match sleeve {
+        Some(Sleeve {
+            cover: Some(picture),
+            serial,
+            ..
+        }) => Paint::Sleeve {
+            picture,
+            across: 36,
+            serial,
             shade: 256,
         },
-    );
+        _ => Paint::Fill(p.panel),
+    };
+    scene.push(part_way(RECORD, whole, opening), cover);
     if opening > 128 {
         return;
     }
@@ -355,7 +360,6 @@ pub fn record<'a>(
         p.fg,
         scroll,
     );
-    let artist = library.artist.unwrap_or("");
     line(
         scene,
         64,

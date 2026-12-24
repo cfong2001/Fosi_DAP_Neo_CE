@@ -271,8 +271,7 @@ fn a_jump_in_a_long_list_reads_a_few_rows_and_tops_the_list() {
         split: Some(0),
         initials: Some(Rows(&big)),
         grid: None,
-        artist: None,
-        sleeve: None,
+        record: None,
     };
     let s = state(folder, &[], &[]);
     let mut ui = Ui::new(0);

@@ -59,7 +59,8 @@ use neo_bt::{Bt, Link, event};
 use neo_eq::presets::Name;
 use neo_playback::settings::BtDevice;
 
-#[path = "grid.rs"]
+#[cfg_attr(not(feature = "shelf"), path = "grid.rs")]
+#[cfg_attr(feature = "shelf", path = "shelf.rs")]
 mod grid;
 
 // Nothing tells the frames from the panel's scan: stock never enables the
@@ -158,7 +159,7 @@ crate::overlay! {
         load: View::load_cached,
         #[cfg(not(feature = "read-only"))]
         store: View::store_step,
-        tile: neo_core::tile::encode,
+        tile: grid::ENCODE,
     };
 }
 
@@ -597,6 +598,9 @@ struct Window {
     rows: [(u8, Texts<2>); WINDOW],
     count: usize,
     title: Texts<1>,
+    /// The artist of the album open.
+    #[cfg(feature = "shelf")]
+    artist: Texts<1>,
     lists_read: bool,
     lists: usize,
     list_names: [Texts<1, LIST_CUT>; PLAYLISTS],
@@ -618,6 +622,8 @@ static WINDOW_RAM: WindowRam = WindowRam(UnsafeCell::new(Window {
     rows: [(0, Texts::EMPTY); WINDOW],
     count: 0,
     title: Texts::EMPTY,
+    #[cfg(feature = "shelf")]
+    artist: Texts::EMPTY,
     lists_read: false,
     lists: 0,
     list_names: [Texts::EMPTY; PLAYLISTS],
@@ -727,7 +733,11 @@ impl Window {
                 }
                 self.title.lens = [0];
                 match browser.named() {
-                    Some((item @ Item::Album(_), by)) => self.title.tag(0, item, by),
+                    Some((item @ Item::Album(_), by)) => {
+                        self.title.tag(0, item, by);
+                        #[cfg(feature = "shelf")]
+                        self.artist.tag(0, item, By::Artist);
+                    }
                     Some((item, _)) => self.title.fill(item, true),
                     None => {}
                 }
@@ -1137,6 +1147,18 @@ impl Model {
                 },
                 initials: Some(Rows(&self.browser)),
                 grid: self.browser.albums().then_some(Grid(&self.tiles)),
+                #[cfg(feature = "shelf")]
+                record: match self.browser.place {
+                    Place::Tags {
+                        album: Some(row), ..
+                    } => Some(neo_ui::state::Record {
+                        artist: utf8(w.artist.get(0)),
+                        sleeve: neo_ui::state::Covers::sleeve(&self.tiles, row.into()),
+                    }),
+                    _ => None,
+                },
+                #[cfg(not(feature = "shelf"))]
+                record: None,
             },
             queue: Folder {
                 title: "Queue",
@@ -1147,7 +1169,9 @@ impl Model {
                 split: None,
                 initials: None,
                 grid: None,
+                record: None,
             },
+            shelf: cfg!(feature = "shelf"),
             playing: self.now_playing(snap),
             settings: Settings {
                 dac_filter: DacFilter::ALL[usize::from(look.dac_filter.min(4))],
@@ -1770,7 +1794,7 @@ impl View {
                 if host.until == 0 {
                     // SAFETY: DECODER's only borrow; zero bytes are idle.
                     unsafe { &mut *(*DECODER.0.get()).as_mut_ptr() }.start(if grid {
-                        neo_core::tile::SIDE as u16
+                        grid::SIDE as u16
                     } else {
                         COVER_SIDE
                     });

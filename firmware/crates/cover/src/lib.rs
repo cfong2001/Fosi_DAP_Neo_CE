@@ -45,6 +45,7 @@
 #![no_std]
 
 pub mod cache;
+pub mod sleeve;
 pub mod thumb;
 
 /// Where the compressed bytes come from, and when a slice ends.

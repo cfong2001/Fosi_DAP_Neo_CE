@@ -300,9 +300,15 @@ pub struct Folder<'a> {
     pub initials: Option<Rows<'a>>,
     /// The list shows as a grid of these covers: albums.
     pub grid: Option<Grid<'a>>,
-    /// The artist of the album opened.
-    pub artist: Option<&'a str>,
-    /// The cover of the album opened from the shelf.
+    /// The list is the album opened from the shelf.
+    pub record: Option<Record<'a>>,
+}
+
+/// What an opened album shows over its tracks.
+#[derive(Clone, Copy, Debug)]
+pub struct Record<'a> {
+    pub artist: &'a str,
+    /// Its cover, as far as it is known.
     pub sleeve: Option<Sleeve<'a>>,
 }
 
@@ -381,8 +387,7 @@ impl<'a> Folder<'a> {
             ),
             initials: None,
             grid: None,
-            artist: None,
-            sleeve: None,
+            record: None,
         }
     }
 
@@ -480,6 +485,12 @@ pub struct Cover<'a> {
 }
 
 impl<'a> Cover<'a> {
+    /// The ground its album has on the shelf ([`Sleeve::ground`]).
+    pub fn ground(&self) -> u16 {
+        let [r, g, b] = self.frame.unwrap_or([40; 3]);
+        u16::from(r >> 3) << 11 | u16::from(g >> 2) << 5 | u16::from(b >> 3)
+    }
+
     pub fn new(width: u16, height: u16, pixels: &'a [u16], serial: u32) -> Self {
         Self {
             width,
@@ -969,4 +980,12 @@ pub enum Command {
     },
     /// Take `queue.entries[i]` out of the queue.
     Unqueue(usize),
+}
+
+impl AppState<'_> {
+    /// Albums show as a shelf: a constant with one of the two features.
+    #[inline(always)]
+    pub fn shelved(&self) -> bool {
+        cfg!(feature = "shelf") && (self.shelf || !cfg!(feature = "grid"))
+    }
 }
