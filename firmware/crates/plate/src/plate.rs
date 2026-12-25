@@ -32,7 +32,8 @@ pub(crate) const FAR: i32 = 50 * LOT * 256 / FOCAL;
 pub const HUES: usize = 16;
 
 /// What stands on a lot: a building with its floors, its neighborhood's
-/// colour, whether it is alight, and its shape from the seed of its sound.
+/// colour, whether it is alight, its design from the seed of its sound, and the
+/// way it faces.
 /// Without floors it is ground, water, a road, or land with its height in
 /// place of the seed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -70,7 +71,7 @@ impl Lot {
     pub const CRYSTAL: u8 = 29;
     pub const FIELD: u8 = 30;
     pub const WHEAT: u8 = 31;
-    /// With more it is a tower, and fills its lot.
+    /// With more it is a tower.
     pub(crate) const LOW: i32 = 8;
 
     pub const fn new(hue: u8, floors: i32, seed: u8) -> Lot {
@@ -98,9 +99,32 @@ impl Lot {
         self.0
     }
 
-    /// A road along x or z, its lights running on through the phases 0 to 7.
-    pub const fn road(along_x: bool, phase: i32) -> Lot {
-        Lot((along_x as u16) << 10 | (8 | phase as u16 & 7) << 5)
+    /// A street that goes `way` of [`crate::WAYS`], its middle `off` 16ths of a
+    /// lot to the side of the lot's, -16 to 15.
+    pub const fn street(way: usize, off: i32) -> Lot {
+        let of = (way as u16 & 15) << 5 | (off + 16) as u16 & 31;
+        Lot((of >> 3) << 10 | (8 | of & 7) << 5)
+    }
+
+    /// The way of a street, and how far off it is.
+    #[inline(always)]
+    pub(crate) const fn runs(self) -> (usize, i32) {
+        let of = (self.0 >> 10) << 3 | self.0 >> 5 & 7;
+        ((of >> 5) as usize, (of & 31) as i32 - 16)
+    }
+
+    /// How far a street's middle is off the lot's; far, if it is none.
+    pub const fn off(self) -> i32 {
+        if self.is_road() {
+            self.runs().1.abs()
+        } else {
+            99
+        }
+    }
+
+    /// Whether most of the lot is a street.
+    pub(crate) const fn is_street(self) -> bool {
+        self.off() <= 8
     }
 
     /// Land of a kind, `up` floors high.
@@ -162,13 +186,25 @@ impl Lot {
         (self.0 >> 10) as u32
     }
 
-    /// Which of the shapes it has along x and along z.
+    /// The way a building faces: its walls go along it and square to it.
     #[inline(always)]
-    pub(crate) const fn shape(self) -> [usize; 2] {
-        if self.floors() > Self::LOW || self.floors() == 0 {
-            [4, 4]
+    pub(crate) const fn faces(self) -> usize {
+        (self.0 >> 13) as usize
+    }
+
+    /// Which of 8 designs a building has.
+    #[inline(always)]
+    pub(crate) const fn design(self) -> u32 {
+        (self.0 >> 10 & 7) as u32
+    }
+
+    /// Half its walls along the way it faces, and across.
+    #[inline(always)]
+    pub(crate) const fn half(self) -> [i32; 2] {
+        if self.floors() > Self::LOW {
+            [360, 360]
         } else {
-            [(self.0 >> 10 & 3) as usize, (self.0 >> 12 & 3) as usize]
+            HALVES[(self.design() & 3) as usize]
         }
     }
 }
@@ -201,24 +237,9 @@ pub const LAND: [Rgb; 32] = {
     of
 };
 
-/// The buildings' walls on their lots along x, from the lower corner. Each
-/// stands by itself: there is a gap to every neighbour's.
-pub(crate) const ACROSS: [[(i32, i32); 5]; 2] =
-    both([(110, 900), (90, 780), (240, 930), (170, 850), (110, 910)]);
-/// And along z.
-pub(crate) const DEEP: [[(i32, i32); 5]; 2] =
-    both([(120, 860), (90, 700), (250, 930), (160, 800), (120, 910)]);
-
-/// The walls as a ray meets them that goes up along the lot, and down.
-const fn both(up: [(i32, i32); 5]) -> [[(i32, i32); 5]; 2] {
-    let mut down = up;
-    let mut i = 0;
-    while i < 5 {
-        down[i] = (LOT - up[i].1, LOT - up[i].0);
-        i += 1;
-    }
-    [up, down]
-}
+/// Half the sides of the houses. Turned any way they stay on their lots, with
+/// a gap to every neighbour's.
+const HALVES: [[i32; 2]; 4] = [[372, 330], [300, 400], [400, 290], [350, 350]];
 /// A place on the plate, in lots.
 pub type Spot = (i16, i16);
 
@@ -267,7 +288,7 @@ pub fn shrink(four: [Lot; 4], fine: bool) -> Lot {
         if worth(l) > worth(most) {
             most = l;
         }
-        if l.is_road() {
+        if l.is_street() {
             (road, roads) = (l, roads + 1);
         }
     }

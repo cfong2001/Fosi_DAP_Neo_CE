@@ -131,7 +131,7 @@ const fn corner(shape: &Shape) -> (i32, i32) {
 }
 
 const fn wall(hue: u8, floors: i32) -> Option<Lot> {
-    Some(Lot::new(hue, floors, 9).alight(true))
+    Some(Lot::new(hue, floors, 1).alight(true))
 }
 
 /// What a landmark has at `x` and `z` of its slot.

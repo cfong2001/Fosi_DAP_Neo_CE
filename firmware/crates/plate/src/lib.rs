@@ -39,6 +39,27 @@ pub fn cos(a: Angle) -> i32 {
     sin(a + 0x4000)
 }
 
+/// The directions streets and buildings have, 11.25 degrees apart: 256 times
+/// their cosine and sine. The one 8 further is square to it.
+pub const WAYS: [[i32; 2]; 16] = [
+    [256, 0],
+    [251, 50],
+    [237, 98],
+    [213, 142],
+    [181, 181],
+    [142, 213],
+    [98, 237],
+    [50, 251],
+    [0, 256],
+    [-50, 251],
+    [-98, 237],
+    [-142, 213],
+    [-181, 181],
+    [-213, 142],
+    [-237, 98],
+    [-251, 50],
+];
+
 pub const fn hash(mut x: u32) -> u32 {
     x = (x ^ x >> 15).wrapping_mul(0x2C1B_3C6D);
     x = (x ^ x >> 12).wrapping_mul(0x297A_2D39);

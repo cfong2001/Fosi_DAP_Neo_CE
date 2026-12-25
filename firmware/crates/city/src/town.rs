@@ -8,7 +8,7 @@
 
 use core::fmt::Write;
 
-use crate::build::{Head, PLACES, Place as Row, Quarter, Reader, place, rank};
+use crate::build::{Head, Place as Row, Quarter, Reader, place, rank};
 use crate::fly::{Flight, View};
 use crate::maps::Maps;
 use crate::marks::{COUNT, NAMES, room};
@@ -16,6 +16,7 @@ use crate::plan::{
     ADDED, AREAS, ARTIST, CITIES, FAMILIES, GENRE, LISTS, Plan, ROOM, SLOT, floors, grown, tower,
 };
 use crate::plate::{BANDS, Eye, HUES, LOT, Lot, Shine, Spot, middle};
+use crate::streets::PLACES;
 use crate::{Disk, Rgb, WIDTH, sin};
 
 /// What a town asks of the player and its library.
@@ -204,6 +205,11 @@ pub struct Town {
     /// The song playing and the area it was played in, and its spot.
     playing: Option<(u16, usize)>,
     here: Option<Spot>,
+    /// Where the first of the run's songs stand, the one in its middle, and
+    /// the song one is at.
+    homes: [Spot; BEAMS_SHOWN],
+    mid: Spot,
+    home: Spot,
     /// The room one is before.
     door: Option<Spot>,
     tall: i32,
@@ -289,6 +295,9 @@ impl Town {
             listed: 0,
             playing: None,
             here: None,
+            homes: [(0, 0); BEAMS_SHOWN],
+            mid: (0, 0),
+            home: (0, 0),
             door: None,
             tall: 0,
             shuffled: false,
@@ -678,6 +687,22 @@ impl Town {
         self.run = (row.run.into(), hi);
     }
 
+    /// Finds where the songs of the run stand; the song one is at.
+    fn find_homes(&mut self, world: &mut dyn World) -> u16 {
+        let mut read = Reader::new();
+        let mut row = |i: usize| self.row(i, &mut read, world).unwrap_or_default();
+        let of = |row: Row| row.spot(&self.plan, self.order());
+        let mut homes = self.homes;
+        for (i, home) in (self.run.0..self.run.1).zip(&mut homes) {
+            *home = of(row(i));
+        }
+        let mid = of(row(usize::midpoint(self.run.0, self.run.1)));
+        let own = row(self.i);
+        let home = of(own);
+        (self.homes, self.mid, self.home) = (homes, mid, home);
+        own.song
+    }
+
     /// Where a song stands in the area `area`.
     fn spot_of(&self, song: u16, area: usize, world: &mut dyn World) -> Option<(Spot, i32)> {
         if let Some(list) = area.checked_sub(CITIES).filter(|&l| l < LISTS) {
@@ -692,10 +717,10 @@ impl Town {
         let i = self.rank(order, song, world)?;
         let mut b = [0; 512];
         let sector = self.plan.places_at(order) + (usize::from(i) / PLACES) as u32;
-        let tall = world
-            .read(sector, &mut b)
-            .then(|| place(&b, i.into()).lot.floors());
-        Some((lot_of(&self.plan, order, i.into()), tall.unwrap_or(1)))
+        world.read(sector, &mut b).then(|| {
+            let row = place(&b, i.into());
+            (row.spot(&self.plan, order), row.lot.floors())
+        })
     }
 
     fn tower(&self, list: usize, n: usize, song: u16, world: &mut dyn World) -> (Spot, i32) {
@@ -757,8 +782,7 @@ impl Town {
             self.song = if self.village().is_some() {
                 self.list[self.i.min(ROOM - 1)]
             } else {
-                let mut read = Reader::new();
-                self.row(self.i, &mut read, world).map_or(0, |r| r.song)
+                self.find_homes(world)
             };
         }
         let rooms = usize::from(COUNT[self.mark()]);
@@ -1003,16 +1027,13 @@ impl Town {
         match self.at {
             At::Map => (self.map(), None),
             At::Above => (View::quarter(q.middle, q.across.into()), None),
-            At::Artist => {
-                let spot = lot_of(&self.plan, self.area, (self.run.0 + self.run.1) as i32 / 2);
-                (View::block(spot), None)
-            }
+            At::Artist => (View::block(self.mid), None),
             At::Song => match self.village() {
                 Some(list) => {
                     let ((x, z), (dx, dz)) = (self.plan.slot(list), stand(self.i));
                     one(((x + dx) as i16, (z + dz) as i16), 14)
                 }
-                None => one(lot_of(&self.plan, self.area, self.i as i32), 5),
+                None => one(self.home, 5),
             },
             At::Room => {
                 let (x, z) = self.plan.slot(self.area - CITIES);
@@ -1091,9 +1112,8 @@ impl Town {
                 }
             }
             At::Artist | At::Song if self.area < CITIES => {
-                for i in (self.run.0..self.run.1).take(BEAMS_SHOWN) {
+                for (i, &spot) in (self.run.0..self.run.1).zip(&self.homes) {
                     let on = self.at == At::Artist || i == self.i;
-                    let spot = lot_of(&self.plan, self.area, i as i32);
                     beam(spot, if on { 200 } else { 50 });
                 }
             }
@@ -1150,12 +1170,6 @@ impl Town {
     pub fn whole(&self) -> bool {
         self.maps.whole()
     }
-}
-
-/// [`Plan::spot`], this part's copy.
-#[inline(never)]
-fn lot_of(plan: &Plan, order: usize, rank: i32) -> Spot {
-    plan.spot(order, rank)
 }
 
 /// Places one can go to on the map: a made list without songs is none.
@@ -1218,6 +1232,12 @@ mod tests {
         let mut t = Town::new(&b.plan, &b.head, 0);
         t.enter(&mut home);
         (t, home)
+    }
+
+    /// Where the song it is at stands.
+    fn home(t: &Town, w: &mut Home) -> Spot {
+        let row = t.row(t.i, &mut Reader::new(), w).unwrap();
+        row.spot(&t.plan, GENRE)
     }
 
     /// A card that fails one read of `1`, and says so if it is asked for ever.
@@ -1283,7 +1303,7 @@ mod tests {
         let song = t.song;
         assert_eq!(t.key(Key::Ok, 0, &mut w), Act::Play(song));
         t.follow(song, Some(9), 0, &mut w);
-        assert_eq!(t.here, Some(t.plan.spot(GENRE, t.i as i32)));
+        assert_eq!(t.here, Some(home(&t, &mut w)));
         assert_eq!(t.key(Key::Ok, 0, &mut w), Act::Toggle);
         assert_eq!(t.key(Key::Turn(-1), 0, &mut w), Act::Skip(-1));
         assert_eq!(t.key(Key::Mode, 0, &mut w), Act::Player);
@@ -1341,7 +1361,7 @@ mod tests {
             assert!(t.find(&mut w));
             for _ in 0..2 {
                 assert_eq!((t.at(), t.area(), t.q), (At::Playing, GENRE, at));
-                assert_eq!(t.here, Some(t.plan.spot(GENRE, t.i as i32)));
+                assert_eq!(t.here, Some(home(&t, &mut w)));
                 t = again(&t, &mut w);
             }
             t.key(Key::Back, 0, &mut w);
