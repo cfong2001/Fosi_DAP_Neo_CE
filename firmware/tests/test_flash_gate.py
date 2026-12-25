@@ -308,6 +308,14 @@ def test_built_image_carries_the_overlays(images):
     assert candidate[start:start + 8] == fg.overlays.MAGIC and not any(candidate[start + length:end])
 
 
+def test_the_city_carries_its_overlays_too(images):
+    city = IMAGE.with_name('city.img')
+    if not city.exists():
+        pytest.skip('run build.sh --city first to make out/city.img')
+    report = fg.gate(city.read_bytes(), images[1])
+    assert set(report['overlays']['overlays']) == OVERLAYS | {'city', 'hand', 'land', 'map', 'town'}
+
+
 def test_stock_module_39_still_passes(images):
     candidate, template = images
     assert fg.gate(without_overlays(candidate, template), template)['overlays'] == 'stock'

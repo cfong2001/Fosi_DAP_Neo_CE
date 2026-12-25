@@ -178,7 +178,7 @@ A connected Bluetooth link holds the DAC in reset, so the DAC line shows "Held f
 | `tests` | The emulated player (`machine.py`) and the 26 `test_*.py` suites; `stock_*.py` record stock's routines |
 | `fuzz` | 6 fuzz targets |
 | `ref` | Inputs: the stock V137 image, the two old CE images the asset generator reads, the Rockusb recovery review, the reverse-engineering notes the code cites, and the font files |
-| `release` | The current image, `neo.img`, and its `sha256sum` file; `shelf` holds the image with albums as a shelf ([its README](release/shelf/README.md)), and `test-119hz` holds an experiment with the panel's refresh ([its README](release/test-119hz/README.md)) |
+| `release` | The current image, `neo.img`, and its `sha256sum` file; `shelf` holds the image with albums as a shelf ([its README](release/shelf/README.md)), `city` the one with Music as a map ([its README](release/city/README.md)), and `test-119hz` holds an experiment with the panel's refresh ([its README](release/test-119hz/README.md)) |
 | `PINS.txt` | The image hashes a build must reproduce |
 
 The fixture generators in `crates/eq/tools`, `crates/playlist/tools` and `crates/theater/tools` read the earlier binary-patch tree, which is no longer in the repository. It is at commit `a790264` on `dev`. The committed fixtures stay valid without it.
@@ -196,9 +196,11 @@ cargo clippy --all-targets -- -D warnings
 cargo clippy --release -p neo-device --target thumbv7m-none-eabi -- -D warnings
 cargo clippy --release -p neo-device --target thumbv7m-none-eabi --features read-only -- -D warnings
 cargo clippy --release -p neo-device --target thumbv7m-none-eabi --no-default-features --features shelf -- -D warnings
+cargo clippy --release -p neo-device --target thumbv7m-none-eabi --features city -- -D warnings
 cargo clippy --release -p neo-device --target thumbv7m-none-eabi --features panel-119hz -- -D warnings
 cargo test
 cargo test -p neo-hal --no-default-features
+cargo test -p neo-ui --features city --test ui a_room
 ./build.sh --check
 python3 tools/gen_sort_fixture.py --check
 python3 tests/test_pack.py
@@ -215,7 +217,7 @@ python3 tests/test_eq.py
 cargo run -p neo-ui-sim -- --check
 ```
 
-`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree. `./build.sh --city` builds the interface whose Music is a map into `out/city.img` ([The city](DESIGN.md#the-city)). `./build.sh --shelf` builds the image of `release/shelf` into `out/shelf.img`, and `./build.sh --test-119hz` the one of `release/test-119hz` into `out/test-119hz.img`. Their pins move with them the same way.
+`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree. `./build.sh --city` builds the image of `release/city` into `out/city.img`, `./build.sh --shelf` the one of `release/shelf` into `out/shelf.img`, and `./build.sh --test-119hz` the one of `release/test-119hz` into `out/test-119hz.img`. Their pins move with them the same way.
 
 ## How it works
 

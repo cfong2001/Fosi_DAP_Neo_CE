@@ -10,7 +10,7 @@ use neo_city::build::{self, Album, Build, Song, Source, Step};
 use neo_city::plan::{self, CITIES, LISTS, Plan, ROOM, Seed};
 use neo_city::plate::*;
 use neo_city::town::{self, Act, At, Key, Line, Now, Text, Town, World};
-use neo_city::{Disk, HEIGHT, STRIP, WIDTH};
+use neo_city::{Disk, HEIGHT, WIDTH};
 use neo_ui::rooms::{INSIDE, Room};
 use neo_ui::scene::{Align, Buf, Label, Overflow, Paint, Scene, WAVE_PERIOD, render};
 use neo_ui::text::Face;
@@ -596,9 +596,7 @@ impl Page {
         );
         let (city, eye, shine) = t.scene(&self.lots);
         self.plate.start(&city, &eye, &shine);
-        for (k, s) in self.px.chunks_mut(WIDTH * STRIP).enumerate().rev() {
-            self.plate.draw(&city, &eye, &shine, (k * STRIP) as i32, s)
-        }
+        self.plate.picture(&city, &eye, &shine, &mut self.px);
         let mut s = Scene::default();
         for &(area, x, y) in t.signs() {
             let me = usize::from(area) == t.area();
@@ -681,7 +679,7 @@ impl Page {
             .as_ref()
             .filter(|(at, _)| now.wrapping_sub(*at) < 1_800)
             .map(|s| s.1.as_str());
-        if let Some(words) = said.or(t.says(now).then_some(t.saying)) {
+        if let Some(words) = said.or(t.says(now).then_some(neo_city::town::EMPTY)) {
             s.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
             line(&mut s, 12, Label::Str(words), Face::Body, 0xFFFF);
         }

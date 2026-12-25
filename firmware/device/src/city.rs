@@ -23,9 +23,12 @@ use core::mem::MaybeUninit;
 use neo_city::build::{self, Album, Build, Head, Song, Source, Step, list_stamp};
 use neo_city::maps::LOTS;
 use neo_city::plan::{self, CITIES, LISTS, Plan, ROOM, Seed};
-use neo_city::plate::{Lot, Plate};
+#[cfg(neo_hand)]
+use neo_city::plate::hand::Sheet;
+use neo_city::plate::hand::TILES;
+use neo_city::plate::{Lot, Plate, Tile};
 use neo_city::town::{self, Act, At, Key, Line, Now, Text, Town, World};
-use neo_city::{Disk, HEIGHT, WIDTH};
+use neo_city::{COLS, Disk, HEIGHT, WIDTH};
 use neo_playback::Repeat;
 use neo_playback::catalog::{self, By, Catalog, Group};
 use neo_playback::library::{Card, Item, Scope};
@@ -39,11 +42,13 @@ use neo_ui::ui::Goes;
 
 use super::{Strip, View, WORK, cover_bytes, start};
 use crate::board::{Board, now_ms};
+#[cfg(neo_hand)]
+use crate::hand::{HAND, Hand};
 use crate::library::{self, Library, Shy};
 
 const PLATE_AT: usize = 2 * LOTS;
 const HERE_AT: usize = PLATE_AT + size_of::<Plate>();
-const _: () = assert!(HERE_AT % 4 == 0 && PLATE_AT.is_multiple_of(align_of::<Plate>()));
+const _: () = assert!(HERE_AT.is_multiple_of(4) && PLATE_AT.is_multiple_of(align_of::<Plate>()));
 const _: () = assert!(
     HERE_AT + size_of::<Here>() <= 2 * super::COVER_SIDE as usize * super::COVER_SIDE as usize
 );
@@ -52,9 +57,13 @@ const SLICE_MS: u32 = 40;
 const TELL_MS: u32 = 400;
 /// Sectors of the map a frame reads at most.
 const READS: usize = 12;
-/// Rows of a strip: two of them fit WORK, one going to the panel while the
-/// next is drawn.
-const ROWS: usize = 20;
+/// Rows of the panel, and its tiles' columns.
+const ROWS: usize = HEIGHT as usize;
+/// Pixels of a tile's buffer: two of them fit WORK, one going to the panel
+/// while the next is drawn. [`Strip`]'s rows start at the panel's first
+/// column, so a tile lies as far in as its own first column.
+const TILE: usize = COLS * ROWS + WIDTH;
+const _: () = assert!(size_of::<Tile>() == 2 * COLS * ROWS && 2 * TILE <= 2 * super::WORK_WORDS);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -79,6 +88,8 @@ pub struct City {
     song: Option<(usize, usize)>,
     /// One was among its streets when it was last left.
     within: bool,
+    /// The song that was played, and the next city it grows in.
+    grows: Option<(u16, u8)>,
     told: u32,
 }
 
@@ -92,6 +103,7 @@ impl City {
         stage: Stage::Off,
         song: None,
         within: false,
+        grows: None,
         told: 0,
     };
 
@@ -296,7 +308,7 @@ crate::overlay! {
 struct LandTable {
     open: fn(u32) -> Stage,
     build: fn(u32) -> Stage,
-    touch: fn(usize, bool),
+    touch: fn(&mut City),
 }
 
 crate::overlay! {
@@ -534,25 +546,32 @@ fn key(key: Key, now: u32) -> Act {
     }
 }
 
-/// `song` was played: its building grows in each of the cities. `shown` is
-/// whether the city is on show.
+/// The song in `City::grows` was played: its building grows in the next city
+/// if the city is on show, or a frame would take as long as three, and
+/// otherwise in all that are left.
 #[inline(never)]
-fn touch(song: usize, shown: bool) {
+fn touch(city: &mut City) {
+    let Some((song, from)) = city.grows.take() else {
+        return;
+    };
     // No list is asked for: COVER may be another's.
     let Some(mut lib) = Lib::new(None) else {
         return;
     };
-    if read_head(&mut lib).is_none() {
-        return;
-    }
-    let plan = plan_of(&lib);
-    for order in 0..CITIES {
-        let lot = build::touch(&mut lib, &plan, order, song, true);
-        if let Some((spot, _)) = lot.filter(|_| shown) {
-            // SAFETY: the city shows, in `Stage::Town`.
-            if let What::Town(town) = unsafe { parts().1.what.assume_init_mut() } {
-                town.changed_at(spot);
-            }
+    if city.stage == Stage::Town {
+        // SAFETY: the stage says a town is there. It has the plan,
+        // whose coast takes 8 ms to make, and the head was looked at.
+        if let What::Town(town) = unsafe { parts().1.what.assume_init_mut() }
+            && let Some((spot, _)) =
+                build::touch(&mut lib, &town.plan, from.into(), song.into(), true)
+        {
+            town.changed_at(spot);
+        }
+        city.grows = (from + 1 < CITIES as u8).then_some((song, from + 1));
+    } else if read_head(&mut lib).is_some() {
+        let plan = plan_of(&lib);
+        for order in from.into()..CITIES {
+            build::touch(&mut lib, &plan, order, song.into(), true);
         }
     }
 }
@@ -581,7 +600,8 @@ struct CityTable {
     frame: Frame,
 }
 
-/// The app state, the panel, and whether `Here` has a build or a town.
+/// The app state, the panel, and whether `Here` has a build or a town. Says
+/// whether core 1 waits for the drawing code.
 type Frame = for<'a> fn(
     &Ui,
     &AppState<'a>,
@@ -590,7 +610,7 @@ type Frame = for<'a> fn(
     &mut Scene<'a>,
     (&mut Board, &neo_hal::panel::Panel),
     bool,
-);
+) -> bool;
 
 crate::overlay! {
     /// A frame of the city.
@@ -606,7 +626,7 @@ fn frame<'a>(
     scene: &mut Scene<'a>,
     (bus, panel): (&mut Board, &neo_hal::panel::Panel),
     ready: bool,
-) {
+) -> bool {
     let (before, here) = parts();
     let (lots, plate) = before.split_at_mut(PLATE_AT);
     // SAFETY: LOTS lots of any value, a `Plate` that `start` fills before it
@@ -657,32 +677,95 @@ fn frame<'a>(
         }
     };
     neo_ui::screens::over_city(scene, ui, state, now);
-    // SAFETY: WORK again, now for two strips of whole rows, each written
-    // before it is sent, and sent before it is written again.
-    let pixels = unsafe {
-        core::slice::from_raw_parts_mut(work.as_mut_ptr().cast::<u16>(), 2 * ROWS * WIDTH)
-    };
-    let mut strips = pixels.split_at_mut(ROWS * WIDTH);
-    for top in (0..HEIGHT).step_by(ROWS).rev() {
-        let pixels = &mut *strips.0;
-        if let Some((city, eye, shine)) = &seen {
-            plate.draw(city, eye, shine, top, pixels);
-        }
-        let mut one = Damage::default();
-        one.add(Rect::new(0, top as i16, WIDTH as i16, ROWS as i16));
-        let address = pixels.as_ptr() as u32;
-        let mut strip = Strip {
-            top: top as i16,
-            rows: ROWS as i16,
-            width: WIDTH,
-            pixels,
+    // SAFETY: WORK again, now for two tiles, each written before it is sent,
+    // and sent before it is written again.
+    let pixels =
+        unsafe { core::slice::from_raw_parts_mut(work.as_mut_ptr().cast::<u16>(), 2 * TILE) };
+    let mut tiles = pixels.split_at_mut(TILE);
+    #[cfg(neo_hand)]
+    let mut hand = seen.as_ref().and_then(|(city, eye, shine)| {
+        let sheet = Sheet::new(city, eye, shine);
+        Hand::lend(bus, plate, &sheet, city.grids.map(|g| g.lots))
+    });
+    // Core 1's tiles come from the first on, core 0's from the last back.
+    let (mut first, mut last) = (0, TILES);
+    while first < last {
+        let pixels = &mut *tiles.0;
+        #[cfg(neo_hand)]
+        let mine = match &mut hand {
+            Some(h) => {
+                if h.take(bus, first, tile_at(pixels, first)) {
+                    false
+                } else if h.leaves(last - 1) {
+                    true
+                } else {
+                    // Core 1 is at the last one.
+                    if h.lost(bus) {
+                        hand = None;
+                    }
+                    continue;
+                }
+            }
+            None => true,
         };
-        render(scene, &one, &mut strip, fonts);
-        panel.send(bus, 0, top as u16, WIDTH as u16, ROWS as u16, address);
-        strips = (strips.1, strips.0);
+        #[cfg(not(neo_hand))]
+        let mine = true;
+        let tile = if mine {
+            last -= 1;
+            if let Some((city, eye, shine)) = &seen {
+                let left = last as usize * COLS;
+                plate.draw(city, eye, shine, left, tile_at(pixels, last));
+            }
+            last
+        } else {
+            first += 1;
+            first - 1
+        };
+        send(
+            scene,
+            fonts,
+            (&mut *bus, panel),
+            tile as usize * COLS,
+            pixels,
+        );
+        tiles = (tiles.1, tiles.0);
     }
     panel.idle(bus);
     scene.clear();
+    #[cfg(neo_hand)]
+    return ready && Hand::wanted(bus);
+    #[cfg(not(neo_hand))]
+    false
+}
+
+/// A tile in its buffer: where [`Strip`] looks for it.
+fn tile_at(pixels: &mut [u16], tile: u32) -> &mut Tile {
+    let left = tile as usize * COLS;
+    let tile = &mut pixels[left..left + COLS * ROWS];
+    // SAFETY: as many pixels, and arrays of arrays of them have no gaps.
+    unsafe { &mut *tile.as_mut_ptr().cast::<Tile>() }
+}
+
+/// Puts the words over a tile and has the DMA send it.
+#[inline(never)]
+fn send(
+    scene: &Scene<'_>,
+    fonts: &Fonts,
+    (bus, panel): (&mut Board, &neo_hal::panel::Panel),
+    left: usize,
+    pixels: &mut [u16],
+) {
+    let mut one = Damage::default();
+    one.add(Rect::new(left as i16, 0, COLS as i16, ROWS as i16));
+    let address = pixels[left..].as_ptr() as u32;
+    let mut strip = Strip {
+        top: 0,
+        rows: ROWS as i16,
+        width: COLS,
+        pixels,
+    };
+    render(scene, &one, &mut strip, fonts);
+    panel.send(bus, left as u16, 0, COLS as u16, ROWS as u16, address);
 }
 
 fn line<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color: u16) {
@@ -781,7 +864,7 @@ fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>, n
     }
     if town.says(now) {
         scene.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
-        line(scene, 12, Label::Str(town.saying), Face::Body, BRIGHT);
+        line(scene, 12, Label::Str(town::EMPTY), Face::Body, BRIGHT);
     }
 }
 
@@ -791,6 +874,9 @@ impl View {
     pub(super) fn follow_city(&mut self, song: Option<usize>, place: usize) -> bool {
         let on = self.ui.city() && !self.ui.locked();
         let city = &mut self.m.city;
+        if city.grows.is_some() {
+            LAND.call(|t| (t.touch)(city));
+        }
         if !on {
             if city.stage == Stage::Town {
                 // SAFETY: the stage says a town is there.
@@ -893,10 +979,9 @@ impl View {
         }
     }
 
-    /// `song` was played to where it counts.
+    /// `song` was played to where it counts: `follow_city` has it grow.
     pub(super) fn city_played(&mut self, song: usize) {
-        let shown = self.m.city.stage == Stage::Town;
-        LAND.call(|t| (t.touch)(song, shown));
+        self.m.city.grows = Some((song as u16, 0));
     }
 }
 
@@ -914,8 +999,7 @@ pub fn tell(state: &AppState, town: &mut Town) {
 #[inline(always)]
 pub fn paint<'a>(
     city: &City,
-    ui: &Ui,
-    state: &AppState<'a>,
+    (ui, state): (&Ui, &AppState<'a>),
     now: u32,
     fonts: &Fonts,
     scene: &mut Scene<'a>,
@@ -937,8 +1021,12 @@ pub fn paint<'a>(
         }
         TOWN.call(|t| (t.go)(now, heard.then_some(levels)));
     }
-    CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready))
-        .is_some()
+    let drawn = CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready));
+    #[cfg(neo_hand)]
+    if drawn == Some(true) {
+        HAND.call(|t| (t.place)());
+    }
+    drawn.is_some()
 }
 
 /// Whether a frame at `now` would show anything new.

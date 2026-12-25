@@ -161,6 +161,10 @@ fn a_song_with_words_has_the_wheel_step_through_them() {
     // Taught, Now playing reads no words until Find asks.
     let taught = run(&format!("lrc 0 ember.lrc; {PLAYER}; wait 2000"));
     assert!(taught.sim.state().playing.unwrap().lyrics.is_none());
+    // Find soon after a key asks for them itself, and they count as found.
+    let mut soon = run(&format!("lrc 0 ember.lrc; {PLAYER}; taught off"));
+    then(&mut soon, "press power");
+    assert_eq!(soon.sim.settings.taught, 2);
     let line = |at: &Run| {
         at.sim
             .state()

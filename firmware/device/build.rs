@@ -34,6 +34,13 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=-Tneo.ld");
     println!("cargo:rustc-link-arg-bins=--nmagic");
     println!("cargo:rustc-link-arg-bins=--emit-relocs");
+    // The city's drawing for core 1 (core1/hand), if build.sh made it.
+    println!("cargo:rerun-if-env-changed=NEO_HAND");
+    println!("cargo:rustc-check-cfg=cfg(neo_hand)");
+    if let Ok(code) = std::env::var("NEO_HAND") {
+        println!("cargo:rerun-if-changed={code}");
+        println!("cargo:rustc-cfg=neo_hand");
+    }
     if let Ok(map) = std::env::var("NEO_MAP") {
         println!("cargo:rustc-link-arg-bins=-Map={map}");
     }

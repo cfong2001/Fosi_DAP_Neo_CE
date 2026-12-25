@@ -13,6 +13,9 @@
  */
 #include "ce_runtime.h"
 #include "mailbox.h"
+#ifdef CE_HAND
+#include "hand.h"
+#endif
 
 #define REG(address) (*(volatile uint32_t *)(address))
 #define SYST_CSR REG(0xE000E010)
@@ -32,6 +35,10 @@ extern uint8_t __ce_in_ring[];
 extern uint8_t __ce_out_ring[];
 extern uint8_t __ce_arena_start[];
 extern uint8_t __ce_arena_end[];
+#ifdef CE_HAND
+extern uint8_t __ce_image_end[];
+extern uint8_t __ce_stack_bottom[];
+#endif
 
 void ce_main(void);
 void ce_port_sleep(void);
@@ -61,6 +68,12 @@ __attribute__((noinline)) void ce_port_wait(void)
 		dsp->held = 0;
 		return;
 	}
+#ifdef CE_HAND
+	/* A piece of half a millisecond or so, and the caller looks again. */
+	uint32_t entry = CE_ASK_ENTRY;
+	if (entry != 0 && ((uint32_t(*)(void))entry)() != 0)
+		return;
+#endif
 	ce_port_sleep();
 }
 
@@ -82,6 +95,11 @@ void ce_main(void)
 		.arena_bytes = (uint32_t)(__ce_arena_end - __ce_arena_start),
 	};
 	ce_rt_init(&shared, ce_program_codecs);
+#ifdef CE_HAND
+	CE_TOLD[0] = (uint32_t)__ce_image_end;
+	CE_TOLD[1] = (uint32_t)__ce_arena_end;
+	CE_TOLD[2] = (uint32_t)__ce_stack_bottom;
+#endif
 	MAILBOX(CE_MB_A2B_INTEN) = CE_MB_CHANNEL0;
 	NVIC_ISER0 = 1u << CE_MB_A2B_IRQ;
 	SYST_RVR = CE_WAKE_CLOCKS - 1;

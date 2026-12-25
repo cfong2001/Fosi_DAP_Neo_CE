@@ -526,7 +526,9 @@ A frame can still be late when the next track opens in the middle of a page's sl
 
 **Cost of the build.** A write command holds the card about 2 ms however little it brings, so tiles go 32 to a command and tables 8 sectors to a command, and the wider scales are made in memory. On the emulated player the map of 600 songs is on the card 1.4 s after OK. It took more than 6 s with a command for each sector.
 
-**The drawing.** `neo_city::maps` holds three windows of tiles around the eye, each at a scale twice as wide as the one inside it. `neo_plate` draws them from the front to the back into the panel's strips and has no frame buffer. What lies behind something drawn costs nothing.
+**The drawing.** `neo_city::maps` holds three windows of tiles around the eye, each at a scale twice as wide as the one inside it. `neo_plate` draws them in upright tiles of 12 columns, each column from the bottom of the screen up, and has no frame buffer. What lies behind something drawn costs nothing. A building near the eye gets a shape of 4 by 4 parts from its seed as a ray meets it.
+
+**Core 1 draws too.** A decoder sleeps most of the time, so the programs of this build draw a tile of the city where they would sleep (`core1/hand`, `neo_plate::hand`, and "Work lent by core 0" in `core1/ABI.md`). Core 0 copies the frame into the RAM that the program leaves, puts the words over the tiles that come back and sends them to the panel. It draws from the other end meanwhile, and draws all of them when the program leaves no room (Vorbis, Opus, WMA and AAC) or core 1 does not go on. The panel's bus takes 10.45 ms for a frame at 205.7 MHz and 22.4 ms at the 96 MHz of a paused player.
 
 **The landmarks.** `neo_city::marks` draws them and says where their rooms are. `neo_ui::rooms` says what each room is: a row of Settings, or a screen of the library. OK in a room runs the same code as OK on the row, and `crates/ui/tests/ui.rs` checks that for every row.
 

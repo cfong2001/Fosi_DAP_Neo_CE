@@ -21,6 +21,11 @@ PYTHON ?= python3
 WARN := -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wcast-align -Wundef
 TARGET_CFLAGS := -std=c11 -mcpu=cortex-m3 -mthumb -Os -ffreestanding -nostdlib -fno-common \
 	-ffunction-sections -fdata-sections -g $(WARN) -Iinclude -Iruntime
+# HAND=1: core 1 draws for core 0 where it would sleep (runtime/hand.h). Use a
+# BUILD of its own.
+ifeq ($(HAND),1)
+TARGET_CFLAGS += -DCE_HAND
+endif
 TARGET_LDFLAGS := -mcpu=cortex-m3 -mthumb -nostdlib -Wl,--gc-sections -Wl,--fatal-warnings \
 	-Wl,--no-warn-rwx-segments
 HOST_CFLAGS := -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \

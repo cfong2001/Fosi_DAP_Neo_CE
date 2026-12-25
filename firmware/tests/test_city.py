@@ -31,6 +31,7 @@ from unicorn import UC_HOOK_CODE
 
 FIRMWARE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FIRMWARE / 'tests'))
+import machine  # noqa: E402
 import panel  # noqa: E402
 import test_library  # noqa: E402
 import test_lists as tl  # noqa: E402
@@ -41,13 +42,15 @@ from machine import symbols  # noqa: E402
 
 IMAGE = FIRMWARE / 'out' / 'city.img'
 ELF = FIRMWARE / 'target' / 'city' / 'thumbv7m-none-eabi' / 'release' / 'neo-device'
+# This build's programs draw where they would sleep.
+machine.CORE1_BUILD = FIRMWARE / 'target' / 'city' / 'core1-hand'
 SONGS = 600
 KINDS = ['Ambient', 'Techno', 'Jazz', 'Hip Hop', 'Metal', 'Classical', 'Folk', 'Soul', 'Indie Rock', 'Pop']
-FRAME_MS = 45
+FRAME_MS = 36                       # paused, at 96 MHz: the panel's bus alone takes 22.4
 SPARE = 1_024
 IDX, CFG = 'NEOCE   IDX', 'NEOCE   CFG'
 MAP_BYTES = 512 * 26_300             # crates/playback library.rs
-STRIPS = 16                         # of a frame, each a DMA run
+STRIPS = 20                         # tiles of a frame, each a DMA run
 CONFIG = (b'neo-settings 1\ntaught on\npower-off 0\nscreen-off 0\nrepeat all\nlast /M00/S000.FLA\n')
 
 
