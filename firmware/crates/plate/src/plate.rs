@@ -243,34 +243,29 @@ pub struct City<'a> {
     pub most: i32,
 }
 
-/// Blocks of 2 by 2 lots, each as the lot that shows most: one alight, a
-/// road along the block, or the tallest. The city has even sides. Where the
-/// blocks are lots, `fine`, a road wins over houses; from further off a
-/// city would be nothing but streets.
+/// A block of 2 by 2 lots as the lot that shows most: one alight, a road
+/// along the block, or the tallest. Where the blocks are of lots, `fine`, a
+/// road wins over houses; from further off a city would be nothing but
+/// streets.
 #[inline(always)]
-pub fn shrink(lots: &[Lot], wide: i32, fine: bool, out: &mut [Lot]) {
-    let wide = wide as usize;
-    debug_assert!(wide % 2 == 0 && lots.len() % (2 * wide) == 0);
-    // A block's worth as a number: alight, then floors, then height.
-    let worth = |l: Lot| i32::from(l.is_alight()) << 16 | l.floors() << 8 | l.up();
-    let mut at = 0;
-    for (i, out) in out.iter_mut().enumerate().take(lots.len() / 4) {
-        if i != 0 && i % (wide / 2) == 0 {
-            at += wide;
-        }
-        let (mut most, mut road, mut roads) = (lots[at], lots[at], 0);
-        for l in [lots[at], lots[at + 1], lots[at + wide], lots[at + wide + 1]] {
-            if worth(l) > worth(most) {
-                most = l;
-            }
-            if l.is_road() {
-                (road, roads) = (l, roads + 1);
-            }
-        }
-        at += 2;
-        let over = roads > 1 && !most.is_alight() && (fine || most.floors() == 0);
-        *out = if over { road } else { most };
+pub fn shrink(four: [Lot; 4], fine: bool) -> Lot {
+    if four == [four[0]; 4] {
+        // Sea and plains, mostly.
+        return four[0];
     }
+    // A lot's worth as a number: alight, then floors, then height.
+    let worth = |l: Lot| i32::from(l.is_alight()) << 16 | l.floors() << 8 | l.up();
+    let (mut most, mut road, mut roads) = (four[0], four[0], 0);
+    for l in four {
+        if worth(l) > worth(most) {
+            most = l;
+        }
+        if l.is_road() {
+            (road, roads) = (l, roads + 1);
+        }
+    }
+    let over = roads > 1 && !most.is_alight() && (fine || most.floors() == 0);
+    if over { road } else { most }
 }
 
 impl Grid<'_> {

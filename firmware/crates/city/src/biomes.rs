@@ -343,20 +343,49 @@ pub const BIOMES: [Biome; 12] = [
     },
 ];
 
-/// The biome of a climate.
-pub fn of(warm: i32, wet: i32) -> &'static Biome {
-    let far = |b: &&Biome| {
-        let (a, b) = (warm - b.warm, wet - b.wet);
-        a * a + b * b
-    };
-    BIOMES.iter().min_by_key(far).unwrap_or(&BIOMES[0])
+/// The biomes a tile of land may have: the nearest to the climate in its
+/// middle, which changes little over it.
+pub struct Near([&'static Biome; 4]);
+
+fn far(b: &Biome, warm: i32, wet: i32) -> i32 {
+    let (a, b) = (warm - b.warm, wet - b.wet);
+    a * a + b * b
+}
+
+pub fn near(warm: i32, wet: i32) -> Near {
+    let mut near = [&BIOMES[0]; 4];
+    for (n, b) in BIOMES.iter().enumerate().skip(1) {
+        // Sorted in, the last falling out.
+        let mut at = n.min(4);
+        while at > 0 && far(near[at - 1], warm, wet) > far(b, warm, wet) {
+            at -= 1;
+        }
+        if at < 4 {
+            near.copy_within(at..3, at + 1);
+            near[at] = b;
+        }
+    }
+    Near(near)
+}
+
+impl Near {
+    /// The biome of a climate.
+    pub fn of(&self, warm: i32, wet: i32) -> &'static Biome {
+        let [mut best, rest @ ..] = self.0;
+        for b in rest {
+            if far(b, warm, wet) < far(best, warm, wet) {
+                best = b;
+            }
+        }
+        best
+    }
 }
 
 impl Biome {
-    /// Its lot at `x` and `z`, on land `up` floors high.
-    pub fn lot(&self, seed: u32, (x, z): (i32, i32), up: i32) -> Lot {
+    /// Its lot at `x` and `z`, on land `up` floors high; `grain` is 0 or 1.
+    pub fn lot(&self, seed: u32, (x, z): (i32, i32), up: i32, grain: i32) -> Lot {
         let side = SIDE as i32;
-        let h = hash(seed ^ (x / side << 16 ^ z / side) as u32);
+        let h = hash(seed ^ (((x / side) << 16) ^ (z / side)) as u32);
         let (mut a, mut b) = ((x % side) as usize, (z % side) as usize);
         if h & 4 != 0 {
             a = SIDE - 1 - a;
@@ -368,7 +397,6 @@ impl Biome {
             (a, b) = (b, a);
         }
         let tile = &TILES[usize::from(self.tiles[(h & 3) as usize])];
-        let grain = (hash(seed ^ (z << 16 ^ x) as u32) & 1) as i32;
         let (which, more) = match tile[b * SIDE + a] {
             b',' => (1, 0),
             b'*' => (2, 0),
@@ -394,7 +422,7 @@ mod tests {
             }
         }
         for b in &BIOMES {
-            assert_eq!(of(b.warm, b.wet).name, b.name);
+            assert_eq!(near(b.warm, b.wet).of(b.warm, b.wet).name, b.name);
             assert!(b.tiles.iter().all(|&t| usize::from(t) < TILES.len()));
         }
     }

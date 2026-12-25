@@ -349,9 +349,9 @@ impl Card for IdxCard {
     }
 }
 
-/// Writes a sector of one of the index file's regions in place.
+/// Writes whole sectors of one of the index file's regions in place.
 #[cfg(not(feature = "read-only"))]
-fn rewrite(at: u64, block: &[u8; 512]) -> bool {
+fn rewrite(at: u64, block: &[u8]) -> bool {
     let s = idx();
     let Some(vol) = volume().filter(|_| s.store == Store::File) else {
         return false;
@@ -364,7 +364,7 @@ fn rewrite(at: u64, block: &[u8; 512]) -> bool {
 
 /// [`rewrite`] for the city's map, from outside the engine lock.
 #[cfg(feature = "city")]
-pub fn write_map(at: u64, block: &[u8; 512]) -> bool {
+pub fn write_map(at: u64, block: &[u8]) -> bool {
     neo_rt::engine(|| rewrite(at, block))
 }
 

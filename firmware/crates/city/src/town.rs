@@ -530,7 +530,6 @@ impl Town {
 
     /// The neighborhood of a place in the order.
     // Copies of the readers for this part of the code (`Build::spot`).
-
     #[inline(never)]
     fn rank(&self, order: usize, song: u16, world: &mut dyn World) -> Option<u16> {
         rank(world, &self.plan, order, song.into())
@@ -847,7 +846,7 @@ impl Town {
             self.wave.copy_within(..ROWS - 1, 1);
             for row in &mut self.wave[1..] {
                 for v in row {
-                    *v = (u32::from(*v) * 243 >> 8) as u8;
+                    *v = ((u32::from(*v) * 243) >> 8) as u8;
                 }
             }
             self.wave[0] = self.levels;
@@ -859,7 +858,7 @@ impl Town {
         // at first they rise.
         let tall = 256 + ((self.eye.y >> 10) - 36).clamp(0, 60) * 7;
         let grow = (now.wrapping_sub(self.since).min(1_500) * 256 / 1_500) as i32;
-        self.rise = tall * (grow * (512 - grow) >> 8).max(4) >> 8;
+        self.rise = (tall * ((grow * (512 - grow)) >> 8).max(4)) >> 8;
         // Up over what stands before the target.
         let mut need = 0;
         if let Some((spot, tall)) = target {
@@ -1218,11 +1217,10 @@ mod tests {
         let mut px = vec![0_u16; WIDTH * HEIGHT as usize];
         let shots = std::env::var("CITY_SHOTS").ok();
         if let Some(dir) = &shots {
-            let mut out = std::format!("P6 {} {} 255\n", t.plan.wide, t.plan.long).into_bytes();
-            for z in 0..t.plan.long {
-                for x in 0..t.plan.wide {
-                    let (tw, _) = t.plan.tiles(0);
-                    let sector = t.plan.level_at(0) as i32 + z / 16 * tw + x / 16;
+            let mut out = std::format!("P6 {} {} 255\n", t.plan.side(), t.plan.side()).into_bytes();
+            for z in 0..t.plan.side() {
+                for x in 0..t.plan.side() {
+                    let sector = t.plan.tile(0, x / 16, z / 16).unwrap();
                     let at = 512 * sector as usize + ((z % 16 * 16 + x % 16) * 2) as usize;
                     let l = Lot::from_bits(u16::from_le_bytes([w.1.0[at], w.1.0[at + 1]]));
                     let c = match (l.floors(), l.kind()) {
@@ -1282,7 +1280,7 @@ mod tests {
                     let beat = (sin((now as i32 * 90 + b as i32 * 5_000) & 0xFFFF) >> 7) + 128;
                     (beat * (30 - b as i32) / 30).clamp(0, 255) as u8
                 });
-                let levels = Some(&levels).filter(|_| t.playing.is_some());
+                let levels = t.playing.is_some().then_some(&levels);
                 t.frame(&Now { now, levels }, &mut w, &mut lots, &mut buffer);
                 if f % 6 != 5 {
                     continue;
@@ -1295,7 +1293,7 @@ mod tests {
             }
             assert!(t.whole());
             if let Some(dir) = &shots {
-                let mut out = std::format!("P6 240 320 255\n").into_bytes();
+                let mut out = b"P6 240 320 255\n".to_vec();
                 for p in &px {
                     let p = u32::from(*p);
                     out.extend([p >> 8 & 0xF8, p >> 3 & 0xFC, p << 3 & 0xF8].map(|v| v as u8));

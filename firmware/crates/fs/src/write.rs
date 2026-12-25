@@ -533,20 +533,39 @@ impl<D: BlockWrite> Volume<D> {
         Ok(())
     }
 
-    /// Rewrites the sector of `file` at its position (a multiple of 512,
-    /// inside its size) and moves past it. No FAT or directory changes.
-    pub fn rewrite(&mut self, file: &mut File, data: &[u8; BLOCK]) -> Result<(), Error<D::Error>> {
-        let pos = file.position();
-        if !pos.is_multiple_of(BLOCK as u64) || pos >= file.size() {
+    /// Rewrites whole sectors of `file` from its position (a multiple of
+    /// 512) on, all inside its size, and moves past them. No FAT or
+    /// directory changes.
+    pub fn rewrite(&mut self, file: &mut File, mut data: &[u8]) -> Result<(), Error<D::Error>> {
+        const SECTOR: u64 = BLOCK as u64;
+        let mut pos = file.position();
+        let end = pos + data.len() as u64;
+        if !pos.is_multiple_of(SECTOR)
+            || !end.is_multiple_of(SECTOR)
+            || end > file.size().next_multiple_of(SECTOR)
+        {
             return Err(Error::Full);
         }
-        let at = self
-            .locate(&file.extent, &mut file.walk, pos)?
-            .ok_or(Error::Corrupt)?;
-        let lba = self.lba(at)?;
-        self.dev.write(lba, data).map_err(Error::Device)?;
         self.data_cache.lba = u64::MAX;
-        file.seek(pos + BLOCK as u64);
+        while !data.is_empty() {
+            let mut locate = |this: &mut Self, pos| {
+                this.locate(&file.extent, &mut file.walk, pos)?
+                    .ok_or(Error::Corrupt)
+            };
+            let at = locate(self, pos)?;
+            // One write goes on over clusters that follow each other.
+            let cluster = 1 << self.g.cluster_shift;
+            let mut n = cluster - pos % cluster;
+            while pos + n < end && locate(self, pos + n)? == at + n {
+                n += cluster;
+            }
+            let (now, rest) = data.split_at(n.min(end - pos) as usize);
+            let lba = self.lba(at)?;
+            self.dev.write(lba, now).map_err(Error::Device)?;
+            pos += now.len() as u64;
+            data = rest;
+        }
+        file.seek(end);
         Ok(())
     }
 }

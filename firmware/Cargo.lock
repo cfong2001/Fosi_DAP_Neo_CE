@@ -62,7 +62,6 @@ version = "0.0.0"
 name = "neo-city"
 version = "0.0.0"
 dependencies = [
- "neo-core",
  "neo-plate",
 ]
 

@@ -10,7 +10,8 @@ The card has SONGS songs of ten kinds by sixty artists; a few have sound.
    to the next one, a tap of Power opens the player and one in the city
    shuffles. Holding OK goes back up, and from the map Home.
 2. Booted again on that card: the city is up at once, and the map's only
-   blocks written are those of a song that was played.
+   blocks written are those of a song that was played. In a landmark, OK in
+   a room changes its setting.
 
 Every frame takes under FRAME_MS, the code's two halves loaded for each and
 the lots read from the card in it. No case has an underrun, and the stack
@@ -45,7 +46,7 @@ KINDS = ['Ambient', 'Techno', 'Jazz', 'Hip Hop', 'Metal', 'Classical', 'Folk', '
 FRAME_MS = 45
 SPARE = 1_024
 IDX, CFG = 'NEOCE   IDX', 'NEOCE   CFG'
-MAP_BYTES = 512 * 12_900             # crates/playback library.rs
+MAP_BYTES = 512 * 26_300             # crates/playback library.rs
 STRIPS = 16                         # of a frame, each a DMA run
 CONFIG = (b'neo-settings 1\ntaught on\npower-off 0\nscreen-off 0\nrepeat all\nlast /M00/S000.FLA\n')
 
@@ -192,12 +193,20 @@ def again(raw, blocks, total):
     own = set(region(blocks))
     log = {lba for lba, _ in tw.writes(p.board, made)} & own
     assert not log, f'the map was written again: {len(log)} blocks'
+    # The White House comes before the first city, and Focus mode is its
+    # second room.
+    p.walk('landmark', 'wheel -1\nwait 900')
+    p.walk('room', 'press ok\nwait 900\nwheel 1\nwait 500')
+    p.do('press ok')
+    p.until(lambda: b'\nfocus off' in tw.read_file(p.card(), CFG), 4_500, 100)
+    p.walk('changed', 'wait 100')
+    p.do('hold ok 800\nwait 500')
     p.do('press power')
     p.until(lambda: p.report()[0] == 1, 1_500)
     p.walk('shuffled', 'wait 1200')
     assert p.underruns() == 0
-    print(f'again: the city was up {ms} ms after OK, with no write; a tap of Power shuffled it and flew to '
-          f'the song; 0 underruns')
+    print(f'again: the city was up {ms} ms after OK, with no write; OK in a room of the White House turned focus '
+          f'mode off on the card; a tap of Power shuffled it and flew to the song; 0 underruns')
 
 
 def main():

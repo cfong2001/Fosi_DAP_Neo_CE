@@ -165,12 +165,12 @@ impl Flight {
             if circle && far > 5 * LOT {
                 // The nearest way round to where it goes.
                 let way = angle(dx, dz) - (self.yaw.at >> 8);
-                self.turn = (self.yaw.at >> 8) + (way + 0x8000 & 0xFFFF) - 0x8000;
+                self.turn = (self.yaw.at >> 8) + ((way + 0x8000) & 0xFFFF) - 0x8000;
             } else if circle {
                 self.turn += 2;
             } else {
                 let way = -(self.yaw.at >> 8);
-                self.turn = (self.yaw.at >> 8) + (way + 0x8000 & 0xFFFF) - 0x8000;
+                self.turn = (self.yaw.at >> 8) + ((way + 0x8000) & 0xFFFF) - 0x8000;
             }
             // It sets off no faster than this, however far it has to go.
             let most = (48 * LOT).max(far * 3) / ease * 520;
@@ -210,8 +210,8 @@ mod tests {
     fn angles_are_those_of_the_plan() {
         for k in 0..64 {
             let a = k * 1_024;
-            let d = angle(sin(a), cos(a)) - a & 0xFFFF;
-            assert!(d < 260 || d > 0x1_0000 - 260, "{k}: {d}");
+            let d = (angle(sin(a), cos(a)) - a) & 0xFFFF;
+            assert!(!(260..=0x1_0000 - 260).contains(&d), "{k}: {d}");
         }
     }
 

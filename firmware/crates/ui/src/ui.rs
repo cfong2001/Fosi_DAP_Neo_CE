@@ -659,6 +659,11 @@ impl Ui {
     /// The input of a list, the clock being set, or what moves between
     /// modes and puts things in Add.
     pub fn lists_input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
+        #[cfg(feature = "city")]
+        if let Some(to) = self.goes.take() {
+            // No input: the way out of the city, which has Settings' code.
+            return self.go(to, state, now);
+        }
         match input {
             Input::Press(Button::Power) => return self.cycle(now, state),
             Input::Press(Button::VolUp) if self.mode == Mode::Add => self.choose(true, state),
@@ -1318,8 +1323,11 @@ impl Ui {
     /// ends, the scroll clock's restart on a new track.
     pub fn tick(&mut self, now: u32, state: &AppState) -> Option<Command> {
         #[cfg(feature = "city")]
-        if let Some(to) = self.goes.take() {
-            return self.go(to, state, now);
+        if self.goes.is_some() {
+            // Any input will do.
+            let command = (self.lists)(self, Input::Press(Button::Ok), now, state);
+            self.goes = None;
+            return command;
         }
         if matches!(self.screen(), Screen::Browse | Screen::Playlists) {
             let len = list_len(self.screen(), state);
@@ -1810,6 +1818,7 @@ impl Ui {
     }
 
     #[cfg(feature = "city")]
+    #[inline(always)]
     fn go(&mut self, to: Goes, state: &AppState, now: u32) -> Option<Command> {
         use crate::rooms::{INSIDE, Room};
         match to {
