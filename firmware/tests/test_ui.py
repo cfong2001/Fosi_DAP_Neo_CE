@@ -485,6 +485,16 @@ class Device:
         self.board.pins[OK_KEY] = 1
         self.laps(20)
 
+    def hold_ok(self, ms):
+        """Holds OK for `ms` by the clock: a pass that stores a cover takes
+        longer than the others, and OK held for a second goes Home."""
+        until = self.board.ms + ms
+        self.board.pins[OK_KEY] = 0
+        while self.board.ms < until:
+            self.lap()
+        self.board.pins[OK_KEY] = 1
+        self.laps(20)
+
     def key(self, name, down):
         if name == 'ok':
             self.board.pins[OK_KEY] = 0 if down else 1
@@ -507,7 +517,7 @@ class Device:
         elif cmd in ('down', 'up'):
             self.key(rest[0], cmd == 'down')
         elif cmd == 'hold' and rest[0] == 'ok':
-            self.ok(int(rest[1]))
+            self.hold_ok(int(rest[1]))
         elif cmd == 'hold' and rest[0] == 'power':
             self.power(int(rest[1]))
         elif cmd == 'hold':
