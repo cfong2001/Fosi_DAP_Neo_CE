@@ -114,12 +114,12 @@ class Player(tl.Player):
         bss = bytes(self.board.uc.mem_read(self.board.bss[0], self.board.bss[1] - self.board.bss[0]))
         return struct.unpack_from('<11I', bss, bss.find(b'NEOPLAY1') + 8)
 
-    def until(self, what, limit):
-        """Laps until `what()`; the milliseconds it took."""
+    def until(self, what, limit, every=1):
+        """Laps until `what()`, asked `every` ms; the milliseconds it took."""
         start = self.board.ms
         while not what():
             assert self.board.ms - start < limit, f'not within {limit} ms'
-            self.lap()
+            self.laps(every)
         return self.board.ms - start
 
     def walk(self, name, steps, colours=60):
@@ -136,7 +136,7 @@ class Player(tl.Player):
 def first_time(raw):
     before, total = card()
     p = Player(raw, before, total)
-    p.until(lambda: IDX in tw.root_files(p.card()) and p.report()[0] == 1, 9_000)
+    p.until(lambda: IDX in tw.root_files(p.card()) and p.report()[0] == 1, 9_000, 100)
     p.laps(300)
     p.do('press ok\npress ok\nhold ok 800\nwheel 1')    # paused, and Home's Music
     p.shot('home')
@@ -144,7 +144,8 @@ def first_time(raw):
     p.frames()
     p.do('press ok')
     p.shot('building')
-    ms = p.until(lambda: blank(region(p.card())[0], p) is False, 6_000)
+    head = region(built)[0]
+    ms = p.until(lambda: any(lba == head and any(b) for lba, b in tw.writes(p.board, made)), 6_000, 10)
     print(f'  the map of {SONGS} songs is on the card {ms} ms after OK', flush=True)
     p.frames()
     p.walk('map', 'wait 900')
@@ -175,10 +176,6 @@ def first_time(raw):
     print(f'city: built in {ms} ms, {len(p.timed)} frames of {sum(p.timed) / len(p.timed):.1f} ms, longest '
           f'{max(p.timed):.1f}; fsck.fat passes the card; stack {used} of 16384 bytes; 0 underruns', flush=True)
     return after, total
-
-
-def blank(lba, p):
-    return not any(p.card().get(lba, bytes(512)))
 
 
 def again(raw, blocks, total):
