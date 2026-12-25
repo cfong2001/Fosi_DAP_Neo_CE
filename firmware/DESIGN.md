@@ -508,6 +508,36 @@ A frame can still be late when the next track opens in the middle of a page's sl
 
 **On the card.** The region in `/NEOCE.IDX` is the grid's, with slots of 11,264 bytes (`crates/cover/src/sleeve.rs`). The first sector holds the identity, the ground, the spine and its checksums, so one sector is all that an album needs to stand on the shelf, and 21 more open it. The index's fingerprint includes the size of a slot, so an image never reads an index made for the other.
 
+## The city
+
+`build.sh --city` builds the interface whose Music is a map (`neo_city`, `device/src/city.rs`). Three cities hold every song each, by genre, by artist and by the month it came. The favourites and the made lists are villages with a house a song. Five landmarks hold the settings. The artists, albums and genres stay as text in the Library.
+
+**One number.** The world comes from the number its card was formatted with (`Volume::serial`), so each card has its own and keeps it. `/NEOCE.CFG` can name another: `world 2026`, with `warmth` and `rain` from -100 to 100. `world 0` is the card's own. "New world" in the White House writes a new number. A song's building comes from its file, so it looks the same in every world.
+
+**The build.** `neo_city::build` writes the map once, in slices while music plays, into the last 13,465,600 bytes of `/NEOCE.IDX`. It takes COVER's memory from the interface until it ends. The world is a square of 512 plots a side or more, by the number of songs, and 9,000 songs have 1,024. The steps, in order:
+
+1. Smooth noise gives a grid of 64 by 64 cells its land and hills (`land.rs`). Rain then finds its way to the sea and cuts valleys, and where much of it runs there is a river. Roads take the cheapest way between the places and join those that exist.
+2. Every song gets its place in each city. The way through a city is a Hilbert curve, so songs that follow each other in an order stand side by side, and a genre is one neighborhood.
+3. The world is written in tiles of 16 by 16 plots, in 6 scales, each half as fine as the one before. Four tiles that make a square follow each other on the card.
+
+**Cost of the build.** A write command holds the card about 2 ms however little it brings, so tiles go 32 to a command and tables 8 sectors to a command, and the wider scales are made in memory. On the emulated player the map of 600 songs is on the card 1.4 s after OK. It took more than 6 s with a command for each sector.
+
+**The drawing.** `neo_city::maps` holds three windows of tiles around the eye, each at a scale twice as wide as the one inside it. `neo_plate` draws them from the front to the back into the panel's strips and has no frame buffer. What lies behind something drawn costs nothing.
+
+**The landmarks.** `neo_city::marks` draws them and says where their rooms are. `neo_ui::rooms` says what each room is: a row of Settings, or a screen of the library. OK in a room runs the same code as OK on the row, and `crates/ui/tests/ui.rs` checks that for every row.
+
+### Adding to the world
+
+- **A tile** is 8 rows of 8 letters in `TILES` (`crates/city/src/biomes.rs`), whose comment lists the letters.
+- **A landscape** is a row of `BIOMES` in the same file: the warmth and rain it likes, its five materials, the height of its trees and the tiles it takes. The nearest one to a place's climate wins.
+- **A landmark** is a drawing in `shape`, a name in `NAMES` and the plots of its rooms in `ROOMS` (`crates/city/src/marks.rs`), and what is in them in `INSIDE` (`crates/ui/src/rooms.rs`). The build stops if the two disagree on the number of rooms.
+
+After any of these, or a change to the land, raise the number in `MAGIC` (`crates/city/src/build.rs`). Players then make their maps again.
+
+### The city as a page
+
+`crates/city-web` runs the same crates in a browser with a card in memory. Its first comment says how to build it. `cargo test -p neo-ui --features city --test ui a_room` runs the test of the rooms. The rest of that crate's tests are for the image without the city.
+
 ## The guard
 
 A hang in any context, a fault or a panic restarts the player (`device/src/guard.rs`, unit 4n).

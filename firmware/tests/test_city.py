@@ -78,6 +78,7 @@ class Player(tl.Player):
     """Goes by the clock, not from one rest to the next: the city draws one
     frame after another."""
     shots = None
+    pace = 1
 
     def __init__(self, raw, blocks, total):
         super().__init__(raw, blocks, total)
@@ -89,7 +90,14 @@ class Player(tl.Player):
         uc.ctl_remove_cache(entry, entry + 2)
 
     def lap(self):
-        self.board.run_for(1)
+        self.board.run_for(self.pace)
+
+    def wheel(self, steps):
+        # A millisecond here is not one of the firmware's samples, and both
+        # of the wheel's pins changing between two samples has no direction.
+        self.pace = 3
+        super().wheel(steps)
+        self.pace = 1
 
     def frames(self):
         """The milliseconds of each whole frame of the city since the last call."""

@@ -7,7 +7,7 @@
 //! tower a song: the favourites and the lists made on the player. The
 //! player's features live in landmarks of their own ([`crate::marks`]).
 //!
-//! `/NEOCE.MAP`, by sectors of 512 bytes:
+//! The map is a region at the end of `/NEOCE.IDX`, by sectors of 512 bytes:
 //!
 //! ```text
 //!   the head                     1          (crate::build::Head)
