@@ -481,7 +481,8 @@ impl Town {
                     } else if self.run.0 > first {
                         self.run.0 - 1
                     } else {
-                        end - 1
+                        // None, when the card failed.
+                        end.max(first + 1) - 1
                     };
                     self.find_run(to, world);
                 }
@@ -646,7 +647,8 @@ impl Town {
     /// Finds the places round `i` that are one artist's.
     fn find_run(&mut self, i: usize, world: &mut dyn World) {
         let mut read = Reader::new();
-        let end = self.bounds().1;
+        // Past `i` even when its neighborhood was not read.
+        let end = self.bounds().1.max(i + 1);
         let Some(row) = self.row(i, &mut read, world) else {
             self.run = (i, i + 1);
             return;
@@ -827,8 +829,8 @@ const STAY: usize = 5;
 
 /// The order of a shuffle by neighborhood: a few songs from all over one,
 /// then on to another; the big ones come up more. Fills `out` with the songs
-/// of the genres' city, using `scratch`. How many, or none if the card
-/// failed.
+/// of the genres' city, as many as fit, using `scratch`. How many, or none if
+/// the card failed.
 pub fn shuffle(
     disk: &mut dyn Disk,
     plan: &Plan,
@@ -837,7 +839,7 @@ pub fn shuffle(
     scratch: &mut [u16],
     out: &mut [u16],
 ) -> Option<usize> {
-    let songs = (plan.songs as usize).min(out.len());
+    let songs = plan.songs as usize;
     let count = usize::from(head.quarters[GENRE]);
     // Each neighborhood's first place, songs, and the stays before it.
     let mut of = [(0, 0, 0); FAMILIES.len()];
@@ -894,7 +896,7 @@ pub fn shuffle(
         }
         from += n;
     }
-    Some(songs)
+    Some(songs.min(out.len()))
 }
 
 /// What a frame goes by.
@@ -1200,6 +1202,52 @@ mod tests {
         (t, home)
     }
 
+    /// A card that fails one read of `1`, and says so if it is asked for ever.
+    struct Shaky(Home, u32, u32);
+
+    impl Disk for Shaky {
+        fn read(&mut self, sector: u32, out: &mut [u8]) -> bool {
+            self.2 += 1;
+            assert!(self.2 < 5_000_000, "it reads for ever");
+            !crate::hash(self.2).is_multiple_of(self.1) && self.0.read(sector, out)
+        }
+        fn write(&mut self, sector: u32, data: &[u8; 512]) -> bool {
+            self.0.write(sector, data)
+        }
+    }
+
+    impl World for Shaky {
+        fn list(&mut self, list: usize, out: &mut [u16]) -> usize {
+            self.0.list(list, out)
+        }
+        fn name(&mut self, list: usize, out: &mut Line) {
+            self.0.name(list, out);
+        }
+        fn text(&mut self, song: u16, what: Text, out: &mut Line) {
+            self.0.text(song, what, out);
+        }
+    }
+
+    #[test]
+    fn a_card_that_fails_stops_nothing() {
+        for songs in [1, 24, 3_000] {
+            let (mut t, w) = town(songs);
+            let mut w = Shaky(w, 6, 0);
+            for i in 0..20_000 {
+                let by = crate::hash(i ^ 0x51_0000);
+                let key = match by % 9 {
+                    0..=3 => Key::Turn((by >> 8) as i8 % 5),
+                    4..=6 => Key::Ok,
+                    7 => Key::Back,
+                    _ => Key::Mode,
+                };
+                if let Act::Play(_) | Act::PlayList(..) | Act::Shuffle = t.key(key, i, &mut w) {
+                    t.follow(by as u16 % songs as u16, None, i, &mut w);
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_song_is_four_presses_from_the_map() {
         let (mut t, mut w) = town(3_000);
@@ -1343,6 +1391,10 @@ mod tests {
             let mut scratch = [0; 1_000];
             let n = shuffle(&mut w, &t.plan, &t.head, 1234, &mut scratch, &mut out);
             assert_eq!(n, Some(songs));
+            // One with less room is the start of it.
+            let mut some = vec![0; songs / 2];
+            let n = shuffle(&mut w, &t.plan, &t.head, 1234, &mut scratch, &mut some);
+            assert_eq!((n, &some[..]), (Some(songs / 2), &out[..songs / 2]));
             let mut all: Vec<u16> = out[..songs].to_vec();
             all.sort_unstable();
             assert!(all.iter().enumerate().all(|(i, &s)| usize::from(s) == i));

@@ -532,9 +532,11 @@ A frame can still be late when the next track opens in the middle of a page's sl
 
 **Frames in each format.** On the emulated player a frame of the city takes 12.6 to 13.8 ms with core 1 drawing, and 18.3 to 18.9 ms for the four formats that core 0 draws alone. A new song costs one longer frame, since its program is loaded and its sound buffered before the picture goes on: 14 to 50 ms, and 78 ms before a Vorbis song. `tests/test_city_formats.py` plays all ten and checks that none has an underrun.
 
-**Overlays.** `land` (13,964 bytes) makes the land and says where a song that was played has its buildings, `map` (13,888) writes the map, `town` (16,239) moves the eye and reads the tiles, `city` (17,443) draws a frame, and `hand` (10,964) holds core 1's code and puts it in place. Every frame loads `town` and `city`.
+**Overlays.** `land` (14,092 bytes) makes the land and says where a song that was played has its buildings, `map` (13,832) writes the map, `town` (16,199) moves the eye and reads the tiles, `city` (17,443) draws a frame, and `hand` (10,964) holds core 1's code and puts it in place. Every frame loads `town` and `city`.
 
 **Where one stood.** Another screen has the town's memory while it shows, so `City::within` keeps a `Place`: the level, the place on the map, the neighborhood and the song or the room. `Town::resume` goes back there, and `Town::follow` then finds the song playing. A list that no longer has that song gives way to the genres' city.
+
+**At the edges.** A build first marks the map on the card as not whole, so a power cut or a failed write in any step means a new build. It has memory for 4,257 albums. The songs of any further albums stand with those that have no album. A shuffle reads the whole genres' city, 313 sectors for 20,000 songs. So it goes past the play order there is, outside the engine lock, and `Library::ordered` then moves it down in one step. Where the arena has no room for two orders, which takes more than about 25,000 songs, the shuffle has as many songs as fit. A failed read leaves a neighborhood empty until the next key, and a test presses 20,000 keys on a card that fails one read of six. A library with no songs has no city.
 
 **The landmarks.** `neo_city::marks` draws them and says where their rooms are. `neo_ui::rooms` says what each room is: a row of Settings, or a screen of the library. OK in a room runs the same code as OK on the row, and `crates/ui/tests/ui.rs` checks that for every row.
 

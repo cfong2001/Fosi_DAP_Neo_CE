@@ -326,6 +326,10 @@ fn open(_: u32) -> Stage {
     let Some(mut lib) = Lib::new(Some(&here.lists)) else {
         return Stage::Off;
     };
+    // No song, no city: the lists say so.
+    if Source::songs(&lib) == 0 {
+        return Stage::Off;
+    }
     let build = match read_head(&mut lib) {
         Some(head) => {
             here.head.write(head);
@@ -580,7 +584,9 @@ fn touch(city: &mut City) {
     }
 }
 
-/// Puts the play order as a shuffle by neighborhood. Inside the engine lock.
+/// Puts a shuffle by neighborhood past the play order, for
+/// [`library::ordered`]: how many songs. A large library is hundreds of reads,
+/// so outside the engine lock. Of one too large for two orders it is a part.
 fn shuffle(seed: u32) -> Option<usize> {
     let (_, here) = parts();
     let mut lib = Lib::new(Some(&here.lists))?;
@@ -588,16 +594,13 @@ fn shuffle(seed: u32) -> Option<usize> {
     let What::Town(Town { plan, head, .. }) = (unsafe { here.what.assume_init_ref() }) else {
         return None;
     };
-    let songs = plan.songs as usize;
-    let library = library::get_mut();
-    let filled = library.fill_order(|spare| {
-        let (out, scratch) = spare.split_at_mut_checked(songs)?;
-        if scratch.is_empty() {
-            return None;
-        }
-        town::shuffle(&mut lib, plan, head, seed, scratch, out)
-    });
-    filled.then_some(0)
+    let spare = library::get_mut().spare();
+    let songs = (plan.songs as usize).min(spare.len() / 4 * 3);
+    let (out, scratch) = spare.split_at_mut(songs);
+    if scratch.is_empty() {
+        return None;
+    }
+    town::shuffle(&mut lib, plan, head, seed, scratch, out)
 }
 
 struct CityTable {
@@ -965,16 +968,14 @@ impl View {
                 library::open_list(auto(list));
                 crate::with_player(|p| start(p, library::play_list(auto(list), row.into(), seed)));
             }
-            Act::Shuffle => crate::with_player(|p| {
-                if TOWN.call(|t| (t.shuffle)(seed)).flatten().is_some() {
-                    let library = library::get_mut();
-                    library.settings.scope = neo_playback::settings::ScopeKind::Songs;
-                    library.settings.shuffle = true;
-                    library.settings.repeat = Repeat::All;
-                    p.set_repeat(Repeat::All);
-                    start(p, library::ordered());
+            Act::Shuffle => {
+                if let Some(songs) = TOWN.call(|t| (t.shuffle)(seed)).flatten() {
+                    crate::with_player(|p| {
+                        p.set_repeat(Repeat::All);
+                        start(p, library::ordered(songs));
+                    });
                 }
-            }),
+            }
         }
         if matches!(act, Act::Play(_) | Act::PlayList(..) | Act::Shuffle) {
             crate::settings_changed();

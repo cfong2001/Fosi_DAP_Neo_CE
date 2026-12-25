@@ -286,9 +286,10 @@ const MONTHS: usize = 128 * 16;
 /// What the ranks and places take but for the places themselves: those, and
 /// the sectors that wait.
 const TABLES: usize = MONTHS + 3 * QUARTERS + 256 * GO;
-/// The words of the smallest memory a build of `albums` runs in.
-const fn least(albums: usize) -> usize {
-    WORDS * (albums + 1) + MARK * MARKS + 256
+/// The most albums a build in `words` knows: the songs of those past them
+/// stand with the songs that have none.
+const fn most(words: usize) -> usize {
+    words.saturating_sub(MARK * MARKS + 256) / WORDS - 1
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -322,8 +323,7 @@ enum Phase {
 pub enum Step {
     Working,
     Done,
-    /// The card failed, or the library has more albums than there is room
-    /// for.
+    /// The card failed.
     Failed,
 }
 
@@ -334,7 +334,7 @@ pub struct Build {
     phase: Phase,
     i: usize,
     order: usize,
-    /// The first place this pass writes.
+    /// The first place this pass writes, or the albums found.
     from: usize,
     /// The village being drawn.
     slot: usize,
@@ -343,7 +343,7 @@ pub struct Build {
     done: u32,
 }
 
-/// The memory a build works in: at least [`least`] words.
+/// The memory a build works in, for no more albums than [`most`].
 struct Room<'a> {
     rows: &'a mut [u16],
     artists: &'a mut [u16],
@@ -354,10 +354,10 @@ struct Room<'a> {
 }
 
 fn room(words: &mut [u16], albums: usize) -> Option<Room<'_>> {
-    if words.len() < least(albums) {
+    let n = albums + 1;
+    if words.len() < WORDS * n + MARK * MARKS + 256 {
         return None;
     }
-    let n = albums + 1;
     let (rows, words) = words.split_at_mut(n);
     let (artists, words) = words.split_at_mut(n);
     let (kinds, words) = words.split_at_mut(n);
@@ -374,6 +374,14 @@ fn room(words: &mut [u16], albums: usize) -> Option<Room<'_>> {
 }
 
 const NONE: u16 = u16::MAX;
+
+/// The map on the card has no head: it is not whole.
+fn forget(disk: &mut dyn Disk) -> bool {
+    // Not a constant, which the image would hold.
+    let mut none = [0; 512];
+    none[0] = b'-';
+    disk.write(0, &none)
+}
 
 /// A table on the card read in order.
 pub(crate) struct Reader {
@@ -451,6 +459,8 @@ impl Build {
     /// Goes on with the land for a few milliseconds: as [`Build::step`].
     pub fn earth(&mut self, disk: &mut dyn Disk, words: &mut [u16]) -> Step {
         let ok = match self.phase {
+            // What the file held is no longer whole.
+            Phase::Land if self.i == 0 && !forget(disk) => None,
             Phase::Land => land::step(&self.plan, disk, words, self.i).map(|()| {
                 self.i += 1;
                 self.done += 48;
@@ -513,10 +523,13 @@ impl Build {
             Phase::Tiles => self.tiles(source, disk, words),
             Phase::Village => self.village(source, disk, words),
             Phase::Land | Phase::Paint | Phase::Under => None,
-            _ => match room(words, source.albums()) {
-                Some(room) => self.tables(source, disk, room),
-                None => None,
-            },
+            _ => {
+                let albums = source.albums().min(most(words.len()));
+                match room(words, albums) {
+                    Some(room) => self.tables(source, disk, room, albums),
+                    None => None,
+                }
+            }
         };
         match ok {
             None => Step::Failed,
@@ -530,8 +543,9 @@ impl Build {
         source: &mut dyn Source,
         disk: &mut dyn Disk,
         room: Room<'_>,
+        albums: usize,
     ) -> Option<()> {
-        let (songs, albums) = (source.songs(), source.albums());
+        let songs = source.songs();
         let plan = self.plan;
         let home = |source: &dyn Source, p: usize| {
             source
@@ -540,27 +554,27 @@ impl Build {
         };
         match self.phase {
             Phase::Albums => {
+                let all = source.albums();
                 if self.i == 0 {
-                    // What the file held is no longer whole.
-                    let none = [0; 512];
-                    if !disk.write(0, &none) {
-                        return None;
-                    }
                     // Songs without an album come last.
                     room.artists.fill(NONE);
                     room.kinds.fill(u16::from(crate::plan::UNKNOWN) << 8);
                     room.rows.fill(albums as u16);
                 }
-                let to = albums.min(self.i + 48);
+                let to = all.min(self.i + 48);
                 for row in self.i..to {
                     let album = source.album(row)?;
-                    let id = usize::from(album.id).min(albums);
-                    room.rows[row] = id as u16;
-                    room.artists[id] = album.artist;
-                    room.kinds[id] = u16::from(album.family) << 8 | u16::from(album.letter);
+                    let id = usize::from(album.id);
+                    if id < albums {
+                        room.rows[self.from] = id as u16;
+                        room.artists[id] = album.artist;
+                        room.kinds[id] = u16::from(album.family) << 8 | u16::from(album.letter);
+                        self.from += 1;
+                    }
                 }
                 self.i = to;
-                if to == albums {
+                if to == all {
+                    self.from = 0;
                     self.next(Phase::Marks);
                 }
             }
@@ -1470,8 +1484,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_build_puts_every_song_in_each_city_once() {
-        for songs in [1, 70, 9_000, 36_000] {
+        for songs in [1, 70, 9_000, 36_000, 20_000] {
             let mut made = Made::new(songs);
+            if songs == 20_000 {
+                // More albums than there is room for.
+                made.of = (0..songs).map(|p| (p / 3) as u16).collect();
+                made.albums = (0..songs.div_ceil(3))
+                    .map(|row| Album {
+                        id: row as u16,
+                        ..made.albums[row % made.albums.len()]
+                    })
+                    .collect();
+            }
             let (b, mut disk) = build(&mut made);
             let plan = b.plan;
             assert_eq!(Head::read(&mut disk), Some(b.head));
