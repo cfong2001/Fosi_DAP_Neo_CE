@@ -33,6 +33,21 @@ impl View {
         View::at(spot, 21, 11, 62)
     }
 
+    /// Before a tower of `floors`.
+    pub const fn tower(spot: Spot, floors: i32) -> View {
+        let f = if floors < 6 { 6 } else { floors };
+        View::at(spot, 20 + f * 5 / 8, 8 + f / 2, 78)
+    }
+
+    /// With the eye `up` higher, to see over what is in the way.
+    #[must_use]
+    pub const fn over(self, up: i32) -> View {
+        View {
+            up: self.up + up,
+            ..self
+        }
+    }
+
     /// Over a few of them.
     pub const fn block(spot: Spot) -> View {
         View::at(spot, 44, 30, 36)

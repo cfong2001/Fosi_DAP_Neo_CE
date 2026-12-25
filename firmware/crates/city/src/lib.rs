@@ -93,7 +93,7 @@ fn lit(c: u16, a: u32, add: u32) -> u16 {
 
 /// `a` plus `b`, each part held at its most.
 #[inline(always)]
-fn add(a: u16, b: u16) -> u16 {
+pub fn add(a: u16, b: u16) -> u16 {
     let part = |shift: u32, most: u16| {
         let v = (a >> shift & most) + (b >> shift & most);
         (if v > most { most } else { v }) << shift
