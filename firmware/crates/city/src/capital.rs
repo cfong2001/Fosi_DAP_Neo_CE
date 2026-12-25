@@ -12,7 +12,7 @@
 use crate::maps::{AREA, TILES};
 use crate::marks::CAPITAL;
 use crate::plan::{SLOT, TILE, root};
-use crate::plate::{FLOOR, FOCAL, GRIDS, HOPS, LOT, Lot, Plate, shrink};
+use crate::plate::{AFAR, FLOOR, FOCAL, GRIDS, HOPS, LOT, Lot, Plate, shrink};
 use crate::streets::way;
 use crate::town::{At, Town};
 use crate::{WAYS, WIDTH, cos, hash, sin};
@@ -401,14 +401,18 @@ fn site(n: usize, (x, z): (i32, i32), dials: &Dials, music: &[u8], turns: i32) -
         GAIN if hour.is_some() && edge == 3 => {
             return hall([ROCK, LAVA][v as usize & 1], 4 + 5 * v);
         }
-        // The filter's slope, steep or gentle; without one, steps.
+        // What the filter makes of one sample: a fast one rings on, a slow one
+        // dies away, and one of linear phase does as much before it. Without a
+        // filter it stays one sample.
         FILTER if z.abs() < 2 => {
-            let floors = match v {
-                0 | 1 => 16 - 14 * i32::from(x > v),
-                2 | 3 => 18 - (bar as i32) * 5 / 2 - (v - 2) * i32::from(x > 0) * 2,
-                _ => 4 + 8 * (bar as i32 / 2 % 2),
-            };
-            return hall(CRYSTAL, floors);
+            const RINGS: [[u8; BARS]; 5] = [
+                [18, 3, 11, 3, 8, 3, 5],
+                [8, 3, 11, 18, 11, 3, 8],
+                [18, 12, 8, 5, 3, 2, 1],
+                [2, 5, 11, 18, 11, 5, 2],
+                [1, 1, 1, 18, 1, 1, 1],
+            ];
+            return hall(CRYSTAL, RINGS[v as usize % 5][bar].into());
         }
         // Its trains: one line, a loop, a single car, or anywhere.
         ORDER if z < 1 => {
@@ -428,10 +432,11 @@ fn site(n: usize, (x, z): (i32, i32), dials: &Dials, music: &[u8], turns: i32) -
         POWER if which(&FARM, (x, z)).is_some_and(|i| (i as i32) < v) => return hall(ROCK, 11),
         // The radio mast, those that answer it, and the lights that are on.
         BLUETOOTH if (x, z) == (0, -2) => return hall(LAVA, 24),
-        BLUETOOTH if v == 2 && x.abs() == 3 && z.abs() == 2 => return hall(ROCK, 14),
+        BLUETOOTH if v == 2 && x.abs() == 3 && z.abs() == 2 => return block(GREEN, 10, true),
         BLUETOOTH if v > 0 && z == 1 && x.abs() < 2 => return block(BLUE, 8, true),
         // A house an hour, and the tower in their middle.
-        CLOCK if edge == 0 => return block(GOLD, 20, v > 0),
+        // Lower than the house behind it, which is twelve's.
+        CLOCK if edge == 0 => return block(GOLD, 8, v > 0),
         CLOCK if hour.is_some() => {
             let now = hour.is_some_and(|i| i as i32 + 1 == v);
             return if now {
@@ -612,22 +617,26 @@ impl Town {
 
     /// Whether one is at a setting.
     #[inline(always)]
-    fn within(&self) -> bool {
+    pub(crate) fn within(&self) -> bool {
         self.at == At::Room && self.area == CAPITAL
     }
 
     /// Puts the capital as `dials` have it over the windows on the map, each
     /// building a floor nearer to what it should be than it was, and turns
     /// what turns. From outside, where a frame has little time left, it does a
-    /// few tiles in each, and none in one that read the card.
+    /// few tiles in each, and none in one that read the card. As one comes
+    /// back it all stands as it did, and then goes on to what changed.
     #[inline(never)]
     pub fn raise(&mut self, dials: &Dials, lots: &mut [Lot], plate: &mut Plate) {
         let grown = self.left == 0 && self.last.wrapping_sub(self.raised) >= FLOOR_MS;
-        if self.maps.fresh || self.rising && grown || self.dials != *dials {
+        let other = !self.back && self.dials != *dials;
+        if self.maps.fresh || self.rising && grown || other {
             self.left = ALL;
             (self.maps.fresh, self.rising, self.raised) = (false, false, self.last);
         }
-        self.dials = *dials;
+        if other {
+            self.dials = *dials;
+        }
         let from = ALL - self.left;
         self.left = self
             .left
@@ -636,16 +645,19 @@ impl Town {
         let here = SITES[self.i.min(ROOMS - 1)];
         for tile in 0..i32::from(ALL) {
             let (tx, tz) = (tile % WIDE * TILE, tile / WIDE * TILE);
-            // Where only the site one is at moves, only that.
+            // The fair and the museum move in every frame one is there.
             let near = |v: i8, t: i32| {
                 let of = SLOT / 2 + i32::from(v) - t;
                 of > -HALF - 1 && of < TILE + HALF
             };
-            if some.contains(&tile) || self.within() && near(here.0, tx) && near(here.1, tz) {
+            let moves = self.within() && matches!(self.i, MOTION | VISUALIZER);
+            if some.contains(&tile) || moves && near(here.0, tx) && near(here.1, tz) {
                 self.tile((tx, tz), lots);
             }
         }
-        self.spin(lots, plate);
+        if self.within() {
+            self.spin(lots, plate);
+        }
     }
 
     /// Draws a tile of the slot in all the windows that have it.
@@ -686,7 +698,11 @@ impl Town {
                     }
                     if let Some(to) = of[i as usize] {
                         let lot = &mut lots[from + (z * wide + x) as usize];
-                        let new = if level == 0 { grow(*lot, to) } else { to };
+                        let new = if level == 0 && !self.back {
+                            grow(*lot, to)
+                        } else {
+                            to
+                        };
                         self.rising |= new != to;
                         *lot = new;
                     }
@@ -711,9 +727,11 @@ impl Town {
     }
 
     /// The blades of the turbines and of the fair's wheels, as lines on the
-    /// screen: three rotors a line, for as many as one sees.
+    /// screen: three rotors a line, for as many as one sees. They take the
+    /// place of the line through the last songs.
     #[inline(never)]
     fn spin(&self, lots: &[Lot], plate: &mut Plate) {
+        plate.hops = 0;
         if self.maps.scale > 0 {
             return;
         }
@@ -725,26 +743,32 @@ impl Town {
         let eye = self.eye;
         let (s, c) = (sin(eye.yaw) >> 4, cos(eye.yaw) >> 4);
         let mut n = 0_usize;
-        for (site, places, floors) in [(POWER, farm, 11), (MOTION, fair, 13)] {
+        for (site, places) in [(POWER, farm), (MOTION, fair)] {
             for &(dx, dz) in places {
                 let mid = |corner: i32, site: i8, d: i8| {
                     (corner + SLOT / 2 + i32::from(site) + i32::from(d)) * LOT + LOT / 2
                 };
                 let x = mid(corner.0, SITES[site].0, dx) - eye.x;
                 let z = mid(corner.1, SITES[site].1, dz) - eye.z;
-                let y = eye.y - ((floors * FLOOR * self.rise) >> 8) - FLOOR;
+                // The lot at so many 32nds of the way there.
+                let on = |k: i32| {
+                    let ax = ((eye.x + x / 32 * k) >> 10) - from.0;
+                    let az = ((eye.z + z / 32 * k) >> 10) - from.1;
+                    let has = ax.min(az) >= 0 && ax.max(az) < wide;
+                    has.then(|| lots[(az * wide + ax) as usize])
+                };
                 let ahead = (z * c + x * s) >> 10;
-                if ahead < LOT || n == 3 * HOPS {
+                // From afar the masts are not drawn either.
+                let Some(mast) = on(32).filter(|l| l.is_mast()) else {
+                    continue;
+                };
+                if !(LOT..AFAR).contains(&ahead) || n == 3 * HOPS {
                     continue;
                 }
+                let y = eye.y - ((high(mast) * FLOOR * self.rise) >> 8) - FLOOR;
                 // What stands before it hides it.
                 let hides = |k: i32| {
-                    let on = |v: i32, eye: i32, from: i32| ((eye + v / 32 * k) >> 10) - from;
-                    let (ax, az) = (on(x, eye.x, from.0), on(z, eye.z, from.1));
-                    if ax.min(az) < 0 || ax.max(az) >= wide {
-                        return false;
-                    }
-                    let floors = lots[(az * wide + ax) as usize].floors();
+                    let floors = on(k).filter(|l| !l.is_mast()).map_or(0, high);
                     (floors * FLOOR * self.rise) >> 8 > eye.y - y / 32 * k
                 };
                 if (1..32).any(hides) {
@@ -756,7 +780,9 @@ impl Town {
                 let line = &mut plate.line[n / 3][7 * (n % 3)..][..7];
                 for (k, p) in line.iter_mut().enumerate() {
                     // From the hub to a tip and back, and then nowhere.
-                    let a = self.last as i32 * 24 + n as i32 * 9_000 + k as i32 / 2 * 0x5555;
+                    let a = (self.last as i32).wrapping_mul(24)
+                        + n as i32 * 9_000
+                        + k as i32 / 2 * 0x5555;
                     let long = if k % 2 == 1 { long } else { 0 };
                     let at = |v: i32, by: i32| (v + ((by * long) >> 14)) as i16;
                     *p = [at(across, cos(a)), at(row, sin(a))];
@@ -769,9 +795,7 @@ impl Town {
             plate.line[n / 3][7 * (n % 3)..][..7].fill([i16::MIN; 2]);
             n += 1;
         }
-        if n > 0 {
-            plate.hops = n / 3;
-        }
+        plate.hops = n / 3;
     }
 }
 

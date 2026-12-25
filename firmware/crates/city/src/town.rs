@@ -134,6 +134,8 @@ pub struct Place {
     /// The neighborhood, and the song or the room.
     q: u16,
     i: u16,
+    /// How the capital was drawn.
+    dials: Dials,
 }
 
 /// The songs heard that glow, and beams over songs.
@@ -254,6 +256,10 @@ pub struct Town {
     pub(crate) rising: bool,
     pub(crate) raised: u32,
     pub(crate) left: u8,
+    /// One is just back in it.
+    pub(crate) back: bool,
+    /// When [`Town::asks`] last did.
+    asked: u32,
 }
 
 /// The colour of the air at the horizon.
@@ -343,6 +349,8 @@ impl Town {
             rising: false,
             raised: now,
             left: 0,
+            back: false,
+            asked: now.wrapping_sub(1),
         }
     }
 
@@ -357,6 +365,7 @@ impl Town {
             area: self.area as u8,
             q: self.q as u16,
             i: self.i as u16,
+            dials: self.dials,
         }
     }
 
@@ -382,6 +391,13 @@ impl Town {
             (self.area, self.at) = (GENRE, At::Map);
         }
         self.show(world);
+        (self.dials, self.back) = (to.dials, self.within());
+    }
+
+    /// The eye comes down to where one is, and not from the first city.
+    #[inline(always)]
+    pub fn arrive(&mut self) {
+        self.fly = Flight::new(self.view().0, self.last);
     }
 
     /// Reads the village's list; without a song, one is on the map.
@@ -1010,6 +1026,8 @@ impl Town {
             self.left = ALL;
         }
         self.maps.read(disk, &self.plan, lots, buffer);
+        // All of it was drawn in the frame before this one.
+        self.back &= self.maps.fresh || !self.maps.whole();
         self.lights(ms);
         self.line = (now.wrapping_sub(self.hop).min(1_800) * 256 / 1_800) as i32;
         self.show_over();
@@ -1181,10 +1199,24 @@ impl Town {
             wave: &self.wave,
             beams: &self.shown[..self.showing],
             run: self.turns,
-            line: self.line,
+            // The capital's blades are whole.
+            line: if self.door.is_some() { 256 } else { self.line },
             words: if self.at == At::Playing { 246 } else { 252 },
         };
         (city, self.eye.scaled(city.scale), shine)
+    }
+
+    /// Whether the words of the room one is before are to be written, before
+    /// this moment's frame: at once for another room, and now and then, as a
+    /// clock goes on.
+    #[inline(always)]
+    pub fn asks(&mut self, now: u32) -> bool {
+        let long = now.wrapping_sub(self.asked);
+        let asks = self.at == At::Room && long > 0 && (self.words[0].is_empty() || long >= 512);
+        if asks {
+            self.asked = now;
+        }
+        asks
     }
 
     /// Draws the line through the songs heard.
@@ -1414,6 +1446,7 @@ mod tests {
         if let Some((song, _)) = t.playing {
             new.follow(song, None, 0, w);
         }
+        new.arrive();
         assert_eq!(new.place(), t.place());
         assert_eq!(
             new.words.map(|l| l.as_str().len()),
@@ -1483,6 +1516,100 @@ mod tests {
                 assert!((8..14).contains(&moves), "{some:?}");
             }
         }
+    }
+
+    /// The capital, setting by setting: every value can be told from the one
+    /// before it on the screen, and coming back one finds it as it was, before
+    /// what changed is built.
+    #[test]
+    fn the_capital_shows_its_settings() {
+        use crate::capital::{POWER, ROOMS};
+        // A player that has been on for 40 days.
+        let start = 3_456_000_000;
+        let (mut t, mut w) = town(600);
+        (t.last, t.since, t.hop) = (start, start, start);
+        let mut lots = vec![Lot::GROUND; LOTS];
+        let mut buffer = vec![0; 512 * 12];
+        let mut plate = Box::new(Plate::EMPTY);
+        let mut step = |t: &mut Town, w: &mut Home, dials: &Dials, lots: &mut [Lot], ms: u32| {
+            let now = t.last.wrapping_add(ms);
+            t.frame(&Now { now, levels: None }, w, lots, &mut buffer);
+            if t.rises() {
+                t.raise(dials, lots, &mut plate);
+            }
+        };
+        let picture = |t: &Town, lots: &[Lot]| {
+            let mut plate = Box::new(Plate::EMPTY);
+            let mut px = vec![0_u16; WIDTH * HEIGHT as usize];
+            let (city, eye, shine) = t.scene(lots);
+            plate.start(
+                &city,
+                &eye,
+                &Shine {
+                    beams: &[],
+                    ..shine
+                },
+            );
+            plate.picture(&city, &eye, &shine, &mut px);
+            px
+        };
+        // How high the turbines are, all together.
+        let farm = |lots: &[Lot]| -> i32 {
+            let masts = lots
+                .iter()
+                .filter(|l| l.is_mast() && l.kind() == Lot::ROCK.into());
+            masts.map(|l| l.up() - 32).sum()
+        };
+        t.key(Key::Turn(-1), 0, &mut w);
+        assert_eq!(t.area, CAPITAL);
+        t.key(Key::Ok, 0, &mut w);
+        let mut dials = Dials::default();
+        for (n, most) in [1, 3, 24, 1, 4, 3, 9, 2, 12, 6, 1, 1, 1, 2, 2, 0, 2]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!((t.at, t.i), (At::Room, n));
+            let mut was = None;
+            for v in 0..=most {
+                dials.of[n] = v;
+                for _ in 0..if v == 0 { 90 } else { 34 } {
+                    step(&mut t, &mut w, &dials, &mut lots, 40);
+                }
+                assert!(t.whole() && !t.rising && t.left == 0, "{n} {v}");
+                let px = picture(&t, &lots);
+                if let Some(was) = was.replace(px.clone()) {
+                    let differ = px.iter().zip(&was).filter(|(a, b)| a != b).count();
+                    assert!(
+                        differ > 150,
+                        "{n}: {v} is like the one before, but for {differ}"
+                    );
+                }
+            }
+            t.key(Key::Turn(1), 0, &mut w);
+        }
+        assert_eq!(t.i, ROOMS - 1);
+        // Another screen has the memory, and there the power is turned up.
+        dials.of[POWER] = 5;
+        t.key(Key::Turn(POWER as i8 - ROOMS as i8 + 1), 0, &mut w);
+        for _ in 0..90 {
+            step(&mut t, &mut w, &dials, &mut lots, 40);
+        }
+        assert_eq!(farm(&lots), 5 * 11);
+        t = again(&t, &mut w);
+        dials.of[POWER] = 9;
+        let mut seen = std::vec::Vec::new();
+        for _ in 0..90 {
+            step(&mut t, &mut w, &dials, &mut lots, 16);
+            seen.push(farm(&lots));
+        }
+        // The five stand at once, and four more grow a floor in 40 ms, however
+        // short the frames are.
+        let first = seen.iter().position(|&n| n > 0).unwrap();
+        assert!(first < 20 && seen[first] == 5 * 11, "{seen:?}");
+        assert!(seen[first..].is_sorted(), "{seen:?}");
+        let built = seen.iter().position(|&n| n == 9 * 11).unwrap();
+        let more = seen.iter().position(|&n| n > 5 * 11).unwrap();
+        assert!((25..40).contains(&(built - more)), "{seen:?}");
     }
 
     /// Flies about and draws every frame; with `CITY_SHOTS` set to a folder

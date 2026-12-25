@@ -397,6 +397,9 @@ impl Page {
         if self.playing {
             self.follow(now)
         }
+        if let Some(t) = &mut self.town {
+            t.arrive();
+        }
     }
     fn follow(&mut self, now: u32) {
         let next = self.queue.get(self.at + 1).copied();

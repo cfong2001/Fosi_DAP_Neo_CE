@@ -547,6 +547,7 @@ fn enter(city: &mut City, now: u32) {
         town.resume(place, city.song.is_some(), &mut lib);
     }
     follow_song(city, town, &mut lib, now);
+    town.arrive();
 }
 
 /// Another song plays, or this one in another order.
@@ -592,11 +593,14 @@ fn go<'a>(
         )
     };
     if let (What::Town(town), Some(mut lib)) = (what, Lib::new(Some(&here.lists))) {
+        // The scene points to the words: they are written before it is.
+        if town.asks(now) {
+            return ASKS;
+        }
         town.frame(&Now { now, levels }, &mut lib, lots, buffer);
         words(scene, town, state);
         town.trail(plate);
-        let asks = town.at() == At::Room && (town.words[0].is_empty() || now & 0x1FF < 40);
-        return if town.rises() { RISES } else { 0 } | if asks { ASKS } else { 0 };
+        return if town.rises() { RISES } else { 0 };
     }
     0
 }
@@ -1110,13 +1114,16 @@ pub fn paint<'a>(
         Stage::Land | Stage::Streets | Stage::Build | Stage::Enter | Stage::Town
     );
     if city.stage == Stage::Town {
-        let next = TOWN.call(|t| (t.go)(now, heard.then_some(levels), scene, state));
-        let next = next.unwrap_or(0);
-        if next & RISES != 0 {
-            CAPITAL.call(|t| (t.raise)(state));
-        }
-        if next & ASKS != 0 {
-            super::BROWSE.call(|t| (t.room)(state));
+        // It asks once a frame at most.
+        loop {
+            match TOWN.call(|t| (t.go)(now, heard.then_some(levels), scene, state)) {
+                Some(ASKS) => _ = super::BROWSE.call(|t| (t.room)(state)),
+                Some(RISES) => {
+                    CAPITAL.call(|t| (t.raise)(state));
+                    break;
+                }
+                _ => break,
+            }
         }
     }
     let drawn = CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready));

@@ -26,8 +26,9 @@ pub(crate) const BAR: i32 = 5 * LOT / 2;
 pub(crate) const STREET: u32 = 2;
 /// Shades of haze.
 pub(crate) const HAZE: usize = 16;
-/// From here on a block of 2 by 2 lots is drawn as one: 50 lots off.
-pub(crate) const FAR: i32 = 50 * LOT * 256 / FOCAL;
+/// From here on a block of 2 by 2 lots is drawn as one.
+pub const AFAR: i32 = 50 * LOT;
+pub(crate) const FAR: i32 = AFAR * 256 / FOCAL;
 /// Neighborhoods have one of 16 colours.
 pub const HUES: usize = 16;
 
@@ -376,8 +377,12 @@ impl City<'_> {
     /// The height of the roof at `spot`; 0 off the world, and under a mast.
     #[inline(always)]
     pub fn roof(&self, spot: Spot) -> i32 {
-        let up = self.at(spot).up();
-        if up > 31 { 0 } else { up * FLOOR }
+        let lot = self.at(spot);
+        if lot.is_mast() {
+            0
+        } else {
+            (lot.up() & 31) * FLOOR
+        }
     }
 }
 
@@ -767,7 +772,8 @@ impl Plate {
     #[inline(never)]
     pub fn trail(&mut self, scale: u32, eye: &Eye, heard: &[Spot]) {
         self.hops = 0;
-        // It leaps from house to house.
+        // It leaps from house to house, at the height of a usual roof: a look
+        // at the lots there is 750 bytes that module 0 has not.
         for (two, line) in heard.windows(2).zip(&mut self.line) {
             let ((tx, tz), (fx, fz)) = (middle(two[0]), middle(two[1]));
             let (dx, dz) = (tx - fx, tz - fz);
