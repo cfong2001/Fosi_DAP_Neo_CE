@@ -54,6 +54,7 @@ fn library(run: &mut Run) {
                 duration_ms: 240_000,
                 cover: None,
                 lyrics: None,
+                genre: None,
             };
             sim.add_track(&format!("{album:03}/{n:02} {song}.flac"), track);
         }
