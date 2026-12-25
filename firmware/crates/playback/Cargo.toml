@@ -20,6 +20,8 @@ neo-playlist = { path = "../playlist" }
 # been called, and has no reference to `dsp::Design::new` (the device runs
 # it in an overlay, device/src/main.rs).
 deferred-designs = []
+# Room in the index file for the map of the city (crates/city).
+map = []
 
 [dev-dependencies]
 neo-core1-emu = { path = "../core1-emu" }

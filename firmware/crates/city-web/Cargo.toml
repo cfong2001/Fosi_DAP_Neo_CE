@@ -1,0 +1,17 @@
+[package]
+name = "neo-city-web"
+description = "The city in a browser: neo-city's own map, flight and drawing, on a card in memory."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+neo-city = { path = "../city" }
+neo-ui = { path = "../ui" }
+neo-ui-assets = { path = "../ui-assets" }
+

@@ -937,6 +937,8 @@ fn title_of(screen: Screen) -> &'static str {
     match screen {
         Screen::Home => "Home",
         Screen::Music => "Music",
+        #[cfg(feature = "city")]
+        Screen::City => "Music",
         Screen::Browse => "Folders",
         Screen::Playlists => "Playlists",
         Screen::Settings => "Settings",
@@ -1035,6 +1037,12 @@ pub fn build_with<'a>(
         now,
         if on_player { &player_p } else { &menu },
     );
+}
+
+/// What stands over the city: the volume and what a key did.
+#[cfg(feature = "city")]
+pub fn over_city<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32) {
+    overlay(scene, ui, state, now, &grounds(ui, state, now)[0]);
 }
 
 /// The menus' palette and Now playing's, which melt into each other while
@@ -1658,6 +1666,8 @@ fn list_screen<'a>(
                 ),
                 SettingsItem::Balance => ("Balance", balance_name(s.balance)),
                 SettingsItem::Crossfeed => ("Crossfeed", Label::Str(s.crossfeed.name())),
+                #[cfg(feature = "city")]
+                SettingsItem::World => ("New world", Label::Str("")),
                 SettingsItem::SelfCheck => ("Self-check", Label::Str("")),
                 SettingsItem::Shortcuts => ("Shortcuts", Label::Str("")),
             };
@@ -1688,6 +1698,9 @@ fn list_screen<'a>(
         | Screen::Clock
         | Screen::SelfCheck
         | Screen::Shortcuts => {}
+        // Drawn by the device.
+        #[cfg(feature = "city")]
+        Screen::City => {}
     }
 }
 

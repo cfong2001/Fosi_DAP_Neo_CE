@@ -48,6 +48,16 @@ fn choices(a: u16, b: u16, shade: u32) -> [u16; 4] {
     }
 }
 
+/// The four colours of one block of 8 bytes.
+#[inline]
+pub fn colours_of(b: &[u8]) -> [u16; 4] {
+    choices(
+        u16::from_le_bytes([b[0], b[1]]),
+        u16::from_le_bytes([b[2], b[3]]),
+        32,
+    )
+}
+
 /// Pixel (x, y) of the tile a `w` x `h` picture makes: its middle square,
 /// scaled between the four pixels around each point.
 fn sample(pixels: &[u16], (w, h): (usize, usize), to: usize, x: usize, y: usize) -> [i32; 3] {

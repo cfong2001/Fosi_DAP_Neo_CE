@@ -153,6 +153,8 @@ pub(crate) struct Geometry {
     pub(crate) stride: u64,
     /// The FAT32 FSInfo sector's byte offset, 0 for none.
     pub(crate) fsinfo: u64,
+    /// The number formatting gave the volume.
+    pub(crate) serial: u32,
 }
 
 /// Largest directory: FAT's 65,536 entries, exFAT's 256 MiB.
@@ -339,6 +341,11 @@ impl<D: BlockDevice> Volume<D> {
 
     pub fn cluster_size(&self) -> u64 {
         1 << self.g.cluster_shift
+    }
+
+    /// The number formatting gave the volume: it stays when files change.
+    pub fn serial(&self) -> u32 {
+        self.g.serial
     }
 
     /// The block the volume starts at.
@@ -805,6 +812,7 @@ fn parse_fat(b: &[u8; BLOCK], base: u64) -> Option<Geometry> {
         copies: copies.min(4) as u8,
         stride: fat_len,
         fsinfo,
+        serial: le32(b, if kind == Kind::Fat32 { 67 } else { 39 }),
     };
     root_ok(&g).then_some(g)
 }
@@ -846,6 +854,7 @@ fn parse_exfat(b: &[u8; BLOCK], base: u64) -> Option<Geometry> {
         copies: 0,
         stride: 0,
         fsinfo: 0,
+        serial: le32(b, 100),
     };
     root_ok(&g).then_some(g)
 }

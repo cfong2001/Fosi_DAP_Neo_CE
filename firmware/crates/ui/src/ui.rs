@@ -80,6 +80,10 @@ pub enum Screen {
     /// The ways into the card's music: its artists, albums, genres and
     /// folders.
     Music,
+    /// The library as a city, which Music opens (`neo_city::town`). The
+    /// device draws it and has its keys.
+    #[cfg(feature = "city")]
+    City,
     Browse,
     Playlists,
     Settings,
@@ -151,10 +155,13 @@ pub enum SettingsItem {
     Gain,
     Balance,
     Crossfeed,
+    /// Another world for the city.
+    #[cfg(feature = "city")]
+    World,
     SelfCheck,
 }
 
-pub const SETTINGS: [SettingsItem; 17] = [
+pub const SETTINGS: [SettingsItem; 17 + cfg!(feature = "city") as usize] = [
     SettingsItem::Eq,
     SettingsItem::PlayMode,
     SettingsItem::Shortcuts,
@@ -171,6 +178,8 @@ pub const SETTINGS: [SettingsItem; 17] = [
     SettingsItem::Gain,
     SettingsItem::Balance,
     SettingsItem::Crossfeed,
+    #[cfg(feature = "city")]
+    SettingsItem::World,
     SettingsItem::SelfCheck,
 ];
 
@@ -452,6 +461,9 @@ const DEPTH: usize = 8;
 
 #[derive(Clone, Debug)]
 pub struct Ui {
+    /// Where a key pressed in the city goes.
+    #[cfg(feature = "city")]
+    goes: Option<Option<Screen>>,
     stack: [Level; DEPTH],
     depth: usize,
     /// Browse cursors of the folders above the one shown.
@@ -583,6 +595,8 @@ impl Ui {
     /// overlay.
     pub fn with_lists(now: u32, lists: ListsPart) -> Self {
         Self {
+            #[cfg(feature = "city")]
+            goes: None,
             stack: [Level::new(Screen::Home); DEPTH],
             depth: 1,
             folder_cursors: [0; DEPTH],
@@ -876,6 +890,12 @@ impl Ui {
     /// "browse". Now playing is in its own, "player".
     pub fn overlaid(&self) -> bool {
         self.screen() != Screen::NowPlaying
+    }
+
+    /// The library as a city, which the device draws.
+    #[cfg(feature = "city")]
+    pub fn city(&self) -> bool {
+        self.screen() == Screen::City
     }
 
     /// The library's lists, Settings and the queue, whose code is in the
@@ -1258,6 +1278,10 @@ impl Ui {
 
     /// The screen shows the spectrum: the firmware is to work it out.
     pub fn hears(&self, state: &AppState) -> bool {
+        #[cfg(feature = "city")]
+        if self.city() && !self.locked {
+            return state.playing.is_some();
+        }
         state.settings.visualizer
             && state.playing.is_some()
             && (self.locked || self.hidden && self.screen() == Screen::NowPlaying)
@@ -1281,6 +1305,10 @@ impl Ui {
     /// Call every frame: long presses, a mode's and focus mode's idle
     /// ends, the scroll clock's restart on a new track.
     pub fn tick(&mut self, now: u32, state: &AppState) -> Option<Command> {
+        #[cfg(feature = "city")]
+        if let Some(to) = self.goes.take() {
+            self.go(to, state, now);
+        }
         if matches!(self.screen(), Screen::Browse | Screen::Playlists) {
             let len = list_len(self.screen(), state);
             if len > 0 && usize::from(self.level().cursor) >= len {
@@ -1440,6 +1468,21 @@ impl Ui {
         if !matches!(input, Input::Press(Button::Ok)) {
             self.did = None;
         }
+        #[cfg(feature = "city")]
+        if self.screen() == Screen::City && !self.locked {
+            use neo_city::town::Key;
+            let key = match input {
+                Input::Wheel(steps) => Some(Key::Turn(steps)),
+                Input::Press(Button::Ok) => Some(Key::Ok),
+                Input::Press(Button::Power) => Some(Key::Mode),
+                Input::Press(Button::Back) | Input::Long(Button::Ok) => Some(Key::Back),
+                _ => None,
+            };
+            if let Some(key) = key {
+                self.from_player = false;
+                return Some(Command::City(key));
+            }
+        }
         let lists = match input {
             Input::Press(Button::Power) => true,
             Input::Press(Button::VolUp | Button::VolDown | Button::Ok) => self.mode == Mode::Add,
@@ -1548,6 +1591,13 @@ impl Ui {
             return None;
         }
         self.keep_place(state);
+        #[cfg(feature = "city")]
+        if screen == Screen::City {
+            // The song playing is in the city itself.
+            self.depth = 1;
+            self.turn_page(Side::Left, now);
+            return None;
+        }
         if state.playing.is_some() && !self.from_player {
             self.open_player(now);
         } else if screen != Screen::Home {
@@ -1728,6 +1778,35 @@ impl Ui {
         }
     }
 
+    /// The library as text, on the way in taken last.
+    fn open_music(&mut self, now: u32) {
+        self.push(Screen::Music, now);
+        self.set_cursor(self.way, MUSIC_ROWS, now);
+    }
+
+    /// Goes from the city to `to`, or out of it, at the next [`Ui::tick`].
+    #[cfg(feature = "city")]
+    pub fn from_city(&mut self, to: Option<Screen>) {
+        self.goes = Some(to);
+    }
+
+    /// The card can have no city: its library is text.
+    #[cfg(feature = "city")]
+    pub fn without_city(&mut self, now: u32) {
+        self.pop(now);
+        self.open_music(now);
+    }
+
+    #[cfg(feature = "city")]
+    fn go(&mut self, to: Option<Screen>, state: &AppState, now: u32) {
+        match to {
+            None => self.pop(now),
+            Some(Screen::Music) => self.open_music(now),
+            Some(Screen::Eq) => self.open_eq(state, now),
+            Some(screen) => self.push(screen, now),
+        }
+    }
+
     /// The EQ's preset list, on the row that plays.
     fn open_eq(&mut self, state: &AppState, now: u32) {
         self.push(Screen::Eq, now);
@@ -1749,9 +1828,14 @@ impl Ui {
                     }
                     None
                 }
+                #[cfg(feature = "city")]
                 HomeItem::Music => {
-                    self.push(Screen::Music, now);
-                    self.set_cursor(self.way, MUSIC_ROWS, now);
+                    self.push(Screen::City, now);
+                    None
+                }
+                #[cfg(not(feature = "city"))]
+                HomeItem::Music => {
+                    self.open_music(now);
                     None
                 }
                 HomeItem::Playlists => {
@@ -1771,6 +1855,9 @@ impl Ui {
                     None
                 }
             },
+            // Its keys never come here.
+            #[cfg(feature = "city")]
+            Screen::City => None,
             Screen::Music if cursor == MUSIC_ROWS - 1 => {
                 self.open_player(now);
                 Some(Command::ShuffleAll)
@@ -1862,6 +1949,11 @@ impl Ui {
                     None
                 }
                 SettingsItem::Crossfeed => Some(Command::SetCrossfeed(s.crossfeed.next())),
+                #[cfg(feature = "city")]
+                SettingsItem::World => {
+                    self.push(Screen::City, now);
+                    Some(Command::NewWorld)
+                }
                 SettingsItem::SelfCheck => {
                     self.push(Screen::SelfCheck, now);
                     Some(Command::SelfCheck)
@@ -2309,6 +2401,8 @@ pub fn list_len(screen: Screen, state: &AppState) -> usize {
     match screen {
         Screen::Home => HOME.len(),
         Screen::Music => MUSIC_ROWS,
+        #[cfg(feature = "city")]
+        Screen::City => 0,
         // An opened made list ends with the row that deletes it.
         Screen::Browse => {
             let len = state.library.len;

@@ -274,6 +274,11 @@ pub struct Look {
     /// been tapped into a mode. `taught words` (2): Find has also shown a
     /// song's words. `off` (0) where the file does not say.
     pub taught: u8,
+    /// `world N`: the number the city's world is made from, 0 for the one
+    /// the card was formatted with; `warmth N` and `rain N`, -100 to 100,
+    /// choose what its land is.
+    #[cfg(feature = "map")]
+    pub world: (u32, i8, i8),
 }
 
 impl Default for Look {
@@ -296,6 +301,8 @@ impl Default for Look {
             motion: true,
             visualizer: true,
             taught: 0,
+            #[cfg(feature = "map")]
+            world: (0, 0, 0),
         }
     }
 }
@@ -463,6 +470,12 @@ impl Settings {
                 "motion" => s.look.motion = on_off(value).unwrap_or(s.look.motion),
                 "visualizer" => s.look.visualizer = on_off(value).unwrap_or(s.look.visualizer),
                 "lyrics" => s.look.lyrics = on_off(value).unwrap_or(s.look.lyrics),
+                #[cfg(feature = "map")]
+                "world" => s.look.world.0 = int::<u32>(value).unwrap_or(0),
+                #[cfg(feature = "map")]
+                "warmth" => s.look.world.1 = int::<i8>(value).unwrap_or(0).clamp(-100, 100),
+                #[cfg(feature = "map")]
+                "rain" => s.look.world.2 = int::<i8>(value).unwrap_or(0).clamp(-100, 100),
                 "taught" => {
                     s.look.taught = match value {
                         "words" => 2,
@@ -641,6 +654,14 @@ impl Settings {
         ];
         for (key, value) in lines {
             w.line(key, value);
+        }
+        #[cfg(feature = "map")]
+        for (key, n) in [
+            ("world", l.world.0.into()),
+            ("warmth", l.world.1.into()),
+            ("rain", l.world.2.into()),
+        ] {
+            w.line(key, Value::Number(n));
         }
         w.line("bluetooth", Value::Text(on(l.bluetooth)));
         w.line(

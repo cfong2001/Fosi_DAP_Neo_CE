@@ -225,7 +225,17 @@ struct Head {
 }
 
 /// Header words in use.
+#[cfg(not(feature = "map"))]
 const WORDS: usize = 23;
+#[cfg(feature = "map")]
+const WORDS: usize = 24;
+/// The last of them: the small covers' region ends with the city's map.
+#[cfg(feature = "map")]
+const MAPPED: u32 = u32::from_le_bytes(*b"MAP1");
+/// Bytes of the map (`neo_city::plan`): room for that of the most tracks an
+/// index holds, about 5 MB.
+#[cfg(feature = "map")]
+pub const MAP_BYTES: u64 = 512 * 12_900;
 
 impl Head {
     fn lists_at(&self) -> usize {
@@ -267,6 +277,8 @@ impl Head {
             self.catalog[1] as u32,
             self.tiles[0] as u32,
             self.tiles[1] as u32,
+            #[cfg(feature = "map")]
+            MAPPED,
         ]
     }
 }
@@ -547,7 +559,17 @@ impl<'a> Index<'a> {
     /// The region of the albums' small covers (`neo_cover::thumb`), which
     /// the device reads and writes as it does the cover cache's.
     pub fn tiles(&self) -> Option<(u64, u64)> {
-        (self.h.tiles[1] > 0).then_some((self.h.tiles[0], self.h.tiles[1]))
+        let len = self.h.tiles[1];
+        #[cfg(feature = "map")]
+        let len = len.saturating_sub(MAP_BYTES);
+        (len > 0).then_some((self.h.tiles[0], len))
+    }
+
+    /// The city's map, which follows them.
+    #[cfg(feature = "map")]
+    pub fn map(&self) -> Option<u64> {
+        let [at, len] = self.h.tiles;
+        len.checked_sub(MAP_BYTES).map(|within| at + within)
     }
 
     /// The catalog's region (`crate::catalog`).
@@ -589,6 +611,18 @@ impl<'a> Index<'a> {
             .then(|| u32::from_le_bytes(w))
     }
 
+    /// The same with the day it was put on the card, a FAT date.
+    #[cfg(feature = "map")]
+    pub fn stamp(&self, card: &mut dyn Card, position: usize) -> Option<(u32, u16)> {
+        let mut w = [0u8; 6];
+        (position < self.tracks() && card.read(self.stamps_at(position) + 4, &mut w)).then(|| {
+            (
+                u32::from_le_bytes([w[0], w[1], w[2], w[3]]),
+                u16::from_le_bytes([w[4], w[5]]),
+            )
+        })
+    }
+
     /// The index, and the arena past its play order, which no one uses
     /// between two calls.
     pub fn with_spare(&mut self) -> (Index<'_>, &mut [u16]) {
@@ -603,6 +637,16 @@ impl<'a> Index<'a> {
         for &p in list {
             self.push_order(usize::from(p));
         }
+    }
+
+    /// The play order: what `fill` puts at the start of the arena past the
+    /// index, and how much that is; none leaves none. The rest of what it
+    /// gets is scratch.
+    pub fn set_order_with(&mut self, fill: impl FnOnce(&mut [u16]) -> Option<usize>) -> bool {
+        self.order = 0;
+        let songs = fill(self.with_spare().1);
+        self.order = songs.unwrap_or(0);
+        songs.is_some()
     }
 
     /// The play order: every song by its title, as `catalog` lists them.
@@ -1101,6 +1145,11 @@ impl<'a> Index<'a> {
             || tables > u64::from(w(13))
             || u64::from(w(13)) > size
         {
+            return None;
+        }
+        // Another interface's build left no room for the map.
+        #[cfg(feature = "map")]
+        if w(23) != MAPPED {
             return None;
         }
         // Kept only when the whole region lies in the file, past the heap's
@@ -2170,8 +2219,14 @@ pub fn marks_in(head: &[u8; HEAD_BYTES]) -> Option<(u64, u64)> {
 /// Where the small covers are in it, and their bytes, the same way.
 pub fn tiles_in(head: &[u8; HEAD_BYTES]) -> Option<(u64, u64)> {
     let w = |i: usize| word_of(head, i);
-    (w(0) == MAGIC && (6..=VERSION).contains(&w(1)) && w(22) > 0)
-        .then(|| (w(21).into(), w(22).into()))
+    let len = u64::from(w(22));
+    #[cfg(feature = "map")]
+    let len = if w(23) == MAPPED {
+        len.saturating_sub(MAP_BYTES)
+    } else {
+        len
+    };
+    (w(0) == MAGIC && (6..=VERSION).contains(&w(1)) && len > 0).then(|| (w(21).into(), len))
 }
 
 /// Bytes of an index file [`marks_in`] and [`tiles_in`] look at.

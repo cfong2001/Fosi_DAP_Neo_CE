@@ -122,6 +122,15 @@ fn seal(b: &mut [u8; 512], magic: u32) {
     b[4..8].copy_from_slice(&sum.to_le_bytes());
 }
 
+/// Gives `each` the identity and the plays of every record of a sector of
+/// the marks.
+pub fn each(block: &[u8; 512], each: &mut dyn FnMut(u32, u16)) {
+    if sound(block, MAGIC) {
+        let records = (0..SLOTS).map(|i| record(block, i));
+        records.filter(|&r| !free(r)).for_each(|r| each(r.0, r.2));
+    }
+}
+
 /// Record `i`: its identity, flags, plays and age. All zero for a free one.
 fn record(b: &[u8; 512], i: usize) -> (u32, u16, u16, u32) {
     let at = HEAD + RECORD * i;

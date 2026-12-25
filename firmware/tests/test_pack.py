@@ -104,12 +104,12 @@ class Refusals(unittest.TestCase):
         self.assertEqual(len(report['overlays']), 9)
         # The seven that fit, and the two that do not, where the loader looks.
         start, _ = pack.overlays.region(stock)
-        _, end = pack.ui_assets.region(stock)
+        _, end = pack.core1_programs.stock_region(stock)
         self.assertEqual(len(report['far']), 2)
         for (a, b), k in zip(report['far'], (7, 8)):
             self.assertEqual(image[a:b], bytes([k + 1] * size))
         reach = (FIRMWARE / 'device' / 'src' / 'overlay.rs').read_text()
-        self.assertIn(f'const REACH: u32 = {end:#X}'.replace('0XD', '0xD_')
+        self.assertIn(f'const REACH: u32 = {end:#X}'.replace('0X16', '0x16_')
                       + f' - {start:#X}'.replace('0X5', '0x5_'), reach)
         # A byte past them is refused, and so are more than fit.
         spoilt = bytearray(image)
@@ -120,6 +120,19 @@ class Refusals(unittest.TestCase):
             pack.pack(TEMPLATE, module(extra=extra), assets=assets)
         with self.assertRaisesRegex(pack.Refused, 'do not fit'):
             pack.pack(TEMPLATE, module(extra=extra[:9]))
+
+    def test_overlays_past_the_assets_go_after_the_programs(self):
+        size, far = 1000, [(5000, 7100), (9000, 10_000)]
+        linked = [(f'o{k}', bytes([k + 1] * size)) for k in range(5)]
+        blob, held = pack.overlays.build(linked, b'', 2500, far)
+        there = [(a, h) for (a, _), h in zip(far, held)]
+        report = pack.overlays.check_blob(blob, b'', there)
+        self.assertEqual(report['far'], [(5000, 6000), (6000, 7000), (9000, 10_000)])
+        self.assertEqual(held, [linked[2][1] + linked[3][1], linked[4][1]])
+        with self.assertRaisesRegex(pack.overlays.Bad, 'leaves the blob'):
+            pack.overlays.check_blob(blob, b'', there[:1])
+        with self.assertRaisesRegex(pack.overlays.Bad, 'do not fit.*100, 0 bytes left'):
+            pack.overlays.build(linked + [('o5', b'x')] * 1 + [('o6', bytes(size))], b'', 2500, far)
 
     def test_directory_is_version_2_and_holds_24(self):
         self.assertEqual(pack.overlays.VERSION, 2)
