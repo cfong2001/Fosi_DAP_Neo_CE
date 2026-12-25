@@ -11,7 +11,7 @@ The card has SONGS songs of ten kinds by sixty artists; a few have sound.
    shuffles. Holding OK goes back up, and from the map Home.
 2. Booted again on that card: the city is up at once, and the map's only
    blocks written are those of a song that was played. In a landmark, OK in
-   a room changes its setting.
+   a room changes its setting, and Back from a room's screen is to the room.
 
 Every frame takes under FRAME_MS, but for the one in which a setting goes to
 the card: the code's two halves are loaded for each and
@@ -123,6 +123,10 @@ class Player(tl.Player):
             Path(self.shots, f'{name}.png').write_bytes(panel.to_png(pixels))
         return len(set(pixels))
 
+    def words(self):
+        """The places of the white of the first line over a room."""
+        return {i for i, v in enumerate(self.frame()[256 * 240:276 * 240]) if v == 0xFFFF}
+
     def report(self):
         bss = bytes(self.board.uc.mem_read(self.board.bss[0], self.board.bss[1] - self.board.bss[0]))
         return struct.unpack_from('<11I', bss, bss.find(b'NEOPLAY1') + 8)
@@ -166,7 +170,7 @@ def first_time(raw):
     own = set(region(built))
     cfg = {tp.DATA + c - 2 for c in tw.chain(built, tw.root_files(built)[CFG][0])}
     assert log and log <= own | cfg, f'the city wrote blocks {sorted(log - own - cfg)[:8]}'
-    p.walk('above', 'press ok\nwait 900')
+    p.walk('above', 'press ok\nwait 1500')
     p.walk('artist', 'press ok\nwait 700')
     p.walk('song', 'press ok\nwait 700')
     p.do('press ok')
@@ -213,13 +217,27 @@ def again(raw, blocks, total):
     p.until(lambda: b'\nfocus off' in tw.read_file(p.card(), CFG), 4_500, 100)
     # Paused, and one of them waits for the card to have the setting.
     p.walk('changed', 'wait 100', most=FRAME_MS + 9)
+    # The room before it opens a screen, and Back from there is to the room.
+    p.do('wheel -1\nwait 900')
+    p.shot('door')
+    words = p.words()
+    p.do('press ok\nwait 500')
+    p.shot('inside')
+    p.frames()
+    p.laps(300)
+    assert not p.frames(), 'the city draws over the screen'
+    p.do('hold ok 800\nwait 1500')
+    p.shot('door_again')
+    assert p.words() == words, 'Back from a room was not to the room'
+    p.frames()
     p.do('hold ok 800\nwait 500')
     p.do('press power')
     p.until(lambda: p.report()[0] == 1, 1_500)
     p.walk('shuffled', 'wait 1200')
     assert p.underruns() == 0
     print(f'again: the city was up {ms} ms after OK, with no write; OK in a room of the White House turned focus '
-          f'mode off on the card; a tap of Power shuffled it and flew to the song; 0 underruns')
+          f'mode off on the card, and Back from another was to its room; a '
+          f'tap of Power shuffled it and flew to the song; 0 underruns')
 
 
 def crowded(raw):

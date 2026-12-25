@@ -93,6 +93,7 @@ pub extern "C" fn track(cover: i32, lyrics: i32, duration_ms: u32) {
         duration_ms,
         cover: usize::try_from(cover).ok(),
         lyrics: usize::try_from(lyrics).ok(),
+        genre: None,
     };
     run(|r| r.sim.add_track(path, track));
 }

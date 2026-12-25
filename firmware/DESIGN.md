@@ -518,21 +518,35 @@ A frame can still be late when the next track opens in the middle of a page's sl
 
 **One number.** The world comes from the number its card was formatted with (`Volume::serial`), so each card has its own and keeps it. `/NEOCE.CFG` can name another: `world 2026`, with `warmth` and `rain` from -100 to 100. `world 0` is the card's own. "New world" in the White House writes a new number. A song's building comes from its file, so it looks the same in every world.
 
-**The build.** `neo_city::build` writes the map once, in slices while music plays, into the last 13,465,600 bytes of the album grid's region in `/NEOCE.IDX`. It takes COVER's memory from the interface until it ends. The world is a square of 512 plots a side or more, by the number of songs, and 9,000 songs have 1,024. The steps, in order:
+**The build.** `neo_city::build` writes the map once, in slices while music plays, into the last 13,465,600 bytes of the album grid's region in `/NEOCE.IDX`. It takes COVER's memory from the interface until it ends. The world is a square of 512 plots a side for up to 2,300 songs, 1,024 for up to 16,500 and 2,048 for more. The steps, in order:
 
 1. Smooth noise gives a grid of 64 by 64 cells its land and hills (`land.rs`). Rain then finds its way to the sea and cuts valleys, and where much of it runs there is a river. Roads take the cheapest way between the places and join those that exist.
-2. Every song gets its place in each city. The way through a city is a Hilbert curve, so songs that follow each other in an order stand side by side, and a genre is one neighborhood.
-3. The world is written in tiles of 16 by 16 plots, in 6 scales, each half as fine as the one before. Four tiles that make a square follow each other on the card.
+2. Each city gets its streets, and a lot on one of them for every song (`streets.rs`, below).
+3. Every song goes to its place in each city's order.
+4. The world is written in tiles of 16 by 16 plots, in 6 scales, each half as fine as the one before. Four tiles that make a square follow each other on the card.
 
-**Cost of the build.** A write command holds the card about 2 ms however little it brings, so tiles go 32 to a command and tables 8 sectors to a command, and the wider scales are made in memory. On the emulated player the map of 600 songs is on the card 1.4 s after OK. It took more than 6 s with a command for each sector.
+**Streets.** No city has a grid. Its streets are a graph drawn as [Worldsmith](https://zero.re/worldsmith/roadnet/) draws a country's roads:
 
-**The drawing.** `neo_city::maps` holds three windows of tiles around the eye, each at a scale twice as wide as the one inside it. `neo_plate` draws them in upright tiles of 12 columns, each column from the bottom of the screen up, and has no frame buffer. What lies behind something drawn costs nothing. A building near the eye gets a shape of 4 by 4 parts from its seed as a ray meets it.
+- Junctions spread from the middle, 11 to 32 plots apart on the avenues, by the size of the city, and 8 on the side streets, or 10 in a city of more than 12,000 songs.
+- Each is joined to the near ones, straight on where it can be. No street crosses another, no two meet at less than 60 degrees, and a junction has four at most.
+- Avenues then bend a little between their ends, and side streets start from them.
+- Houses stand in two rows on both sides of each street, three rows in a city of more than 12,000 songs, and face it. The streets are taken in the order of a Hilbert curve over the city, so songs that follow each other in an order are neighbors, and a genre is one neighborhood. The lots furthest out are left until there is one for each song, and trees and lawns take the rest.
+
+The layout needs no library, so it is done while the land is, and stays when songs move. A test draws cities of 1 to 36,000 songs and checks the crossings and the corners. Another checks that each song has a lot of its own.
+
+**Cost of the build.** A write command holds the card about 2 ms however little it brings, so tiles go 32 to a command and tables 8 sectors to a command, and the wider scales are made in memory. On the emulated player the map of 600 songs is on the card 1.6 s after OK. It took more than 6 s with a command for each sector.
+
+**The drawing.** `neo_city::maps` holds three windows of tiles around the eye, each at a scale twice as wide as the one inside it. `neo_plate` draws them in upright tiles of 12 columns, each column from the bottom of the screen up, and has no frame buffer. What lies behind something drawn costs nothing. A building near the eye gets a shape of 4 by 4 parts from its seed as a ray meets it. Buildings and streets turn in steps of 11.25 degrees (`WAYS`), and a street is a strip across the plots it passes, with its lane line and moving lights. Walls are lighter toward the sun. While a song plays, each building's height follows one band of the spectrum, bass near the song and treble further out.
 
 **Core 1 draws too.** A decoder sleeps most of the time, so the programs of this build draw a tile of the city where they would sleep (`core1/hand`, `neo_plate::hand`, and "Work lent by core 0" in `core1/ABI.md`). Core 0 copies the frame into the RAM that the program leaves, puts the words over the tiles that come back and sends them to the panel. It draws from the other end meanwhile, and draws all of them when the program leaves no room (Vorbis, Opus, WMA and AAC) or core 1 does not go on. The panel's bus takes 10.45 ms for a frame at 205.7 MHz and 22.4 ms at the 96 MHz of a paused player.
 
 **Frames in each format.** On the emulated player a frame of the city takes 12.6 to 13.8 ms with core 1 drawing, and 18.3 to 18.9 ms for the four formats that core 0 draws alone. A new song costs one longer frame, since its program is loaded and its sound buffered before the picture goes on: 14 to 50 ms, and 78 ms before a Vorbis song. `tests/test_city_formats.py` plays all ten and checks that none has an underrun.
 
-**Overlays.** `land` (13,964 bytes) makes the land and says where a song that was played has its buildings, `map` (13,716) writes the map, `town` (15,719) moves the eye and reads the tiles, `city` (17,443) draws a frame, and `hand` (10,964) holds core 1's code and puts it in place. Every frame loads `town` and `city`.
+**Overlays.** `land` (12,712 bytes) makes the land and says where a song that was played has its buildings, `streets` (7,920) lays out the cities, `map` (11,188) writes the map, `town` (16,635) moves the eye, reads the tiles and has the words, `city` (17,480) draws a frame, and `hand` (11,932) holds core 1's code and puts it in place. Every frame loads `town` and `city`.
+
+**Where one stood.** Another screen has the town's memory while it shows, so `City::within` keeps a `Place`: the level, the place on the map, the neighborhood and the song or the room. `Town::resume` goes back there, and `Town::follow` then finds the song playing. A list that no longer has that song gives way to the genres' city.
+
+**At the edges.** A build first marks the map on the card as not whole, so a power cut or a failed write in any step means a new build. It has memory for 4,258 albums. The songs of any further albums stand with those that have no album. A shuffle reads the whole genres' city, 313 sectors for 20,000 songs. So it goes past the play order there is, outside the engine lock, and `Library::ordered` then moves it down in one step. Where the arena has no room for two orders, which takes more than about 25,000 songs, the shuffle has as many songs as fit. A failed read leaves a neighborhood empty until the next key, and a test presses 20,000 keys on a card that fails one read of six. A library with no songs has no city.
 
 **The landmarks.** `neo_city::marks` draws them and says where their rooms are. `neo_ui::rooms` says what each room is: a row of Settings, or a screen of the library. OK in a room runs the same code as OK on the row, and `crates/ui/tests/ui.rs` checks that for every row.
 
@@ -546,7 +560,7 @@ After any of these, or a change to the land, raise the number in `MAGIC` (`crate
 
 ### The city as a page
 
-`crates/city-web` runs the same crates in a browser with a card in memory. Its first comment says how to build it. `cargo test -p neo-ui --features city --test ui a_room` runs the test of the rooms. The rest of that crate's tests are for the image without the city.
+`crates/city-web` runs the same crates in a browser with a card in memory. Its first comment says how to build it. The page has the player's keys and gives them to `neo_ui` as they are, so a hold, the volume, Add and the lock are the player's own. It reads a visitor's files with `neo_tags`. `cargo test -p neo-ui --features city --test ui a_room` runs the test of the rooms. The rest of that crate's tests are for the image without the city.
 
 ## The guard
 

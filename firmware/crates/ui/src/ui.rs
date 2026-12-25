@@ -1832,6 +1832,12 @@ impl Ui {
             Goes::Room(mark, n) => match INSIDE[usize::from(mark)][usize::from(n)] {
                 Room::Set(item) => return self.set(item, state, now),
                 Room::Go(Screen::Music) => self.open_music(now),
+                // Every song, as OK on Music's row of them opens it.
+                Room::Go(Screen::Browse) => {
+                    self.way = Tag::ALL.iter().position(|&t| t == Tag::Song).unwrap_or(0) as u16;
+                    self.open_music(now);
+                    return self.activate(state, now);
+                }
                 Room::Go(Screen::NowPlaying) if state.playing.is_none() => {}
                 Room::Go(screen) => self.push(screen, now),
             },

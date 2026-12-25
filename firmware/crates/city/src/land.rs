@@ -17,6 +17,7 @@
 use crate::biomes::{self, FARMS};
 use crate::plan::{AREAS, CITIES, LISTS, Plan, TILE, root};
 use crate::plate::Lot;
+use crate::streets::{KERB, beside, long, way};
 use crate::{Disk, hash};
 
 /// The cells.
@@ -699,14 +700,18 @@ pub fn paint(plan: &Plan, cells: &[u16], (tx, tz): (i32, i32), lots: &mut [Lot; 
 /// Draws a curve from the first point to the last, drawn to the middle one,
 /// in 16ths of a lot.
 fn curve(p: [[i32; 2]; 3], road: bool, size: usize, lots: &mut [Lot; 256]) {
-    let long = |a: [i32; 2], b: [i32; 2]| (a[0] - b[0]).abs().max((a[1] - b[1]).abs());
-    let n = (long(p[0], p[1]) + long(p[1], p[2])) / 10 + 1;
+    let apart = |a: [i32; 2], b: [i32; 2]| (a[0] - b[0]).abs().max((a[1] - b[1]).abs());
+    let n = (apart(p[0], p[1]) + apart(p[1], p[2])) / 10 + 1;
     let at = |t: i32| {
         let s = n - t;
         [0, 1].map(|i| (p[0][i] * s * s + 2 * p[1][i] * s * t + p[2][i] * t * t) / (n * n))
     };
-    // A river's half width; a road is a lot wide, a lane too.
-    let r = if road { 0 } else { [6, 14, 24][size - 1] };
+    // A river's half width; a lane is a lot wide.
+    let r = match (road, size) {
+        (true, 1) => 0,
+        (true, _) => KERB,
+        _ => [6, 14, 24][size - 1],
+    };
     // It stays between its points.
     let off = |i: usize| p.iter().all(|p| p[i] + r < 0) || p.iter().all(|p| p[i] - r >= 16 * TILE);
     if off(0) || off(1) {
@@ -715,7 +720,12 @@ fn curve(p: [[i32; 2]; 3], road: bool, size: usize, lots: &mut [Lot; 256]) {
     let mut last = at(0);
     for t in 0..=n {
         let [x, z] = at(t);
-        let along_x = (x - last[0]).abs() >= (z - last[1]).abs();
+        let d = [x - last[0], z - last[1]];
+        let (k, far) = if road {
+            (way(d), long(d).max(1))
+        } else {
+            (0, 1)
+        };
         last = [x, z];
         for lz in (z - r) >> 4..=(z + r) >> 4 {
             for lx in (x - r) >> 4..=(x + r) >> 4 {
@@ -724,11 +734,18 @@ fn curve(p: [[i32; 2]; 3], road: bool, size: usize, lots: &mut [Lot; 256]) {
                 }
                 let lot = &mut lots[(lz * TILE + lx) as usize];
                 let up = lot.up();
-                *lot = match (road, size) {
-                    (false, _) => Lot::land(Lot::SHALLOW, up),
-                    (_, 1) if *lot != Lot::WATER => Lot::land(Lot::SAND, up),
-                    _ => Lot::road(along_x, if along_x { lx } else { lz }),
-                };
+                if size == 1 && road && *lot != Lot::WATER {
+                    *lot = Lot::land(Lot::SAND, up);
+                } else if !road {
+                    *lot = Lot::land(Lot::SHALLOW, up);
+                } else {
+                    // How far to its side the road passes the lot's middle.
+                    let c = [lx * 16 + 8 - x, lz * 16 + 8 - z];
+                    let off = beside(k, d, far, c);
+                    if off.abs() < KERB.min(lot.off()) {
+                        *lot = Lot::street(k, off);
+                    }
+                }
             }
         }
     }

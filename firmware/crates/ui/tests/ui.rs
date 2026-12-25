@@ -1912,6 +1912,10 @@ fn a_room_does_what_its_row_does() {
                     assert!(did.is_some() || !settings, "{item:?} does nothing");
                     rooms.push(item);
                 }
+                Room::Go(Screen::Browse) => {
+                    assert_eq!(did, Some(Command::OpenTags(Tag::Song)));
+                    assert_eq!(ui.screen(), Screen::Browse);
+                }
                 Room::Go(screen) => assert_eq!((did, ui.screen()), (None, screen)),
             }
         }

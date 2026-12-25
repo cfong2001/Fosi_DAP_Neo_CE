@@ -14,7 +14,8 @@
 //!
 //! A build has all before `Here` for its tables.
 //!
-//! Three overlays share the work. "map" opens the map and builds it. "town"
+//! Five overlays share the work. "land" opens the map, and builds it with
+//! "streets" and "map". "town"
 //! has the keys, the next song and the eye's way over the map, and "city"
 //! draws what the eye sees: a frame takes these two in turn.
 
@@ -75,6 +76,8 @@ enum Stage {
     Map,
     /// The land is being made, then what stands on it.
     Land,
+    /// Its streets.
+    Streets,
     Build,
     /// It is whole.
     Enter,
@@ -86,8 +89,8 @@ pub struct City {
     stage: Stage,
     /// The place in the play order it follows, and the song there.
     song: Option<(usize, usize)>,
-    /// One was among its streets when it was last left.
-    within: bool,
+    /// Where one stood when it was last left.
+    within: Option<town::Place>,
     /// The song that was played, and the next city it grows in.
     grows: Option<(u16, u8)>,
     told: u32,
@@ -102,7 +105,7 @@ impl City {
     pub const OFF: City = City {
         stage: Stage::Off,
         song: None,
-        within: false,
+        within: None,
         grows: None,
         told: 0,
     };
@@ -112,7 +115,7 @@ impl City {
         if self.stage != Stage::Off {
             self.stage = Stage::Lists(0);
         }
-        self.within = false;
+        self.within = None;
     }
 }
 
@@ -320,12 +323,37 @@ struct MapTable {
     build: fn(u32) -> Stage,
 }
 
+crate::overlay! {
+    /// The cities' streets, as they are laid out.
+    static STREETS: StreetsTable = "streets", StreetsTable { build: lay };
+}
+
+struct StreetsTable {
+    build: fn(u32) -> Stage,
+}
+
+/// Which part of the code goes on with a build.
+#[inline(always)]
+fn next(build: &Build) -> Stage {
+    if build.on_land() {
+        Stage::Land
+    } else if build.on_streets() {
+        Stage::Streets
+    } else {
+        Stage::Build
+    }
+}
+
 /// Looks at the card's map: whole, or what there is to build.
 fn open(_: u32) -> Stage {
     let (_, here) = parts();
     let Some(mut lib) = Lib::new(Some(&here.lists)) else {
         return Stage::Off;
     };
+    // No song, no city: the lists say so.
+    if Source::songs(&lib) == 0 {
+        return Stage::Off;
+    }
     let build = match read_head(&mut lib) {
         Some(head) => {
             here.head.write(head);
@@ -366,20 +394,32 @@ fn building<'a>(
 
 /// [`build`] while it is at the land.
 fn earth(now: u32) -> Stage {
+    ground(now, Build::on_land, Build::earth)
+}
+
+/// [`build`] while it is at the streets.
+fn lay(now: u32) -> Stage {
+    ground(now, Build::on_streets, Build::lay)
+}
+
+/// A slice of steps that need nothing of the library.
+#[inline(always)]
+fn ground(
+    now: u32,
+    on: fn(&Build) -> bool,
+    step: fn(&mut Build, &mut dyn Disk, &mut [u16]) -> Step,
+) -> Stage {
     let (before, here) = parts();
     let (Some(mut disk), Some((build, words))) = (Lib::new(None), building(before, &mut here.what))
     else {
         return Stage::Off;
     };
-    while build.on_land() {
-        if build.earth(&mut disk, words) == Step::Failed {
+    while on(build) && now_ms().wrapping_sub(now) < SLICE_MS {
+        if step(build, &mut disk, words) == Step::Failed {
             return Stage::Off;
         }
-        if now_ms().wrapping_sub(now) >= SLICE_MS {
-            return Stage::Land;
-        }
     }
-    Stage::Build
+    next(build)
 }
 
 /// Goes on with the build that [`open`] began, for a slice from `now` on.
@@ -393,7 +433,7 @@ fn build(now: u32) -> Stage {
     let Some((build, words)) = building(before, &mut here.what) else {
         return Stage::Off;
     };
-    while !build.on_land() {
+    while next(build) == Stage::Build {
         match build.step(&mut source, &mut disk, words) {
             Step::Working if now_ms().wrapping_sub(now) < SLICE_MS => {}
             Step::Working => return Stage::Build,
@@ -409,7 +449,7 @@ fn build(now: u32) -> Stage {
             Step::Failed => return Stage::Off,
         }
     }
-    Stage::Land
+    next(build)
 }
 
 #[inline(always)]
@@ -435,11 +475,14 @@ fn read_head(lib: &mut Lib) -> Option<Head> {
     Head::read(lib).filter(|h| h.stamp == stamp && h.songs as usize == songs)
 }
 
+/// Now, the music's levels while it is heard, and what goes over the city.
+type Go = for<'a> fn(u32, Option<&[u8; neo_city::plate::BANDS]>, &mut Scene<'a>, &AppState<'a>);
+
 struct TownTable {
     enter: fn(&mut City, u32),
     follow: fn(&City, u32),
-    go: fn(u32, Option<&[u8; neo_city::plate::BANDS]>),
-    key: fn(Key, u32) -> Act,
+    go: Go,
+    key: fn(&mut City, Key, u32) -> Act,
     shuffle: fn(u32) -> Option<usize>,
 }
 
@@ -487,12 +530,10 @@ fn enter(city: &mut City, now: u32) {
     };
     town.enter(&mut lib);
     city.stage = Stage::Town;
-    if city.song.is_some() {
-        follow_song(city, town, &mut lib, now);
-        if city.within {
-            town.find(&mut lib);
-        }
+    if let Some(place) = city.within {
+        town.resume(place, city.song.is_some(), &mut lib);
     }
+    follow_song(city, town, &mut lib, now);
 }
 
 /// Another song plays, or this one in another order.
@@ -516,8 +557,14 @@ fn follow_song(city: &City, town: &mut Town, lib: &mut Lib, now: u32) {
     }
 }
 
-/// Moves the eye and the lights on to `now`, and reads what it comes to see.
-fn go(now: u32, levels: Option<&[u8; neo_city::plate::BANDS]>) {
+/// Moves the eye and the lights on to `now`, reads what it comes to see, and
+/// has the words there.
+fn go<'a>(
+    now: u32,
+    levels: Option<&[u8; neo_city::plate::BANDS]>,
+    scene: &mut Scene<'a>,
+    state: &AppState<'a>,
+) {
     let (before, here) = parts();
     // SAFETY: called in `Stage::Town` alone; LOTS lots of any value, and
     // WORK as bytes: no cover decodes while the city has COVER, and the last
@@ -531,17 +578,22 @@ fn go(now: u32, levels: Option<&[u8; neo_city::plate::BANDS]>) {
     };
     if let (What::Town(town), Some(mut lib)) = (what, Lib::new(Some(&here.lists))) {
         town.frame(&Now { now, levels }, &mut lib, lots, buffer);
+        words(scene, town, state);
     }
 }
 
-fn key(key: Key, now: u32) -> Act {
+fn key(city: &mut City, key: Key, now: u32) -> Act {
     let (_, here) = parts();
     let Some(mut lib) = Lib::new(Some(&here.lists)) else {
         return Act::Home;
     };
     // SAFETY: `View::city_key` calls this in `Stage::Town` alone.
     match unsafe { here.what.assume_init_mut() } {
-        What::Town(town) => town.key(key, now, &mut lib),
+        What::Town(town) => {
+            let act = town.key(key, now, &mut lib);
+            city.within = Some(town.place());
+            act
+        }
         What::Build(_) => Act::Home,
     }
 }
@@ -576,7 +628,9 @@ fn touch(city: &mut City) {
     }
 }
 
-/// Puts the play order as a shuffle by neighborhood. Inside the engine lock.
+/// Puts a shuffle by neighborhood past the play order, for
+/// [`library::ordered`]: how many songs. A large library is hundreds of reads,
+/// so outside the engine lock. Of one too large for two orders it is a part.
 fn shuffle(seed: u32) -> Option<usize> {
     let (_, here) = parts();
     let mut lib = Lib::new(Some(&here.lists))?;
@@ -584,16 +638,13 @@ fn shuffle(seed: u32) -> Option<usize> {
     let What::Town(Town { plan, head, .. }) = (unsafe { here.what.assume_init_ref() }) else {
         return None;
     };
-    let songs = plan.songs as usize;
-    let library = library::get_mut();
-    let filled = library.fill_order(|spare| {
-        let (out, scratch) = spare.split_at_mut_checked(songs)?;
-        if scratch.is_empty() {
-            return None;
-        }
-        town::shuffle(&mut lib, plan, head, seed, scratch, out)
-    });
-    filled.then_some(0)
+    let spare = library::get_mut().spare();
+    let songs = (plan.songs as usize).min(spare.len() / 4 * 3);
+    let (out, scratch) = spare.split_at_mut(songs);
+    if scratch.is_empty() {
+        return None;
+    }
+    town::shuffle(&mut lib, plan, head, seed, scratch, out)
 }
 
 struct CityTable {
@@ -639,7 +690,6 @@ fn frame<'a>(
             &mut *(*WORK.0.get()).as_mut_ptr(),
         )
     };
-    scene.clear();
     // SAFETY: the caller's `ready` says a build or a town is there.
     let what = ready.then(|| unsafe { here.what.assume_init_mut() });
     let seen = match what {
@@ -647,7 +697,11 @@ fn frame<'a>(
             let town = &*town;
             let seen = town.scene(lots);
             plate.start(&seen.0, &seen.1, &seen.2);
-            words(scene, town, state, now);
+            // Its string would leave with the overlay the other words are of.
+            if town.says(now) {
+                scene.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
+                line(scene, 12, Label::Str(town::EMPTY), Face::Body, BRIGHT);
+            }
             Some(seen)
         }
         what => {
@@ -787,9 +841,10 @@ const SOFT: u16 = 0xAD55;
 const FAINT: u16 = 0x8410;
 
 /// What stands over the city: the places' names on the map, where one is,
-/// and of the song playing how far it is.
+/// and of the song playing how far it is. No string of its own, which would
+/// leave with the overlay.
 #[inline(never)]
-fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>, now: u32) {
+fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>) {
     for &(area, x, y) in town.signs() {
         let area = usize::from(area);
         let at = town.area() == area;
@@ -862,10 +917,6 @@ fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>, n
             }
         }
     }
-    if town.says(now) {
-        scene.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
-        line(scene, 12, Label::Str(town::EMPTY), Face::Body, BRIGHT);
-    }
 }
 
 impl View {
@@ -878,11 +929,6 @@ impl View {
             LAND.call(|t| (t.touch)(city));
         }
         if !on {
-            if city.stage == Stage::Town {
-                // SAFETY: the stage says a town is there.
-                let what = unsafe { parts().1.what.assume_init_ref() };
-                city.within = matches!(what, What::Town(t) if t.at() != At::Map);
-            }
             (city.stage, city.song) = (Stage::Off, None);
             return false;
         }
@@ -920,6 +966,7 @@ impl View {
             Stage::Town => Some(()),
             Stage::Enter => TOWN.call(|t| (t.enter)(city, now)),
             Stage::Land => LAND.call(|t| city.stage = (t.build)(now)),
+            Stage::Streets => STREETS.call(|t| city.stage = (t.build)(now)),
             Stage::Build => MAP.call(|t| city.stage = (t.build)(now)),
             _ => LAND.call(|t| city.stage = (t.open)(now)),
         };
@@ -938,19 +985,22 @@ impl View {
     /// A key of the city, and what it asks of the player.
     #[inline(never)]
     pub(super) fn city_key(&mut self, key: Key, now: u32) {
+        // No town yet: Back alone does something.
         let act = if self.m.city.stage == Stage::Town {
-            TOWN.call(|t| (t.key)(key, now)).unwrap_or(Act::Home)
-        } else if key == Key::Back {
-            Act::Home
+            TOWN.call(|t| (t.key)(&mut self.m.city, key, now))
         } else {
-            Act::None
-        };
+            (key != Key::Back).then_some(Act::None)
+        }
+        .unwrap_or(Act::Home);
         let seed = self.next_seed();
+        let goes = match act {
+            Act::Room(mark, n) => Goes::Room(mark, n),
+            Act::Player => Goes::Player,
+            _ => Goes::Out,
+        };
         match act {
             Act::None => {}
-            Act::Home => self.ui.from_city(Goes::Out),
-            Act::Room(mark, n) => self.ui.from_city(Goes::Room(mark, n)),
-            Act::Player => self.ui.from_city(Goes::Player),
+            Act::Home | Act::Room(..) | Act::Player => self.ui.from_city(goes),
             Act::Toggle => crate::with_player(|p| self.apply(Command::TogglePause, p)),
             Act::Skip(n) => {
                 let cmd = if n > 0 { Command::Next } else { Command::Prev };
@@ -963,16 +1013,14 @@ impl View {
                 library::open_list(auto(list));
                 crate::with_player(|p| start(p, library::play_list(auto(list), row.into(), seed)));
             }
-            Act::Shuffle => crate::with_player(|p| {
-                if TOWN.call(|t| (t.shuffle)(seed)).flatten().is_some() {
-                    let library = library::get_mut();
-                    library.settings.scope = neo_playback::settings::ScopeKind::Songs;
-                    library.settings.shuffle = true;
-                    library.settings.repeat = Repeat::All;
-                    p.set_repeat(Repeat::All);
-                    start(p, library::ordered());
+            Act::Shuffle => {
+                if let Some(songs) = TOWN.call(|t| (t.shuffle)(seed)).flatten() {
+                    crate::with_player(|p| {
+                        p.set_repeat(Repeat::All);
+                        start(p, library::ordered(songs));
+                    });
                 }
-            }),
+            }
         }
         if matches!(act, Act::Play(_) | Act::PlayList(..) | Act::Shuffle) {
             crate::settings_changed();
@@ -1006,10 +1054,11 @@ pub fn paint<'a>(
     levels: &[u8; neo_city::plate::BANDS],
     out: (&mut Board, &neo_hal::panel::Panel),
 ) -> bool {
+    scene.clear();
     let heard = state.playing.as_ref().is_some_and(|p| p.playing);
     let ready = matches!(
         city.stage,
-        Stage::Land | Stage::Build | Stage::Enter | Stage::Town
+        Stage::Land | Stage::Streets | Stage::Build | Stage::Enter | Stage::Town
     );
     if city.stage == Stage::Town {
         // SAFETY: the stage says a town is there.
@@ -1019,7 +1068,7 @@ pub fn paint<'a>(
         {
             super::BROWSE.call(|t| (t.room)(state, town));
         }
-        TOWN.call(|t| (t.go)(now, heard.then_some(levels)));
+        TOWN.call(|t| (t.go)(now, heard.then_some(levels), scene, state));
     }
     let drawn = CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready));
     #[cfg(neo_hand)]

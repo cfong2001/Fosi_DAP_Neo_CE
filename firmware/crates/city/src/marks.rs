@@ -30,7 +30,7 @@ pub const NAMES: [&str; LANDMARKS] = [
 /// Where the rooms are, in lots from the drawing's corner. The eye looks
 /// from the first row's side.
 const ROOMS: [&[(u8, u8)]; LANDMARKS] = [
-    &[(2, 1), (6, 1), (10, 1), (6, 4)],
+    &[(2, 1), (4, 2), (6, 1), (8, 2), (10, 1)],
     &[(1, 2), (3, 2), (5, 2), (7, 2), (9, 2), (11, 2)],
     &[(4, 3)],
     &[(4, 3), (4, 1)],
@@ -46,6 +46,9 @@ const ROOMS: [&[(u8, u8)]; LANDMARKS] = [
         (12, 4),
     ],
 ];
+
+/// The colour of each one's rooms, so that they stand out of its walls.
+const DOORS_HUE: [u8; LANDMARKS] = [4, 4, 1, 13, 6];
 
 struct Shape {
     wide: i32,
@@ -128,7 +131,7 @@ const fn corner(shape: &Shape) -> (i32, i32) {
 }
 
 const fn wall(hue: u8, floors: i32) -> Option<Lot> {
-    Some(Lot::new(hue, floors, 9).alight(true))
+    Some(Lot::new(hue, floors, 1).alight(true))
 }
 
 /// What a landmark has at `x` and `z` of its slot.
@@ -144,11 +147,20 @@ pub const fn lot(mark: usize, (x, z): (i32, i32)) -> Option<Lot> {
         return None;
     }
     let c = shape.rows[at];
+    // A room's block has a colour of its own.
+    let mut hues = shape.hues;
+    let mut n = 0;
+    while n < ROOMS[mark].len() {
+        if ROOMS[mark][n].0 as i32 == x && ROOMS[mark][n].1 as i32 == z {
+            hues = [DOORS_HUE[mark]; 2];
+        }
+        n += 1;
+    }
     match c {
-        b'1'..=b'9' => wall(shape.hues[0], 8 + 2 * (c - b'0') as i32),
-        b'a'..=b'i' => wall(shape.hues[1], 8 + 2 * (c - b'a' + 1) as i32),
-        b'T' => wall(shape.hues[1], Lot::MOST),
-        b'-' => wall(shape.hues[0], 4),
+        b'1'..=b'9' => wall(hues[0], 8 + 2 * (c - b'0') as i32),
+        b'a'..=b'i' => wall(hues[1], 8 + 2 * (c - b'a' + 1) as i32),
+        b'T' => wall(hues[1], Lot::MOST),
+        b'-' => wall(hues[0], 4),
         b',' => Some(Lot::land(Lot::GRASS, 0)),
         b';' => Some(Lot::land(Lot::BLOSSOM, 1)),
         b'_' => Some(Lot::land(Lot::SAND, 0)),

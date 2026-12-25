@@ -21,7 +21,9 @@ pub const LOT: i32 = 1_024;
 pub(crate) const FLOOR: i32 = 150;
 pub(crate) const PANE: i32 = 146;
 /// How high the loudest sound lifts a house.
-pub(crate) const BAR: i32 = 2 * LOT;
+pub(crate) const BAR: i32 = 5 * LOT / 2;
+/// So many lots along the streets, as a power of two, hear the same moment.
+pub(crate) const STREET: u32 = 2;
 /// Shades of haze.
 pub(crate) const HAZE: usize = 16;
 /// From here on a block of 2 by 2 lots is drawn as one: 50 lots off.
@@ -30,7 +32,8 @@ pub(crate) const FAR: i32 = 50 * LOT * 256 / FOCAL;
 pub const HUES: usize = 16;
 
 /// What stands on a lot: a building with its floors, its neighborhood's
-/// colour, whether it is alight, and its shape from the seed of its sound.
+/// colour, whether it is alight, its design from the seed of its sound, and the
+/// way it faces.
 /// Without floors it is ground, water, a road, or land with its height in
 /// place of the seed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,7 +71,7 @@ impl Lot {
     pub const CRYSTAL: u8 = 29;
     pub const FIELD: u8 = 30;
     pub const WHEAT: u8 = 31;
-    /// With more it is a tower, and fills its lot.
+    /// With more it is a tower.
     pub(crate) const LOW: i32 = 8;
 
     pub const fn new(hue: u8, floors: i32, seed: u8) -> Lot {
@@ -96,9 +99,35 @@ impl Lot {
         self.0
     }
 
-    /// A road along x or z, its lights running on through the phases 0 to 7.
-    pub const fn road(along_x: bool, phase: i32) -> Lot {
-        Lot((along_x as u16) << 10 | (8 | phase as u16 & 7) << 5)
+    /// A street that goes `way` of [`crate::WAYS`], its middle `off` 16ths of a
+    /// lot to the side of the lot's, -16 to 15.
+    #[inline(always)]
+    pub const fn street(way: usize, off: i32) -> Lot {
+        let of = (way as u16 & 15) << 5 | (off + 16) as u16 & 31;
+        Lot((of >> 3) << 10 | (8 | of & 7) << 5)
+    }
+
+    /// The way of a street, and how far off it is.
+    #[inline(always)]
+    pub(crate) const fn runs(self) -> (usize, i32) {
+        let of = (self.0 >> 10) << 3 | self.0 >> 5 & 7;
+        ((of >> 5) as usize, (of & 31) as i32 - 16)
+    }
+
+    /// How far a street's middle is off the lot's; far, if it is none.
+    #[inline(always)]
+    pub const fn off(self) -> i32 {
+        if self.is_road() {
+            self.runs().1.abs()
+        } else {
+            99
+        }
+    }
+
+    /// Whether most of the lot is a street.
+    #[inline(always)]
+    pub(crate) const fn is_street(self) -> bool {
+        self.off() <= 8
     }
 
     /// Land of a kind, `up` floors high.
@@ -114,6 +143,12 @@ impl Lot {
 
     pub const fn is_road(self) -> bool {
         self.0 & 31 == 0 && matches!(self.kind(), 8..=15)
+    }
+
+    /// Its worth on the map as a number: alight, then floors, then height.
+    #[inline(always)]
+    const fn worth(self) -> i32 {
+        (self.is_alight() as i32) << 16 | self.floors() << 8 | self.up()
     }
 
     /// Which kind of land.
@@ -160,63 +195,60 @@ impl Lot {
         (self.0 >> 10) as u32
     }
 
-    /// Which of the shapes it has along x and along z.
+    /// The way a building faces: its walls go along it and square to it.
     #[inline(always)]
-    pub(crate) const fn shape(self) -> [usize; 2] {
-        if self.floors() > Self::LOW || self.floors() == 0 {
-            [4, 4]
+    pub(crate) const fn faces(self) -> usize {
+        (self.0 >> 13) as usize
+    }
+
+    /// Which of 8 designs a building has.
+    #[inline(always)]
+    pub(crate) const fn design(self) -> u32 {
+        (self.0 >> 10 & 7) as u32
+    }
+
+    /// Half its walls along the way it faces, and across.
+    #[inline(always)]
+    pub(crate) const fn half(self) -> [i32; 2] {
+        if self.floors() > Self::LOW {
+            [360, 360]
         } else {
-            [(self.0 >> 10 & 3) as usize, (self.0 >> 12 & 3) as usize]
+            HALVES[(self.design() & 3) as usize]
         }
     }
 }
 
-/// The land under the moon, by its kinds.
+/// The land by day, by its kinds.
 pub const LAND: [Rgb; 32] = {
     let mut of = [[0; 3]; 32];
-    of[Lot::SHALLOW as usize] = [28, 108, 140];
-    of[Lot::SAND as usize] = [206, 186, 128];
-    of[Lot::GRASS as usize] = [78, 138, 74];
-    of[Lot::WOOD as usize] = [34, 92, 54];
-    of[Lot::ROCK as usize] = [126, 120, 134];
-    of[Lot::SNOW as usize] = [226, 234, 250];
-    of[Lot::SAVANNA as usize] = [172, 164, 78];
-    of[Lot::AUTUMN as usize] = [208, 104, 40];
-    of[Lot::BLOSSOM as usize] = [244, 156, 196];
-    of[Lot::CLAY as usize] = [180, 84, 54];
-    of[Lot::DUNE as usize] = [230, 200, 130];
-    of[Lot::CACTUS as usize] = [70, 130, 70];
-    of[Lot::ICE as usize] = [160, 206, 236];
-    of[Lot::PINE as usize] = [32, 78, 74];
-    of[Lot::MOSS as usize] = [66, 112, 58];
-    of[Lot::FLOWER as usize] = [236, 210, 90];
-    of[Lot::JUNGLE as usize] = [24, 110, 50];
-    of[Lot::ASH as usize] = [64, 56, 62];
-    of[Lot::LAVA as usize] = [255, 96, 24];
-    of[Lot::CRYSTAL as usize] = [142, 222, 242];
-    of[Lot::FIELD as usize] = [150, 156, 74];
-    of[Lot::WHEAT as usize] = [222, 186, 84];
+    of[Lot::SHALLOW as usize] = [52, 122, 146];
+    of[Lot::SAND as usize] = [204, 188, 144];
+    of[Lot::GRASS as usize] = [92, 134, 76];
+    of[Lot::WOOD as usize] = [48, 94, 58];
+    of[Lot::ROCK as usize] = [122, 118, 120];
+    of[Lot::SNOW as usize] = [230, 234, 240];
+    of[Lot::SAVANNA as usize] = [162, 152, 92];
+    of[Lot::AUTUMN as usize] = [164, 104, 58];
+    of[Lot::BLOSSOM as usize] = [214, 164, 182];
+    of[Lot::CLAY as usize] = [158, 102, 74];
+    of[Lot::DUNE as usize] = [214, 190, 138];
+    of[Lot::CACTUS as usize] = [96, 128, 82];
+    of[Lot::ICE as usize] = [196, 214, 226];
+    of[Lot::PINE as usize] = [44, 82, 72];
+    of[Lot::MOSS as usize] = [82, 114, 70];
+    of[Lot::FLOWER as usize] = [196, 184, 96];
+    of[Lot::JUNGLE as usize] = [42, 102, 54];
+    of[Lot::ASH as usize] = [76, 70, 74];
+    of[Lot::LAVA as usize] = [236, 98, 38];
+    of[Lot::CRYSTAL as usize] = [176, 206, 220];
+    of[Lot::FIELD as usize] = [142, 146, 84];
+    of[Lot::WHEAT as usize] = [204, 176, 98];
     of
 };
 
-/// The buildings' walls on their lots along x, from the lower corner: long
-/// blocks, and houses with a yard to one side.
-pub(crate) const ACROSS: [[(i32, i32); 5]; 2] =
-    both([(0, LOT), (60, LOT), (0, 800), (150, 880), (0, LOT)]);
-/// And along z.
-pub(crate) const DEEP: [[(i32, i32); 5]; 2] =
-    both([(120, 860), (60, 640), (260, 930), (160, 740), (0, LOT)]);
-
-/// The walls as a ray meets them that goes up along the lot, and down.
-const fn both(up: [(i32, i32); 5]) -> [[(i32, i32); 5]; 2] {
-    let mut down = up;
-    let mut i = 0;
-    while i < 5 {
-        down[i] = (LOT - up[i].1, LOT - up[i].0);
-        i += 1;
-    }
-    [up, down]
-}
+/// Half the sides of the houses. Turned any way they stay on their lots, with
+/// a gap to every neighbour's.
+const HALVES: [[i32; 2]; 4] = [[372, 330], [300, 400], [400, 290], [350, 350]];
 /// A place on the plate, in lots.
 pub type Spot = (i16, i16);
 
@@ -249,28 +281,41 @@ pub struct City<'a> {
 }
 
 /// A block of 2 by 2 lots as the lot that shows most: one alight, a road
-/// along the block, or the tallest. Where the blocks are of lots, `fine`, a
+/// along the block, the tallest house, or the commonest land. Where the blocks are of lots, `fine`, a
 /// road wins over houses; from further off a city would be nothing but
 /// streets.
 #[inline(always)]
 pub fn shrink(four: [Lot; 4], fine: bool) -> Lot {
-    if four == [four[0]; 4] {
+    let [a, b, c, d] = four;
+    if a == b && a == c && a == d {
         // Sea and plains, mostly.
-        return four[0];
+        return a;
     }
-    // A lot's worth as a number: alight, then floors, then height.
-    let worth = |l: Lot| i32::from(l.is_alight()) << 16 | l.floors() << 8 | l.up();
     let (mut most, mut road, mut roads) = (four[0], four[0], 0);
     for l in four {
-        if worth(l) > worth(most) {
+        if l.worth() > most.worth() {
             most = l;
         }
-        if l.is_road() {
+        if l.is_street() {
             (road, roads) = (l, roads + 1);
         }
     }
     let over = roads > 1 && !most.is_alight() && (fine || most.floors() == 0);
-    if over { road } else { most }
+    if over {
+        return road;
+    }
+    if most.floors() > 0 || most.is_alight() {
+        return most;
+    }
+    // Of land what there is twice, or a hill's few rocks would be all one sees
+    // of it from afar.
+    let [a, b, c, d] = [a.kind(), b.kind(), c.kind(), d.kind()];
+    match () {
+        () if a == b || a == c || a == d => four[0],
+        () if b == c || b == d => four[1],
+        () if c == d => four[2],
+        () => four[0],
+    }
 }
 
 impl Grid<'_> {
@@ -383,7 +428,8 @@ pub struct Shine<'a> {
     pub heard: &'a [Spot],
     /// What was heard, the latest first, a row of [`BANDS`] each: the houses
     /// are its bars. The bass is in the playing song's own column, a band is
-    /// a lot further to both sides, and each moment runs on down the streets.
+    /// a lot further to both sides, and each moment runs on down the streets,
+    /// four lots at a time.
     pub wave: &'a [[u8; BANDS]],
     /// Buildings with a beam of light over them, and how strong it is.
     pub beams: &'a [(Spot, u8)],
@@ -563,16 +609,25 @@ impl Plate {
             }
             self.light[h] = light;
             let (hue, light) = (Wide::new(rgb), u32::from(light));
-            let ground = hue.dim(light / 9);
+            // By day: stone in the neighborhood's colour, a side in the sun
+            // and one that is not.
+            let stone = hue.to(Wide::new([236, 228, 214]), 104);
+            let day = 136 + light / 2;
+            let ground = Wide::new([122, 122, 126]).dim(day * 7 / 8);
             for up in 0..ALIGHT {
-                let v = (light * (3 + up as u32 * 2) / 3).min(256);
-                let walls = [v * 5 / 8, v * 3 / 8].map(|v| hue.dim(v));
-                let of = [hue.dim(v), walls[0], walls[1], ground];
-                shades(&mut self.coats[up][h], of, air, 5);
+                let v = (day * (6 + up as u32) / 6).min(256);
+                let walls = [v, v * 5 / 8].map(|v| stone.dim(v));
+                let roof = stone.to(Wide::new([200, 200, 204]), 110).dim(v * 15 / 16);
+                shades(
+                    &mut self.coats[up][h],
+                    [roof, walls[0], walls[1], ground],
+                    air,
+                    5,
+                );
             }
             // Alight it hardly fades, and the roof is nearly white.
-            let white = Wide::new([255; 3]);
-            let [roof, wall] = [100, 24].map(|v| hue.to(white, v).dim(lamps));
+            let white = Wide::new([255, 250, 240]);
+            let [roof, wall] = [110, 56].map(|v| hue.to(white, v).dim(lamps));
             let of = [roof, wall, hue.dim((170 * lamps) >> 8), ground];
             shades(&mut self.coats[ALIGHT][h], of, air, 2);
             self.panes[h] = hue.to(Wide::new([255, 220, 160]), 70).pack();
@@ -580,9 +635,9 @@ impl Plate {
         if all {
             let of = [
                 [120, 176, 214],
-                [40, 42, 50],
-                [150, 92, 40],
-                [255, 220, 160],
+                [72, 74, 82],
+                [150, 150, 146],
+                [250, 246, 232],
             ];
             let of = of.map(|c| Wide::new([4, 8, 16]).to(Wide::new(c), lamps));
             shades(&mut self.flats, of, air, 5);

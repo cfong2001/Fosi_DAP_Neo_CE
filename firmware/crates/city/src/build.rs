@@ -14,10 +14,11 @@ use crate::Disk;
 use crate::land;
 use crate::marks;
 use crate::plan::{
-    ADDED, ARTIST, CITIES, FAMILIES, GENRE, LEVELS, LISTS, LOOK, Lately, PLACE, Plan, QUARTER,
-    QUARTER_SECTORS, QUARTERS, ROOM, SLOT, SLOTS, Stands, TILE, hue, turn, village,
+    ADDED, ARTIST, CITIES, FAMILIES, GENRE, LEVELS, LISTS, LOOK, PLACE, Plan, QUARTER,
+    QUARTER_SECTORS, QUARTERS, ROOM, SLOT, SLOTS, TILE, hue, turn, village,
 };
 use crate::plate::{Lot, Spot, shrink};
+use crate::streets::{self, Layout, OURS, PLACES, mark};
 
 /// What the library says of a song.
 #[derive(Clone, Copy, Debug, Default)]
@@ -71,7 +72,7 @@ pub struct Head {
     pub towers: [u8; LISTS],
 }
 
-const MAGIC: u32 = u32::from_le_bytes(*b"NCM3");
+const MAGIC: u32 = u32::from_le_bytes(*b"NCM5");
 const SEED: u32 = 0x811C_9DC5;
 
 const fn mix(h: u32, v: u32) -> u32 {
@@ -190,10 +191,9 @@ pub struct Place {
     /// Where the songs begin that are the same artist's as this one.
     pub run: u16,
     pub lot: Lot,
+    /// Where it stands in the city's square.
+    pub at: [i32; 2],
 }
-
-/// Places a sector holds.
-pub const PLACES: usize = 512 / PLACE;
 
 /// Place `i` of a sector of them.
 pub fn place(b: &[u8; 512], i: usize) -> Place {
@@ -201,7 +201,16 @@ pub fn place(b: &[u8; 512], i: usize) -> Place {
     Place {
         song: half(b, at),
         run: half(b, at + 2),
-        lot: Lot::from_bits(half(b, at + 4)),
+        lot: Lot::from_bits(half(b, at + 4)).with(0, i32::from(half(b, at + 4) & 31)),
+        at: streets::spot(&b[at..]),
+    }
+}
+
+impl Place {
+    /// Where it stands in the world.
+    pub fn spot(&self, plan: &Plan, order: usize) -> Spot {
+        let (x, z) = plan.corner(order);
+        ((x + self.at[0]) as i16, (z + self.at[1]) as i16)
     }
 }
 
@@ -286,9 +295,10 @@ const MONTHS: usize = 128 * 16;
 /// What the ranks and places take but for the places themselves: those, and
 /// the sectors that wait.
 const TABLES: usize = MONTHS + 3 * QUARTERS + 256 * GO;
-/// The words of the smallest memory a build of `albums` runs in.
-const fn least(albums: usize) -> usize {
-    WORDS * (albums + 1) + MARK * MARKS + 256
+/// The most albums a build in `words` knows: the songs of those past them
+/// stand with the songs that have none.
+const fn most(words: usize) -> usize {
+    words.saturating_sub(MARK * MARKS + 256) / WORDS - 1
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -296,6 +306,8 @@ enum Phase {
     #[default]
     /// The land's cells.
     Land,
+    /// The cities' streets, and the lots along them.
+    Streets,
     Albums,
     Marks,
     Looks,
@@ -317,13 +329,15 @@ enum Phase {
     Done,
 }
 
+/// How much of the work the streets are: this many times 256 lots' worth.
+const STREETS: u32 = 24;
+
 /// How a slice ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Working,
     Done,
-    /// The card failed, or the library has more albums than there is room
-    /// for.
+    /// The card failed.
     Failed,
 }
 
@@ -334,16 +348,17 @@ pub struct Build {
     phase: Phase,
     i: usize,
     order: usize,
-    /// The first place this pass writes.
+    /// The first place this pass writes, or the albums found.
     from: usize,
     /// The village being drawn.
     slot: usize,
     /// Only the villages are drawn, of all there is.
     only: bool,
     done: u32,
+    streets: Layout,
 }
 
-/// The memory a build works in: at least [`least`] words.
+/// The memory a build works in, for no more albums than [`most`].
 struct Room<'a> {
     rows: &'a mut [u16],
     artists: &'a mut [u16],
@@ -354,10 +369,10 @@ struct Room<'a> {
 }
 
 fn room(words: &mut [u16], albums: usize) -> Option<Room<'_>> {
-    if words.len() < least(albums) {
+    let n = albums + 1;
+    if words.len() < WORDS * n + MARK * MARKS + 256 {
         return None;
     }
-    let n = albums + 1;
     let (rows, words) = words.split_at_mut(n);
     let (artists, words) = words.split_at_mut(n);
     let (kinds, words) = words.split_at_mut(n);
@@ -374,6 +389,13 @@ fn room(words: &mut [u16], albums: usize) -> Option<Room<'_>> {
 }
 
 const NONE: u16 = u16::MAX;
+
+/// The map on the card has no head: it is not whole.
+fn forget(disk: &mut dyn Disk) -> bool {
+    // Not a constant, which the image would hold.
+    let none = [0; 512];
+    disk.write(0, &none)
+}
 
 /// A table on the card read in order.
 pub(crate) struct Reader {
@@ -428,6 +450,7 @@ impl Build {
             slot: 0,
             only: phase == Phase::Village,
             done: 0,
+            streets: Layout::default(),
         }
     }
 
@@ -435,8 +458,13 @@ impl Build {
     pub fn part(&self) -> i32 {
         let n = self.plan.songs as u32;
         let tiles = self.plan.tiles(0) * self.plan.tiles(0);
-        let all = 2 * n + CITIES as u32 * 3 * n + 32 * tiles as u32 + 48 * land::STEPS as u32;
-        (self.done.min(all) as u64 * 256 / u64::from(all.max(1))) as i32
+        let all = 2 * n
+            + CITIES as u32 * 3 * n
+            + 32 * tiles as u32
+            + 48 * land::STEPS as u32
+            + 256 * STREETS;
+        ((self.done + self.streets.done() * STREETS / CITIES as u32).min(all) as u64 * 256
+            / u64::from(all.max(1))) as i32
     }
 
     fn next(&mut self, phase: Phase) {
@@ -448,19 +476,47 @@ impl Build {
         matches!(self.phase, Phase::Land | Phase::Paint | Phase::Under)
     }
 
+    /// Whether [`Build::lay`] has it, which has its own too.
+    pub fn on_streets(&self) -> bool {
+        self.phase == Phase::Streets
+    }
+
+    /// The next step, whichever it is: for who has all the code at once.
+    pub fn go(&mut self, source: &mut dyn Source, disk: &mut dyn Disk, words: &mut [u16]) -> Step {
+        if self.on_land() {
+            self.earth(disk, words)
+        } else if self.on_streets() {
+            self.lay(disk, words)
+        } else {
+            self.step(source, disk, words)
+        }
+    }
+
     /// Goes on with the land for a few milliseconds: as [`Build::step`].
     pub fn earth(&mut self, disk: &mut dyn Disk, words: &mut [u16]) -> Step {
         let ok = match self.phase {
+            // What the file held is no longer whole.
+            Phase::Land if self.i == 0 && !forget(disk) => None,
             Phase::Land => land::step(&self.plan, disk, words, self.i).map(|()| {
                 self.i += 1;
                 self.done += 48;
                 if self.i == land::STEPS {
-                    self.next(Phase::Albums);
+                    self.next(Phase::Streets);
                 }
             }),
             _ => self.paint(disk, words),
         };
         ok.map_or(Step::Failed, |()| Step::Working)
+    }
+
+    /// Goes on with the cities' streets, as [`Build::step`].
+    pub fn lay(&mut self, disk: &mut dyn Disk, words: &mut [u16]) -> Step {
+        match self.streets.step(&self.plan, disk, words) {
+            None => return Step::Failed,
+            Some(true) => self.next(Phase::Albums),
+            Some(false) => {}
+        }
+        Step::Working
     }
 
     /// The land of the next tile, of the world's or of a village's.
@@ -512,11 +568,14 @@ impl Build {
         let ok = match self.phase {
             Phase::Tiles => self.tiles(source, disk, words),
             Phase::Village => self.village(source, disk, words),
-            Phase::Land | Phase::Paint | Phase::Under => None,
-            _ => match room(words, source.albums()) {
-                Some(room) => self.tables(source, disk, room),
-                None => None,
-            },
+            Phase::Land | Phase::Streets | Phase::Paint | Phase::Under => None,
+            _ => {
+                let albums = source.albums().min(most(words.len()));
+                match room(words, albums) {
+                    Some(room) => self.tables(source, disk, room, albums),
+                    None => None,
+                }
+            }
         };
         match ok {
             None => Step::Failed,
@@ -530,8 +589,9 @@ impl Build {
         source: &mut dyn Source,
         disk: &mut dyn Disk,
         room: Room<'_>,
+        albums: usize,
     ) -> Option<()> {
-        let (songs, albums) = (source.songs(), source.albums());
+        let songs = source.songs();
         let plan = self.plan;
         let home = |source: &dyn Source, p: usize| {
             source
@@ -540,27 +600,27 @@ impl Build {
         };
         match self.phase {
             Phase::Albums => {
+                let all = source.albums();
                 if self.i == 0 {
-                    // What the file held is no longer whole.
-                    let none = [0; 512];
-                    if !disk.write(0, &none) {
-                        return None;
-                    }
                     // Songs without an album come last.
                     room.artists.fill(NONE);
                     room.kinds.fill(u16::from(crate::plan::UNKNOWN) << 8);
                     room.rows.fill(albums as u16);
                 }
-                let to = albums.min(self.i + 48);
+                let to = all.min(self.i + 48);
                 for row in self.i..to {
                     let album = source.album(row)?;
-                    let id = usize::from(album.id).min(albums);
-                    room.rows[row] = id as u16;
-                    room.artists[id] = album.artist;
-                    room.kinds[id] = u16::from(album.family) << 8 | u16::from(album.letter);
+                    let id = usize::from(album.id);
+                    if id < albums {
+                        room.rows[self.from] = id as u16;
+                        room.artists[id] = album.artist;
+                        room.kinds[id] = u16::from(album.family) << 8 | u16::from(album.letter);
+                        self.from += 1;
+                    }
                 }
                 self.i = to;
-                if to == albums {
+                if to == all {
+                    self.from = 0;
                     self.next(Phase::Marks);
                 }
             }
@@ -607,7 +667,7 @@ impl Build {
                     let family = (room.kinds[home(source, p)] >> 8) as u8;
                     // Its shape and shade come from the size of its file,
                     // which stays as it is under any name.
-                    let seed = crate::hash(song.size) as u8 & 63;
+                    let seed = crate::hash(song.size) as u8 & 7;
                     let tall = floors(song.size, mark.unwrap_or(0));
                     let look = Lot::new(hue(family), tall, seed).alight(mark.is_some());
                     let at = LOOK / 2 * (p - self.i);
@@ -706,15 +766,25 @@ impl Build {
                 let most = places.len() / 3 / PLACES * PLACES;
                 let n = most.min(songs - self.from);
                 let to = n.min(self.i + GO * PLACES);
-                waiting.fill(0);
+                let sectors = (to - self.i).div_ceil(PLACES);
+                let at = plan.places_at(self.order) + ((self.from + self.i) / PLACES) as u32;
+                // Each row says already where its building stands.
+                let mut b = [0; 512];
+                for (k, to) in waiting.chunks_exact_mut(256).enumerate().take(sectors) {
+                    if !disk.read(at + k as u32, &mut b) {
+                        return None;
+                    }
+                    for (to, w) in to.iter_mut().zip(b.chunks_exact(2)) {
+                        *to = half(w, 0);
+                    }
+                }
                 for (to, place) in waiting
                     .chunks_exact_mut(PLACE / 2)
                     .zip(places[3 * self.i..3 * to].chunks_exact(3))
                 {
-                    to[..3].copy_from_slice(place);
+                    to[..2].copy_from_slice(&place[..2]);
+                    to[2] = to[2] & OURS | place[2] & !OURS;
                 }
-                let sectors = (to - self.i).div_ceil(PLACES);
-                let at = plan.places_at(self.order) + ((self.from + self.i) / PLACES) as u32;
                 if !disk.put(at, &waiting[..256 * sectors]) {
                     return None;
                 }
@@ -733,7 +803,9 @@ impl Build {
             // The colours of a city's houses are its neighborhoods', which
             // the tiles then take from them.
             Phase::Quarters => {
-                self.middles(disk)?;
+                if self.middles(disk)? {
+                    return Some(());
+                }
                 self.order += 1;
                 self.from = 0;
                 if self.order < CITIES {
@@ -839,47 +911,47 @@ impl Build {
         Some(())
     }
 
-    /// Finds each neighborhood's middle, now that its songs have places.
     // The city's code comes to memory in parts, of which two use the readers
     // above: each part has its own copy of them.
-    #[inline(never)]
-    fn spot(&self, rank: i32) -> Spot {
-        self.plan.spot(self.order, rank)
-    }
-
     #[inline(never)]
     fn quarter(&self, disk: &mut dyn Disk, order: usize, i: usize) -> Option<Quarter> {
         Quarter::read(disk, &self.plan, order, i)
     }
 
-    fn middles(&self, disk: &mut dyn Disk) -> Option<()> {
+    /// Finds the middles of a sector of neighborhoods, now that their songs
+    /// have places; whether there are more.
+    fn middles(&mut self, disk: &mut dyn Disk) -> Option<bool> {
+        const SEEN: i32 = 8;
         let per = 512 / QUARTER;
+        let count = usize::from(self.head.quarters[self.order]);
+        let sector = self.plan.quarters_at(self.order) + (self.i / per) as u32;
         let mut b = [0; 512];
-        for i in 0..usize::from(self.head.quarters[self.order]) {
+        if !disk.read(sector, &mut b) {
+            return None;
+        }
+        let mut read = Reader::new();
+        for i in self.i..count.min(self.i + per) {
             let mut q = self.quarter(disk, self.order, i)?;
             let n = i32::from(q.count);
-            let spot = |k: i32| self.spot(i32::from(q.first) + (2 * k + 1) * n / 32);
-            let (mut x, mut z) = (0, 0);
-            for k in 0..16 {
-                let (a, b) = spot(k);
-                (x, z) = (x + i32::from(a), z + i32::from(b));
+            let mut of = [(0, 0); SEEN as usize];
+            for (k, of) in (0..).zip(&mut of) {
+                let rank = usize::from(q.first) + ((2 * k + 1) * n / (2 * SEEN)) as usize;
+                let at = self.plan.places_at(self.order) + (rank / PLACES) as u32;
+                *of = place(read.get(disk, at)?, rank).spot(&self.plan, self.order);
             }
-            let near = |s: Spot| {
-                let (a, b) = (i32::from(s.0) - x / 16, i32::from(s.1) - z / 16);
+            let sum = |v: fn(&Spot) -> i16| of.iter().map(|s| i32::from(v(s))).sum::<i32>() / SEEN;
+            let mid = (sum(|s| s.0), sum(|s| s.1));
+            let near = |s: &Spot| {
+                let (a, b) = (i32::from(s.0) - mid.0, i32::from(s.1) - mid.1);
                 a * a + b * b
             };
-            q.middle = (0..16).map(spot).min_by_key(|&s| near(s))?;
-            q.across = crate::plan::root(n as u32).min(255) as u8;
-            let sector = self.plan.quarters_at(self.order) + (i / per) as u32;
-            if !disk.read(sector, &mut b) {
-                return None;
-            }
+            q.middle = of.into_iter().min_by_key(near)?;
+            // Its streets and yards are as large as its houses.
+            q.across = crate::plan::root(2 * n as u32).min(255) as u8;
             q.pack(&mut b[QUARTER * (i % per)..][..QUARTER]);
-            if !disk.write(sector, &b) {
-                return None;
-            }
         }
-        Some(())
+        self.i += per;
+        disk.write(sector, &b).then_some(self.i < count)
     }
 
     /// What stands on the tiles just painted, and those made of them: the
@@ -1140,24 +1212,27 @@ impl Houses<'_> {
         }) else {
             return Some(());
         };
-        let mut lately = Lately::new();
-        for (i, lot) in tile.iter_mut().enumerate() {
-            let (x, z) = (tx * TILE + (i as i32 & 15), tz * TILE + (i as i32 >> 4));
-            match plan.in_city(order, x, z, &mut lately) {
-                None => {}
-                Some(Stands::Lot(own)) => *lot = own.bits(),
-                Some(Stands::Song(order, rank)) => {
-                    let sector = plan.places_at(order) + rank as u32 / PLACES as u32;
+        // The layout left there what stands on each lot.
+        let mut b = [0; 512];
+        if !disk.read(plan.tile(0, tx, tz)?, &mut b) {
+            return None;
+        }
+        for (lot, w) in tile.iter_mut().zip(b.chunks_exact(2)) {
+            match mark::read(half(w, 0)) {
+                mark::Of::Nothing => {}
+                mark::Of::Lot(own) => *lot = own.bits(),
+                mark::Of::Song(rank) => {
+                    let sector = plan.places_at(order) + (usize::from(rank) / PLACES) as u32;
                     let slot = self.place(disk, sector)?;
-                    let look = self.held[256 * slot + PLACE / 2 * (rank as usize % PLACES) + 2];
-                    let look = Lot::from_bits(look);
+                    let row = PLACE / 2 * (usize::from(rank) % PLACES);
+                    let look = Lot::from_bits(self.held[256 * slot + row + 2]);
                     // The last neighborhood that begins at or before it.
                     let n = usize::from(build.head.quarters[order]);
                     let of = &self.colours[2 * order * QUARTERS..][..2 * n];
                     let (mut lo, mut hi) = (0, n);
                     while hi - lo > 1 {
                         let mid = (lo + hi) / 2;
-                        if i32::from(of[2 * mid]) <= rank {
+                        if of[2 * mid] <= rank {
                             lo = mid;
                         } else {
                             hi = mid;
@@ -1242,7 +1317,13 @@ pub fn touch(
 ) -> Option<(Spot, Lot)> {
     let mut b = [0; 512];
     let rank = rank(disk, plan, order, song)?;
-    let spot = plan.spot(order, rank.into());
+    if !disk.read(
+        plan.places_at(order) + (usize::from(rank) / PLACES) as u32,
+        &mut b,
+    ) {
+        return None;
+    }
+    let spot = place(&b, rank.into()).spot(plan, order);
     if order == ARTIST {
         // Once, with one of the cities.
         let per = 512 / LOOK;
@@ -1417,11 +1498,7 @@ pub(crate) mod tests {
         let mut words = vec![0x5A5A; LENT];
         let mut last = 0;
         loop {
-            let step = if b.on_land() {
-                b.earth(&mut disk, &mut words)
-            } else {
-                b.step(made, &mut disk, &mut words)
-            };
+            let step = b.go(made, &mut disk, &mut words);
             match step {
                 Step::Working => {}
                 Step::Done => break,
@@ -1447,11 +1524,7 @@ pub(crate) mod tests {
         let mut of: Vec<(Phase, u32, usize, u128)> = Vec::new();
         while b.phase != Phase::Done {
             let (phase, reads, at) = (b.phase, disk.1, std::time::Instant::now());
-            let step = if b.on_land() {
-                b.earth(&mut disk, &mut words)
-            } else {
-                b.step(&mut made, &mut disk, &mut words)
-            };
+            let step = b.go(&mut made, &mut disk, &mut words);
             assert!(step != Step::Failed, "{b:?}");
             // Paint and Tiles take turns.
             let i = of.iter().position(|l| l.0 == phase).unwrap_or(of.len());
@@ -1470,8 +1543,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_build_puts_every_song_in_each_city_once() {
-        for songs in [1, 70, 9_000, 36_000] {
+        for songs in [1, 70, 9_000, 36_000, 20_000] {
             let mut made = Made::new(songs);
+            if songs == 20_000 {
+                // More albums than there is room for.
+                made.of = (0..songs).map(|p| (p / 3) as u16).collect();
+                made.albums = (0..songs.div_ceil(3))
+                    .map(|row| Album {
+                        id: row as u16,
+                        ..made.albums[row % made.albums.len()]
+                    })
+                    .collect();
+            }
             let (b, mut disk) = build(&mut made);
             let plan = b.plan;
             assert_eq!(Head::read(&mut disk), Some(b.head));
@@ -1480,6 +1563,7 @@ pub(crate) mod tests {
                 let mut b = [0; 512];
                 let mut run = 0;
                 let mut runs = 0;
+                let mut lots = std::collections::HashSet::new();
                 for r in 0..songs {
                     if r % PLACES == 0 {
                         assert!(disk.read(plan.places_at(order) + (r / PLACES) as u32, &mut b));
@@ -1487,6 +1571,13 @@ pub(crate) mod tests {
                     let p = place(&b, r % PLACES);
                     assert!(!seen[usize::from(p.song)]);
                     seen[usize::from(p.song)] = true;
+                    // On a lot of its own, which the tiles have too.
+                    assert!(lots.insert(p.at));
+                    if r % 7 == 0 || r + 1 == songs {
+                        let (x, z) = p.spot(&plan, order);
+                        let lot = lot_at(&mut disk, &plan, 0, (x.into(), z.into()));
+                        assert_eq!((lot.floors(), lot.seed()), (p.lot.floors(), p.lot.seed()));
+                    }
                     if r % 97 == 0 {
                         let back = rank(&mut disk, &plan, order, p.song.into());
                         assert_eq!(back.map(usize::from), Some(r));
@@ -1502,10 +1593,8 @@ pub(crate) mod tests {
                     let q = Quarter::read(&mut disk, &plan, order, i).unwrap();
                     assert_eq!(usize::from(q.first), at);
                     let (x, z) = q.middle;
-                    assert!(
-                        matches!(plan.at(x.into(), z.into()), Some(Stands::Song(o, r))
-                        if o == order && r >= at as i32 && r < at as i32 + i32::from(q.count))
-                    );
+                    let lot = lot_at(&mut disk, &plan, 0, (x.into(), z.into()));
+                    assert!(lot.floors() > 0 && lot.hue() == usize::from(q.hue));
                     at += usize::from(q.count);
                 }
                 assert_eq!(at, songs);
@@ -1553,11 +1642,7 @@ pub(crate) mod tests {
         let mut again = Build::villages(b.plan, b.head);
         let mut words = vec![0; LENT];
         loop {
-            let step = if again.on_land() {
-                again.earth(&mut disk, &mut words)
-            } else {
-                again.step(&mut made, &mut disk, &mut words)
-            };
+            let step = again.go(&mut made, &mut disk, &mut words);
             if step != Step::Working {
                 break;
             }

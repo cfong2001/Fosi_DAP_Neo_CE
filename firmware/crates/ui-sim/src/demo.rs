@@ -155,6 +155,8 @@ pub struct Track {
     pub cover: Option<usize>,
     /// An index into [`Sim::lyrics`].
     pub lyrics: Option<usize>,
+    /// None: [`Sim::names`] gives it one.
+    pub genre: Option<&'static str>,
 }
 
 /// A track's lyrics as the device holds them: the table its parser makes
@@ -245,6 +247,8 @@ pub struct Sim {
     /// What a DAC session counted, for the self-check's last line.
     pub check_usb_audio: Option<neo_ui::state::UsbAudio>,
     pub volume: u8,
+    /// Commands that are not the menus' to do, until someone takes them.
+    pub asked: Vec<Command>,
     pub sleep: Option<u16>,
     pub spectrum: [u8; BARS],
     pub bt_device: Option<&'static str>,
@@ -333,6 +337,7 @@ const fn track(
         duration_ms,
         cover,
         lyrics: None,
+        genre: None,
     }
 }
 
@@ -600,6 +605,7 @@ impl Sim {
             entries: Vec::new(),
             queued: Vec::new(),
             volume: 50,
+            asked: Vec::new(),
             sleep: None,
             spectrum: [0; BARS],
         };
@@ -706,7 +712,7 @@ impl Sim {
     /// the demo's one named album is its Ambient one.
     fn names(&self, track: usize) -> [&'static str; 4] {
         let t = &self.tracks[track];
-        let genre = t.album.map_or("", |_| "Ambient");
+        let genre = t.genre.or(t.album.map(|_| "Ambient")).unwrap_or("");
         [
             t.artist.unwrap_or(""),
             t.album.unwrap_or(""),
@@ -1165,7 +1171,7 @@ impl Sim {
             }
             Command::SetClock24(on) => s.clock_24h = on,
             #[cfg(feature = "city")]
-            Command::NewWorld | Command::City(_) => {}
+            Command::NewWorld | Command::City(_) => self.asked.push(cmd),
             Command::SelfCheck => {
                 self.check = SelfCheck::from_code(self.check_code);
                 self.check.usb_audio = self.check_usb_audio;

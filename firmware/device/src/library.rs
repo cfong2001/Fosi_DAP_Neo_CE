@@ -517,7 +517,7 @@ struct Order {
     clear_list: fn(&mut Library, u8),
     /// [`Library::ordered`].
     #[cfg(feature = "city")]
-    ordered: fn(&mut Library) -> usize,
+    ordered: fn(&mut Library, usize) -> usize,
 }
 
 /// A change to a track's mark.
@@ -764,9 +764,9 @@ pub fn count_favourites() {
 
 /// [`Library::ordered`] in the "order" overlay.
 #[cfg(feature = "city")]
-pub fn ordered() -> usize {
+pub fn ordered(songs: usize) -> usize {
     let library = get_mut();
-    ORDER.call(|t| (t.ordered)(library)).unwrap_or(0)
+    ORDER.call(|t| (t.ordered)(library, songs)).unwrap_or(0)
 }
 
 /// [`Library::change_mark`] in the "order" overlay: outside the engine
@@ -2102,15 +2102,20 @@ impl Library {
         self.fingerprint
     }
 
-    /// The play order is what `fill` makes it: [`Index::set_order_with`].
+    /// The arena past the play order: outside the engine lock.
     #[cfg(feature = "city")]
-    pub fn fill_order(&mut self, fill: impl FnOnce(&mut [u16]) -> Option<usize>) -> bool {
-        self.index.set_order_with(fill)
+    pub fn spare(&mut self) -> &mut [u16] {
+        self.index.with_spare().1
     }
 
-    /// The play order was made anew, to play from its start.
+    /// The play order is the `songs` put in [`Library::spare`], to play from
+    /// its start: a shuffle without an end.
     #[cfg(feature = "city")]
-    fn ordered(&mut self) -> usize {
+    fn ordered(&mut self, songs: usize) -> usize {
+        self.settings.scope = ScopeKind::Songs;
+        self.settings.shuffle = true;
+        self.settings.repeat = neo_playback::Repeat::All;
+        self.index.set_order_next(songs);
         self.splice(0)
     }
 

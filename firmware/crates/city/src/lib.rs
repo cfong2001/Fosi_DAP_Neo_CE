@@ -4,6 +4,7 @@
 //!
 //! - [`curve`]: a way through every lot, so that songs next to each other in
 //!   an order stand next to each other in its city;
+//! - [`streets`]: lays out a city's streets, and the lots along them;
 //! - [`plan`]: where everything stands, and where it is in the map's file;
 //! - [`land`]: hills, rivers and roads, and [`biomes`]: what grows there;
 //! - [`marks`]: the landmarks, whose rooms are the player's features;
@@ -24,11 +25,12 @@ pub mod land;
 pub mod maps;
 pub mod marks;
 pub mod plan;
+pub mod streets;
 pub mod town;
 
 pub use neo_plate as plate;
 pub use neo_plate::{Angle, COLS, HEIGHT, Rgb, WIDTH, add};
-use neo_plate::{cos, hash, sin};
+use neo_plate::{WAYS, cos, hash, sin};
 
 /// The card, by sectors of the map's file. Both say whether they could.
 pub trait Disk {

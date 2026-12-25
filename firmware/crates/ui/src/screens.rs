@@ -767,6 +767,8 @@ fn home<'a>(
                     - usize::from(crate::ui::new_list(state).is_some())
             )))),
             HomeItem::Queue => Some(coming(state)),
+            #[cfg(feature = "city")]
+            HomeItem::Music => Some(Label::Str("Map")),
             HomeItem::Equalizer => Some(Label::Str(state.eq.row_name(state.eq.committed))),
             _ => None,
         };

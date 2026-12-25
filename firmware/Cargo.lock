@@ -70,6 +70,7 @@ name = "neo-city-web"
 version = "0.0.0"
 dependencies = [
  "neo-city",
+ "neo-tags",
  "neo-ui",
  "neo-ui-assets",
  "neo-ui-sim",

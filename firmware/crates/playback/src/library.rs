@@ -640,14 +640,13 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// The play order: what `fill` puts at the start of the arena past the
-    /// index, and how much that is; none leaves none. The rest of what it
-    /// gets is scratch.
-    pub fn set_order_with(&mut self, fill: impl FnOnce(&mut [u16]) -> Option<usize>) -> bool {
-        self.order = 0;
-        let songs = fill(self.with_spare().1);
-        self.order = songs.unwrap_or(0);
-        songs.is_some()
+    /// The play order: the first `songs` words of the arena past the one
+    /// there is ([`Index::with_spare`]), put there in advance.
+    pub fn set_order_next(&mut self, songs: usize) {
+        let at = self.h.fixed();
+        let from = at + self.order;
+        self.a.copy_within(from..from + songs, at);
+        self.order = songs;
     }
 
     /// The play order: every song by its title, as `catalog` lists them.

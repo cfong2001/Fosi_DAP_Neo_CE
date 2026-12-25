@@ -1,4 +1,5 @@
-//! The sky and the sea under it. The sky is blue, paler to the horizon, with flat clouds that drift.
+//! The sky and the sea under it. The sky is blue, paler to the horizon, with
+//! flat clouds that drift.
 //!
 //! The clouds are squares on a level sheet over the eye. Along a row of the
 //! screen the way over that sheet is straight, so a pixel costs two sums and
@@ -17,13 +18,13 @@ const HIGH: i32 = 9;
 const LOW: i32 = 7;
 
 /// A bit for each square of the sheet, which repeats.
-static CLOUDS: [u64; 64] = clouds();
+static CLOUDS: [u32; 64] = clouds();
 
-const fn clouds() -> [u64; 64] {
+const fn clouds() -> [u32; 64] {
     let mut rows = [0; 64];
     let mut i = 0;
-    while i < 64 * 64 {
-        let (x, z) = (i % 64, i / 64);
+    while i < 32 * 64 {
+        let (x, z) = (i % 32, i / 32);
         // Smooth noise of two sizes.
         let sum = noise(x, z, 3) * 3 + noise(x, z, 2) * 2;
         if sum > 5 * 134 {
@@ -43,7 +44,7 @@ const fn noise(x: u32, z: u32, shift: u32) -> u32 {
     while i < 4 {
         let (right, down) = (i & 1, i >> 1);
         let (a, b) = (
-            ((x >> shift) + right) % (64 >> shift),
+            ((x >> shift) + right) % (32 >> shift),
             ((z >> shift) + down) % (64 >> shift),
         );
         let share = if right == 1 { u } else { one - u } * if down == 1 { v } else { one - v };
@@ -165,7 +166,7 @@ impl Sky {
             };
             let at = |k: usize, x: usize| row.at[k].wrapping_add(row.way[k] * x as i32);
             let cloudy =
-                |a: i32, b: i32| CLOUDS[(b >> 16 & 63) as usize] >> (a >> 16 & 63) & 1 != 0;
+                |a: i32, b: i32| CLOUDS[(b >> 16 & 63) as usize] >> (a >> 16 & 31) & 1 != 0;
             let (a, b) = (at(0, left), at(1, left));
             let (c, d) = (at(0, left + COLS - 1), at(1, left + COLS - 1));
             let first = cloudy(a, b);

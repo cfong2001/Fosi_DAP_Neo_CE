@@ -20,6 +20,7 @@ use Room::{Go, Set};
 pub static INSIDE: [&[Room]; LANDMARKS] = [
     &[
         Go(Screen::Music),
+        Go(Screen::Browse),
         Go(Screen::Playlists),
         Go(Screen::Queue),
         Go(Screen::NowPlaying),
@@ -79,6 +80,7 @@ pub fn room<'a>(state: &AppState<'a>, (mark, n): (usize, usize)) -> (&'static st
         }
         Go(Screen::Queue) => ("Up next", Label::Str("What plays after this")),
         Go(Screen::NowPlaying) => ("Now playing", Label::Str("The song's cover and words")),
+        Go(Screen::Browse) => ("Songs by name", Label::Str("Tap Power to jump by letter")),
         Go(Screen::Playlists) => ("Playlists", Label::Str("All lists as text")),
         Go(_) => ("Music", Label::Str("Artists, albums and genres")),
     }

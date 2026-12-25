@@ -19,7 +19,7 @@ use crate::{COLS, Rgb, WIDTH};
 /// Tiles of a frame.
 pub const TILES: u32 = (WIDTH / COLS) as u32;
 /// The most rows of the music's wave that go along.
-pub const WAVES: usize = 24;
+pub const WAVES: usize = 6;
 
 /// In core 0's control page, after `ce_host_block`, which `Link::load` clears
 /// with it before each program starts.
