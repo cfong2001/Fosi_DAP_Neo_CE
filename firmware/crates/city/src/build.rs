@@ -71,7 +71,7 @@ pub struct Head {
     pub towers: [u8; LISTS],
 }
 
-const MAGIC: u32 = u32::from_le_bytes(*b"NCM2");
+const MAGIC: u32 = u32::from_le_bytes(*b"NCM3");
 const SEED: u32 = 0x811C_9DC5;
 
 const fn mix(h: u32, v: u32) -> u32 {
@@ -238,11 +238,20 @@ fn put_tile(disk: &mut dyn Disk, sector: u32, lots: &[Lot; 256]) -> bool {
     disk.write(sector, &b)
 }
 
-/// The floors of a song's building: one, up to five for the size of its
-/// file, and one for each time it was played.
+/// The floors of a song's building, so that a library no one has played has
+/// a skyline: of 16, 12 are houses, three are blocks and one is a tower, by
+/// a number from the size of its file. A large file adds up to two floors,
+/// and each time it was played one.
 fn floors(size: u32, plays: u16) -> i32 {
-    let big = (size >> 20).checked_ilog2().unwrap_or(0).min(5) as i32;
-    1 + big + i32::from(plays.min(24))
+    let by = crate::hash(size) >> 8;
+    let more = (by >> 4 & 7) as i32;
+    let stands = match by & 15 {
+        0 => 12 + more,
+        1..=3 => 8 + more / 2,
+        _ => 2 + more / 2,
+    };
+    let big = (size >> 20).checked_ilog2().unwrap_or(0).min(5) as i32 / 2;
+    stands + big + i32::from(plays.min(24))
 }
 
 /// Sectors that go to the card in one go, where there is room for them.
