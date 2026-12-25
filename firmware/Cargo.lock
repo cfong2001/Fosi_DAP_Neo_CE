@@ -59,6 +59,13 @@ name = "neo-bt"
 version = "0.0.0"
 
 [[package]]
+name = "neo-city"
+version = "0.0.0"
+dependencies = [
+ "neo-core",
+]
+
+[[package]]
 name = "neo-core"
 version = "0.0.0"
 
