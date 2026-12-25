@@ -23,9 +23,9 @@ use core::mem::MaybeUninit;
 use neo_city::build::{self, Album, Build, Head, Song, Source, Step, list_stamp};
 use neo_city::maps::LOTS;
 use neo_city::plan::{self, CITIES, LISTS, Plan, ROOM, Seed};
-use neo_city::plate::{Lot, Plate};
+use neo_city::plate::{Lot, Plate, Tile};
 use neo_city::town::{self, Act, At, Key, Line, Now, Text, Town, World};
-use neo_city::{Disk, HEIGHT, WIDTH};
+use neo_city::{COLS, Disk, HEIGHT, WIDTH};
 use neo_playback::Repeat;
 use neo_playback::catalog::{self, By, Catalog, Group};
 use neo_playback::library::{Card, Item, Scope};
@@ -51,9 +51,13 @@ const SLICE_MS: u32 = 40;
 const TELL_MS: u32 = 400;
 /// Sectors of the map a frame reads at most.
 const READS: usize = 12;
-/// Rows of a strip: two of them fit WORK, one going to the panel while the
-/// next is drawn.
-const ROWS: usize = 20;
+/// Rows of the panel, and its tiles' columns.
+const ROWS: usize = HEIGHT as usize;
+/// Pixels of a tile's buffer: two of them fit WORK, one going to the panel
+/// while the next is drawn. [`Strip`]'s rows start at the panel's first
+/// column, so a tile lies as far in as its own first column.
+const TILE: usize = COLS * ROWS + WIDTH;
+const _: () = assert!(size_of::<Tile>() == 2 * COLS * ROWS && 2 * TILE <= 2 * super::WORK_WORDS);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -645,32 +649,51 @@ fn frame<'a>(
         }
     };
     neo_ui::screens::over_city(scene, ui, state, now);
-    // SAFETY: WORK again, now for two strips of whole rows, each written
-    // before it is sent, and sent before it is written again.
-    let pixels = unsafe {
-        core::slice::from_raw_parts_mut(work.as_mut_ptr().cast::<u16>(), 2 * ROWS * WIDTH)
-    };
-    let mut strips = pixels.split_at_mut(ROWS * WIDTH);
-    for top in (0..HEIGHT).step_by(ROWS).rev() {
-        let pixels = &mut *strips.0;
+    // SAFETY: WORK again, now for two tiles, each written before it is sent,
+    // and sent before it is written again.
+    let pixels =
+        unsafe { core::slice::from_raw_parts_mut(work.as_mut_ptr().cast::<u16>(), 2 * TILE) };
+    let mut tiles = pixels.split_at_mut(TILE);
+    for left in (0..WIDTH).step_by(COLS) {
+        let pixels = &mut *tiles.0;
         if let Some((city, eye, shine)) = &seen {
-            plate.draw(city, eye, shine, top, pixels);
+            plate.draw(city, eye, shine, left, tile_at(pixels, left));
         }
-        let mut one = Damage::default();
-        one.add(Rect::new(0, top as i16, WIDTH as i16, ROWS as i16));
-        let address = pixels.as_ptr() as u32;
-        let mut strip = Strip {
-            top: top as i16,
-            rows: ROWS as i16,
-            width: WIDTH,
-            pixels,
-        };
-        render(scene, &one, &mut strip, fonts);
-        panel.send(bus, 0, top as u16, WIDTH as u16, ROWS as u16, address);
-        strips = (strips.1, strips.0);
+        send(scene, fonts, (&mut *bus, panel), left, pixels);
+        tiles = (tiles.1, tiles.0);
     }
     panel.idle(bus);
     scene.clear();
+}
+
+/// The tile from column `left` on in its buffer: where [`Strip`] looks for
+/// it.
+fn tile_at(pixels: &mut [u16], left: usize) -> &mut Tile {
+    let tile = &mut pixels[left..left + COLS * ROWS];
+    // SAFETY: as many pixels, and arrays of arrays of them have no gaps.
+    unsafe { &mut *tile.as_mut_ptr().cast::<Tile>() }
+}
+
+/// Puts the words over a tile and has the DMA send it.
+#[inline(never)]
+fn send(
+    scene: &Scene<'_>,
+    fonts: &Fonts,
+    (bus, panel): (&mut Board, &neo_hal::panel::Panel),
+    left: usize,
+    pixels: &mut [u16],
+) {
+    let mut one = Damage::default();
+    one.add(Rect::new(left as i16, 0, COLS as i16, ROWS as i16));
+    let address = pixels[left..].as_ptr() as u32;
+    let mut strip = Strip {
+        top: 0,
+        rows: ROWS as i16,
+        width: COLS,
+        pixels,
+    };
+    render(scene, &one, &mut strip, fonts);
+    panel.send(bus, left as u16, 0, COLS as u16, ROWS as u16, address);
 }
 
 fn line<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color: u16) {

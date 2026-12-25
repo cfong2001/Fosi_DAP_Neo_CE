@@ -1033,7 +1033,6 @@ mod tests {
     extern crate std;
     use super::*;
     use crate::HEIGHT;
-    use crate::STRIP;
     use crate::build::Source;
     use crate::build::tests::{Made, Mem, build};
     use crate::maps::LOTS;
@@ -1220,9 +1219,7 @@ mod tests {
                 }
                 let (city, eye, shine) = t.scene(&lots);
                 plate.start(&city, &eye, &shine);
-                for (k, strip) in px.chunks_mut(WIDTH * STRIP).enumerate().rev() {
-                    plate.draw(&city, &eye, &shine, (k * STRIP) as i32, strip);
-                }
+                plate.picture(&city, &eye, &shine, &mut px);
             }
             assert!(t.whole());
             if let Some(dir) = &shots {

@@ -8,7 +8,7 @@ use neo_city::build::{self, Album, Build, Song, Source, Step};
 use neo_city::plan::{self, CITIES, LISTS, Plan, ROOM, Seed};
 use neo_city::plate::*;
 use neo_city::town::{self, Act, At, Key, Line, Now, Text, Town, World};
-use neo_city::{Disk, HEIGHT, STRIP, WIDTH};
+use neo_city::{Disk, HEIGHT, WIDTH};
 use neo_ui::scene::{Align, Buf, Label, Overflow, Paint, Scene, WAVE_PERIOD, render};
 use neo_ui::text::Face;
 use neo_ui::{Band, Damage, Fonts, Rect};
@@ -433,9 +433,7 @@ impl Page {
         );
         let (city, eye, shine) = t.scene(&self.lots);
         self.plate.start(&city, &eye, &shine);
-        for (k, s) in self.px.chunks_mut(WIDTH * STRIP).enumerate().rev() {
-            self.plate.draw(&city, &eye, &shine, (k * STRIP) as i32, s)
-        }
+        self.plate.picture(&city, &eye, &shine, &mut self.px);
         let mut s = Scene::default();
         for &(area, x, y) in t.signs() {
             let me = usize::from(area) == t.area();

@@ -25,7 +25,7 @@ pub mod plan;
 pub mod town;
 
 pub use neo_plate as plate;
-pub use neo_plate::{Angle, HEIGHT, Rgb, STRIP, WIDTH, add};
+pub use neo_plate::{Angle, COLS, HEIGHT, Rgb, WIDTH, add};
 use neo_plate::{cos, hash, sin};
 
 /// The card, by sectors of the map's file. Both say whether they could.

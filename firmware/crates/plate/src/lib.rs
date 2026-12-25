@@ -1,5 +1,5 @@
-//! Draws a city from above its streets, a strip of the panel at a
-//! time: the windows on its map ([`City`]), the eye over it ([`Eye`]) and
+//! Draws a city from above its streets, a few columns of the panel at
+//! a time: the windows on its map ([`City`]), the eye over it ([`Eye`]) and
 //! its lights ([`Shine`]) go in, and pixels come out ([`Plate`]).
 //!
 //! In its own crate, as it is built for speed and what makes the city
@@ -7,6 +7,7 @@
 
 #![no_std]
 
+mod column;
 mod plate;
 mod sky;
 
@@ -15,8 +16,9 @@ pub use plate::*;
 /// Pixels across the panel and down.
 pub const WIDTH: usize = 240;
 pub const HEIGHT: i32 = 320;
-/// The most rows a strip has.
-pub const STRIP: usize = 40;
+/// The columns of a tile. Two tiles fit where covers are decoded, and it is
+/// a multiple of the dither's four.
+pub const COLS: usize = 12;
 /// Pixels to a unit of the view's depth: 65 degrees across.
 pub const FOCAL: i32 = 190;
 
@@ -59,11 +61,32 @@ pub fn pack([r, g, b]: Rgb) -> u16 {
 /// A colour's parts with room between them: green at 21, red at 11, blue at 0.
 const SPREAD: u32 = 0x07E0_F81F;
 
-/// `c` with `a` of 32 of its light, and `add`, spread, on top.
+/// A colour with that room.
 #[inline(always)]
-fn lit(c: u16, a: u32, add: u32) -> u16 {
-    let s = (u32::from(c) | u32::from(c) << 16) & SPREAD;
-    let v = ((s * a) >> 5 & SPREAD) + add;
+const fn spread(c: u16) -> u32 {
+    (c as u32 | (c as u32) << 16) & SPREAD
+}
+
+/// The spread colour `s` with `a` of 32 of its light.
+#[inline(always)]
+const fn faint(s: u32, a: u32) -> u16 {
+    let v = (s * a) >> 5 & SPREAD;
+    (v | v >> 16) as u16
+}
+
+/// `c` with `a` of 32 of its light.
+#[inline(always)]
+const fn lit(c: u16, a: u32) -> u16 {
+    faint(spread(c), a)
+}
+
+/// `a` plus the spread colour `s`, each part held at its most.
+#[inline(always)]
+const fn add_two(a: u16, s: u32) -> u16 {
+    let v = spread(a) + s;
+    // What each part carried over becomes its five highest bits.
+    let over = v & 0x0801_0020;
+    let v = (v | over - (over >> 5)) & SPREAD;
     (v | v >> 16) as u16
 }
 

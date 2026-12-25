@@ -4,8 +4,8 @@
 //! screen the way over that sheet is straight, so a pixel costs two sums and
 //! a look at one bit.
 
-use crate::plate::{DITHER, Eye, Shine};
-use crate::{FOCAL, Rgb, STRIP, WIDTH, cos, hash, mix, pack, sin};
+use crate::plate::{DITHER, Eye, Shine, Tile};
+use crate::{COLS, FOCAL, HEIGHT, Rgb, WIDTH, cos, hash, mix, pack, sin};
 
 /// Straight up, and what the clouds are lit with.
 const BLUE: Rgb = [22, 74, 168];
@@ -53,49 +53,68 @@ const fn noise(x: u32, z: u32, shift: u32) -> u32 {
     sum >> (2 * shift)
 }
 
-#[derive(Clone, Copy, Default)]
+/// The most rows with clouds: the horizon is never lower than this.
+const ROWS: usize = 96;
+
+#[derive(Clone, Copy)]
 struct Row {
     blue: [u16; 4],
     cloud: [u16; 4],
-    sea: [u16; 4],
     /// The place on the sheet at the first column, and the way to the next,
     /// 65,536ths of a square.
     at: [i32; 2],
     way: [i32; 2],
 }
 
-/// The sky of a strip.
-pub struct Sky([Row; STRIP]);
+/// The sky of a frame, by its rows.
+pub(crate) struct Sky {
+    rows: [Row; ROWS],
+    /// How many of them have clouds.
+    high: usize,
+    /// Under those the air, by the rows' and the columns' place in fours.
+    air: [[u16; 4]; 4],
+    /// The deep sea's colours.
+    pub(crate) sea: [[u16; 4]; HEIGHT as usize],
+}
+
+/// A pattern hides the steps between the panel's shades.
+#[inline(always)]
+fn four(c: Rgb, y: usize) -> [u16; 4] {
+    core::array::from_fn(|x| {
+        let n = (DITHER[y & 3][x] >> 2) as u8;
+        pack(c.map(|v| v.saturating_add(n)))
+    })
+}
 
 impl Sky {
-    /// The land and the sea are lost in the air at `reach`, in rows' measure.
-    #[inline(always)]
-    pub fn new(eye: &Eye, shine: &Shine, reach: i32, top: i32, end: i32) -> Sky {
+    pub(crate) const EMPTY: Sky = Sky {
+        rows: [Row {
+            blue: [0; 4],
+            cloud: [0; 4],
+            at: [0; 2],
+            way: [0; 2],
+        }; ROWS],
+        high: 0,
+        air: [[0; 4]; 4],
+        sea: [[0; 4]; HEIGHT as usize],
+    };
+
+    /// Starts a frame. The land and the sea are lost in the air at `reach`,
+    /// in rows' measure.
+    pub(crate) fn turn(&mut self, eye: &Eye, shine: &Shine, reach: i32) {
         let (air, run) = (shine.air, shine.run);
-        let mut rows = [Row::default(); STRIP];
         let (s, c) = (sin(eye.yaw) >> 4, cos(eye.yaw) >> 4);
-        for (row, y) in rows.iter_mut().zip(top..end) {
-            let up = (eye.horizon - y).max(1);
+        self.high = (eye.horizon - LOW).clamp(0, ROWS as i32) as usize;
+        for (y, row) in self.rows[..self.high].iter_mut().enumerate() {
+            let up = eye.horizon - y as i32;
             let blue = mix(air, BLUE, (up * 2).min(256));
             // They come out of the haze, and one sees through them a little.
             let cloud = mix(blue, WHITE, ((up - LOW) * 6).clamp(0, 200));
-            // How far off the sea is in this row, of 256.
-            let far = eye.y * 256 / (y - eye.horizon).max(1);
-            let far = (far / (reach >> 8).max(1)).min(256);
-            let sea = mix(SEA, air, far * far >> 8);
-            // A pattern hides the steps between the panel's shades.
-            let four = |c: Rgb| {
-                core::array::from_fn(|x| {
-                    let n = (DITHER[(y & 3) as usize][x] >> 2) as u8;
-                    pack(c.map(|v| v.saturating_add(n)))
-                })
-            };
             let half = WIDTH as i32 / 2;
             let far = |d: i32| d * (HIGH * 16) / up;
             *row = Row {
-                blue: four(blue),
-                cloud: four(cloud),
-                sea: four(sea),
+                blue: four(blue, y),
+                cloud: four(cloud, y),
                 at: [
                     far(FOCAL * s - half * c) + (eye.x << 3) + (run << 9) as i32,
                     far(FOCAL * c + half * s) + (eye.z << 3),
@@ -103,25 +122,66 @@ impl Sky {
                 way: [far(c), far(-s)],
             };
         }
-        Sky(rows)
+        for (y, air) in self.air.iter_mut().enumerate() {
+            *air = four(mix(shine.air, BLUE, 2), y);
+        }
+        let all = (reach >> 8).max(1);
+        for (y, sea) in self.sea.iter_mut().enumerate() {
+            // How far off the sea is in this row, of 256.
+            let far = eye.y * 256 / (y as i32 - eye.horizon).max(1);
+            let far = (far / all).min(256);
+            *sea = four(mix(SEA, air, far * far >> 8), y);
+        }
     }
 
-    /// The deep sea's pixel at column `x` of the strip's row `i`.
+    /// Fills each column of the tile from `left` on down to its row in
+    /// `ends`.
     #[inline(always)]
-    pub fn sea(&self, i: usize, x: usize) -> u16 {
-        self.0[i].sea[x & 3]
+    pub(crate) fn fill(&self, ends: &[i32; COLS], left: usize, out: &mut Tile) {
+        let most = ends.iter().copied().max().unwrap_or(0) as usize;
+        let least = ends.iter().copied().min().unwrap_or(0) as usize;
+        for (y, to) in out.iter_mut().enumerate().take(most) {
+            let Some(row) = self.rows[..self.high].get(y) else {
+                part(y, self.air[y & 3], least, ends, to);
+                continue;
+            };
+            let at = |k: usize, x: usize| row.at[k].wrapping_add(row.way[k] * x as i32);
+            let cloudy =
+                |a: i32, b: i32| CLOUDS[(b >> 16 & 63) as usize] >> (a >> 16 & 63) & 1 != 0;
+            let (a, b) = (at(0, left), at(1, left));
+            let (c, d) = (at(0, left + COLS - 1), at(1, left + COLS - 1));
+            let first = cloudy(a, b);
+            // The same square at both ends, or four alike: one colour.
+            let near = (c >> 16).abs_diff(a >> 16) <= 1 && (d >> 16).abs_diff(b >> 16) <= 1;
+            if near && cloudy(c, d) == first && cloudy(a, d) == first && cloudy(c, b) == first {
+                part(y, if first { row.cloud } else { row.blue }, least, ends, to);
+                continue;
+            }
+            let (mut a, mut b) = (a, b);
+            for (x, (p, &end)) in to.iter_mut().zip(ends).enumerate() {
+                if (y as i32) < end {
+                    let c = if cloudy(a, b) { &row.cloud } else { &row.blue };
+                    *p = c[x & 3];
+                }
+                a = a.wrapping_add(row.way[0]);
+                b = b.wrapping_add(row.way[1]);
+            }
+        }
     }
+}
 
-    /// The sky's pixel at column `x` of the strip's row `i`.
-    #[inline(always)]
-    pub fn at(&self, i: usize, x: usize) -> u16 {
-        let row = &self.0[i];
-        let [a, b] = [0, 1].map(|k| row.at[k].wrapping_add(row.way[k] * x as i32) >> 16);
-        let cloudy = CLOUDS[(b & 63) as usize] >> (a & 63) & 1 != 0;
-        if cloudy {
-            row.cloud[x & 3]
-        } else {
-            row.blue[x & 3]
+/// Row `y` in one pattern, whole while it is over `least`.
+#[inline(always)]
+fn part(y: usize, c: [u16; 4], least: usize, ends: &[i32; COLS], to: &mut [u16; COLS]) {
+    if y < least {
+        for four in to.as_chunks_mut::<4>().0 {
+            *four = c;
+        }
+    } else {
+        for (x, (p, &end)) in to.iter_mut().zip(ends).enumerate() {
+            if (y as i32) < end {
+                *p = c[x & 3];
+            }
         }
     }
 }
