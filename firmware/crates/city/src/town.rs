@@ -204,7 +204,7 @@ pub struct Town {
     listed: usize,
     /// The song playing and the area it was played in, and its spot.
     playing: Option<(u16, usize)>,
-    /// Whether it still does, or is paused.
+    /// Whether there is sound: a paused song has none.
     plays: bool,
     here: Option<Spot>,
     /// Where the first of the run's songs stand, the one in its middle, and
@@ -452,7 +452,7 @@ impl Town {
             Key::Ok => self.ok(now, world),
             Key::Back => self.back(world),
             Key::Mode if self.at == At::Playing => Act::Player,
-            // One's song is not lost to a tap: the next one opens it.
+            // What one hears is not lost to a tap: the next one opens it.
             Key::Mode if self.plays && self.find(world) => Act::None,
             Key::Mode => {
                 self.shuffled = true;
@@ -727,11 +727,6 @@ impl Town {
         (((x + dx) as i16, (z + dz) as i16), floors(look, count))
     }
 
-    /// The music is over.
-    pub fn quiet(&mut self) {
-        self.plays = false;
-    }
-
     /// Another song plays: `next` comes after it.
     pub fn follow(&mut self, song: u16, next: Option<u16>, now: u32, world: &mut dyn World) {
         // It stays in its village as long as the list plays.
@@ -741,7 +736,7 @@ impl Town {
             Some((_, area)) => area,
             None => self.order(),
         };
-        (self.playing, self.plays) = (Some((song, area)), true);
+        self.playing = Some((song, area));
         let here = self.spot_of(song, area, world);
         (self.here, self.tall) = here.map_or((None, 1), |(spot, tall)| (Some(spot), tall));
         if let Some(spot) = self.here
@@ -944,6 +939,7 @@ impl Town {
         let now = on.now;
         let ms = now.wrapping_sub(self.last).min(120);
         self.last = now;
+        self.plays = on.levels.is_some();
         self.levels = on.levels.copied().unwrap_or([0; BANDS]);
         self.jump(ms as i32);
         self.due += ms;
@@ -1348,7 +1344,8 @@ mod tests {
     }
 
     /// Back from the song playing goes to it, wherever one was before, and
-    /// so it does after the memory was another's.
+    /// so it does after the memory was another's. Power goes to it too, and
+    /// shuffles while it is paused.
     #[test]
     fn back_from_the_song_playing_goes_to_it() {
         let (mut t, mut w) = town(700);
@@ -1360,6 +1357,9 @@ mod tests {
         for turns in 0..AREAS as i8 {
             let mut t = again(&t, &mut w);
             t.key(Key::Turn(turns), 0, &mut w);
+            let mut paused = again(&t, &mut w);
+            assert_eq!(paused.key(Key::Mode, 0, &mut w), Act::Shuffle);
+            t.plays = true;
             assert_eq!(t.key(Key::Mode, 0, &mut w), Act::None);
             for _ in 0..2 {
                 assert_eq!((t.at(), t.area(), t.q), (At::Playing, GENRE, at));

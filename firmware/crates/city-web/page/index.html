@@ -120,7 +120,7 @@ keys.forEach((b,k)=>{b.onpointerdown=e=>{e.stopPropagation();b.setPointerCapture
   b.onkeydown=e=>{if(!e.repeat&&(e.key==='Enter'||e.key===' ')){e.preventDefault();e.stopPropagation();key(k,true)}};b.onkeyup=e=>{if(e.key==='Enter'||e.key===' ')key(k,false)}});
 addEventListener('blur',()=>keys.forEach((_,k)=>key(k,false)));
 const says={0:'Wheel: move. OK: open. Hold OK: back. Power: Find, then Add, then About.',1:'Wheel: next place. OK: go in. Power: shuffle.',2:'Wheel: next song. OK: pause. Power: Now Playing. Hold OK: back.',3:'Wheel: next. OK: go in. Hold OK: back. Power: shuffle.'};
-const tell=()=>{const at=x.at(),p=x.playing()>=0;name('how',(ac?'':'Press a key to hear it. ')+(p&&at&1?says[at].replace('shuffle','the song playing'):says[at]))};
+const tell=()=>{const at=x.at(),p=x.playing()>=0&&!x.paused();name('how',(ac?'':'Press a key to hear it. ')+(p&&at&1?says[at].replace('shuffle','the song playing'):says[at]))};
 // The dial: a click each 20 degrees, as it turns under the finger.
 let from=null,sum=0;const angle=e=>{const r=$('dial').getBoundingClientRect();return Math.atan2(e.clientY-r.y-r.height/2,e.clientX-r.x-r.width/2)*57.3};
 $('dial').onpointerdown=e=>{from=angle(e);sum=0;$('dial').setPointerCapture(e.pointerId)};

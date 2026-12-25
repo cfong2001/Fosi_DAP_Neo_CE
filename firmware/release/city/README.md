@@ -10,7 +10,7 @@ This is the same firmware as `../neo.img` with Music as a map of a country. You 
 - **Streets** are not a grid. Each city has avenues, side streets and corners of its own, and every song has its own building on one of them.
 - **The wheel** moves to the next place, and **OK** goes closer: from the map to a city, to a neighborhood, to a song. OK on a song plays it. OK held goes back.
 - **A song's building** takes its shape from the song's own file, so it is always the same one. It grows as you play the song. While music plays the buildings jump with it, bass near the song and treble further out.
-- **A tap of Power** shuffles your songs, one neighborhood after another. You fly to each song, and its building lights up as it plays. The wheel then skips a song, and another tap of Power opens Now Playing. To shuffle again, go into the Library, open Music and choose Shuffle all.
+- **A tap of Power** shuffles your songs, one neighborhood after another. You fly to each song, and its building lights up as it plays. The wheel then skips a song, and another tap of Power opens Now Playing. To shuffle again, pause, hold OK to go back and tap Power, or choose Shuffle all in the Library's Music.
 - **Five landmarks** hold the settings: the White House, the Concert hall, the Radio mast, the Clock tower and the Library. OK goes in, the wheel moves from room to room, and each room is a block of its own colour with one setting. The Library also has your songs, artists, albums and genres as lists.
 - **Each card has its own country.** New world in the White House makes another.
 
@@ -19,7 +19,7 @@ This is the same firmware as `../neo.img` with Music as a map of a country. You 
 | Turn | The next place |
 | OK | Go in, or play the song |
 | Hold OK for half a second | Back. From the map it goes to Home, where Music returns to the map |
-| Tap Power | Shuffle. While a song plays, go to its building, and with one more tap open Now Playing |
+| Tap Power | Shuffle, also while a song is paused. While a song plays, go to its building, and with one more tap open Now Playing |
 | Vol+ and Vol- | Volume |
 
 **What you see.** In the first city the colours are genres, and in the others letters or months. The brightest building is the song that plays. While it plays, beams stand on the next song and on your favourites. As you choose, they stand on the songs of the artist.
