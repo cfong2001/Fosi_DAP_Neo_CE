@@ -317,6 +317,16 @@ class Player:
         self.run(40)
         self.tap(OK_KEY)
 
+    def words(self):
+        """Find on Now Playing (a tap of Power), which reads the track's
+        words, for half a second; OK leaves it."""
+        b = self.board
+        b.pins[machine.POWER_KEY] = 1
+        self.run(60)
+        b.pins[machine.POWER_KEY] = 0
+        self.run(500)
+        self.tap(OK_KEY)
+
     def underruns(self):
         return report(self.board)[2]
 
@@ -458,6 +468,7 @@ def worst_44k(raw, cover, elf):
     p.settle()
     # The report is the thread's: it shows the skip once the decode is done.
     assert report(p.board)[1] == track + 1, 'the hold did not skip'
+    p.words()
     p.redraws()
     p.settle()
     skip('the AAC (another program, loaded first)', tracks[2][0])
@@ -466,6 +477,7 @@ def worst_44k(raw, cover, elf):
          tracks[3][0])
     p.settle()
     assert report(p.board)[1] == track + 3, 'the holds did not skip to the MP3'
+    p.words()
     p.run(500)
     under = p.underruns()
     print(f'31 bands at 44.1 kHz, covers {len(cover) // 1024} KiB, lyrics {len(LRC) // 1024} KiB, '

@@ -231,22 +231,38 @@ fn part_at(region: u64, list: u8, part: usize) -> u64 {
 }
 
 /// Reads a part of a made list: how many tracks it has, from the first
-/// place on. A sector never written or torn has none.
-fn part(card: &mut dyn Card, at: u64, b: &mut [u8; 512]) -> usize {
+/// place on. A sector never written or torn has none. `last` is the last
+/// track of the parts before it, and then of this one: what a cut inside
+/// [`pack`] left in both, up to that track, is taken out of this one.
+fn part(card: &mut dyn Card, at: u64, b: &mut [u8; 512], last: &mut u32) -> usize {
     if !card.read(at, b) || !sound(b, MAGIC_MADE) {
         b.fill(0);
     }
-    (0..SONGS)
-        .position(|i| word(b, HEAD + 4 * i) == 0)
-        .unwrap_or(SONGS)
+    let len = |b: &[u8; 512]| (0..SONGS).position(|i| word(b, HEAD + 4 * i) == 0);
+    let mut n = len(b).unwrap_or(SONGS);
+    if let Some(i) = (0..n).find(|&i| word(b, HEAD + 4 * i) == *last) {
+        for k in 0..SONGS {
+            let own = if k + i + 1 < SONGS {
+                word(b, HEAD + 4 * (k + i + 1))
+            } else {
+                0
+            };
+            b[HEAD + 4 * k..][..4].copy_from_slice(&own.to_le_bytes());
+        }
+        n -= i + 1;
+    }
+    if n > 0 {
+        *last = word(b, HEAD + 4 * (n - 1));
+    }
+    n
 }
 
 /// How many tracks made list `list` has, and how many of `idents`.
 pub fn made(card: &mut dyn Card, region: u64, list: u8, idents: &[u32]) -> (u16, usize) {
-    let (mut all, mut found) = (0, 0);
+    let (mut all, mut found, mut last) = (0, 0, 0);
     let mut b = [0; 512];
     for p in 0..PARTS {
-        let n = part(card, part_at(region, list, p), &mut b);
+        let n = part(card, part_at(region, list, p), &mut b, &mut last);
         all += n as u16;
         found += (0..n)
             .filter(|&i| idents.contains(&word(&b, HEAD + 4 * i)))
@@ -256,7 +272,8 @@ pub fn made(card: &mut dyn Card, region: u64, list: u8, idents: &[u32]) -> (u16,
 }
 
 /// Closes the gaps tracks taken out left in all but the last part. A cut
-/// between two writes leaves a track in two parts, never in none.
+/// between two writes leaves tracks in two parts, never in none, and
+/// [`part`] reads them once.
 fn pack(
     card: &mut dyn Card,
     write: &mut dyn FnMut(u64, &[u8; 512]) -> bool,
@@ -266,8 +283,9 @@ fn pack(
     let (mut to, mut from) = ([0; 512], [0; 512]);
     for p in 0..PARTS - 1 {
         for q in p + 1..PARTS {
-            let n = part(card, part_at(region, list, p), &mut to);
-            let m = part(card, part_at(region, list, q), &mut from);
+            let mut last = 0;
+            let n = part(card, part_at(region, list, p), &mut to, &mut last);
+            let m = part(card, part_at(region, list, q), &mut from, &mut last);
             let k = m.min(SONGS - n);
             if k == 0 {
                 continue;
@@ -298,11 +316,25 @@ pub fn change(
     put: bool,
 ) -> bool {
     let mut b = [0; 512];
+    // What a cut left in two parts leaves the second for good, before a
+    // change makes it look like a track of its own.
+    let mut end = 0;
+    for p in 0..PARTS {
+        let at = part_at(region, list, p);
+        part(card, at, &mut b, &mut end);
+        // Its sum is no longer right: tracks were taken out.
+        if word(&b, 0) == MAGIC_MADE && !sound(&b, MAGIC_MADE) {
+            seal(&mut b, MAGIC_MADE);
+            if !write(at, &b) {
+                return false;
+            }
+        }
+    }
     // The first part with room after the last with a track.
     let mut last = 0;
     for p in 0..PARTS {
         let at = part_at(region, list, p);
-        let n = part(card, at, &mut b);
+        let n = part(card, at, &mut b, &mut 0);
         if n > 0 {
             last = p;
         }
@@ -343,7 +375,7 @@ pub fn change(
             (packed, last) = (true, 0);
         }
         let at = part_at(region, list, last);
-        let n = part(card, at, &mut b);
+        let n = part(card, at, &mut b, &mut 0);
         if n < SONGS {
             for (i, t) in (n..SONGS).zip(&mut left) {
                 b[HEAD + 4 * i..][..4].copy_from_slice(&t.to_le_bytes());
@@ -449,8 +481,10 @@ pub fn collect(
         ranks[n] = rank;
     };
     if let Auto::Made(list) = list {
+        let mut last = 0;
         for p in 0..PARTS {
-            for i in 0..part(card, part_at(region, list, p), block).min(cap - n) {
+            let own = part(card, part_at(region, list, p), block, &mut last);
+            for i in 0..own.min(cap - n) {
                 // The first of them ranks highest.
                 hold(n, word(block, HEAD + 4 * i), u16::MAX - n as u16);
                 n += 1;

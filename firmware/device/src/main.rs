@@ -50,7 +50,7 @@ use neo_hal::clock;
 use neo_hal::core1::Core1;
 use neo_hal::jack::{self, Jack};
 use neo_hal::keys;
-use neo_hal::mmc::Source;
+use neo_hal::mmc;
 use neo_hal::panel::{self, Panel, Timing};
 use neo_hal::{adc, board as pins, nvic};
 use neo_hal_regs::mmio::{self, Highram};
@@ -394,6 +394,7 @@ extern "C" fn keys() {
 fn run(mut bus: Board) -> ! {
     // Power hold is the first step: the player stays on from here.
     pins::run(&mut bus, pins::INIT);
+    clock::stop_unused(&mut bus);
     // Before anything that times itself from a clock: stock's own clocks
     // for lossless playback, which it also runs at its cap.
     let clocks = clock::apply(&mut bus, clock::LOSSLESS);
@@ -419,13 +420,13 @@ fn run(mut bus: Board) -> ! {
     panel.fill(&mut bus, 0, 0, panel::WIDTH, panel::HEIGHT, 0);
     // Dark until the first frame is drawn, then faded in.
     let mut light = Backlight::start(&mut bus, clocks.pclk_hz);
-    let source = Source::for_clocks(&clocks);
-    let store = Store::open(bus, source);
+    mmc::retime(&mut bus, clocks.pll_hz);
+    let store = Store::open(bus);
     dac.poll(&mut bus);
     let package = store.package();
     overlay::open(package.as_ref());
     if let Some(booted) = &package {
-        update::OVERLAY.call(|update| (update.run)(bus, source, &panel, booted));
+        update::OVERLAY.call(|update| (update.run)(bus, &panel, booted));
     }
     guard::start(bus, &panel);
     let decoders = store.status().map_or(0, |n| n as u32);
@@ -434,7 +435,7 @@ fn run(mut bus: Board) -> ! {
     };
     view.start_lists();
     view.start_clock(clocks.pclk_hz);
-    if BOOT.call(|t| (t.player)(bus, store, source, dac)).is_none() {
+    if BOOT.call(|t| (t.player)(bus, store, dac)).is_none() {
         halt()
     }
     KEYBOARD.put_with(|| Keyboard::new(bus, wheel, jack));
@@ -607,8 +608,14 @@ fn run(mut bus: Board) -> ! {
         let playing = snap.transport == Transport::Playing;
         let busy = library::get().coming_up() || view.decoding() || usb.waiting();
         let fast = !dark && (playing || idle_ms < power::FAST_MS) || busy;
-        let settled = power.step(&mut bus, &panel, &mut light, fast, playing, snap.filters);
-        ready = settled && fast && power.0 == clock::PROFILES.len() - 1;
+        // The crystal alone while the player rests.
+        let least = if fast {
+            clock::PROFILES.len() - 1
+        } else {
+            usize::from(!asleep || playing || plugged)
+        };
+        let settled = power.step(&mut bus, &panel, &mut light, least, playing, snap.filters);
+        ready = settled && fast;
         if !dark {
             view.tick(ms, plugged, &mut bus, &panel);
         }
@@ -725,7 +732,7 @@ fn tick_settings(now: u32) {
 /// once at boot in their statics.
 struct Boot {
     view: fn(&Store) -> &'static mut View,
-    player: fn(Board, Store, Source, Rising),
+    player: fn(Board, Store, Rising),
 }
 
 crate::overlay! {
@@ -744,8 +751,8 @@ fn make_view(store: &Store) -> &'static mut View {
 /// The player, built in its static: everything it owns is too large for
 /// the 16 KiB stack twice over. Not inlined, so the temporaries go with it.
 #[inline(never)]
-fn make_player(bus: Board, store: Store, source: Source, dac: Rising) {
-    Library::start(bus, source);
+fn make_player(bus: Board, store: Store, dac: Rising) {
+    Library::start(bus);
     let Some(ram) = Highram::take() else { halt() };
     let mut link = Link::new(Core1::new(bus, ram));
     // 4 KiB of input per engine run: far above any stream's rate, and a

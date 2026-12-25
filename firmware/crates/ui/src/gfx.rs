@@ -418,37 +418,6 @@ impl<'a, F: Framebuffer + ?Sized> Canvas<'a, F> {
         }
     }
 
-    /// A heart as wide as `rect`: a square on its corner, and on each of
-    /// its upper sides a disc as wide as the side.
-    pub fn heart(&mut self, rect: Rect, color: u16) {
-        let r = rect.intersect(&self.clip);
-        if r.is_empty() {
-            return;
-        }
-        // In 1/16 px: `half` is half the square's diagonal, and the whole
-        // is 1 + sqrt 2 of the diagonal wide.
-        let half = i32::from(rect.w) * 16 * 424 / 1024;
-        let round = half * 724 / 1024;
-        let cx = i32::from(rect.x) * 16 + i32::from(rect.w) * 8;
-        let cy = i32::from(rect.y) * 16 + half * 1236 / 1024;
-        for y in r.y..r.bottom() {
-            let dy = i32::from(y) * 16 + 8 - cy;
-            for x in r.x..r.right() {
-                let dx = (i32::from(x) * 16 + 8 - cx).abs();
-                // How far inside the square's nearest side, in 1/16 px.
-                let square = (half - dx - dy.abs()) * 724 / 1024;
-                let mut alpha = ((square + 8).clamp(0, 16) * 255 / 16) as u8;
-                if alpha < 255 && dy < 0 {
-                    // Both discs mirror into one, right of the middle.
-                    let at = (cx + dx) / 16;
-                    let disc = disc_alpha(at as i16, y, cx + half / 2, cy - half / 2, round);
-                    alpha = alpha.max(disc);
-                }
-                self.blend_pixel(x, y, color, alpha);
-            }
-        }
-    }
-
     /// A 4-bit coverage mask (high nibble first, rows padded to a byte)
     /// with its top-left at (x, y), inked in `color`.
     pub fn mask(&mut self, x: i16, y: i16, w: u8, h: u8, data: &[u8], color: u16) {

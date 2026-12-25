@@ -17,7 +17,7 @@ for every frame the thread draws:
   its last byte on the panel, with the engine and SysTick handlers that
   ran inside it.
 
-While the track plays, OK held with Power turns its lyrics on for 3 s:
+While the track plays, Find shows its lyrics for 3 s:
 a sidecar .lrc with a line every 250 ms, some too wide for the screen,
 so the lines scroll into place (300 ms each) and the wide ones scroll
 across (unit 4d).
@@ -190,7 +190,7 @@ def main():
     [plays] = [i for i, t in enumerate(tracks) if t[0].endswith('01 Ember.flac')]
     tracks[plays] = tracks[plays][:2] + (LONG_TITLE,) + tracks[plays][3:]
     test_ui.TRACKS[:] = tracks
-    test_ui.CFG = b'neo-settings 1\nfocus off\nrepeat one\nlast /Horizons/01 Ember.flac\n'.ljust(1024, b'\n')
+    test_ui.CFG = b'neo-settings 1\ntaught on\nfocus off\nrepeat one\nlast /Horizons/01 Ember.flac\n'.ljust(1024, b'\n')
     test_ui.LYRICS['Horizons/01 Ember.flac'] = LRC
     volume, _ = test_ui.card()
     dev = Device(path.read_bytes(), volume, entry)
@@ -209,12 +209,9 @@ def main():
             # with the lyrics, then pause again.
             dev.ok(60)
             dev.laps(3000)
-            for on in (True, False):
-                dev.key('ok', True)
-                dev.power()
-                dev.key('ok', False)
-                if on:
-                    dev.laps(3000)
+            dev.power()
+            dev.laps(3000)
+            dev.ok(60)
             dev.ok(60)
     where = windows(board.panel, [r for _, runs in dev.frames for r in runs])
     frames, seen = {}, {}

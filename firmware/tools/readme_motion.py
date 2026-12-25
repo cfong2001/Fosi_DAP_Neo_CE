@@ -48,8 +48,7 @@ SEEKS = [1000, 1600, 2200, 2800, 3400]
 # caption, setup, timed commands
 CLIPS = [
     ('The cover opens the player', BASE + ['focus off', 'play 0'],
-     press('ok', 500) + [(1800, 'down ok'), (1900, 'down power'), (2700, 'up power'),
-                         (2720, 'up ok'), (3900, 'down ok'), (4700, 'up ok')]),
+     press('ok', 500) + [(3900, 'down ok'), (4700, 'up ok')]),
     ('Pages slide, lists glide', BASE,
      turn(400, 1, 1) + press('ok', 800) + turn(1500, 8, 110) + turn(2600, 3, 110, -1)
      + press('ok', 3200) + press('back', 4300)),
@@ -58,16 +57,16 @@ CLIPS = [
     ('Focus mode and its spectrum', BASE + ['focus on', 'play 0', 'press ok', 'wait 5600'],
      [(3300, 'wheel 1')]),
     ('The lock screen drops in', BASE + ['play 1', 'press ok', 'wait 900'],
-     press('power', 400) + press('power', 4300)),
-    ('Hold OK, tap Vol+ to seek', BASE + ['focus off', 'play 0', 'press ok', 'wait 900'],
-     [(750, 'down ok')] + [e for t in SEEKS for e in press('volup', t)] + [(4000, 'up ok')]),
+     [(400, 'down power'), (1200, 'up power')] + press('power', 4300)),
+    ('Find, then turn to seek', BASE + ['focus off', 'play 0', 'press ok', 'wait 900'],
+     press('power', 750) + [(t, 'wheel 1') for t in SEEKS] + press('ok', 4400)),
 ]
 
 
 def script(name, setup, events):
     lines, events = list(setup), sorted(events)
-    # The seeks step 10 s, and 30 s from the fourth in a row.
-    skips = [(t, 30_000 if n >= 3 else 10_000) for n, t in enumerate(SEEKS)]
+    # A slow turn seeks 10 s a step.
+    skips = [(t, 10_000) for t in SEEKS]
     for f in range(FRAMES):
         t, spent = f * FRAME_MS, 0
         while events and events[0][0] <= t:

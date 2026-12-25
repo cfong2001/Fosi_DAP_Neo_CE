@@ -17,7 +17,6 @@
 use neo_fs::Volume;
 use neo_hal::Bus;
 use neo_hal::card::{Drive, FirmwareArea, Internal};
-use neo_hal::mmc::Source;
 use neo_hal::package::{Device3, Module, Package};
 use neo_hal::panel::{Panel, WIDTH};
 use neo_hal::{backlight, text, watchdog};
@@ -34,7 +33,7 @@ use crate::programs::Emmc;
 
 /// The update path's entry point.
 pub struct Table {
-    pub run: fn(Board, Source, &Panel, &(Device3<Emmc>, Package)),
+    pub run: fn(Board, &Panel, &(Device3<Emmc>, Package)),
 }
 
 crate::overlay! {
@@ -98,11 +97,11 @@ impl Refused {
 /// Looks for an update file and installs it with module 8 from `booted`,
 /// the package this image booted from. Returns only if there was none or
 /// it was refused; the screen is clear again then.
-fn run(mut bus: Board, source: Source, panel: &Panel, booted: &(Device3<Emmc>, Package)) {
+fn run(mut bus: Board, panel: &Panel, booted: &(Device3<Emmc>, Package)) {
     if let Some(reason) = guard::take() {
         show_restart(panel, &mut bus, &reason);
     }
-    let Ok(internal) = Internal::open(&mut bus, source) else {
+    let Ok(internal) = Internal::open(&mut bus) else {
         return;
     };
     let mut emmc = Drive {

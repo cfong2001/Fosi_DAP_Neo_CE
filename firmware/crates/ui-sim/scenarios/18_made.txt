@@ -20,20 +20,22 @@ shelf on
 motion on
 menu theater
 play 0
-wheel 2
-press ok                    # Playlists
-wheel 3
-shot made_new
-press ok                    # New playlist: Music
-wait 400
-shot made_music
+wheel 1
+press ok                    # Music
 wheel 1
 press ok                    # Albums
 wheel 4
+press power                 # Find
+press power                 # Add
 wait 60
 shot made_rising
 wait 400
-shot made_shelf
+shot made_shelf             # Play next
+press volup
+press volup
+press volup                 # no list yet: a new one
+wait 400
+shot made_new
 press ok                    # adds the album
 wait 60
 shot made_added
@@ -43,43 +45,48 @@ wheel 7
 wait 400
 press ok
 wait 500
-press volup
-press volup
+press volup                 # the next new one
 wait 100
 shot made_other
 press ok
 wait 500
-down ok
-press power
-up ok
-wait 400
+hold ok 500                 # Play
+press ok                    # the album
+wait 500
+press power                 # Find
+press power                 # Add, on its first track
+press voldown
 press ok
 wait 500
-down ok
-press power
-up ok
-wait 400
 shot made_album
 hold ok 500
 hold ok 500
 hold ok 500
-wait 400
+hold ok 500
+wheel 1
+press ok                    # Playlists
+wait 500
 shot made_lists
-press ok
+wheel 3
+press ok                    # the first made list
 wait 500
 shot made_open
-hold ok 500
-wait 3300
+press power                 # Find
+press power                 # Add: the list opened is the destination
+wait 400
 shot made_change
-wait 3000
+press ok                    # takes the row out
+wait 500
+shot made_taken
+hold ok 500
+press ok                    # the next made list
+wait 500
+wheel 20                    # its last row
+wait 400
 shot made_delete
-down ok
-press voldown
-up ok
+press ok
 wait 300
 shot made_sure
-down ok
-press voldown
-up ok
-wait 300
+press ok
+wait 500
 shot made_deleted

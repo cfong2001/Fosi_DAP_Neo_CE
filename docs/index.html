@@ -25,12 +25,12 @@
     <button class="side" id="power" aria-label="Power">⏻</button>
     <button class="side" id="plus" aria-label="Volume up">+</button>
     <button class="side" id="minus" aria-label="Volume down">−</button>
-    <button id="keep" aria-pressed="false">Keep OK down for the next key</button>
+    <p id="how">Power: find, add, about. OK opens. Hold OK to go back.</p>
   </div>
   <div id="say">
     <h1>Turn the wheel.</h1>
-    <p>This is new software for the Fosi DAP Neo, running here as it would on the player. Everything on the screen comes from the firmware's own code. The music is made up, and there is no sound. You <a href="#ready">cannot install it yet</a>.</p>
-    <div class="pick" role="group" aria-label="How albums show"><button data-shelf="1" aria-pressed="true">Album shelf</button><button data-shelf="0" aria-pressed="false">Cover grid</button></div>
+    <p>This is unofficial, community-made software for the Fosi DAP Neo, running here as it would on the player. Everything on the screen comes from the firmware's own code. The music is made up, and there is no sound. You <a href="#ready">cannot install it yet</a>.</p>
+    <div class="pick" role="group" aria-label="How albums show"><button data-shelf="1" aria-pressed="true">Album shelf</button><button data-shelf="0" aria-pressed="false">Standard grid</button></div>
   </div>
   <div id="show">
     <h2>Or watch it do something</h2>
@@ -46,22 +46,20 @@
     <figure><canvas width="240" height="320" data-scene="words"></canvas><figcaption><b>Lyrics</b> scroll with the song, from a file beside the track or from its tags.</figcaption></figure>
     <figure><canvas width="240" height="320" data-scene="sound"></canvas><figcaption><b>An equalizer</b> that draws its curve as you turn, and plays it when the wheel rests.</figcaption></figure>
     <figure><canvas width="240" height="320" data-scene="focus"></canvas><figcaption><b>Focus mode</b> puts the controls away after 5 seconds and lets the music draw.</figcaption></figure>
-    <figure><canvas width="240" height="320" data-scene="list"></canvas><figcaption><b>Playlists</b> made on the player. Press OK on an album and it is in.</figcaption></figure>
+    <figure><canvas width="240" height="320" data-scene="list"></canvas><figcaption><b>Playlists</b> made on the player. In Add, press OK on an album and it is in.</figcaption></figure>
   </div>
 </section>
 
 <section id="keys">
-  <h2>Seven things to know</h2>
-  <p class="lead">With a mouse, press "Keep OK down" for anything that needs OK and a second key. On a keyboard, Enter is OK, + and - are the volume keys, and P is Power.</p>
+  <h2>Four modes</h2>
+  <p class="lead">A tap of Power steps through them. On a keyboard, Enter is OK, + and - are the volume keys, and P is Power.</p>
   <dl>
-    <div><dt>Go back</dt><dd>Hold OK. Keep holding for Now Playing.</dd></div>
-    <div><dt>Volume</dt><dd>Tap + or -, or turn the wheel on Now Playing.</dd></div>
-    <div><dt>Skip</dt><dd>Hold + or -.</dd></div>
-    <div><dt>Queue a song</dt><dd>On the song, hold OK and tap + to play it next, or - to play it last.</dd></div>
-    <div><dt>See what plays next</dt><dd>On Now Playing, hold OK and turn right.</dd></div>
-    <div><dt>Finish a playlist</dt><dd>Hold OK and tap Power. In Playlists, hold OK and tap - twice to delete one.</dd></div>
-    <div><dt>Lyrics</dt><dd>On Now Playing, hold OK and tap Power.</dd></div>
+    <div><dt>Play</dt><dd>Turn to move, or for volume on Now Playing. OK opens, plays and pauses.</dd></div>
+    <div><dt>Find</dt><dd>One tap. Turn to jump by letter or screenful, or to seek in a song.</dd></div>
+    <div><dt>Add</dt><dd>Two taps. + and - choose where it goes. OK puts it in.</dd></div>
+    <div><dt>About</dt><dd>Three taps on Now Playing. It leads to Up next and the album.</dd></div>
   </dl>
+  <p class="lead">Hold OK to go back. Hold + or - to skip. <a href="https://github.com/cfong2001/Fosi_DAP_Neo_CE/tree/dev#how-you-use-it">Every key</a>.</p>
 </section>
 
 <section id="stock">
@@ -77,7 +75,7 @@
   </div>
   <ul class="facts">
     <li><b>Find it by artist, album, song or genre.</b> Stock lists file names. CE reads the tags, and Disc 2 comes before Disc 10.</li>
-    <li><b>Jump by letter.</b> Hold OK and turn. Fifty albums away is one turn.</li>
+    <li><b>Find by letter.</b> Tap Power and turn. Fifty albums away is one turn.</li>
     <li><b>31-band equalizer.</b> 16 curves to start from and 8 of your own, with ReplayGain and crossfeed for headphones.</li>
     <li><b>It remembers.</b> Switch on and the last song goes on from where you left it, with the same queue.</li>
   </ul>
@@ -87,8 +85,9 @@
 <section id="ready">
   <h2>Not ready to install yet</h2>
   <div class="cols">
-    <p>The player's chips are imitated on a computer, and the whole firmware runs there: it boots, plays, saves and installs its own updates. It has not run on a real player. Installing it needs a full backup and a way back that you have tried, so for now it is for developers.</p>
-    <p>What it lacks next to stock: the e-book reader and 21 menu languages. What is untested on real hardware: all of it, Bluetooth and battery life above all.</p>
+    <div><p>The player's chips are imitated on a computer, and the whole firmware runs there: it boots, plays, saves and installs its own updates. It has not run on a real player.</p>
+    <p>What it lacks next to stock: the e-book reader and 21 menu languages. What is untested on real hardware: all of it, Bluetooth and battery life above all.</p></div>
+    <p>If installing goes wrong, the player may not switch on. The way back is to write a full backup of the player over USB from a computer. Nobody has tried that after installing this version, and Fosi Audio does not make or support it. For now it is for developers who have tested their way back first.</p>
   </div>
   <p class="go"><a href="https://github.com/cfong2001/Fosi_DAP_Neo_CE/tree/dev#how-you-use-it">Every key, explained</a><a href="https://github.com/cfong2001/Fosi_DAP_Neo_CE/blob/dev/firmware/README.md#testing-it-on-a-player">Test it on a player</a><a href="https://github.com/cfong2001/Fosi_DAP_Neo_CE/blob/dev/firmware/DESIGN.md">How it is built</a></p>
 </section>

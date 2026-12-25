@@ -53,7 +53,7 @@ pub struct Power(pub usize);
 
 impl Power {
     /// Moves to the profile for now, once core 1 holds for it; until
-    /// then it asks again each pass. `fast`: the screen is in use.
+    /// then it asks again each pass. `least`: the lowest profile allowed.
     /// `bands`: what core 1's filters cost, in EQ bands. True when the cores run at the
     /// profile wanted.
     #[inline(never)]
@@ -62,7 +62,7 @@ impl Power {
         bus: &mut Board,
         panel: &Panel,
         light: &mut Backlight,
-        fast: bool,
+        least: usize,
         playing: bool,
         bands: usize,
     ) -> bool {
@@ -70,12 +70,17 @@ impl Power {
         let (want, held) = with_player(|p| {
             let link = &mut p.core1_mut().link;
             let (calc_hz, least) = match link.decoding() {
-                _ if !playing => (0, 0),
-                Some((codecs, format)) => (clock::calc_need_hz(codecs, format, bands as u32), 0),
+                // A resume from the crystal reads a track above 48 kHz too
+                // slowly for the light and the keys.
+                Some((_, format)) if !playing && format.rate > 48_000 => (0, least.max(1)),
+                _ if !playing => (0, least),
+                Some((codecs, format)) => {
+                    (clock::calc_need_hz(codecs, format, bands as u32), least)
+                }
                 // Between streams: no slower.
-                None => (0, from),
+                None => (0, least.max(from)),
             };
-            let want = clock::pick(fast, calc_hz).max(least);
+            let want = clock::pick(least, calc_hz);
             if want == from {
                 link.release();
                 return (want, false);
@@ -109,7 +114,12 @@ fn change(bus: &mut Board, panel: &Panel, light: &mut Backlight, from: usize, to
             panel,
             from.system_hz.max(next.system_hz),
             from.pclk_hz.max(next.pclk_hz),
-            from.pll_hz.max(next.pll_hz),
+            // The crystal runs at both ends of a change to or from it.
+            if from.pll_hz.min(next.pll_hz) == clock::CRYSTAL_HZ {
+                clock::CRYSTAL_HZ
+            } else {
+                from.pll_hz.max(next.pll_hz)
+            },
         );
         let refills = REFILLS.load(Ordering::Acquire);
         let at = board::now_ms();

@@ -243,8 +243,8 @@ pub struct Look {
     /// `player NAME`: the player's background; theater by default.
     pub player: u8,
     pub focus: bool,
-    /// `lyrics on`: Now Playing shows a track's lyrics instead of its
-    /// cover; off by default.
+    /// `lyrics on`, as earlier builds wrote it: kept so their files stay
+    /// whole. Find on Now Playing shows the lyrics now.
     pub lyrics: bool,
     /// `neo_hal::dac::Filter::ALL` index.
     pub dac_filter: u8,
@@ -270,6 +270,9 @@ pub struct Look {
     /// `visualizer off`: no spectrum in focus mode and on the lock screen;
     /// on by default.
     pub visualizer: bool,
+    /// `taught on`: Power has been tapped into a mode, so the screen no
+    /// longer says what it does; off where the file does not say.
+    pub taught: bool,
 }
 
 impl Default for Look {
@@ -291,6 +294,7 @@ impl Default for Look {
             clock_24h: true,
             motion: true,
             visualizer: true,
+            taught: false,
         }
     }
 }
@@ -356,13 +360,13 @@ impl Settings {
         let version = lines
             .next()
             .and_then(|l| l.strip_prefix(MAGIC))
-            .and_then(|v| int::<u32>(v.trim()));
+            .and_then(|v| int::<u32>(v.trim_ascii()));
         if version != Some(VERSION) {
             return;
         }
         for line in lines {
             let (key, value) = line.split_once(' ').unwrap_or((line, ""));
-            let value = value.trim();
+            let value = value.trim_ascii();
             let tenths = || int::<i16>(value);
             match key {
                 "volume" | "bt-volume" => {
@@ -458,6 +462,7 @@ impl Settings {
                 "motion" => s.look.motion = on_off(value).unwrap_or(s.look.motion),
                 "visualizer" => s.look.visualizer = on_off(value).unwrap_or(s.look.visualizer),
                 "lyrics" => s.look.lyrics = on_off(value).unwrap_or(s.look.lyrics),
+                "taught" => s.look.taught = on_off(value).unwrap_or(s.look.taught),
                 "dac-filter" => {
                     if let Some(f) = int::<u8>(value).filter(|&f| f < 5) {
                         s.look.dac_filter = f;
@@ -491,7 +496,7 @@ impl Settings {
                 "clock" => s.look.clock_24h = value != "12h",
                 "bt-device" => s.bt_device = bt_device(value),
                 "queue" => {
-                    let mut words = value.split_whitespace();
+                    let mut words = value.split_ascii_whitespace();
                     let mut q = Queued::EMPTY;
                     q.index = words.next().and_then(int).unwrap_or(0);
                     for w in words {
@@ -606,6 +611,7 @@ impl Settings {
             ("lyrics", Value::Text(on(l.lyrics))),
             ("motion", Value::Text(on(l.motion))),
             ("visualizer", Value::Text(on(l.visualizer))),
+            ("taught", Value::Text(on(l.taught))),
             ("dac-filter", Value::Number(l.dac_filter.into())),
             (
                 "dac-gain",
@@ -694,7 +700,7 @@ fn int<T: TryFrom<i64>>(text: &str) -> Option<T> {
 /// 31 gains in tenths of a dB, clamped; `None` unless all 31 are there.
 fn gains(value: &str) -> Option<[i16; 31]> {
     let mut gains = [0i16; 31];
-    let mut words = value.split_whitespace();
+    let mut words = value.split_ascii_whitespace();
     for g in gains.iter_mut() {
         let v = int::<i16>(words.next()?)?;
         *g = v.clamp(-neo_eq::MAX_GAIN, neo_eq::MAX_GAIN);

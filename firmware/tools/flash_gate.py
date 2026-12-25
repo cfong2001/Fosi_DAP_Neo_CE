@@ -25,15 +25,16 @@ six things.
    before it loads a program.
 5. Module 61, stock's voice-recorder overlay, is either stock, or its code
    bytes hold the interface's asset blob (magic NEOUIA01, version, length
-   and CRC-32) from their first byte, then zeros; its record and data stay
-   stock. Neither module 1 nor module 8 loads or reads module 61
+   and CRC-32) from their first byte, then zeros but for overlays of rule
+   6; its record and data stay stock. Neither module 1 nor module 8 loads or reads module 61
    (tools/ui_assets.py says why); module 0 checks the blob again at boot.
 6. Module 39, stock's case-folding helpers for stock module 0, is either
    stock, or its code bytes hold module 0's overlay blob (magic NEOOVL01,
    version, length and CRC-32, each overlay inside it with its own CRC-32
    and no larger than the window, and the CRC-32 of the module 0 code in
    this image, the one the overlays were linked with) from their first
-   byte, then zeros; its record and data stay stock. Neither module 1 nor
+   byte, then zeros; an overlay that does not fit is after module 61's
+   asset blob. Its record and data stay stock. Neither module 1 nor
    module 8 loads or reads module 39 (tools/overlays.py); module 0 checks
    each overlay's CRC-32 again before it runs it.
 
@@ -162,13 +163,13 @@ def gate(candidate, template):
     except core1_programs.Bad as e:
         raise Refused(f'core-1 modules: {e}') from e
     try:
-        assets = ui_assets.check_packed(t, c)
-    except ui_assets.Bad as e:
-        raise Refused(f'interface assets: {e}') from e
-    try:
         linked = overlays.check_packed(t, c)
     except overlays.Bad as e:
         raise Refused(f'overlays: {e}') from e
+    try:
+        assets = ui_assets.check_packed(t, c, linked['far'] if linked != 'stock' else ())
+    except ui_assets.Bad as e:
+        raise Refused(f'interface assets: {e}') from e
     spans = allowed_spans(template, candidate, decoders != 'stock', assets != 'stock',
                           linked != 'stock')
     at = first_foreign_difference(template, candidate, spans)

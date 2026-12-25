@@ -229,7 +229,7 @@ def main():
     t.ms(400)
 
     # Bass boost playing, the editor on 1 kHz, grabbed: +0.5 dB a detent.
-    for line in ('press ok', 'press ok', 'wheel 20', 'press ok', 'wheel 1', 'press ok',
+    for line in ('press ok', 'wheel 20', 'press ok', 'wheel 1', 'press ok',
                  'press ok'):
         dev.step(line)
     t.ms(300)

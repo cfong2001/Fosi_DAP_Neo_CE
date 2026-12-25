@@ -1,5 +1,5 @@
 # The shelf: each album's spine, the selected one open; the move from one to
-# the next, an album without a cover, the jump by letter, an album open.
+# the next, an album without a cover, Find and Add, an album open.
 world Folders
 track Amber Rooms/01 Track.flac | Track 1 | Demonstration Ensemble | Amber Rooms | FLAC | 44100 16 900 27000000 240000 | 0
 track Blue Hour/01 Track.flac | Track 2 | The Long Quiet | Blue Hour | FLAC | 44100 16 900 27000000 240000 | 1
@@ -47,13 +47,31 @@ shot shelf_back
 wheel -3
 wait 400
 shot shelf_no_cover
-down ok
+press power                 # Find: the shelf closes to spines
+wait 400
+shot shelf_find
 wheel 1
+wait 400
 shot shelf_letter
-up ok
+press ok
 wait 400
 press ok
 wait 300
 press ok
 wait 800
 shot shelf_player
+press power                 # Find
+press power                 # Add
+wait 400
+shot shelf_player_add
+press ok                    # Play next, the song playing
+wait 60
+shot shelf_player_added
+press volup
+press volup                 # Favourites
+wait 400
+shot shelf_player_favourite
+hold ok 500                 # leaves the mode
+hold ok 500
+wait 800
+shot shelf_player_back

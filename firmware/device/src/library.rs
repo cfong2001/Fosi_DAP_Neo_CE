@@ -38,7 +38,6 @@ use neo_cover::sleeve as thumb;
 use neo_cover::thumb;
 use neo_fs::{File, Volume};
 use neo_hal::card::{self, Detect, Drive, SdCard};
-use neo_hal::mmc::Source;
 use neo_link::{Codec, Reader};
 use neo_playback::Queue;
 use neo_playback::catalog::{By, Catalog, Made, Making, Shelf};
@@ -72,6 +71,8 @@ const BUILD_STEP: usize = 4;
 const DIR_SECTORS: usize = 8;
 /// Tracks put into a made list at a time.
 const KEEP: usize = 32;
+/// The favourites, where [`Library::made_list`] takes a made list's number.
+pub const FAVOURITES: u8 = u8::MAX;
 
 /// The buffer's tag, written at boot so a reader can find it in RAM.
 pub const MAGIC: [u8; 8] = *b"NEOLIST1";
@@ -1052,8 +1053,8 @@ impl Staged {
 pub enum Edit {
     /// Library position `position`, at the queue's head when `next`.
     Put { position: u16, next: bool },
-    /// The queue's track `i` leaves it.
-    Remove(u8),
+    /// The queue's track `i`, library position `position`, leaves it.
+    Remove { i: u8, position: u16 },
 }
 
 /// Queue changes waiting for the player to settle: an album that fills the
@@ -1071,7 +1072,6 @@ pub struct Library {
     index: Index<'static>,
     tags: &'static mut Tags,
     bus: Board,
-    source: Source,
     detect: Detect,
     card: Option<SdCard>,
     job: Job,
@@ -1131,7 +1131,7 @@ impl Library {
     /// Call once: it takes the listing and the arena, and stores the
     /// library where [`get`] finds it.
     #[inline(never)]
-    pub fn start(mut bus: Board, source: Source) {
+    pub fn start(mut bus: Board) {
         // SAFETY: called once from `run`, so these are the only references.
         let (listing, arena) = unsafe { (&mut *LISTING.0.get(), &mut *ARENA.0.get()) };
         listing.magic = MAGIC;
@@ -1141,7 +1141,6 @@ impl Library {
             index: Index::new(arena),
             tags: TAGS.put_with(Tags::default),
             bus,
-            source,
             detect: Detect::new(present),
             card: None,
             job: Job::Idle,
@@ -1245,7 +1244,7 @@ impl Library {
 
     fn insert(&mut self) {
         self.remove();
-        match SdCard::open(&mut self.bus, self.source) {
+        match SdCard::open(&mut self.bus) {
             Ok(sd) => {
                 self.card = Some(sd);
                 match self.list(sd) {
@@ -1899,6 +1898,8 @@ impl Library {
     #[inline(never)]
     pub fn sync_queue(&mut self, settled: bool, cursor: usize) -> bool {
         if settled && self.resumed.is_none() && matches!(self.job, Job::Stale(_)) {
+            // The edits name positions of the index that goes.
+            self.edits = [None; EDITS];
             return give_way(self, cursor);
         }
         let up = self.ready && self.resumed.is_none();
@@ -1910,21 +1911,36 @@ impl Library {
         }
         let queue = &mut self.settings.queue;
         let mut moved = up && self.up_next.follow(&mut self.index, queue, cursor);
-        for i in 0..EDITS {
-            let Some(edit) = self.edits[i].take() else {
+        let mut came = 0;
+        'edits: for slot in 0..EDITS {
+            let Some(edit) = self.edits[slot].take() else {
                 continue;
             };
             let order = &mut self.index;
             match edit {
-                // A position is of the index: none to queue until it is up.
                 Edit::Put { position, next } if up => {
                     moved |= self.up_next.put(order, queue, usize::from(position), next);
                     queue.index = self.fingerprint;
+                    came += usize::from(next);
                 }
+                // The index is up, and its play order comes soon.
+                Edit::Put { .. } if self.ready => self.edits[slot] = Some(edit),
                 Edit::Put { .. } => {}
-                Edit::Remove(i) if up => moved |= self.up_next.remove(order, queue, usize::from(i)),
-                Edit::Remove(i) => {
-                    queue.remove(usize::from(i));
+                Edit::Remove { i, position } => {
+                    // Since it was asked for, tracks may have left from
+                    // before it, and `came` have come there.
+                    let mut k = usize::from(i) + came;
+                    while queue.tracks().get(k) != Some(&position) {
+                        if k == 0 {
+                            continue 'edits;
+                        }
+                        k -= 1;
+                    }
+                    if up {
+                        moved |= self.up_next.remove(order, queue, k);
+                    } else {
+                        queue.remove(k);
+                    }
                 }
             }
         }
@@ -2230,6 +2246,9 @@ impl Library {
     /// when the card cannot keep them or the list has no room for them all.
     #[inline(never)]
     pub fn made_list(&mut self, list: u8, track: Option<usize>, turn: bool) -> Option<bool> {
+        if list == FAVOURITES {
+            return self.favourites_have(track, turn);
+        }
         let region = self.marks_at()?;
         let one = [track.unwrap_or(0) as u16];
         let tracks = if track.is_some() {
@@ -2264,6 +2283,7 @@ impl Library {
             }
             let n = marks::made(&mut Shy, region, list, &[]).0;
             self.made[usize::from(list)] = n;
+            self.let_go(list);
             return kept.then_some(!all);
         }
         #[cfg(feature = "read-only")]
@@ -2271,6 +2291,45 @@ impl Library {
             return None;
         }
         Some(all)
+    }
+
+    /// [`Library::made_list`] for the favourites, which are marks.
+    fn favourites_have(&mut self, track: Option<usize>, turn: bool) -> Option<bool> {
+        self.marks_at()?;
+        let n = if track.is_some() { 1 } else { self.listed };
+        let mut found = 0;
+        // Counts them, then with `turn` changes those that differ.
+        for change in [false, true] {
+            if change && !turn {
+                break;
+            }
+            let all = found == n;
+            for i in 0..n {
+                let p = track.unwrap_or_else(|| usize::from(self.listed()[i]));
+                let is = neo_rt::engine(|| self.mark_of(p).favourite);
+                if !change {
+                    found += usize::from(is);
+                } else if is == all {
+                    self.change_mark(p, Change::Turn)?;
+                }
+            }
+            if change {
+                return Some(!all);
+            }
+        }
+        Some(n > 0 && found == n)
+    }
+
+    /// An empty made list is gone, and the next one made takes its number:
+    /// it is not what plays now.
+    #[cfg(not(feature = "read-only"))]
+    fn let_go(&mut self, list: u8) {
+        if self.made[usize::from(list)] == 0
+            && matches!(self.settings.scope, ScopeKind::Auto(Auto::Made(own)) if own == list)
+        {
+            self.settings.scope = ScopeKind::All;
+            crate::settings_changed();
+        }
     }
 
     /// Takes every track out of made list `list`: it is gone.
@@ -2281,6 +2340,7 @@ impl Library {
             let mut write = |at: u64, b: &[u8; 512]| neo_rt::engine(|| rewrite(at, b));
             marks::clear(&mut write, region, list);
             self.made[usize::from(list)] = marks::made(&mut Shy, region, list, &[]).0;
+            self.let_go(list);
         }
         #[cfg(feature = "read-only")]
         let _ = list;
@@ -2565,10 +2625,6 @@ impl Library {
     pub fn eject(&mut self) {
         self.power_off();
         self.remove();
-    }
-
-    pub fn source(&self) -> Source {
-        self.source
     }
 
     /// The index's RAM as bytes, for a USB session's transfers, which

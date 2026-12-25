@@ -46,13 +46,13 @@ press ok
 spectrum 180 214 190 150 160 172 140 120 131 142 118 96 104 90 84 92 70 62 58 48 40 30 22 12
 wait 5200
 shot motion_spectrum
-press power
+hold power 800
 wait 60
 shot motion_lock_drops
 wait 400
 shot motion_lock
-# Home's cover grows into the player's and back; a favourite's heart; the
-# volume in the progress line's place; a skip's cover from the side.
+# Home's cover grows into the player's and back; Add's panel rises and
+# flashes; the volume in the progress line's place; a skip's cover from the side.
 press power
 wait 400
 hold ok 470
@@ -63,14 +63,22 @@ press ok
 wait 40
 shot motion_cover_grows
 wait 400
-down ok
-hold power 800
-wait 60
-shot motion_heart_grows
+press power
+press power                 # Add
+wait 30
+shot motion_panel_rises
 wait 300
-shot motion_heart
-up ok
-wait 1500
+press volup
+press volup                 # Favourites
+press ok
+wait 60
+shot motion_panel_flashes
+wait 400
+press ok                    # and out again, the spine rising from its slot
+wait 60
+shot motion_song_leaves
+wait 400
+hold ok 500                 # Play
 press volup
 wait 100
 shot motion_volume_line

@@ -212,18 +212,30 @@ def test_byte_after_decoder_records_is_refused(images):
 
 # Rule 5: the interface's asset blob in module 61.
 
+def without_overlays(raw, template):
+    """The image with module 39 stock, and the overlays that follow the
+    assets in module 61 gone with it."""
+    raw, stock = bytearray(raw), fg.Image(template)
+    for start, end in fg.overlays.check_packed(stock, fg.Image(bytes(raw)))['far']:
+        raw[start:end] = bytes(end - start)
+    start, end = fg.overlays.region(stock)
+    raw[start:end] = template[start:end]
+    return refix(bytes(raw))
+
+
 def test_built_image_carries_the_asset_blob(images):
     candidate, template = images
     report = fg.gate(candidate, template)
     blob = fg.ui_assets.BLOB.read_bytes()
     assert report['ui_assets']['bytes'] == len(blob)
     start, end = fg.ui_assets.region(fg.Image(template))
-    assert candidate[start:start + len(blob)] == blob and not any(candidate[start + len(blob):end])
+    assert candidate[start:start + len(blob)] == blob
+    assert not any(without_overlays(candidate, template)[start + len(blob):end])
 
 
 def test_stock_module_61_still_passes(images):
     candidate, template = images
-    raw = bytearray(candidate)
+    raw = bytearray(without_overlays(candidate, template))
     start, end = fg.ui_assets.region(fg.Image(template))
     raw[start:end] = template[start:end]
     assert fg.gate(refix(bytes(raw)), template)['ui_assets'] == 'stock'
@@ -261,7 +273,7 @@ def restamp_blob(raw, start):
 def test_invalid_asset_blob_is_refused(images, what, change):
     candidate, template = images
     with pytest.raises(fg.Refused, match=f'interface assets: .*{what}'):
-        fg.gate(blob_damage(candidate, change), template)
+        fg.gate(blob_damage(without_overlays(candidate, template), change), template)
 
 
 @pytest.mark.parametrize('what, reason', [('record', 'header or padding'),
@@ -298,10 +310,23 @@ def test_built_image_carries_the_overlays(images):
 
 def test_stock_module_39_still_passes(images):
     candidate, template = images
+    assert fg.gate(without_overlays(candidate, template), template)['overlays'] == 'stock'
+
+
+def test_an_overlay_after_the_assets_is_checked_too(images):
+    candidate, template = images
+    far = fg.gate(candidate, template)['overlays']['far']
+    if not far:
+        pytest.skip('every overlay of this image fits in module 39')
     raw = bytearray(candidate)
-    start, end = fg.overlays.region(fg.Image(template))
-    raw[start:end] = template[start:end]
-    assert fg.gate(refix(bytes(raw)), template)['overlays'] == 'stock'
+    raw[far[0][0] + 8] ^= 1
+    with pytest.raises(fg.Refused, match='CRC-32 does not match its entry'):
+        fg.gate(refix(bytes(raw)), template)
+    raw = bytearray(candidate)
+    _, end = fg.ui_assets.region(fg.Image(template))
+    raw[end - 1] = 0x5A
+    with pytest.raises(fg.Refused, match='interface assets: .*not zero'):
+        fg.gate(refix(bytes(raw)), template)
 
 
 def test_nothing_on_the_boot_or_update_path_loads_module_39():

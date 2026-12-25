@@ -113,6 +113,16 @@ The eMMC keeps the CSD's legacy rate until high-speed timing is on, as before.
 `apply` leaves out what stock's apply does around the switch, because at boot nothing runs yet: it holds core 1 and the DMA, retimes the VOP, restarts SysTick and marks the card clocks for setting again (0x03067ba4).
 There is no voltage scaling, as stock has none, and the SDK's core voltage switch on GPIO2A3 must never be added: on the Neo that pin is the charge input.
 
+### Clocks that stay off
+
+Before it sets the clocks, boot stops the clock of every block the player does not use (`clock::stop_unused`): SPI, the serial flash, the spare UARTs, I2C buses and timers, I2S0, the e-paper port, the MP3 blocks and the lossless accelerator.
+It also stops those a driver opens when it starts: I2C0, the SARADC, the card, the eMMC, USB, I2S1 and the watchdog.
+The ten words are stock's own (module 1, 0x0307d442), and 45 clocks are off once the player idles after boot.
+Stock also stops core 1's memories, its bus and the mailbox there, switches their power domain off (PMU + 0x0C bit 1), and brings them back before each decoder (0x0306ccdc).
+This image leaves that group on, so a decoder starts as before.
+What this saves in battery life is not measured.
+The emulator fails any access to a block whose clock is off, any start of core 1 or of the I2S output without its clocks, and `tests/test_boot.py` reads stock's words from `DP3_V137.img` to compare.
+
 Boot starts at this profile; since unit 4p the thread then moves between it and stock's four lower ones ("Power").
 
 The emulator (`tests/machine.py`) runs each core at one instruction per cycle of the clock the CRU words describe at that moment, so the timing tests measure the clocks this image sets, not an assumed 200 MHz.
@@ -121,10 +131,11 @@ One instruction per cycle is still an assumption: SRAM response cycles, bus cont
 ## Power
 
 Unit 4p runs each core only as fast as the work needs (`device/src/power.rs`).
-`clock::PROFILES` holds five of the profiles stock's solver gives, each recorded from stock's solver and replayed access for access by `stock_oracle.rs`:
+`clock::PROFILES` holds the crystal alone, then five of the profiles stock's solver gives, each of those recorded from stock's solver and replayed access for access by `stock_oracle.rs`:
 
 | Profile | PLL | System core | pclk | Core 1 | Stock runs it for |
 | --- | --- | --- | --- | --- | --- |
+| `REST` | off | 24 MHz | 24 MHz | 24 MHz | nothing found; the code is at 0x03051bdc |
 | `FLOOR` | 96 MHz | 96 MHz | 48 MHz | 96 MHz | nothing asked (row 1) |
 | `MP3` | 200 MHz | 100 MHz | 50 MHz | 200 MHz | MP3 above 128 kbit/s |
 | `AAC` | 300 MHz | 150 MHz | 75 MHz | 300 MHz | AAC and WMA |
@@ -139,6 +150,12 @@ So FLAC and MP3 at 44.1 kHz run at `FLOOR`, FLAC at 192 kHz at `MP3`, AAC at `AA
 Between two streams the profile does not drop, and when nothing plays core 1 needs nothing.
 The thread takes `LOSSLESS` whatever the stream while the screen is in use: lit and playing, or lit with input in the last 2 s, and also while a cover decodes or the library builds, so frames, covers and builds run at the clocks the timing tests measure.
 A lit screen with nothing playing and no input for 2 s drops to the floor; the next input moves back up before the frame it causes is drawn.
+
+A player that is paused or idle rests once its screen is dark and the panel asleep, unless USB is plugged in or the paused track runs above 48 kHz: both cores, the buses and the card clocks run from the 24 MHz crystal and the PLL is off (`clock::REST`).
+The card and the eMMC change to the crystal while the PLL still runs, and back only after it has locked.
+The next key moves to the top profile as from any other.
+A track above 48 kHz stays at `FLOOR`, because its first card reads at 24 MHz held the light for up to 89 ms after OK, against 35 ms.
+The emulator fails a core or a card clocked from a PLL that is off, and `tests/test_power.py` checks the clocks while it rests and the time to the light after OK.
 
 ### The sleep timer
 
@@ -198,13 +215,15 @@ Core 0's and core 1's clocks, and the instructions each runs a second; dev ran e
 | State | Core 0 | Core 0 load | Core 0 in `wfi` | Core 1 | Core 1 load | Dev's loads |
 | --- | --- | --- | --- | --- | --- | --- |
 | FLAC 44.1 kHz, screen off | 96 MHz | 5.02 M | 94.5 % | 96 MHz | 5.89 M | 8.58 M, 5.88 M |
-| Paused, screen off | 96 MHz | 0.39 M | 99.6 % | 96 MHz | 0.05 M | 5.07 M, 0.04 M |
+| Paused, screen off | 24 MHz | 0.98 M | 95.9 % | 24 MHz | 0.05 M | 5.07 M, 0.04 M |
 | MP3 320 kbit/s, screen off | 96 MHz | 5.61 M | 93.6 % | 96 MHz | 27.80 M | 9.08 M, 27.81 M |
 | FLAC 192 kHz, screen off | 100 MHz | 34.20 M | 57.1 % | 200 MHz | 33.01 M | 39.73 M, 33.01 M |
 | AAC 44.1 kHz, screen off | 150 MHz | 6.11 M | 94.6 % | 300 MHz | 36.88 M | 9.60 M, 36.88 M |
 | FLAC 96 kHz, 31 bands, screen off | 100 MHz | 14.54 M | 82.9 % | 400 MHz | 99.21 M | 18.74 M, 99.21 M |
 | Paused, screen lit, no input | 96 MHz | 15.28 M | 84.1 % | 96 MHz | 0.05 M | 15.16 M, 0.04 M |
 | Browsing while FLAC plays | 205.7 MHz | 23.90 M | 88.0 % | 480 MHz | 5.90 M | 24.30 M, 5.88 M |
+
+The paused row was measured again when `REST` came in. OK lights the screen from there in 35 ms.
 
 The doze cuts the key reads and engine runs from 1,000 to about 300 a second with the screen off.
 Pulling the headphones out reaches silence in 7 to 10 ms at every profile, OK lights the screen in 22 to 25 ms (the panel's 10 ms wake, then the change to the top profile), and with the screen lit at the floor a Vol+ tap and a wheel detent reach the DAC in 1 ms and OK resumes in 7 ms.
@@ -302,10 +321,11 @@ The first two are checked at build time; the third is the caller's to keep (a `D
 ### Where they are stored
 
 `tools/pack.py` takes the final ELF's `.overlay.<name>` sections and writes them into stock module 39's code bytes (`tools/overlays.py`): a header with the window address and the CRC-32 of the module 0 code they were linked with, a directory of name, offset, length and CRC-32, then the code.
+An overlay that does not fit goes after the interface's assets in module 61, which has 41 KB free. Its offset still counts from module 39's first code byte.
 The directory is format version 2, which lists up to 24 overlays (version 1 listed 8).
 The loader refuses any other version, so an older blob does not load; the flash gate refuses it too.
 Module 39 holds stock's ASCII case-folding helpers for stock module 0, which this firmware replaces, so nothing calls it; module 1 loads only modules 2 and 4 and module 8 loads none, and its 138,928 bytes are the largest such region.
-The flash gate's rule 6 accepts module 39 stock, or that blob from its first byte and zeros after it, each overlay inside the window and matching its CRC-32, and the blob's module 0 CRC equal to the image's module 0; its record and data stay stock.
+The flash gate's rule 6 accepts module 39 stock, or that blob from its first byte and zeros after it, each overlay in the blob or after module 61's assets, inside the window and matching its CRC-32, and the blob's module 0 CRC equal to the image's module 0; its record and data stay stock.
 At boot `overlay::open` reads the directory from the package the image booted from, the one whose module 0 is the running code (`package::find_booted`); `load` reads an overlay into the window, checks its CRC-32 and runs it after a barrier.
 
 ### What runs as an overlay
@@ -314,21 +334,21 @@ Fifteen overlays carry the code that runs rarely, or on screens where a load of 
 The directory is format version 2 and lists up to 24; the first format listed 8, which two features outgrew.
 Sizes are bytes in the pinned image, from the build's check.
 
-- `update`, 7,457: the whole update path (`device/src/update.rs` and `neo_update`, the DAP Sys walk, the checks, module 8's linking and its imports). It runs once at each boot.
-- `boot`, 3,164: what boot builds once after the overlays open, the interface and the player in their statics (`make_view`, the asset load, `make_player`, `Library::start`). The empty scene is made in place a node at a time (`Scene::make`), with no copy of it on the stack or in the image.
-- `eq`, 15,696: the EQ design (`neo_playback::dsp::Design::update` and the band design under it), the graph, matching what plays to a preset, a preset's gains, an edit (`device/src/eq.rs`) and the scene code of the EQ screens and of the lists Settings opens, DAC filter, Power Profile and Balance (`neo_ui::screens::eq_screens`). The thread runs it when the EQ or the stream's rate changes, and on every frame of those screens. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat, and its screens show only their header.
-- `browse`, 16,060: the library's lists, Settings, the queue, Playlists and Track info (`neo_ui::screens::browse_screens`: the rows, the cover tiles of Home, the initials, the Settings rows) and the inputs of those lists, the jump by letter and the clock being set (`Ui::lists_input`, through a hook the interface keeps, `Ui::set_lists`), and the way through the artists, albums and genres (`Browser::follow`). The thread runs it on every frame of those screens and on each wheel step or key they take. The lock screen, the volume and the toasts stay in module 0, since they draw over every screen.
-- `player`, 2,609: Now playing (`neo_ui::screens::player_screen`: the cover, the lyrics, the times and the bars). The thread runs it on every frame of that screen. While a cover decodes, a pass that draws loads it and then the decoder again.
-- `setup`, 8,469: the Bluetooth link (`neo_bt::Bt`'s step and commands, through `device/src/bt.rs`), the clock chip's read and write (`neo_hal::rtc`) and the Bluetooth, device scan, Clock and Self-check screens (`neo_ui::screens::setup_screens`). The thread runs it about once a second while Bluetooth is on, at once when the module sent bytes or playback started or stopped, on a Bluetooth or clock command, on each frame of those screens, and once at boot to read the clock. Nothing of it runs while Bluetooth is off.
-- `library`, 17,712: what a card's coming up runs (`device/src/library.rs`): opening and listing the card (`mount`, `follow_card`), the settings parser (`Settings::read`), the resumed track (`resume`), the census and the index's build a slice at a time (`step`, with `neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it) and the hand-over to a rebuild (`give_way`). A build's last part, taking the index file's room and swapping it in, is `order`'s. The thread runs it at boot, when a card goes in and for each build slice. A build whose overlay does not load fails, and the library comes up empty. A track start or a frame that loads another overlay meanwhile displaces it, and the next slice loads it again (about 2 ms).
-- `order`, 14,571: what makes the play order (`Library::arrange`, `play_folder`, `play_playlist`, `reorder`, `playlist_stats`, `Index::find`, `set_scope`, the shuffle and the playlists' import, `Index::import` with the M3U reading under it). It also holds the lists that fill themselves (`open_list`, `play_list`, `change_mark`, `count_favourites`) and the lists made on the player (`made_list`). The thread runs it once when a library is up, when the listener chooses a folder, a playlist, a list or the shuffle, when a mark changes and when a track counts as played. An import whose overlay does not load fails as a missing playlist does.
-- `finish`, 7,292: the end of an index's build (`Library::save_index`): the regions' clusters, the marks and the grid's covers of the index it replaces, the catalog, and the file's commit. It runs once after a card's files changed.
-- `save`, 3,160: the settings' writer (`Settings::write`), which runs once a save.
-- `lyrics`, 3,946: finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`). The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
-- `power`, 1,356: a change of clock profile (`device/src/power.rs` `change`, `clock::apply` and the retiming under it). The thread runs it only when the profile changes, inside the engine lock.
+- `update`, 7,449: the whole update path (`device/src/update.rs` and `neo_update`, the DAP Sys walk, the checks, module 8's linking and its imports). It runs once at each boot.
+- `boot`, 3,132: what boot builds once after the overlays open, the interface and the player in their statics (`make_view`, the asset load, `make_player`, `Library::start`). The empty scene is made in place a node at a time (`Scene::make`), with no copy of it on the stack or in the image.
+- `eq`, 15,568: the EQ design (`neo_playback::dsp::Design::update` and the band design under it), the graph, matching what plays to a preset, a preset's gains, an edit (`device/src/eq.rs`) and the scene code of the EQ screens and of the lists Settings opens, DAC filter, Power Profile and Balance (`neo_ui::screens::eq_screens`). The thread runs it when the EQ or the stream's rate changes, and on every frame of those screens. neo-playback's `deferred-designs` feature, on for the device, takes the player's own call to it out, so the engine never reaches it; a flat EQ needs no design. An EQ whose overlay does not load plays flat, and its screens show only their header.
+- `browse`, 15,096: the library's lists, Settings, the queue and Playlists (`neo_ui::screens::browse_screens`: the rows, the cover tiles of Home, the initials, the Settings rows) and the inputs of those lists, Find, Add and the clock being set (`Ui::lists_input`, through a hook the interface keeps, `Ui::set_lists`), and the way through the artists, albums and genres (`Browser::follow`). The thread runs it on every frame of those screens and on each wheel step or key they take. The lock screen, the volume and the toasts stay in module 0, since they draw over every screen.
+- `player`, 5,131: Now playing (`neo_ui::screens::player_screen`: the cover, the lyrics, the times and the bars). The thread runs it on every frame of that screen. While a cover decodes, a pass that draws loads it and then the decoder again.
+- `setup`, 9,641: the Bluetooth link (`neo_bt::Bt`'s step and commands, through `device/src/bt.rs`), the clock chip's read and write (`neo_hal::rtc`) and the Bluetooth, device scan, Clock, Self-check and About screens (`neo_ui::screens::setup_screens`). The thread runs it about once a second while Bluetooth is on, at once when the module sent bytes or playback started or stopped, on a Bluetooth or clock command, on each frame of those screens (About is there because `browse` is full), and once at boot to read the clock. Nothing of it runs while Bluetooth is off.
+- `library`, 17,660: what a card's coming up runs (`device/src/library.rs`): opening and listing the card (`mount`, `follow_card`), the settings parser (`Settings::read`), the resumed track (`resume`), the census and the index's build a slice at a time (`step`, with `neo_playback::library::Builder::step` and the folder walk, entry writing and sorting under it) and the hand-over to a rebuild (`give_way`). A build's last part, taking the index file's room and swapping it in, is `order`'s. The thread runs it at boot, when a card goes in and for each build slice. A build whose overlay does not load fails, and the library comes up empty. A track start or a frame that loads another overlay meanwhile displaces it, and the next slice loads it again (about 2 ms).
+- `order`, 14,751: what makes the play order (`Library::arrange`, `play_folder`, `play_playlist`, `reorder`, `playlist_stats`, `Index::find`, `set_scope`, the shuffle and the playlists' import, `Index::import` with the M3U reading under it). It also holds the lists that fill themselves (`open_list`, `play_list`, `change_mark`, `count_favourites`) and the lists made on the player (`made_list`). The thread runs it once when a library is up, when the listener chooses a folder, a playlist, a list or the shuffle, when a mark changes and when a track counts as played. An import whose overlay does not load fails as a missing playlist does.
+- `finish`, 7,316: the end of an index's build (`Library::save_index`): the regions' clusters, the marks and the grid's covers of the index it replaces, the catalog, and the file's commit. It runs once after a card's files changed.
+- `save`, 3,212: the settings' writer (`Settings::write`), which runs once a save.
+- `lyrics`, 3,926: finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`). The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
+- `power`, 1,412: a change of clock profile (`device/src/power.rs` `change`, `clock::apply` and the retiming under it). The thread runs it only when the profile changes, inside the engine lock.
 - `cover`, 16,160: the JPEG decoder (`neo_cover::Decoder::step` and all under it: the Huffman and marker reading, the 8, 4, 2 and 1-point IDCTs, the progressive scans, the box filter), the reading of the picture through `neo_tags::Stream`, the cover cache's lookup, its reads back from the card and its writes (`neo_cover::cache`, `View::load_cached`, `View::store_step`), and the making of the album grid's covers (`neo_core::tile::encode`). The thread runs it a slice a pass while a cover decodes; its state lives in module 0 (`DECODER`, 1,932 bytes of `.bss`), so the window can hold another overlay between slices and the next slice loads it again.
-- `usb`, 16,956: the USB controller's power-up and power-down, a mass storage session and a DAC session (`device/src/usb.rs`, `neo_usb`). Module 0 keeps `Watch`, which follows VBUS each pass, and the setup of a session, which calls the EQ's overlay and so cannot be inside one. The isochronous data path of the DAC session runs inside the overlay for the whole session, so nothing replaces it while it runs.
-- `usbchoice`, 1,420: the question that asks whether the player is a USB disk or a USB DAC, which runs before the session's overlay loads.
+- `usb`, 16,960: the USB controller's power-up and power-down, a mass storage session and a DAC session (`device/src/usb.rs`, `neo_usb`). Module 0 keeps `Watch`, which follows VBUS each pass, and the setup of a session, which calls the EQ's overlay and so cannot be inside one. The isochronous data path of the DAC session runs inside the overlay for the whole session, so nothing replaces it while it runs.
+- `usbchoice`, 1,416: the question that asks whether the player is a USB disk or a USB DAC, which runs before the session's overlay loads.
 
 The screens' scene holds strings from the window, so `View::frame` builds the scene, paints it and clears it inside one `Overlay::call` for every screen but the closed player's: no node outlives the call.
 Nothing else of the frame needs another overlay meanwhile.
@@ -342,7 +362,7 @@ Three rules came out of that: an entry point is a function nothing else calls (`
 An overlay larger than the window leaves one function, with all that function reaches, in module 0: the one that frees enough with the fewest bytes.
 Only the `read-only` test build needs it. Without the code that writes, no second overlay reaches some of what the library's overlay calls, so that overlay grows past the window.
 
-Module 0's used CODE is 156,648 bytes, and 3,096 bytes of the room are free.
+Module 0's used CODE is 157,868 bytes, and 1,876 bytes of the room are free.
 The directory takes 1,184 bytes of `.bss`, 768 more than the 8-entry directory did; HIGH_RAM is unchanged.
 Loading costs about 22.7 core-0 instructions a byte from the eMMC, CRC included (emulation, core 0 at an assumed 200 MHz, the card model never busy): the library overlay, the largest that module 0 runs from the thread, loads in about 2 ms, the browse overlay in about 1.5 ms and the boot overlay in 0.3 ms.
 
@@ -354,7 +374,7 @@ Splitting the build to call the reader for each file from the thread would load 
 The FAT code that both the settings writer, the index file's commit and the library overlay use (about 10 KB) stays for the same reason: two overlays reach it.
 The loader, the directory and the eMMC and card drivers must be there to load anything.
 
-With lyrics on, the EQ design and the lyrics share the window, so a track start that also needs a design (another rate, not designed ahead) loads both in turn. `tests/test_latency.py` records every load from power-on and its walk shows each overlay it loads, its size and its cost.
+With lyrics showing, the EQ design and the lyrics share the window, so a track start that also needs a design (another rate, not designed ahead) loads both in turn. `tests/test_latency.py` records every load from power-on and its walk shows each overlay it loads, its size and its cost.
 The loader reads the eMMC a sector per engine lock (Font B's glyph reads take the lock too), since the engine reads core-1 programs from the same eMMC in its own context: the two never share the host, and the engine waits one sector's read at most. Before unit 4d the thread read it unlocked, which emulation cannot show going wrong, as its eMMC model answers each command at once.
 
 ## Bluetooth and the clock
@@ -532,14 +552,14 @@ Used and free in bytes, from `out/neo.img.ram-map.txt` for the pinned image.
 | Region | Range | Size | Used | Free | Reserve | What |
 | --- | --- | --- | --- | --- | --- | --- |
 | STACK | `0x03000000` to `0x03004000` | 16,384 | 16,384 | | | the thread stack, fixed by the boot contract |
-| RAM | `0x03004000` to `0x03050000` | 311,296 | 309,808 | 1,488 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,560, RING 8,316, WINDOW_RAM 8,080, VIEW 7,600, LIBRARY 6,696, SCENE 6,364, HANDLER_STACK 6,144, the rest under 6 KB each |
-| CODE | `0x03050000` to `0x03077000` | 159,744 | 156,648 | 3,096 | 1,024 | module 0's code room, which module 1 loads |
+| RAM | `0x03004000` to `0x03050000` | 311,296 | 309,792 | 1,504 | 1,024 | the entry vector, then `.bss`: ARENA 163,840, STAGED 65,560, RING 8,316, WINDOW_RAM 8,080, VIEW 7,600, LIBRARY 6,696, SCENE 6,364, HANDLER_STACK 6,144, the rest under 6 KB each |
+| CODE | `0x03050000` to `0x03077000` | 159,744 | 157,868 | 1,876 | 1,024 | module 0's code room, which module 1 loads |
 | TAIL_RAM | `0x03077000` to `0x0307A000` | 12,288 | 10,252 | 2,036 | 1,024 | the lyrics' line table, the read-ahead, the FAT cache and the guard's 12-byte note |
-| OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 17,712 | 12 | | one overlay at a time; the library's is the largest |
+| OVERLAY_WINDOW | `0x0307A000` to `0x0307E53C` | 17,724 | 17,660 | 64 | | one overlay at a time; the library's is the largest |
 | MODULE8 | `0x0307E53C` to `0x0307E95C` | 1,056 | 1,056 | | | stock module 8 and two context words, only while it installs |
 | HIGH_RAM | `0x0307E960` to `0x0309F4AC` | 133,964 | 131,048 | 2,916 | 1,024 | COVER 72,200, the asset BLOB 38,912, WORK 19,424 |
 
-Free RAM is 6,440 bytes: 1,488 in RAM, 2,036 in TAIL_RAM and 2,916 in HIGH_RAM.
+Free RAM is 6,456 bytes: 1,504 in RAM, 2,036 in TAIL_RAM and 2,916 in HIGH_RAM.
 The thread stack's peak is 15,768 of 16,384 bytes, while a build of the index inspects a file. It is the same for FLAC, MP3, MP4, Ogg and Opus files and for folders inside folders, so 616 bytes stay free.
 The handlers' stack (MSP) is painted at boot; its peak is 3,868 of 6,144 bytes in `tests/test_latency.py`, which requires 1,024 left.
 
@@ -649,15 +669,23 @@ An index of an older version fails the header check and is rebuilt: version 3 ad
 
 Then the play order is arranged as the settings say, the shuffle made again from its saved seed and first track, and the player renumbers the resumed track into it (`Player::requeue`): the sound goes on without a break, and what follows comes from the new order.
 
-### Jump by letter
+### Find by letter
 
-A long list jumps to the first row of the next or previous initial while OK is held and the wheel turns (`crates/ui/src/jump.rs`).
+In Find a sorted list jumps to the first row of the next or previous initial as the wheel turns (`crates/ui/src/jump.rs`). A list in an order of its own, an album's tracks, a playlist or Up next, moves a screenful a detent, with no initial shown. The list's large title reads Find. The modes are in [How you use it](../README.md#how-you-use-it).
 An initial is the first unit of the name's sort key (`neo_core::sort::Initial`): case and accents folded, a leading "The" dropped, and a leading digit run taken as its length and first digit, so "7" comes before "30" before "100".
 Initials never decrease down a list sorted by that key, so the first row of each initial is where a monotone test turns, and a binary search finds it.
 A folder sorts in two runs, its subfolders and then its files and playlists, each searched on its own; a jump reads about 2 log2(n) names, 20 for /Big's 1,000 rows, each from the index file's cache inside the engine lock, and no list is read whole.
 The initial comes from the file name the folder is sorted by, not the title tag a row may show.
 A playlist's own order is not sorted, so it has no jump; the Playlists screen (at most 32 names, held in RAM) is searched row by row.
-The row landed on goes to the top of the list, and a tile shows the initial, the body face magnified three times, while OK stays down.
+The row landed on goes to the top of the list, and a tile shows the initial, the body face magnified three times, while Find lasts.
+
+### One copy
+
+Once OK in Add has put a song or an album in Play next or Up next, the panel says "Added" and OK does nothing more until the wheel or the destination moves (`Ui::done`). Any key but OK moves on.
+
+### Teaching Power
+
+After 1.5 s without a key, a screen with modes says in one line what a tap of Power does there (`Ui::teaches`). The line stands where Find's would, is drawn once and moves nothing. On a list it takes the last row's place, the rows ending above it, and waits while the selection is in that row. The first tap into a mode sets `taught on` in `/NEOCE.CFG`, and the line never shows again. A file without it means not yet taught.
 
 ### Up next
 
@@ -668,7 +696,7 @@ OK on a row moves that track to before the rest of the queue (`UpNext::ahead`) a
 The queued tracks stay one run of places just after the cursor: a queued track the cursor reaches or passes leaves the queue, and when the cursor goes back (a previous track, a repeat starting over) the run moves to stay after it.
 A new play order (another folder, a playlist, a shuffle) gets the run again after its first place.
 The player then opens the new successor of its track (`Player::requeue`), so the sound is not touched and the gapless join goes to the queued track.
-It takes the change only between stream changes (`Player::settled`), so the interface asks (`Library::edit_queue`) and the main loop makes the change on its next pass when the player is settled (`Library::sync_queue`).
+It takes the change only between stream changes (`Player::settled`), so the interface asks (`Library::edit_queue`) and the main loop makes the change on its next pass when the player is settled (`Library::sync_queue`). While paused with core 1 already past the track, the player reopens that track at the frame heard last (`Player::settle_paused`), so the change applies at once and no sound is lost.
 
 The queue holds at most 32 tracks by library position, kept in `/NEOCE.CFG` as its last line, `queue`, with the index's fingerprint, so the queue comes back at power-on and is dropped on a card whose library changed.
 The line is written only while the 2 KiB file has room after every other setting; a queue that does not fit keeps its head.
@@ -699,7 +727,7 @@ A sector that does not read back while the tables are made gives the file up, an
 A small library takes one pass for each table. A large one takes more passes, and the order is the same.
 
 Playing a track of an album makes the album the play order, with the scope `album`.
-On Now Playing, OK held and the wheel turned left opens the album the track is on, at that track; going back returns to the player, and then to Home.
+About on Now Playing opens the album the track is on, at that track. Going back returns to the player, and then to Home.
 Playing one from Songs makes every song by title the play order, with the scope `songs`.
 Both come back at power-on.
 
@@ -709,7 +737,7 @@ Both come back at power-on.
 
 Playlists opens with three lists the card does not hold as files (`crates/playback/src/marks.rs`):
 
-- **Favourites**, the tracks marked with OK and Power held together for 0.7 s, on Now Playing or on a list, in library order, up to 512.
+- **Favourites**, the tracks marked from Add, in library order, up to 512.
 - **Recently added**, the 100 tracks whose files came to the card last, newest day first. The date is the FAT creation date, or the date of the last change when the computer wrote none.
 - **Most played**, the 100 tracks played most. A track counts once half of it or 4 minutes were heard, and again when it starts over (`Heard`).
 
@@ -730,14 +758,12 @@ A list holds 504 tracks and a track once.
 An addition or a removal rewrites the sectors it changes, one for a track, and a rebuild copies them with the marks.
 Version 10 of the index gave the region its 96 sectors; `marks_in` still finds the 64 of an older file, so nothing marked is lost on the way.
 
-Playlists, New playlist starts one, OK held with a tap of Power on a list's name adds to it again (`Ui::fill`), and so does OK held with a tap of Power on any list of tracks or albums (`Ui::adding`).
-OK held with Vol- on its name asks, and pressed again within 3 s it deletes the list: `marks::clear` empties the list's sectors from the last to the first, and the other lists stay where they are. A power cut part way leaves the list with its first songs.
-The list then stands in a panel under what is browsed: its tracks as spines, the place the next one takes, its name, what OK does, and a dot for each of the eight.
-OK puts in the track or the whole album selected, or takes it out when all of it is there, and the panel is bright for 0.3 s when something went in.
-Vol+ and Vol- go to another list, so the keys' handler leaves them to the interface meanwhile (`Ui::on` gives none).
-OK held with Vol+ opens an album, for one of its tracks.
-OK and Power again end it, and so does leaving the lists.
-The panel says what OK does, and after 3 s at rest the other keys in turn.
+Add starts one, turned to New playlist. Opened from a list, Add begins on that list (`Ui::enter`).
+The list's last row asks, and pressed again within 3 s it deletes the list: `marks::clear` empties the list's sectors from the last to the first, and the other lists stay where they are. A power cut part way leaves the list with its first songs.
+The panel stands under what is browsed: the destination's name, what OK does, its songs as spines with the slot the next one takes, and a dot for each destination.
+OK puts in the track or the whole album selected, or takes it out when all of it is there. The panel is bright for 0.3 s, and the song drops into its slot in 130 ms.
+Vol+ and Vol- choose the destination, so the keys' handler leaves them to the interface meanwhile (`Ui::on` gives none).
+The panel also serves Play next, Up next and Favourites.
 Whether the list has what is selected takes a read of the card, so `View::look` asks once the wheel has rested for 120 ms.
 
 #### Where the lists work
@@ -752,7 +778,7 @@ If the last track has left its list by then, its folder plays on instead.
 
 ### Lyrics
 
-Now Playing shows a track's lyrics in place of its cover when `lyrics on` and the track has them; OK held with Power switches (`crates/ui/src/input.rs`, the OK shift of unit 4b).
+In Find, Now Playing shows a track's lyrics in place of its cover when the track has them. The time and the progress line stay under them, as in Find without lyrics. The wheel then steps a line.
 
 Where they come from, in order:
 

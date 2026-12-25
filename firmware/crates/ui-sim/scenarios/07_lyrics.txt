@@ -1,7 +1,7 @@
-# Lyrics on Now Playing. OK held and Power switch between the lyrics and
-# the cover; the line playing is centred and lit, its neighbours dimmed
-# with their distance, and the lines scroll one line on in 300 ms when
-# the next starts.
+# Find on Now Playing. A song with words shows them: the line playing is
+# centred and lit, its neighbours dimmed with their distance, and the lines
+# scroll one line on in 300 ms when the next starts; the wheel steps by
+# line. One without shows the time, which the wheel moves.
 focus off
 lrc 0 skyline.lrc
 lrc 1 tide.txt
@@ -10,9 +10,7 @@ lrc 6 tokyo.lrc
 play 0
 elapsed 5
 press ok                    # Now Playing, the cover
-down ok
-press power                 # the lyrics
-up ok
+press power                 # Find: its words fill the screen
 shot lyrics_before          # before the first line: it waits below
 wait 1600
 elapsed 13
@@ -41,6 +39,12 @@ elapsed 12
 wait 20
 shot lyrics_seek_back       # a jump back scrolls one line's worth
 wait 400
+wheel 1                     # the wheel steps by line
+wait 400
+shot lyrics_wheel_on
+wheel -2
+wait 400
+shot lyrics_wheel_back
 theme light
 elapsed 21
 wait 400
@@ -50,10 +54,8 @@ theater off
 wait 100
 shot lyrics_theater_off
 theater on
-focus on
-wait 5100
-shot lyrics_focus           # focus mode: the lyrics take the larger box
-press ok                    # wakes
+wait 26000                  # words that play are followed: Find stays
+shot lyrics_stays
 play 1
 elapsed 120
 wait 400
@@ -66,15 +68,12 @@ play 6
 elapsed 10
 wait 400
 shot lyrics_cjk
-play 2
+play 2                      # no words: Find had timed out
 wait 100
-shot lyrics_none            # a track without lyrics shows its cover
-down ok
 press power
-up ok
-shot lyrics_off_toast       # back to the cover
-wait 2000
-play 0
-elapsed 21
-wait 400
-shot lyrics_off
+shot find_time              # no words: the place in the track, large
+wheel 3
+shot find_time_sought
+press ok                    # OK ends Find
+wait 100
+shot lyrics_none

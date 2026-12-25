@@ -82,3 +82,17 @@ def test_a_record_loading_taken_ram_is_refused():
     raw[at:at + 4] = (0x0304C100).to_bytes(4, 'little')
     with pytest.raises(rm.Refused, match='module 4 bss'):
         rm.check_records(bytes(raw))
+
+
+@pytest.mark.parametrize('image, target', [('neo.img', '.'), ('shelf.img', 'shelf'), ('test-119hz.img', 'test-119hz')])
+def test_the_built_elf_is_the_one_in_the_image(image, target):
+    """The emulated tests take addresses from the ELF. One from another
+    build makes them watch the wrong code, and some then pass."""
+    built = FIRMWARE / 'out' / image
+    elf = FIRMWARE / 'target' / target / 'thumbv7m-none-eabi' / 'release' / 'neo-device'
+    if not built.exists() or not elf.exists():
+        pytest.skip('not built here')
+    raw = built.read_bytes()
+    offset, capacity = pack.Image(raw).module_region(0, 'code')
+    code = pack.module_from_elf(elf.read_bytes(), capacity)[0]
+    assert raw[offset:offset + len(code)] == code, f'{elf} is not the build in {built}'

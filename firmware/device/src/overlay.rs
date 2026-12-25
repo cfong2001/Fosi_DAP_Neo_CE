@@ -37,6 +37,9 @@ unsafe extern "C" {
 
 /// The stock module that carries the overlays (tools/overlays.py).
 const MODULE: u32 = 39;
+/// Module 61's last code byte from module 39's first: an overlay that does
+/// not fit in module 39 is there, after the assets (tools/overlays.py).
+const REACH: u32 = 0xD_60D8 - 0x5_B16C;
 const MAGIC: &[u8; 8] = b"NEOOVL01";
 const VERSION: u32 = 2;
 const HEADER: usize = 32;
@@ -136,7 +139,7 @@ fn read_directory(package: Option<&(Device3<Emmc>, Package)>) -> Option<Director
             .ok()?;
         let word = |at: usize| u32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]]);
         let (offset, len) = (word(NAME), word(NAME + 4));
-        if offset.checked_add(len)? > segment.len || len as usize > window_len() {
+        if offset.checked_add(len)? > REACH || len as usize > window_len() {
             return None;
         }
         let mut name = [0u8; NAME];

@@ -15,14 +15,14 @@ use std::fs;
 
 use neo_hal::card::{BLOCK, Card, Drive, Internal, SdCard};
 use neo_hal::clock::{self, MicroDelay};
-use neo_hal::mmc::{Error, Slot, Source};
+use neo_hal::mmc::{self, Error, Slot};
 use neo_hal::{Bus, Reg};
 
 const SD: u32 = 0x6002_0000;
 const EMMC: u32 = 0x6003_0000;
 /// The card clock's source under the lossless profile the fixtures were
 /// recorded with: the 1.44 GHz PLL.
-const SOURCE: Source = Source::for_clocks(&clock::LOSSLESS.clocks());
+static SOURCE: std::sync::Once = std::sync::Once::new();
 const SD_BLOCKS: u32 = 0x10000;
 const EMMC_BLOCKS: u32 = 0x20_0000;
 
@@ -389,6 +389,10 @@ struct Rig {
 
 impl Rig {
     fn new(base: u32, kind: Kind, total: u32) -> Self {
+        SOURCE.call_once(|| {
+            let pll_hz = clock::LOSSLESS.clocks().pll_hz;
+            mmc::retime(&mut neo_hal_regs::fake::Recorder::default(), pll_hz);
+        });
         let mut regs = BTreeMap::new();
         regs.insert(base + FIFOTH, 0x00FF_0000);
         Self {
@@ -659,7 +663,7 @@ fn assert_same(name: &str, stock: &[String], ours: &[String]) {
 }
 
 fn open_sd(rig: &mut Rig) -> SdCard {
-    SdCard::open(rig, SOURCE).expect("the card opens")
+    SdCard::open(rig).expect("the card opens")
 }
 
 #[test]
@@ -751,7 +755,7 @@ fn emmc_init_matches_stock_but_for_the_legacy_clock() {
     stock[clkdiv] = "w 0x60030008 0x00000001".to_string();
     stock[legacy] = "w 0x40180030 0x9f001f00".to_string();
     let mut rig = Rig::emmc();
-    let Internal(card) = Internal::open(&mut rig, SOURCE).expect("the eMMC opens");
+    let Internal(card) = Internal::open(&mut rig).expect("the eMMC opens");
     assert_same("emmc_init", &stock, &rig.take());
     assert_eq!(
         (
@@ -769,7 +773,7 @@ fn emmc_init_matches_stock_but_for_the_legacy_clock() {
 fn emmc_reads_match_stocks_id_block_scan() {
     let (_, scan) = stock_emmc();
     let mut rig = Rig::emmc();
-    let Internal(card) = Internal::open(&mut rig, SOURCE).unwrap();
+    let Internal(card) = Internal::open(&mut rig).unwrap();
     rig.take();
     // The scan reads two blocks at 0x40 + 0x400 n, n < 5. Stock gates the
     // card clock around each read; this driver leaves power management to
@@ -789,7 +793,7 @@ fn emmc_reads_match_stocks_id_block_scan() {
 fn an_empty_slot_is_refused_before_power() {
     let mut rig = Rig::sd();
     rig.regs.insert(0x4016_0050, 1 << 11);
-    assert_eq!(SdCard::open(&mut rig, SOURCE), Err(Error::NoCard));
+    assert_eq!(SdCard::open(&mut rig), Err(Error::NoCard));
     let lines = rig.take();
     assert!(
         !lines.iter().any(|l| l.starts_with("cmd ")),
@@ -852,7 +856,7 @@ fn the_internal_drive_has_no_write() {
     // Internal has no write method (a compile-time fact); its slot is the
     // internal controller, and the model fails any block write that reaches it.
     let mut rig = Rig::emmc();
-    let Internal(card) = Internal::open(&mut rig, SOURCE).unwrap();
+    let Internal(card) = Internal::open(&mut rig).unwrap();
     assert_eq!(card.slot, Slot::Internal);
 }
 

@@ -18,7 +18,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use neo_hal_regs::{Bus, Reg, cru, grf, masked_write, sdmmc};
 
-use crate::clock::{self, Clocks, Line, MicroDelay};
+use crate::clock::{self, Line, MicroDelay};
 
 /// One controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,37 +155,6 @@ const DATA_POLLS: u32 = 10_000_000;
 const BUSY_POLLS: u32 = 5_000_000;
 
 const CRYSTAL_KHZ: u32 = 24_000;
-/// The system core must reach this before stock clocks the card from the
-/// PLL rather than the crystal (0x0305e8e4).
-const SYSTEM_MIN_HZ: u32 = 24_000_000;
-
-/// Where the card clock comes from: the 24 MHz crystal, or the PLL at the
-/// given rate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    Crystal,
-    Pll(u32),
-}
-
-impl Source {
-    /// Stock's choice (0x0305e8e4): the PLL, at the rate its clock record
-    /// holds, once the system core runs at 24 MHz or more.
-    pub const fn for_clocks(clocks: &Clocks) -> Self {
-        if clocks.system_hz >= SYSTEM_MIN_HZ {
-            Self::Pll(clocks.pll_hz)
-        } else {
-            Self::Crystal
-        }
-    }
-
-    fn khz(self) -> u32 {
-        match self {
-            Self::Crystal => CRYSTAL_KHZ,
-            Self::Pll(hz) => hz / 1000,
-        }
-    }
-}
-
 /// The CRU divider (1 to 32) and the controller's CLKDIV for a card clock
 /// at most `khz`, as stock computes them (0x0305e21c): the CRU divider
 /// rounds up to even, then CLKDIV takes the rest.
@@ -328,19 +297,15 @@ fn update_clock(bus: &mut impl Bus, slot: Slot) -> Result<(), Error> {
 
 /// Stops the card clock and starts it again at most `khz`; returns the
 /// rate it runs at (stock 0x0305e21c).
-pub fn set_clock(bus: &mut impl Bus, slot: Slot, source: Source, khz: u32) -> Result<u32, Error> {
+pub fn set_clock(bus: &mut impl Bus, slot: Slot, khz: u32) -> Result<u32, Error> {
     TARGET_KHZ[slot as usize].store(khz, Ordering::Relaxed);
-    let source = match PLL_KHZ.load(Ordering::Relaxed) {
-        0 => source,
-        pll_khz => Source::Pll(pll_khz * 1000),
-    };
-    let source_khz = source.khz();
+    let source_khz = SOURCE_KHZ.load(Ordering::Relaxed);
     let (cru_div, clkdiv) = dividers(source_khz, khz);
     slot.write(bus, sdmmc::CLKENA, 0);
     update_clock(bus, slot)?;
     slot.write(bus, sdmmc::CLKDIV, clkdiv);
     update_clock(bus, slot)?;
-    let crystal = matches!(source, Source::Crystal) as u32;
+    let crystal = u32::from(source_khz == CRYSTAL_KHZ);
     let word = match slot {
         Slot::Card => masked_write(0x9F, (cru_div - 1) | crystal << 7),
         Slot::Internal => masked_write(0x9F00, (cru_div - 1) << 8 | crystal << 15),
@@ -354,20 +319,20 @@ pub fn set_clock(bus: &mut impl Bus, slot: Slot, source: Source, khz: u32) -> Re
 /// Each slot's card clock as last asked of [`set_clock`], in kHz; 0 for a
 /// slot parked or never clocked.
 static TARGET_KHZ: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-/// The PLL's rate since the last [`retime`], in kHz, which [`set_clock`]
-/// then uses whatever source it is given; 0 before any.
-static PLL_KHZ: AtomicU32 = AtomicU32::new(0);
+/// What the card clocks are made from, in kHz: the PLL, or the crystal at
+/// its own rate. [`retime`] sets it, before any card opens.
+static SOURCE_KHZ: AtomicU32 = AtomicU32::new(0);
 
 /// Clocks every slot that has a card clock again from the PLL at
-/// `pll_hz`, at the rate last asked for it, and every [`set_clock`] after
+/// `pll_hz` (the crystal's rate: from the crystal), at the rate last asked for it, and every [`set_clock`] after
 /// that from there too: around a change of the PLL (unit 4p). The cards
 /// must be idle.
 pub fn retime(bus: &mut impl Bus, pll_hz: u32) {
-    PLL_KHZ.store(pll_hz / 1000, Ordering::Relaxed);
+    SOURCE_KHZ.store(pll_hz / 1000, Ordering::Relaxed);
     for slot in [Slot::Card, Slot::Internal] {
         let khz = TARGET_KHZ[slot as usize].load(Ordering::Relaxed);
         if khz != 0 {
-            let _ = set_clock(bus, slot, Source::Pll(pll_hz), khz);
+            let _ = set_clock(bus, slot, khz);
         }
     }
 }

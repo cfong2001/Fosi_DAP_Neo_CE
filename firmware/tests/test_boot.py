@@ -51,6 +51,7 @@ sys.path.insert(0, str(FIRMWARE / 'tests'))
 from machine import (CORE1_HOLD, ENTRY_VECTOR, GPIO2_DR, HIGH_RAM, OVERLAY_WINDOW, POWER_HOLD,  # noqa: E402
                      POWER_KEY, OK_KEY, REGISTERS, SOFTRST3, STACK, SYST_CSR, VTOR, WHEEL_A, WHEEL_B, CODE_BASE, Board)
 from stock_oracle import FIXTURES, stale_fixtures  # noqa: E402
+import machine  # noqa: E402
 import mmc_model  # noqa: E402
 
 PANEL_C6 = int(os.environ.get('NEO_PANEL_C6', '0x11'), 16)
@@ -429,6 +430,46 @@ def check_screen_off(raw):
     return share, dark_from - dim_from, dark_at - dark_from, back
 
 
+def stock_gates():
+    """The ten clock gate words stock writes at boot: module 1 sets r0 to
+    CRU_CLKGATE0 and from 0x0307d442 loads r1 and stores it, ten times."""
+    from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
+    from rknano_image import Image
+
+    raw = (FIRMWARE / 'ref/DP3_V137.img').read_bytes()
+    start, size = (image := Image(raw)).module_region(1, 'code')
+    base = image.modules[1]['code_exec']
+    code, words, r1 = raw[start:start + size], [], None
+    for op in Cs(CS_ARCH_ARM, CS_MODE_THUMB + CS_MODE_MCLASS).disasm(code[0x0307d442 - base:], 0x0307d442):
+        if op.mnemonic == 'str':
+            words.append(r1)
+        elif '[pc' in op.op_str:
+            at = (op.address + 4 & ~3) + int(op.op_str.split('#')[1].rstrip(']'), 0) - base
+            r1 = int.from_bytes(code[at:at + 4], 'little')
+        else:
+            value = int(op.op_str.split('#')[1], 0)
+            r1 = ~value & 0xFFFFFFFF if op.mnemonic.startswith('mvn') else value
+        if len(words) == 10:
+            return words
+
+
+def check_gates(board):
+    """The clocks stock stops at boot are off, but for core 1's group and
+    what a driver of ours has started. (The board fails any access to a
+    block whose clock is off.)"""
+    def off(words):
+        return {16 * n + bit for n, word in enumerate(words) for bit in range(16) if word >> bit & 1}
+
+    stock = off(word & word >> 16 for word in stock_gates())
+    ours = off(board.word(machine.CLKGATE0 + 4 * n) for n in range(10))
+    running = {line for lines in machine.GATES.values() for line in lines} | {0x18, 0x19}
+    running |= {*machine.CORE1_GATES, *machine.USB_GATES, *machine.I2S_GATES}
+    assert ours <= stock, f'clocks off that stock leaves on: {sorted(map(hex, ours - stock))}'
+    left = stock - ours - running
+    assert not left, f'clocks left on that nothing uses: {sorted(map(hex, left))}'
+    return len(ours)
+
+
 def check_core1_held(board):
     assert board.word(SOFTRST3) == CORE1_HOLD, 'core 1 is not held in reset at idle'
 
@@ -459,6 +500,7 @@ def main():
     settle(board)
     idle_laps(board, 3)
     check_core1_held(board)
+    print(f'clocks: {check_gates(board)} gates off, all of them off in stock too')
     print(f'eMMC: the package and its core-1 programs found in {reads} block reads; core 1 held in reset')
     held, size = check_update_overlay(board, raw)
     print(f'overlays: the window holds the {held} overlay, its {size} bytes as module 39 has them')

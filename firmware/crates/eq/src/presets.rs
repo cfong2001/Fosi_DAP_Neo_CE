@@ -60,7 +60,7 @@ impl Name {
     /// nothing a settings line could not carry (`:` and line breaks).
     pub fn new(text: &str) -> Name {
         let mut n = Name::EMPTY;
-        for c in text.trim().chars() {
+        for c in text.trim_ascii().chars() {
             let c = if matches!(c, ':' | '\n' | '\r') {
                 ' '
             } else {

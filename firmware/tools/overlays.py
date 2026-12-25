@@ -27,11 +27,16 @@ module 0 (ref/analysis/module_catalog.md); its code bytes are 97.9% zero past
 0xBF0, reserved for a larger window. This firmware replaces stock module 0,
 so nothing calls it, and nothing on the boot or update path runs or reads
 it: module 1 loads only modules 2 and 4, and module 8 loads none
-(`ui_assets.overlays_loaded`). It is the largest such region; the blob
-fits many times over.
+(`ui_assets.overlays_loaded`). It is the largest such region.
+
+An overlay that does not fit there goes after the interface's assets in
+module 61, 4-aligned. Its entry's offset still counts from module 39's
+first code byte, so the loader reads it like any other.
 """
 import struct
 import zlib
+
+import ui_assets
 
 MODULE = 39
 MAGIC = b'NEOOVL01'
@@ -56,12 +61,14 @@ def region(stock):
     return off, off + length
 
 
-def build(overlays, module0_code):
-    """The blob for `overlays`, a list of (name, bytes) in directory order."""
+def build(overlays, module0_code, room, far):
+    """The blob for `overlays`, a list of (name, bytes) in directory order,
+    of at most `room` bytes, and what did not fit it, for `far` bytes after
+    the blob's first."""
     if not 0 < len(overlays) <= MAX:
         raise Bad(f'{len(overlays)} overlays; the directory holds 1 to {MAX}')
     at = HEADER + ENTRY * len(overlays)
-    directory, body = b'', b''
+    directory, body, spill = b'', b'', b''
     for name, code in overlays:
         raw = name.encode()
         if not 0 < len(raw) < NAME or not name.isascii():
@@ -69,21 +76,27 @@ def build(overlays, module0_code):
         if len(code) > WINDOW_END - WINDOW:
             raise Bad(f'overlay {name} of {len(code)} bytes overflows the window '
                       f'({WINDOW_END - WINDOW} bytes)')
-        directory += raw.ljust(NAME, b'\0') + struct.pack('<III', at, len(code), zlib.crc32(code))
         padded = code + bytes(-len(code) % 4)
-        body += padded
-        at += len(padded)
+        fits = at + len(padded) <= room
+        directory += raw.ljust(NAME, b'\0') + struct.pack('<III', at if fits else far + len(spill), len(code),
+                                                         zlib.crc32(code))
+        if fits:
+            body += padded
+            at += len(padded)
+        else:
+            spill += padded
     blob = bytearray(struct.pack('<8sIIIIII', MAGIC, VERSION, at, 0, len(overlays), WINDOW,
                                  zlib.crc32(module0_code)) + directory + body)
     struct.pack_into('<I', blob, CRC_AT, zlib.crc32(blob))
-    return bytes(blob)
+    return bytes(blob), spill
 
 
-def check_blob(blob, module0_code):
+def check_blob(blob, module0_code, far=0, spill=b''):
     """The directory, after the checks the device makes and more: the
     blob's CRC-32, each overlay inside it, after the directory, apart from
     the others and no larger than the window, and module 0 the one the
-    overlays were linked with."""
+    overlays were linked with. `spill` is what may hold overlays `far`
+    bytes after the blob's first."""
     if len(blob) < HEADER or blob[:8] != MAGIC:
         raise Bad('magic is not NEOOVL01')
     _, version, length, crc, count, window, module0_crc = struct.unpack_from('<8sIIIIII', blob)
@@ -109,11 +122,15 @@ def check_blob(blob, module0_code):
         offset, size, code_crc = struct.unpack_from('<III', raw, NAME)
         if not name or b'\0' in name or not name.isascii() or name.decode() in entries:
             raise Bad(f'directory entry {k} has a bad or repeated name')
-        if not end_of_directory <= offset <= offset + size <= length:
+        if end_of_directory <= offset <= offset + size <= length:
+            code = blob[offset:offset + size]
+        elif far <= offset <= offset + size <= far + len(spill):
+            code = spill[offset - far:offset - far + size]
+        else:
             raise Bad(f'overlay {name.decode()} at {offset:#x}+{size:#x} leaves the blob')
         if size > WINDOW_END - WINDOW:
             raise Bad(f'overlay {name.decode()} of {size} bytes overflows the window')
-        if zlib.crc32(blob[offset:offset + size]) != code_crc:
+        if zlib.crc32(code) != code_crc:
             raise Bad(f'overlay {name.decode()}: CRC-32 does not match its entry')
         entries[name.decode()] = size
         spans.append((offset, offset + size))
@@ -121,23 +138,30 @@ def check_blob(blob, module0_code):
     for (_, a_end), (b_start, _) in zip(spans, spans[1:]):
         if b_start < a_end:
             raise Bad(f'overlays overlap at {b_start:#x}')
-    return {'module': MODULE, 'bytes': length, 'crc32': f'{crc:#010x}', 'overlays': entries}
+    return {'module': MODULE, 'bytes': length, 'crc32': f'{crc:#010x}', 'overlays': entries,
+            'far': [span for span in spans if span[0] >= length]}
 
 
-def pack_into(out, stock, blob, module0_code):
-    """Writes `blob` over module 39's code bytes in `out`, a copy of stock."""
-    report = check_blob(blob, module0_code)
+def pack_into(out, stock, overlays, module0_code):
+    """Writes `overlays` over module 39's code bytes in `out`, and those
+    that do not fit after the assets `out` holds in module 61."""
     start, end = region(stock)
-    if len(blob) > end - start:
-        raise Bad(f'overlay blob of {len(blob)} bytes overflows module {MODULE} ({end - start} bytes)')
+    free, far_end = ui_assets.free(stock, out)
+    blob, spill = build(overlays, module0_code, end - start, free - start)
+    if len(spill) > far_end - free:
+        raise Bad(f'{len(spill)} bytes of overlays do not fit in module {MODULE}, nor after the assets in '
+                  f'module {ui_assets.MODULE} ({far_end - free} bytes)')
+    report = check_blob(blob, module0_code, free - start, spill)
     out[start:end] = blob + bytes(end - start - len(blob))
+    out[free:free + len(spill)] = spill
     return report
 
 
 def check_packed(stock, candidate):
     """Module 39's code bytes as flash_gate.py accepts them: stock, or a
     valid blob linked with the candidate's module 0, from the region's
-    first byte, and zeros after it."""
+    first byte, and zeros after it. ui_assets.py's `check_packed` takes
+    the report for the overlays in module 61."""
     start, end = region(stock)
     raw = candidate.raw[start:end]
     if raw == stock.raw[start:end]:
@@ -150,7 +174,10 @@ def check_packed(stock, candidate):
     if not HEADER <= length <= len(raw):
         raise Bad(f'overlay blob length {length} leaves module {MODULE} ({len(raw)} bytes)')
     code_off, code_len = candidate.module_region(0, 'code')
-    report = check_blob(raw[:length], candidate.raw[code_off:code_off + code_len])
+    free, far_end = ui_assets.free(stock, candidate.raw)
+    report = check_blob(raw[:length], candidate.raw[code_off:code_off + code_len], free - start,
+                        candidate.raw[free:far_end])
+    report['far'] = [(start + a, start + b) for a, b in report['far']]
     if any(raw[length:]):
         at = start + length + next(i for i, b in enumerate(raw[length:]) if b)
         raise Bad(f'byte {at:#x} after the overlay blob is not zero')

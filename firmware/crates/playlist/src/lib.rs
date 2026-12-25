@@ -138,7 +138,8 @@ pub fn import<L: Library>(
         }
         stats.entries += 1;
         let meta = meta.take();
-        if text.contains("://") {
+        // An address, "://" in it: `contains` would bring a string search in.
+        if text.split(':').skip(1).any(|rest| rest.starts_with("//")) {
             stats.urls += 1;
             continue;
         }

@@ -72,8 +72,8 @@ pub struct AppState<'a> {
     pub made: [u16; MADE.len()],
     /// The one of them that is browsed.
     pub opened: Option<u8>,
-    /// While tracks are added to a list: whether it has what is selected,
-    /// once that is known.
+    /// In Add: whether the destination has what is selected, once that is
+    /// known.
     pub has: Option<bool>,
     /// The artists, albums, songs and genres there are ([`Tag::ALL`]);
     /// `None` until the card is indexed.
@@ -462,7 +462,9 @@ impl<'a> Entry<'a> {
 }
 
 fn label<'a>(title: Option<&'a str>, file_name: &'a str) -> &'a str {
-    title.filter(|t| !t.trim().is_empty()).unwrap_or(file_name)
+    title
+        .filter(|t| !t.trim_ascii().is_empty())
+        .unwrap_or(file_name)
 }
 
 /// Folders first, then by label in natural order (`neo_core::sort`: digit
@@ -793,9 +795,6 @@ pub struct Settings {
     pub focus: bool,
     pub play_mode: PlayMode,
     pub bt_auto_off: BtAutoOff,
-    /// Now Playing shows the lyrics instead of the cover, when the track
-    /// has them.
-    pub lyrics: bool,
     /// The DAC's high output gain, for high-impedance headphones.
     pub gain_high: bool,
     /// -12 (left louder) to 12 (right louder) dB between the channels.
@@ -807,6 +806,8 @@ pub struct Settings {
     pub motion: bool,
     /// Focus mode and the lock screen show the sound's spectrum.
     pub visualizer: bool,
+    /// Power has been tapped into a mode, so no line says what it does.
+    pub taught: bool,
 }
 
 /// Points on the EQ graph (`neo_eq::response::GRAPH`): 61 about a sixth
@@ -900,14 +901,14 @@ pub enum Auto {
 
 /// The lists made on the player, each known by its colour.
 pub const MADE: [(&str, [u8; 3]); 8] = [
-    ("Red", [196, 48, 52]),
-    ("Orange", [214, 104, 24]),
-    ("Yellow", [190, 150, 20]),
-    ("Green", [52, 142, 66]),
-    ("Teal", [20, 140, 140]),
-    ("Blue", [44, 98, 206]),
-    ("Violet", [126, 72, 200]),
-    ("Pink", [206, 66, 140]),
+    ("Red playlist", [196, 48, 52]),
+    ("Orange playlist", [214, 104, 24]),
+    ("Yellow playlist", [190, 150, 20]),
+    ("Green playlist", [52, 142, 66]),
+    ("Teal playlist", [20, 140, 140]),
+    ("Blue playlist", [44, 98, 206]),
+    ("Violet playlist", [126, 72, 200]),
+    ("Pink playlist", [206, 66, 140]),
 ];
 
 impl Auto {
@@ -978,18 +979,21 @@ pub enum Command {
     Favourite(Option<usize>),
     /// Take every track out of the made list.
     Clear(u8),
-    /// Put `library.entries[entry]`, a track or an album, into the made list
-    /// `list`, or take it out if it is all there. [`crate::Ui::kept`]
-    /// answers.
+    /// Put `library.entries[entry]`, a track or an album, or with `None`
+    /// the track playing, into the made list `list`, or take it out if it
+    /// is all there. [`crate::Ui::kept`] answers.
     Keep {
         list: u8,
-        entry: usize,
+        entry: Option<usize>,
     },
     TogglePause,
     Next,
     Prev,
     /// Seek by this many seconds.
     Seek(i16),
+    /// Seek to the start of the lyric line this many after the one playing
+    /// (before it when negative).
+    SeekLine(i8),
     Volume(i8),
     /// Commit preset list row `row` (0 for Off).
     SetEq(usize),
@@ -1009,8 +1013,9 @@ pub enum Command {
     SetMenu(Ground),
     SetPlayer(Ground),
     SetFocus(bool),
-    SetLyrics(bool),
     SetMotion(bool),
+    /// Power has been tapped into a mode: keep it.
+    Taught,
     SetVisualizer(bool),
     /// Switch off after this many minutes, or never with 0.
     SetSleep(u16),
@@ -1032,10 +1037,11 @@ pub enum Command {
     SetClock24(bool),
     /// Run the self-check again.
     SelfCheck,
-    /// Queue `library.entries[entry]`, a track: at the queue's head when
-    /// `next` ("Play next"), else at its tail ("Add to queue").
+    /// Queue `library.entries[entry]`, a track or an album, or with `None`
+    /// the track playing: at the queue's head when `next` ("Play next"),
+    /// else at its tail ("Up next").
     Enqueue {
-        entry: usize,
+        entry: Option<usize>,
         next: bool,
     },
     /// Take row `i` of [`AppState::queue`], a queued one, out of it.

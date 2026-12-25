@@ -12,6 +12,7 @@ use neo_ui::state::{
     Sleeve, Small, Tag, VOLUME_MAX, natural, sort_entries,
 };
 use neo_ui::ui::EqShown;
+use neo_ui::ui::{FAVOURITES, LISTS};
 
 /// The equalizer as the device keeps it (device/src/view.rs): what plays
 /// and its name, the listener's presets, and the card's own curve.
@@ -544,13 +545,15 @@ impl Sim {
                 focus: true,
                 play_mode: PlayMode::All,
                 bt_auto_off: BtAutoOff::Min10,
-                lyrics: false,
                 gain_high: false,
                 balance: 0,
                 crossfeed: Crossfeed::Off,
                 clock_24h: true,
                 motion: false,
                 visualizer: true,
+                // The demo's listener has found Power; `taught off` for one
+                // who has not.
+                taught: true,
             },
             tracks,
             covers: crate::covers::all()
@@ -655,14 +658,29 @@ impl Sim {
         self.tracks[track].cover
     }
 
-    /// Whether the list `ui` adds to has all of what is selected.
+    /// Whether Add's destination has all of what is selected.
     pub fn look(&mut self, ui: &neo_ui::Ui) {
-        self.has = ui.adding().and_then(|list| {
-            let items = self.items();
-            let tracks = self.tracks_of(items.get(usize::from(ui.level().cursor))?);
-            let own = &self.made[usize::from(list)];
+        let row = match ui.screen() {
+            neo_ui::Screen::Browse => Some(usize::from(ui.level().cursor)),
+            _ => None,
+        };
+        self.has = ui.adding().and_then(|dest| {
+            let own = match dest.checked_sub(LISTS) {
+                Some(list) => &self.made[usize::from(list)],
+                None if dest == FAVOURITES => self.favourites.as_ref()?,
+                None => return None,
+            };
+            let tracks = self.chosen(&self.items(), row);
             (!tracks.is_empty()).then(|| tracks.iter().all(|t| own.contains(t)))
         });
+    }
+
+    /// The tracks of row `entry` of `items`, or with `None` the one playing.
+    fn chosen(&self, items: &[Item], entry: Option<usize>) -> Vec<usize> {
+        match entry {
+            Some(i) => items.get(i).map_or(Vec::new(), |it| self.tracks_of(it)),
+            None => self.playing.into_iter().collect(),
+        }
     }
 
     /// The list open is a playlist's.
@@ -761,22 +779,6 @@ impl Sim {
         self.items().iter().position(|it| it.target == playing)
     }
 
-    /// Marks a track, or takes its mark off: whether it has one now.
-    fn favour(&mut self, entry: Option<usize>) -> Option<bool> {
-        let track = match entry {
-            Some(i) => self.items().get(i).map(|it| it.target),
-            None => self.playing,
-        }?;
-        let marked = self.favourites.as_mut()?;
-        let on = !marked.contains(&track);
-        if on {
-            marked.push(track);
-        } else {
-            marked.retain(|&t| t != track);
-        }
-        Some(on)
-    }
-
     /// How many artists, albums and genres there are, counted once.
     fn counts(&self) -> [u16; 4] {
         let (tracks, counts) = self.counted.get();
@@ -788,7 +790,7 @@ impl Sim {
         counts
     }
 
-    fn refresh(&mut self) {
+    pub(crate) fn refresh(&mut self) {
         self.listed = self.items();
         let items = &self.listed;
         let albums = items.iter().any(|i| i.kind == EntryKind::Album);
@@ -1012,7 +1014,12 @@ impl Sim {
                 self.direct = true;
             }
             Command::OpenAuto(list) => (self.auto, self.tags) = (Some(list), None),
-            Command::Favourite(entry) => answer = Some(self.favour(entry)),
+            Command::Favourite(entry) => {
+                let tracks = self.chosen(&items, entry);
+                let own = self.favourites.as_mut().filter(|_| !tracks.is_empty());
+                self.has = own.map(|own| turn(own, tracks));
+                answer = Some(self.has);
+            }
             Command::OpenPlaylist(i) => {
                 (self.auto, self.tags) = (None, None);
                 if let Some(&folder) = self.playlist_folders.get(i) {
@@ -1042,21 +1049,16 @@ impl Sim {
                 }
             }
             Command::Keep { list, entry } => {
-                let tracks = self.tracks_of(items.get(entry)?);
-                let own = &mut self.made[usize::from(list)];
-                let all = tracks.iter().all(|t| own.contains(t));
-                own.retain(|t| !(all && tracks.contains(t)));
-                if !all {
-                    let new = tracks.into_iter().filter(|t| !own.contains(t));
-                    let new: Vec<usize> = new.collect();
-                    own.extend(new);
+                let tracks = self.chosen(&items, entry);
+                if tracks.is_empty() {
+                    return None;
                 }
-                self.has = Some(!all);
+                self.has = Some(turn(&mut self.made[usize::from(list)], tracks));
                 answer = Some(self.has);
             }
             Command::Clear(list) => self.made[usize::from(list)].clear(),
             Command::Enqueue { entry, next } => {
-                let tracks = self.tracks_of(items.get(entry)?);
+                let tracks = self.chosen(&items, entry);
                 let at = if next { 0 } else { self.queue.len() };
                 let room = QUEUE - self.queue.len();
                 self.queue.splice(at..at, tracks.into_iter().take(room));
@@ -1076,6 +1078,15 @@ impl Sim {
                 };
                 (self.playing, self.paused, self.elapsed_ms) = (Some(track), false, 0);
             }
+            Command::SeekLine(steps) => {
+                let track = &self.tracks[self.playing?];
+                let lyrics = &self.lyrics[track.lyrics?];
+                let (duration, elapsed) = (track.duration_ms, self.elapsed_ms);
+                let at = lyrics.parsed.find(&lyrics.lines, elapsed, duration);
+                let to = at.map_or(-1, |c| c as i32) + i32::from(steps);
+                let to = to.clamp(0, lyrics.parsed.len as i32 - 1) as usize;
+                self.elapsed_ms = lyrics.parsed.start(&lyrics.lines, to, duration);
+            }
             Command::Seek(s) => {
                 self.elapsed_ms = (self.elapsed_ms as i64 + i64::from(s) * 1000).max(0) as u32
             }
@@ -1092,9 +1103,9 @@ impl Sim {
             Command::SetMenu(g) => s.menu = g,
             Command::SetPlayer(g) => s.player = g,
             Command::SetFocus(on) => s.focus = on,
-            Command::SetLyrics(on) => s.lyrics = on,
             Command::SetMotion(on) => s.motion = on,
             Command::SetVisualizer(on) => s.visualizer = on,
+            Command::Taught => s.taught = true,
             Command::SetGain(high) => s.gain_high = high,
             Command::SetBalance(b) => s.balance = b,
             Command::SetCrossfeed(c) => s.crossfeed = c,
@@ -1384,4 +1395,17 @@ fn sort_items(items: &mut Vec<Item>) {
         sorted.push(items.remove(at));
     }
     *items = sorted;
+}
+
+/// Puts `tracks` in a list, or takes them out if it had them all: whether
+/// it has them now.
+fn turn(own: &mut Vec<usize>, tracks: Vec<usize>) -> bool {
+    let all = tracks.iter().all(|t| own.contains(t));
+    own.retain(|t| !(all && tracks.contains(t)));
+    for t in tracks {
+        if !all && !own.contains(&t) {
+            own.push(t);
+        }
+    }
+    !all
 }

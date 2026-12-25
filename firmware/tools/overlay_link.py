@@ -49,6 +49,7 @@ CODE_ROOM = 0x27000
 TABLE_PREFIX = '.overlay.'
 LOADER = '.text.neo_overlay_load'
 LMA = 0x10000000
+BUILT_IN = 'compiler_builtins'
 
 R_ARM_ABS32 = 2
 R_ARM_THM_CALL = 10
@@ -253,19 +254,34 @@ class Graph:
         return '?'
 
 
-def movable(node, unique):
+def built_in(node):
+    """From the compiler's own library, whose outlined functions are numbered
+    from 0 as the firmware's are: a name in both is two functions."""
+    return BUILT_IN in node.file
+
+
+def twice(graph):
+    """The names of sections that library and the firmware both have."""
+    return ({n.name for n in graph.nodes if built_in(n)}
+            & {n.name for n in graph.nodes if not built_in(n)})
+
+
+def movable(node, unique, shared):
+    if node.name in shared and built_in(node):
+        return False
     return (node.out == '.code' and node.file != '<internal>' and unique[node.name] == 1
             and node.name.startswith(('.text.', '.rodata.')) and node.name != LOADER)
 
 
 def plan(graph):
     """Overlay name -> the input section names it takes, its table first."""
-    unique = {}
+    unique, shared = {}, twice(graph)
     for n in graph.nodes:
-        unique[n.name] = unique.get(n.name, 0) + 1
+        if n.name not in shared or not built_in(n):
+            unique[n.name] = unique.get(n.name, 0) + 1
     tables = {n.table(): id(n) for n in graph.nodes if n.table()}
     is_table = set(tables.values())
-    roots = {id(n) for n in graph.nodes if not movable(n, unique) and id(n) not in is_table}
+    roots = {id(n) for n in graph.nodes if not movable(n, unique, shared) and id(n) not in is_table}
     while True:
         resident = graph.reach(roots, lambda i: i in is_table)
         owned = {}
@@ -308,7 +324,8 @@ def spill(graph, owned, table, outside):
     return best[1]
 
 
-def linker_script(overlays):
+def linker_script(overlays, shared=frozenset()):
+    """`shared` is what `twice` gives: the library's stay in module 0."""
     lines = ['/* Written by tools/overlay_link.py from the graph link. Do not edit. */',
              f'__code_room = {CODE_ROOM:#x};']
     if overlays:
@@ -318,7 +335,8 @@ def linker_script(overlays):
             lines.append(f'        {TABLE_PREFIX}{name}')
             lines.append('        {')
             lines.append(f'            KEEP(*({sections[0]}))')
-            lines += [f'            *({s})' for s in sections[1:]]
+            lines += [f'            *(EXCLUDE_FILE(*{BUILT_IN}*) {s})' if s in shared else f'            *({s})'
+                      for s in sections[1:]]
             lines.append('        }')
         lines += ['    } > OVERLAY_WINDOW', '}']
         for name in sorted(overlays):
@@ -405,7 +423,7 @@ def read_plan(path):
             current = line[len(TABLE_PREFIX):]
             result[current] = []
         elif current and (line.startswith('KEEP(*(') or line.startswith('*(')):
-            result[current].append(line.split('(')[-1].rstrip(')'))
+            result[current].append(line.split('(')[-1].rstrip(')').split()[-1])
         elif line.startswith('}') and current and line == '}':
             current = None
     return result
@@ -427,7 +445,7 @@ def main():
         graph = Graph(a.elf.read_bytes(), a.map.read_text())
         if a.cmd == 'plan':
             overlays = plan(graph)
-            text = linker_script(overlays)
+            text = linker_script(overlays, twice(graph))
             if not a.out.exists() or a.out.read_text() != text:
                 a.out.write_text(text)
             for name, sections in sorted(overlays.items()):
