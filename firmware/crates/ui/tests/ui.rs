@@ -1926,6 +1926,7 @@ fn a_room_does_what_its_row_does() {
 }
 
 /// Each setting moves its own building of the capital, and no other one.
+#[cfg(feature = "city")]
 #[test]
 fn a_room_shows_its_setting() {
     use neo_city::capital::{self as at, Dials};
