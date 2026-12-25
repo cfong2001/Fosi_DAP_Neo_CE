@@ -107,6 +107,7 @@ dependencies = [
  "neo-fs",
  "neo-hal",
  "neo-hal-regs",
+ "neo-intro",
  "neo-link",
  "neo-lyrics",
  "neo-playback",
@@ -146,6 +147,10 @@ version = "0.0.0"
 dependencies = [
  "neo-plate",
 ]
+
+[[package]]
+name = "neo-intro"
+version = "0.0.0"
 
 [[package]]
 name = "neo-link"

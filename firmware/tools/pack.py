@@ -151,7 +151,7 @@ def pack(template, elf, programs=None, assets=None):
             raise Refused(str(err)) from None
     if linked:
         try:
-            overlays.pack_into(out, stock, linked, code)
+            held = overlays.pack_into(out, stock, linked, code)['far']
         except overlays.Bad as err:
             raise Refused(str(err)) from None
     mirror = stock.u32(MIRROR_POINTER)
@@ -166,12 +166,13 @@ def pack(template, elf, programs=None, assets=None):
     if assets is not None:
         allowed.append(ui_assets.region(stock))
     if linked:
-        allowed.append(overlays.region(stock))
+        start, _ = overlays.region(stock)
+        allowed += [overlays.region(stock)] + [(start + a, start + b) for a, b in held]
     masked = bytearray(out)
     for start, end in allowed:
         masked[start:end] = template[start:end]
     if masked != template:
-        raise AssertionError('packed image differs from the template outside modules 0, 39, 61 and 71..80')
+        raise AssertionError('packed image differs from the template outside modules 0, 33, 39, 61 and 71..80')
     image = bytes(out)
     summary = validate_grown(image).summary()
     if not (summary['crc_valid'] and summary['header_mirror_valid']):

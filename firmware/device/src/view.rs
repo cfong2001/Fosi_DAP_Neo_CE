@@ -1074,8 +1074,12 @@ fn make_scene() {
 impl View {
     pub fn new(assets: Option<Assets<'static>>, font_b: Option<FontB>) -> Self {
         make_scene();
+        #[cfg_attr(not(feature = "city"), expect(unused_mut))]
+        let mut ui = Ui::with_lists(0, no_lists);
+        #[cfg(feature = "city")]
+        ui.begin_in_city();
         Self {
-            ui: Ui::with_lists(0, no_lists),
+            ui,
             retained: Retained::default(),
             m: Model {
                 assets,
@@ -1107,7 +1111,7 @@ impl View {
                 serial: 0,
                 tiles: grid::Tiles::OFF,
                 #[cfg(feature = "city")]
-                city: city::City::OFF,
+                city: city::City::START,
                 // SAFETY: made once, with the view; this is its only reference.
                 window: unsafe { &mut *WINDOW_RAM.0.get() },
                 changes: 0,

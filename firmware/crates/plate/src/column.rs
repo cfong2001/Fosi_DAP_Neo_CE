@@ -95,12 +95,6 @@ impl Ray {
     }
 }
 
-/// Half of each of two colours.
-#[inline(always)]
-const fn half_way(a: u16, b: u16) -> u16 {
-    (a & b) + (((a ^ b) & 0xF7DE) >> 1)
-}
-
 /// How fast an edge moves over the screen that a ray meets where it has gone
 /// some way along a direction in which it runs `d`, and the next column's ray
 /// `more`: 4,096ths of its rows from the horizon.
@@ -757,16 +751,55 @@ impl Run<'_, '_> {
                 [to, white].map(|four| four.map(|(to, t)| blend(c, to, t)));
             [a, b, c1, d, e, f, g, h]
         });
-        // The field is half a lot from place to place.
+        // Two of the field, each on its own way and half as fine as the one
+        // before it: as the eye goes up, one comes in as the other goes, and
+        // where one begins anew the other does not. A place of the first is
+        // half a lot.
         let d = self.ray.d.map(|d| d >> 5);
         let (u, v) = (self.eye.x << 9, self.eye.z << 9);
-        if let (Some(out), Some(far)) = (self.out.get_mut(rows.clone()), sky.far.get(rows)) {
-            for (y, (r, &far)) in (from as usize..).zip(out.iter_mut().zip(far)) {
-                let far = i32::from(far);
-                let u = (d[0].wrapping_mul(far).wrapping_add(u) >> 18 & 31) as usize;
-                let v = (d[1].wrapping_mul(far).wrapping_add(v) >> 18 & 31) as usize;
+        let place = |y: usize| {
+            let far = i32::from(sky.far[y.min(HEIGHT as usize - 1)]);
+            let to = |d: i32, from: i32| d.wrapping_mul(far).wrapping_add(from);
+            (to(d[0], u), to(d[1], v))
+        };
+        let ([one, two], much) = sky.swell;
+        // The wind comes in gusts, far larger: they are looked at every eight
+        // rows, and push the waves about.
+        let gust = |y: usize| {
+            let (u, v) = place(y);
+            let (u, v) = (
+                ((u >> 2) + (v >> 3)) >> (one - 7),
+                ((v >> 2) - (u >> 3)) >> (one - 7),
+            );
+            let (a, b) = (u >> 8, v >> 8);
+            let at = |x: i32, z: i32| i32::from(sky.waves[z as usize & 31][x as usize & 31]);
+            let (fu, fv) = (u & 255, v & 255);
+            let row = |z| at(a, z) * (256 - fu) + at(a + 1, z) * fu;
+            (row(b) * (256 - fv) + row(b + 1) * fv) >> 6
+        };
+        let (mut wind, mut more) = (0, 0);
+        if let Some(out) = self.out.get_mut(rows) {
+            for (y, r) in (from as usize..).zip(out) {
+                if more == 0 || y & 7 == 0 {
+                    let start = y & !7;
+                    let (a, b) = (gust(start), gust(start + 8));
+                    more = ((b - a) >> 3) | 1;
+                    wind = a + more * (y & 7) as i32;
+                }
+                let (u, v) = place(y);
+                let u = u.wrapping_add(wind << (one - 14));
+                let (s, t) = (
+                    (u - (u >> 3) - (u >> 4)) - ((v >> 1) + (v >> 4) + (v >> 5)),
+                    (v - (v >> 3) - (v >> 4)) + ((u >> 1) + (u >> 4) + (u >> 5)),
+                );
+                let at = |u: i32, v: i32, by: u32| {
+                    i32::from(sky.waves[(v >> by) as usize & 31][(u >> by) as usize & 31])
+                };
+                let high = at(u, v, one) * (16 - much) + at(s, t, two) * much;
                 let c = near.as_ref().unwrap_or(&sky.sea[y / 2]);
-                r[x] = c[usize::from(sky.waves[v][u] >> 3) & 7];
+                let k = (high + (wind >> 8) - 96) >> 7;
+                r[x] = c[k.clamp(0, 7) as usize];
+                wind += more;
             }
         }
         self.done(a, lean);

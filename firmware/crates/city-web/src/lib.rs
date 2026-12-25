@@ -190,6 +190,7 @@ pub struct Page {
     lots: Vec<Lot>,
     buffer: Vec<u8>,
     plate: Box<Plate>,
+    swell: Box<Swell>,
     px: Vec<u16>,
     rgba: Vec<u8>,
     fonts: Fonts<'static>,
@@ -227,6 +228,7 @@ impl Page {
             lots: vec![Lot::GROUND; neo_city::maps::LOTS],
             buffer: vec![0; 512 * 12],
             plate: Box::new(Plate::EMPTY),
+            swell: Box::new(Swell::CALM),
             px: vec![0; WIDTH * HEIGHT as usize],
             rgba: vec![255; 4 * WIDTH * HEIGHT as usize],
             fonts,
@@ -612,6 +614,7 @@ impl Page {
             );
         }
         let (city, eye, shine) = t.scene(&self.lots);
+        self.plate.roll(&shine, &mut self.swell);
         self.plate.start(&city, &eye, &shine);
         self.plate.picture(&city, &eye, &shine, &mut self.px);
         let mut s = Scene::default();

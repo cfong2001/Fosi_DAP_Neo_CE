@@ -31,7 +31,10 @@ it: module 1 loads only modules 2 and 4, and module 8 loads none
 
 An overlay that does not fit there goes after the interface's assets in
 module 61, or else after the core-1 programs in stock's decoders' run
-(tools/core1_programs.py), 4-aligned. Its entry's offset still counts from
+(tools/core1_programs.py), 4-aligned, or else over the data of module 33,
+which is stock module 0's way into its codecs: stock module 0 is replaced, and
+neither the boot validator nor the installer loads it. What an overlay does
+not cover there stays stock. An overlay entry's offset still counts from
 module 39's first code byte, so the loader reads it like any other.
 """
 import struct
@@ -41,6 +44,7 @@ import core1_programs
 import ui_assets
 
 MODULE = 39
+LAST_ROOM = 33
 MAGIC = b'NEOOVL01'
 VERSION = 2
 HEADER = 32
@@ -63,10 +67,16 @@ def region(stock):
     return off, off + length
 
 
+def last_room(stock):
+    """Stock module 33's data bytes in the file: (start, end)."""
+    off, length = stock.module_region(LAST_ROOM, 'data')
+    return off, off + length
+
+
 def rooms(stock, raw):
     """Where overlays go that do not fit in module 39: file spans, first to
     last."""
-    return [ui_assets.free(stock, raw), core1_programs.free(stock, raw)]
+    return [ui_assets.free(stock, raw), core1_programs.free(stock, raw), last_room(stock)]
 
 
 def build(overlays, module0_code, room, far=()):
@@ -94,7 +104,7 @@ def build(overlays, module0_code, room, far=()):
             if k is None:
                 left = ', '.join(str(b - a - len(s)) for (a, b), s in zip(far, spill))
                 raise Bad(f'{len(code)} bytes of overlay {name} do not fit in module {MODULE}, nor after '
-                          f'the assets or the core-1 programs ({left or "no"} bytes left)')
+                          f'the assets, the core-1 programs or in module {LAST_ROOM} ({left or "no"} bytes left)')
             offset = far[k][0] + len(spill[k])
             spill[k] += padded
         directory += raw.ljust(NAME, b'\0') + struct.pack('<III', offset, len(code), zlib.crc32(code))
@@ -158,7 +168,8 @@ def check_blob(blob, module0_code, far=()):
 
 def pack_into(out, stock, overlays, module0_code):
     """Writes `overlays` over module 39's code bytes in `out`, and those
-    that do not fit after the assets and the core-1 programs `out` holds."""
+    that do not fit after the assets and the core-1 programs `out` holds,
+    and in module 33."""
     start, end = region(stock)
     far = [(a - start, b - start) for a, b in rooms(stock, out)]
     blob, spill = build(overlays, module0_code, end - start, far)

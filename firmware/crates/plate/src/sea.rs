@@ -64,14 +64,15 @@ static TURNS: [[i16; 2]; SIDE / 2] = [
     [-16_069, 3_196],
 ];
 
-/// The inverse transform of the 32 numbers from `at` on, `step` apart: real
-/// and imaginary part.
+type Line = [[i16; 2]; SIDE];
+
+/// The inverse transform of a line: real and imaginary part.
 #[inline(never)]
-fn turn_back(all: &mut [[i16; 2]; SIDE * SIDE], at: usize, step: usize) {
+fn turn_back(all: &mut Line) {
     for i in 0..SIDE {
         let j = i.reverse_bits() >> (usize::BITS - BITS);
         if i < j {
-            all.swap(at + i * step, at + j * step);
+            all.swap(i, j);
         }
     }
     let mut half = 1;
@@ -80,7 +81,7 @@ fn turn_back(all: &mut [[i16; 2]; SIDE * SIDE], at: usize, step: usize) {
             let [c, s] = TURNS[k * (SIDE / 2 / half)].map(i32::from);
             let mut i = k;
             while i < SIDE {
-                let (p, q) = (at + i * step, at + (i + half) * step);
+                let (p, q) = (i, i + half);
                 let [a, b] = all[p].map(i32::from);
                 let [x, y] = all[q].map(i32::from);
                 let (x, y) = ((x * c - y * s) >> 14, (x * s + y * c) >> 14);
@@ -93,9 +94,64 @@ fn turn_back(all: &mut [[i16; 2]; SIDE * SIDE], at: usize, step: usize) {
     }
 }
 
-/// The waves at `time`, in ms.
-pub(crate) fn roll(time: u32, to: &mut Waves) {
-    let mut all = [[0_i16; 2]; SIDE * SIDE];
+/// The waves as they are worked out, a third in each of three frames. Any
+/// bytes are one, and begin anew.
+pub struct Swell {
+    /// The rows that are not empty.
+    rows: [Line; ROWS],
+    next: u32,
+}
+
+/// The rows with waves: none, and some to the south and the north.
+const ROWS: usize = 2 * MOST as usize + 1;
+/// The third that is next, over this.
+const NEXT: u32 = 0x5EA0;
+
+impl Swell {
+    pub const CALM: Swell = Swell {
+        rows: [[[0; 2]; SIDE]; ROWS],
+        next: 0,
+    };
+
+    /// Goes on with the waves, which are those of a moment ago once they are
+    /// in `to`: the first time at once.
+    #[inline(always)]
+    pub(crate) fn roll(&mut self, time: u32, to: &mut Waves) {
+        let first = !(NEXT..NEXT + 3).contains(&self.next);
+        let next = if first { NEXT } else { self.next };
+        if first || next == NEXT {
+            begin(time, &mut self.rows);
+        }
+        for x in 0..SIDE {
+            if first || next == NEXT + 1 + (x / (SIDE / 2)) as u32 {
+                let mut line = [[0; 2]; SIDE];
+                for (row, z) in self.rows.iter().zip(filled()) {
+                    line[z] = row[x];
+                }
+                turn_back(&mut line);
+                for (to, [high, slope]) in to.iter_mut().zip(line) {
+                    let light = 24 + ((i32::from(high) + i32::from(slope)) >> 7);
+                    to[x] = light.clamp(0, 63) as u8;
+                }
+            }
+        }
+        self.next = if first || next == NEXT + 2 {
+            NEXT
+        } else {
+            next + 1
+        };
+    }
+}
+
+/// Where the rows with waves are in the field.
+fn filled() -> impl Iterator<Item = usize> {
+    (0..=MOST as usize).chain(SIDE - MOST as usize..SIDE)
+}
+
+/// The waves at `time`, in ms, their rows turned back.
+#[inline(never)]
+fn begin(time: u32, rows: &mut [Line; ROWS]) {
+    rows.as_flattened_mut().fill([0; 2]);
     for z in -MOST..=MOST {
         for x in -MOST..=MOST {
             let k2 = x * x + z * z;
@@ -108,7 +164,7 @@ pub(crate) fn roll(time: u32, to: &mut Waves) {
                 continue;
             }
             let h = hash((x as u32) << 16 ^ z as u32 & 0xFFFF);
-            let high = i32::from(high) * with * with / (13 * k2) * (96 + (h >> 24) as i32) >> 8;
+            let high = (i32::from(high) * with * with / (13 * k2) * (96 + (h >> 24) as i32)) >> 8;
             let phase =
                 (h & 0xFFFF) as i32 - (time.wrapping_mul(speed.into()) >> 4 & 0xFFFF) as i32;
             // A wave and its mirror are one real wave; times 1 less the slope,
@@ -116,20 +172,14 @@ pub(crate) fn roll(time: u32, to: &mut Waves) {
             let (c, s) = ((high * cos(phase)) >> 14, (high * sin(phase)) >> 14);
             for (sign, s) in [(1, s), (-1, -s)] {
                 let side = 4 - 3 * x * sign;
-                let at = |v: i32| (v * sign) as usize % SIDE;
-                all[at(z) * SIDE + at(x)] = [(c * side >> 3) as i16, (s * side >> 3) as i16];
+                let at = |v: i32, side: usize| (v * sign).rem_euclid(side as i32) as usize;
+                rows[at(z, ROWS)][at(x, SIDE)] =
+                    [((c * side) >> 3) as i16, ((s * side) >> 3) as i16];
             }
         }
     }
-    // The rows between are empty.
-    for z in (0..=MOST as usize).chain(SIDE - MOST as usize..SIDE) {
-        turn_back(&mut all, z * SIDE, 1);
-    }
-    for x in 0..SIDE {
-        turn_back(&mut all, x, SIDE);
-    }
-    for (to, all) in to.as_flattened_mut().iter_mut().zip(&all) {
-        *to = (24 + ((i32::from(all[0]) + i32::from(all[1])) >> 7)).clamp(0, 63) as u8;
+    for row in rows {
+        turn_back(row);
     }
 }
 
@@ -140,31 +190,21 @@ mod tests {
     /// The sum itself, to check the transform's.
     #[test]
     fn it_is_the_sum_of_its_waves() {
-        let mut all = [[0_i16; 2]; SIDE * SIDE];
-        let waves = [
-            (3_usize, 1_usize, 900.0_f64),
-            (30, 5, 500.0),
-            (0, 31, 700.0),
-        ];
-        for (x, z, high) in waves {
-            all[z * SIDE + x] = [high as i16, 0];
+        let waves = [(3_usize, 900.0_f64), (30, 500.0), (0, 700.0)];
+        let mut line = [[0_i16; 2]; SIDE];
+        for (x, high) in waves {
+            line[x] = [high as i16, 0];
         }
-        for z in 0..SIDE {
-            turn_back(&mut all, z * SIDE, 1);
-        }
-        for x in 0..SIDE {
-            turn_back(&mut all, x, SIDE);
-        }
-        for (i, got) in all.iter().enumerate() {
-            let (x, z) = (i % SIDE, i / SIDE);
+        turn_back(&mut line);
+        for (i, got) in line.iter().enumerate() {
             let sum = |f: fn(f64) -> f64| -> f64 {
-                let at = |&(a, b, high): &(usize, usize, f64)| {
-                    high * f(core::f64::consts::TAU * (a * x + b * z) as f64 / SIDE as f64)
+                let at = |&(x, high): &(usize, f64)| {
+                    high * f(core::f64::consts::TAU * (i * x) as f64 / SIDE as f64)
                 };
                 waves.iter().map(at).sum()
             };
-            assert!((f64::from(got[0]) - sum(f64::cos)).abs() < 12.0);
-            assert!((f64::from(got[1]) - sum(f64::sin)).abs() < 12.0);
+            assert!((f64::from(got[0]) - sum(f64::cos)).abs() < 8.0);
+            assert!((f64::from(got[1]) - sum(f64::sin)).abs() < 8.0);
         }
     }
 
@@ -173,7 +213,7 @@ mod tests {
         let mut was = FLAT;
         for time in 0..400 {
             let mut waves = FLAT;
-            roll(time * 70, &mut waves);
+            Swell::CALM.roll(time * 70, &mut waves);
             let flat = waves.as_flattened();
             let (low, high) = (flat.iter().min().unwrap(), flat.iter().max().unwrap());
             assert!(*high - *low > 20, "{time}: {low} to {high}");
@@ -182,6 +222,19 @@ mod tests {
             assert!(cut < SIDE * SIDE / 12, "{time}: {cut}");
             assert_ne!(waves, was);
             was = waves;
+        }
+    }
+
+    #[test]
+    fn a_third_a_frame_is_as_good_as_all_at_once() {
+        let (mut swell, mut waves, mut whole) = (Swell::CALM, FLAT, FLAT);
+        swell.roll(0, &mut waves);
+        for time in 1..50 {
+            swell.roll(time * 48, &mut waves);
+            swell.roll(time * 48 + 16, &mut waves);
+            swell.roll(time * 48 + 32, &mut waves);
+            Swell::CALM.roll(time * 48, &mut whole);
+            assert_eq!(waves, whole, "{time}");
         }
     }
 }

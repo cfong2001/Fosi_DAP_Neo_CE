@@ -457,6 +457,7 @@ impl Build {
     }
 
     /// How much of 256 is done, about.
+    #[inline(always)]
     pub fn part(&self) -> i32 {
         let n = self.plan.songs as u32;
         let tiles = self.plan.tiles(0) * self.plan.tiles(0);

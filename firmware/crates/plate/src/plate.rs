@@ -10,6 +10,7 @@
 //! another, so they can be drawn in any order and by either core.
 
 use crate::column::{Edge, column, smooth};
+use crate::sea::Swell;
 use crate::sky::Sky;
 use crate::{
     Angle, COLS, FOCAL, HEIGHT, Rgb, WIDTH, Wide, add, add_two, cos, faint, mix, pack, sin, spread,
@@ -398,6 +399,21 @@ pub struct Eye {
 }
 
 impl Eye {
+    /// The same view from further off, by so many 64ths.
+    #[must_use]
+    #[inline(always)]
+    pub fn back(self, by: i32) -> Eye {
+        // To where the screen's middle looks at the ground.
+        let far = self.y / (HEIGHT / 2 - self.horizon).max(1) * FOCAL;
+        let by = |v: i32| v / 64 * by;
+        Eye {
+            x: self.x - (((by(far) >> 4) * (sin(self.yaw) >> 4)) >> 8),
+            y: self.y + by(self.y),
+            z: self.z - (((by(far) >> 4) * (cos(self.yaw) >> 4)) >> 8),
+            ..self
+        }
+    }
+
     /// The same eye over a city whose units are `1 << scale` lots.
     #[must_use]
     pub const fn scaled(self, scale: u32) -> Eye {
@@ -617,6 +633,11 @@ impl Plate {
         from: 0,
         turn: [0; 2],
     };
+
+    /// Goes on with the sea, before a frame starts.
+    pub fn roll(&mut self, shine: &Shine, swell: &mut Swell) {
+        swell.roll(shine.time, &mut self.sky.waves);
+    }
 
     /// Starts a frame. The eye is [`Eye::scaled`] as the city is.
     #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]

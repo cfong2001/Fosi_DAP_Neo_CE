@@ -7,13 +7,14 @@ six things.
 
 1. Package integrity, with the same audit CE runs before any flash
    (ref/tools/prepare_flash.py) and the layout-generalized validator.
-2. Every byte outside modules 0, 39, 61 and 71..80 equals the template. That keeps
+2. Every byte outside modules 0, 33, 39, 61 and 71..80 equals the template. That keeps
    the boot validator (module 1), the installer (module 8), every other
    module and every resource exactly as flashed before. The only bytes
    allowed to differ are module 0's code and data regions, its 32-byte
    record, the header date, their copies in the header mirror, the trailer
    CRC, under rule 4, stock's core-1 decoder run and its ten records,
-   under rule 5, module 61's code bytes, and under rule 6, module 39's.
+   under rule 5, module 61's code bytes, and under rule 6, module 39's and
+   those of module 33's data that an overlay covers.
 3. Module 0 keeps the boot contract: code at 0x03050000 within the stock
    length, an 8-byte entry vector at 0x03004000 whose SP is 0x03004000 and
    whose reset address lies in the code, and .bss inside system RAM.
@@ -34,7 +35,8 @@ six things.
    and no larger than the window, and the CRC-32 of the module 0 code in
    this image, the one the overlays were linked with) from their first
    byte, then zeros; an overlay that does not fit is after module 61's
-   asset blob or after the core-1 programs. Its record and data stay stock. Neither module 1 nor
+   asset blob, after the core-1 programs, or over module 33's data, which
+   stock module 0 alone loads and whose other bytes stay stock. Its record and data stay stock. Neither module 1 nor
    module 8 loads or reads module 39 (tools/overlays.py); module 0 checks
    each overlay's CRC-32 again before it runs it.
 
@@ -75,10 +77,10 @@ class Refused(Exception):
     pass
 
 
-def allowed_spans(template, candidate, decoders=False, assets=False, overlay_blob=False):
+def allowed_spans(template, candidate, decoders=False, assets=False, overlay_blob=False, far=()):
     """Byte ranges that replacing module 0, with `decoders` modules 71..80,
     with `assets` module 61's code and with `overlay_blob` module 39's
-    code, may change, as (start, end)."""
+    code and the overlays `far` in module 33, may change, as (start, end)."""
     t = Image(template)
     c = Image(candidate)
     mirror = t.u32(0x1F4)
@@ -98,6 +100,8 @@ def allowed_spans(template, candidate, decoders=False, assets=False, overlay_blo
         spans.append(ui_assets.region(t))
     if overlay_blob:
         spans.append(overlays.region(t))
+        start, end = overlays.last_room(t)
+        spans += [(a, b) for a, b in far if start <= a and b <= end]
     return sorted(spans)
 
 
@@ -172,7 +176,7 @@ def gate(candidate, template):
     except ui_assets.Bad as e:
         raise Refused(f'interface assets: {e}') from e
     spans = allowed_spans(template, candidate, decoders != 'stock', assets != 'stock',
-                          linked != 'stock')
+                          linked != 'stock', far)
     at = first_foreign_difference(template, candidate, spans)
     if at is not None:
         raise Refused(f'byte {at:#x} ({owner(template, at)}) differs from the flashed template')
@@ -182,7 +186,7 @@ def gate(candidate, template):
     report = {'candidate_sha256': pkg['sha256'],
               'header_date': pkg['header_date'],
               'template_header_date': image_date(template).isoformat(),
-              'package': 'passed', 'outside_modules_0_39_61_and_71_80': 'identical to stock V137',
+              'package': 'passed', 'outside_modules_0_33_39_61_and_71_80': 'identical to stock V137',
               'core1_modules': decoders if decoders == 'stock' else
               {str(i): entry for i, entry in decoders.items()},
               'ui_assets': assets,

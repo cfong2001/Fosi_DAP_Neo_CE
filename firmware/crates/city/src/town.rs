@@ -1264,6 +1264,7 @@ mod tests {
     use crate::build::Source;
     use crate::build::tests::{Made, Mem, build};
     use crate::maps::LOTS;
+    use crate::plate::Swell;
     use crate::plate::hand::{Sheet, TILES};
     use std::boxed::Box;
     use std::vec;
@@ -1544,6 +1545,7 @@ mod tests {
             let mut plate = Box::new(Plate::EMPTY);
             let mut px = vec![0_u16; WIDTH * HEIGHT as usize];
             let (city, eye, shine) = t.scene(lots);
+            plate.roll(&shine, &mut Swell::CALM);
             plate.start(
                 &city,
                 &eye,
@@ -1713,6 +1715,7 @@ mod tests {
                     continue;
                 }
                 let (city, eye, shine) = t.scene(&lots);
+                plate.roll(&shine, &mut Swell::CALM);
                 plate.start(&city, &eye, &shine);
                 plate.picture(&city, &eye, &shine, &mut px);
                 // Core 1 draws the same from what it gets.

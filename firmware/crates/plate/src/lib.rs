@@ -18,6 +18,7 @@ mod sea;
 mod sky;
 
 pub use plate::*;
+pub use sea::Swell;
 
 /// Pixels across the panel and down.
 pub const WIDTH: usize = 240;

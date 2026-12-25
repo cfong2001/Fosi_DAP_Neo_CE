@@ -1815,11 +1815,20 @@ impl Ui {
         self.goes = Some(to);
     }
 
-    /// The card can have no city: its library is text.
+    /// The city is what one sees first, with Home behind it.
     #[cfg(feature = "city")]
-    pub fn without_city(&mut self, now: u32) {
+    pub fn begin_in_city(&mut self) {
+        self.push(Screen::City, 0);
+    }
+
+    /// The card can have no city: its library is text, or Home is there if
+    /// one has not asked for it.
+    #[cfg(feature = "city")]
+    pub fn without_city(&mut self, asked: bool, now: u32) {
         self.pop(now);
-        self.open_music(now);
+        if asked {
+            self.open_music(now);
+        }
     }
 
     #[cfg(feature = "city")]

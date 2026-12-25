@@ -23,6 +23,7 @@ neo-hal-regs = { path = "../crates/hal-regs" }
 neo-link = { path = "../crates/link" }
 neo-lyrics = { path = "../crates/lyrics" }
 neo-city = { path = "../crates/city", optional = true }
+neo-intro = { path = "../crates/intro", optional = true }
 neo-playback = { path = "../crates/playback", features = ["deferred-designs"] }
 neo-playlist = { path = "../crates/playlist" }
 neo-rt = { path = "../crates/rt" }
@@ -38,7 +39,7 @@ default = ["grid"]
 grid = ["neo-ui/grid"]
 shelf = ["neo-ui/shelf"]
 # The library as a city, which Music opens (build.sh --city).
-city = ["dep:neo-city", "neo-ui/city", "neo-playback/map"]
+city = ["dep:neo-city", "dep:neo-intro", "neo-ui/city", "neo-playback/map"]
 # Compiles every card write out: the settings and the index file are only
 # read, and an index that is not on the card lives in RAM.
 read-only = []

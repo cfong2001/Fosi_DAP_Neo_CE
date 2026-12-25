@@ -6,7 +6,7 @@
 //! a look at one bit.
 
 use crate::plate::{Eye, Shine, Tile};
-use crate::sea::{FLAT, Waves, roll};
+use crate::sea::{FLAT, Waves};
 use crate::{COLS, FOCAL, HEIGHT, Rgb, WIDTH, Wide, cos, hash, sin};
 
 /// Straight up, and what the clouds are lit with.
@@ -85,6 +85,9 @@ pub(crate) struct Sky {
     /// How far off the sea is in each row, 16ths of the rows' measure.
     pub(crate) far: [u16; HEIGHT as usize],
     pub(crate) waves: Waves,
+    /// How far the two of them that make the sea are shifted, and how much
+    /// of 16 there is of the second.
+    pub(crate) swell: ([u32; 2], i32),
 }
 
 /// The pattern of [`crate::plate::DITHER`], a quarter as strong.
@@ -120,6 +123,7 @@ impl Sky {
         sea: [[0; 8]; HEIGHT as usize / 2],
         far: [0; HEIGHT as usize],
         waves: FLAT,
+        swell: ([18, 19], 0),
     };
 
     /// Starts a frame. The land and the sea are lost in the air at `reach`,
@@ -145,7 +149,15 @@ impl Sky {
             ];
             row.way = [far(c), far(-s)];
         }
-        roll(shine.time, &mut self.waves);
+        // By its height, so that a wave is some pixels long from anywhere.
+        let high = ((eye.y >> 6) as u32).max(850);
+        let whole = (high / 850).ilog2();
+        let part = ((high >> whole) * 16 / 850) as i32 - 16;
+        self.swell = if whole.is_multiple_of(2) {
+            ([18 + whole, 19 + whole], part)
+        } else {
+            ([19 + whole, 18 + whole], 16 - part)
+        };
         // The air and the sea stay as they are while the eye does.
         let key = [eye.y, eye.horizon, reach, (air.rb << 8 ^ air.g) as i32];
         if self.key == key {
