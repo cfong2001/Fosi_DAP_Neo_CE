@@ -395,7 +395,7 @@ impl Ray {
         if far <= 0 {
             return 0;
         }
-        (u64::from(far as u32) * self.lot[i] as u64 >> 10).min(1 << 26) as i32
+        (u64::from(far as u32) * self.lot[i] as u64 >> 10).min(1 << 25) as i32
     }
 
     #[inline(always)]
@@ -868,17 +868,18 @@ impl Run<'_, '_> {
                 // Most are wholly behind the ones before: their far edge, at
                 // the roof's height, is under the row reached. No division.
                 let over = eye.y - tall;
-                let hidden = over > 0 && over << 8 >= (row - eye.horizon) * out;
+                // Far off, both are too much for 32 bits: an eighth will do.
+                let hidden = over > 0 && over << 5 >= (row - eye.horizon) * (out >> 3);
                 if !hidden || playing {
                     let (mut step, mut leaves, mut across) = (0, 0, false);
                     if tall > 0 {
                         let (ax, bx) = shapes[0][lot.shape()[0]];
                         let (az, bz) = shapes[1][lot.shape()[1]];
                         let (inx, inz) = (ex - lx, ez - lz);
-                        let (ax, az) = (inx + (lx * ax >> 10), inz + (lz * az >> 10));
+                        let (ax, az) = (inx + ((lx >> 2) * ax >> 8), inz + ((lz >> 2) * az >> 8));
                         across = ax > az;
                         step = ax.max(az);
-                        leaves = (inx + (lx * bx >> 10)).min(inz + (lz * bz >> 10));
+                        leaves = (inx + ((lx >> 2) * bx >> 8)).min(inz + ((lz >> 2) * bz >> 8));
                     }
                     let end = eye.horizon + under(eye.y, out);
                     let built = step >= 200 && step < leaves;
@@ -910,10 +911,10 @@ impl Run<'_, '_> {
                             } else {
                                 [(420, 604), (190, 834)]
                             };
-                            let near =
-                                (inx + (lx * lane[0].0 >> 10)).max(inz + (lz * lane[1].0 >> 10));
-                            let far =
-                                (inx + (lx * lane[0].1 >> 10)).min(inz + (lz * lane[1].1 >> 10));
+                            let near = (inx + ((lx >> 2) * lane[0].0 >> 8))
+                                .max(inz + ((lz >> 2) * lane[1].0 >> 8));
+                            let far = (inx + ((lx >> 2) * lane[0].1 >> 8))
+                                .min(inz + ((lz >> 2) * lane[1].1 >> 8));
                             self.road(lot, (end, row), (near, far), k);
                         }
                         end

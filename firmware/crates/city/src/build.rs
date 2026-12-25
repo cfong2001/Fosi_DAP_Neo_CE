@@ -323,18 +323,18 @@ fn room(words: &mut [u16], albums: usize) -> Option<Room<'_>> {
 const NONE: u16 = u16::MAX;
 
 /// A table on the card read in order.
-struct Reader {
+pub(crate) struct Reader {
     sector: u32,
     b: [u8; 512],
 }
 
 impl Reader {
-    const NEW: Reader = Reader {
+    pub(crate) const NEW: Reader = Reader {
         sector: u32::MAX,
         b: [0; 512],
     };
 
-    fn get(&mut self, disk: &mut dyn Disk, sector: u32) -> Option<&[u8; 512]> {
+    pub(crate) fn get(&mut self, disk: &mut dyn Disk, sector: u32) -> Option<&[u8; 512]> {
         if self.sector != sector {
             self.sector = u32::MAX;
             if !disk.read(sector, &mut self.b) {

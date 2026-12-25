@@ -147,7 +147,8 @@ impl Flight {
     }
 
     /// Goes on to `now`: the eye, and how far it still has to go, in lots.
-    pub fn go(&mut self, to: View, circle: bool, now: u32) -> (Eye, i32) {
+    /// It is as good as there in seven times `ease` ms.
+    pub fn go(&mut self, to: View, circle: bool, ease: i32, now: u32) -> (Eye, i32) {
         let ms = now.wrapping_sub(self.last).min(120) & !3;
         self.last = if now.wrapping_sub(self.last) > 120 {
             now
@@ -171,10 +172,10 @@ impl Flight {
                 let way = -(self.yaw.at >> 8);
                 self.turn = (self.yaw.at >> 8) + (way + 0x8000 & 0xFFFF) - 0x8000;
             }
-            // 48 lots a second at most, but any way takes about a second.
-            let most = (48 * LOT).max(far * 3);
-            self.x.step(to.x, 520, most);
-            self.z.step(to.z, 520, most);
+            // It sets off no faster than this, however far it has to go.
+            let most = (48 * LOT).max(far * 3) / ease * 520;
+            self.x.step(to.x, ease, most);
+            self.z.step(to.z, ease, most);
             // It rises for the way that is left.
             let lift = if circle {
                 (far - 2 * LOT).clamp(0, 40 * LOT)
@@ -183,10 +184,10 @@ impl Flight {
             };
             let (back, up) = (to.back + lift * 3 / 8, to.up + lift / 3);
             let fall = ((self.up.at >> 8) - up).abs() * 2;
-            self.back.step(back, 560, most.max(fall));
-            self.up.step(up, 560, most.max(fall));
-            self.horizon.step(to.horizon, 520, most);
-            self.yaw.step(self.turn, 760, 50_000);
+            self.back.step(back, ease, most.max(fall));
+            self.up.step(up, ease, most.max(fall));
+            self.horizon.step(to.horizon, ease, most);
+            self.yaw.step(self.turn, ease * 3 / 2, 50_000);
         }
         let yaw = self.yaw.at >> 8;
         let back = self.back.at >> 8;
@@ -220,7 +221,7 @@ mod tests {
         let to = View::song((110, 80));
         let mut left = 0;
         for t in 1..200 {
-            let (eye, far) = f.go(to, true, t * 40);
+            let (eye, far) = f.go(to, true, 520, t * 40);
             assert!(eye.y > 2 * LOT);
             left = far;
         }

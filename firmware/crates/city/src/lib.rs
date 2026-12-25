@@ -21,6 +21,7 @@ pub mod fly;
 pub mod maps;
 pub mod plan;
 pub mod plate;
+pub mod town;
 
 /// Pixels across the panel and down.
 pub const WIDTH: usize = 240;
