@@ -4,7 +4,7 @@
 
 This is the same firmware as `../neo.img` with Music as a map of a country. You choose it when you flash.
 
-![The map, a city by genre, a song's building, and the capital](../../crates/ui-sim/review/city.png)
+![The map, a city by genre, a song's building, the capital, and the building of Focus mode](../../crates/ui-sim/review/city.png)
 
 - **The map** holds three cities, and each has all your songs. In one they stand by genre, in one by artist, and in one by the month you added them. Your favourites and the lists you made are villages with a house for each song, so they grow as you add to them.
 - **Streets** are not a grid. Each city has avenues, side streets and corners of its own, and every song has its own building on one of them.
