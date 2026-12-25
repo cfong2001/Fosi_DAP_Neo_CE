@@ -34,7 +34,7 @@ const SHAPES: [u32; 16] = [
 /// How bright a building is, of 32: no two neighbours are the same.
 #[inline(always)]
 const fn shade(x: i32, z: i32) -> u32 {
-    27 + (x * 5 ^ z * 3) as u32 % 6
+    27 + ((x * 5) ^ (z * 3)) as u32 % 6
 }
 
 /// A pane by day: half the wall's light, and some of the sky's blue.
@@ -152,7 +152,7 @@ impl Turned {
 #[inline(always)]
 const fn sun(way: usize, side: usize) -> u32 {
     let square = WAYS[(way + 8 * (1 - side)) & 15][0];
-    20 + (12 * square.unsigned_abs() >> 8)
+    20 + ((12 * square.unsigned_abs()) >> 8)
 }
 
 /// Rows from the horizon to what is `d` under the eye.
@@ -331,8 +331,8 @@ impl Run<'_, '_> {
                     // Two bands take turns, so that neighbours jump apart.
                     let own = band as usize ^ (lot.seed() & 1) as usize;
                     let less = ((at.min(2 * least) * near) >> 16).min(256);
-                    let v = (i32::from(shine.wave[row][own]) * less >> 8) * less >> 8;
-                    tall = (tall * 3 >> 2) + ((v * BAR) >> (8 + city.scale));
+                    let v = (((i32::from(shine.wave[row][own]) * less) >> 8) * less) >> 8;
+                    tall = ((tall * 3) >> 2) + ((v * BAR) >> (8 + city.scale));
                     up = ((v as usize + 40) >> 6).min(ALIGHT);
                     playing = lot.is_alight() && band | ago == 0;
                 }

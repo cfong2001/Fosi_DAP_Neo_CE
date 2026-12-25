@@ -145,6 +145,12 @@ impl Lot {
         self.0 & 31 == 0 && matches!(self.kind(), 8..=15)
     }
 
+    /// Its worth on the map as a number: alight, then floors, then height.
+    #[inline(always)]
+    const fn worth(self) -> i32 {
+        (self.is_alight() as i32) << 16 | self.floors() << 8 | self.up()
+    }
+
     /// Which kind of land.
     #[inline(always)]
     pub const fn kind(self) -> usize {
@@ -275,20 +281,19 @@ pub struct City<'a> {
 }
 
 /// A block of 2 by 2 lots as the lot that shows most: one alight, a road
-/// along the block, or the tallest. Where the blocks are of lots, `fine`, a
+/// along the block, the tallest house, or the commonest land. Where the blocks are of lots, `fine`, a
 /// road wins over houses; from further off a city would be nothing but
 /// streets.
 #[inline(always)]
 pub fn shrink(four: [Lot; 4], fine: bool) -> Lot {
-    if four == [four[0]; 4] {
+    let [a, b, c, d] = four;
+    if a == b && a == c && a == d {
         // Sea and plains, mostly.
-        return four[0];
+        return a;
     }
-    // A lot's worth as a number: alight, then floors, then height.
-    let worth = |l: Lot| i32::from(l.is_alight()) << 16 | l.floors() << 8 | l.up();
     let (mut most, mut road, mut roads) = (four[0], four[0], 0);
     for l in four {
-        if worth(l) > worth(most) {
+        if l.worth() > most.worth() {
             most = l;
         }
         if l.is_street() {
@@ -296,7 +301,21 @@ pub fn shrink(four: [Lot; 4], fine: bool) -> Lot {
         }
     }
     let over = roads > 1 && !most.is_alight() && (fine || most.floors() == 0);
-    if over { road } else { most }
+    if over {
+        return road;
+    }
+    if most.floors() > 0 || most.is_alight() {
+        return most;
+    }
+    // Of land what there is twice, or a hill's few rocks would be all one sees
+    // of it from afar.
+    let [a, b, c, d] = [a.kind(), b.kind(), c.kind(), d.kind()];
+    match () {
+        () if a == b || a == c || a == d => four[0],
+        () if b == c || b == d => four[1],
+        () if c == d => four[2],
+        () => four[0],
+    }
 }
 
 impl Grid<'_> {

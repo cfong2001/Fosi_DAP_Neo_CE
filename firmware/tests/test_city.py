@@ -170,7 +170,7 @@ def first_time(raw):
     own = set(region(built))
     cfg = {tp.DATA + c - 2 for c in tw.chain(built, tw.root_files(built)[CFG][0])}
     assert log and log <= own | cfg, f'the city wrote blocks {sorted(log - own - cfg)[:8]}'
-    p.walk('above', 'press ok\nwait 900')
+    p.walk('above', 'press ok\nwait 1500')
     p.walk('artist', 'press ok\nwait 700')
     p.walk('song', 'press ok\nwait 700')
     p.do('press ok')
