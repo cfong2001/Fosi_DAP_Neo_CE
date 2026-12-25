@@ -33,6 +33,8 @@ impl Page {
         run.sim.clear_world("Folders");
         run.sim.shelf = true;
         run.sim.settings.motion = true;
+        // As the firmware starts: an album ends after its last song.
+        run.sim.settings.play_mode = neo_ui::state::PlayMode::Once;
         Self {
             run,
             rgba: vec![255; 4 * neo_ui_sim::PIXELS],

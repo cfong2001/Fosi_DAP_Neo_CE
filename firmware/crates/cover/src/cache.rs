@@ -9,10 +9,10 @@
 //!
 //! ```text
 //! sector 0                the directory, below
-//! sector 1 + 81 * s       slot s, s < SLOTS, SLOT_SECTORS sectors
+//! sector 1 + 121 * s      slot s, s < SLOTS, SLOT_SECTORS sectors
 //!
 //! directory (512 bytes)
-//!   0   "NCV1"
+//!   0   "NCV3"
 //!   4   the box the pixels were made for, width << 16 | height
 //!   8   SLOTS
 //!   12  the sequence number the next store takes
@@ -61,7 +61,9 @@ pub const REGION_BYTES: u64 = (REGION_SECTORS * SECTOR) as u64;
 const _: () = assert!((MAX_PIXELS * 2).is_multiple_of(SECTOR));
 const _: () = assert!(32 + SLOTS * 32 <= SECTOR - 4);
 
-const MAGIC: &[u8; 4] = b"NCV2";
+/// Also says how the pixels were made: covers from before the decoder
+/// shrank them in 8-bit colour and dithered them (`NCV2`) are made again.
+const MAGIC: &[u8; 4] = b"NCV3";
 const USED: u8 = 1;
 const FITTED: u8 = 2;
 const FRAME: u8 = 4;
@@ -82,7 +84,7 @@ pub struct Entry {
     pub seq: u32,
     pub w: u16,
     pub h: u16,
-    /// The pixels were scaled and contrasted for the box (`gfx::fit_cover`).
+    /// The pixels have the box's size and contrast.
     pub fitted: bool,
     /// The theater frame's colour, sampled from the picture as decoded.
     pub frame: Option<[u8; 3]>,

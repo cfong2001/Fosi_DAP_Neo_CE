@@ -270,9 +270,10 @@ pub struct Look {
     /// `visualizer off`: no spectrum in focus mode and on the lock screen;
     /// on by default.
     pub visualizer: bool,
-    /// `taught on`: Power has been tapped into a mode, so the screen no
-    /// longer says what it does; off where the file does not say.
-    pub taught: bool,
+    /// What the screen need not say any more. `taught on` (1): Power has
+    /// been tapped into a mode. `taught words` (2): Find has also shown a
+    /// song's words. `off` (0) where the file does not say.
+    pub taught: u8,
 }
 
 impl Default for Look {
@@ -294,7 +295,7 @@ impl Default for Look {
             clock_24h: true,
             motion: true,
             visualizer: true,
-            taught: false,
+            taught: 0,
         }
     }
 }
@@ -462,7 +463,12 @@ impl Settings {
                 "motion" => s.look.motion = on_off(value).unwrap_or(s.look.motion),
                 "visualizer" => s.look.visualizer = on_off(value).unwrap_or(s.look.visualizer),
                 "lyrics" => s.look.lyrics = on_off(value).unwrap_or(s.look.lyrics),
-                "taught" => s.look.taught = on_off(value).unwrap_or(s.look.taught),
+                "taught" => {
+                    s.look.taught = match value {
+                        "words" => 2,
+                        v => on_off(v).map_or(s.look.taught, u8::from),
+                    }
+                }
                 "dac-filter" => {
                     if let Some(f) = int::<u8>(value).filter(|&f| f < 5) {
                         s.look.dac_filter = f;
@@ -611,7 +617,10 @@ impl Settings {
             ("lyrics", Value::Text(on(l.lyrics))),
             ("motion", Value::Text(on(l.motion))),
             ("visualizer", Value::Text(on(l.visualizer))),
-            ("taught", Value::Text(on(l.taught))),
+            (
+                "taught",
+                Value::Text(["off", "on", "words"][usize::from(l.taught.min(2))]),
+            ),
             ("dac-filter", Value::Number(l.dac_filter.into())),
             (
                 "dac-gain",

@@ -184,7 +184,10 @@ def marking(raw):
     # The cursor is on D: C, A and B into the first list, B out again.
     p.do(f'{NEW_LIST}\nwheel -1\npress ok\nwheel -2\npress ok\nwheel 1\npress ok\nwait 300')
     assert made(p.card()) == ['C', 'A', 'B'], made(p.card())
-    p.do(f'press ok\nwait 300\n{DONE}')
+    # For 1.5 s after it added, OK takes nothing back out.
+    p.do('press ok\nwait 300')
+    assert made(p.card()) == ['C', 'A', 'B'], made(p.card())
+    p.do(f'wait 1500\npress ok\nwait 300\n{DONE}')
     after = p.card()
     assert (made(after), marks(after)) == (['C', 'A'], got), (made(after), marks(after))
     tw.check_clean(after, total, 'the marked card')
@@ -293,8 +296,8 @@ def albums(raw):
     for _ in range(50):
         p.laps(100)
         shown = p.frame()
-        # After "OK ": "adds" or "takes out".
-        said.add(tuple(tuple(shown[y * panel.WIDTH + 36:y * panel.WIDTH + 60]) for y in range(248, 266)))
+        # In the panel's sentence, after "OK ": "adds" or "takes out".
+        said.add(tuple(tuple(shown[y * panel.WIDTH + 44:y * panel.WIDTH + 72]) for y in range(220, 240)))
     assert len(said) == 2, f'{len(said)} states of the panel over tracks that differ'
     tw.check_clean(p.card(), total, 'the albums marked')
     assert p.underruns() == 0

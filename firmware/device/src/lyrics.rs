@@ -1,6 +1,6 @@
 //! The playing track's lyrics, for Now Playing.
 //!
-//! When Find asks for a track's words, the "lyrics" overlay looks for a
+//! When Now Playing needs a track's words (`Ui::wants_words`), the "lyrics" overlay looks for a
 //! sidecar file beside it, its name with `.lrc` in place of the
 //! extension, else takes the lyrics its tags hold (located when the cover
 //! was, [`Lyrics::tagged`]). It parses up to [`MAX_FILE`] bytes of them,
@@ -112,7 +112,7 @@ impl Lyrics {
     }
 
     /// Follows the track at `position`, `elapsed_ms` into `duration_ms`:
-    /// with `on` (Find is showing them), finds and parses its lyrics once, then reads the
+    /// with `on` (the screen needs them), finds and parses its lyrics once, then reads the
     /// window's lines that changed. True when what shows changed.
     #[inline(never)]
     pub fn follow(

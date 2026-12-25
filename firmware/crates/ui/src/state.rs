@@ -807,7 +807,7 @@ pub struct Settings {
     /// Focus mode and the lock screen show the sound's spectrum.
     pub visualizer: bool,
     /// Power has been tapped into a mode, so no line says what it does.
-    pub taught: bool,
+    pub taught: u8,
 }
 
 /// Points on the EQ graph (`neo_eq::response::GRAPH`): 61 about a sixth
@@ -1015,7 +1015,7 @@ pub enum Command {
     SetFocus(bool),
     SetMotion(bool),
     /// Power has been tapped into a mode: keep it.
-    Taught,
+    Taught(u8),
     SetVisualizer(bool),
     /// Switch off after this many minutes, or never with 0.
     SetSleep(u16),

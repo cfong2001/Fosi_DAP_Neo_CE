@@ -344,7 +344,7 @@ Sizes are bytes in the pinned image, from the build's check.
 - `order`, 14,751: what makes the play order (`Library::arrange`, `play_folder`, `play_playlist`, `reorder`, `playlist_stats`, `Index::find`, `set_scope`, the shuffle and the playlists' import, `Index::import` with the M3U reading under it). It also holds the lists that fill themselves (`open_list`, `play_list`, `change_mark`, `count_favourites`) and the lists made on the player (`made_list`). The thread runs it once when a library is up, when the listener chooses a folder, a playlist, a list or the shuffle, when a mark changes and when a track counts as played. An import whose overlay does not load fails as a missing playlist does.
 - `finish`, 7,316: the end of an index's build (`Library::save_index`): the regions' clusters, the marks and the grid's covers of the index it replaces, the catalog, and the file's commit. It runs once after a card's files changed.
 - `save`, 3,212: the settings' writer (`Settings::write`), which runs once a save.
-- `lyrics`, 3,926: finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`). The thread runs it once per track when lyrics are on, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
+- `lyrics`, 3,926: finding a track's lyrics and parsing them (`device/src/lyrics.rs` `load`, the sidecar search, `neo_lyrics::Parser`). The thread runs it once per track whose words `Ui::wants_words` asks for, beside the cover decode. The binary search and the decoding of the lines on screen stay in module 0, since every frame uses them.
 - `power`, 1,412: a change of clock profile (`device/src/power.rs` `change`, `clock::apply` and the retiming under it). The thread runs it only when the profile changes, inside the engine lock.
 - `cover`, 16,160: the JPEG decoder (`neo_cover::Decoder::step` and all under it: the Huffman and marker reading, the 8, 4, 2 and 1-point IDCTs, the progressive scans, the box filter), the reading of the picture through `neo_tags::Stream`, the cover cache's lookup, its reads back from the card and its writes (`neo_cover::cache`, `View::load_cached`, `View::store_step`), and the making of the album grid's covers (`neo_core::tile::encode`). The thread runs it a slice a pass while a cover decodes; its state lives in module 0 (`DECODER`, 1,932 bytes of `.bss`), so the window can hold another overlay between slices and the next slice loads it again.
 - `usb`, 16,960: the USB controller's power-up and power-down, a mass storage session and a DAC session (`device/src/usb.rs`, `neo_usb`). Module 0 keeps `Watch`, which follows VBUS each pass, and the setup of a session, which calls the EQ's overlay and so cannot be inside one. The isochronous data path of the DAC session runs inside the overlay for the whole session, so nothing replaces it while it runs.
@@ -419,7 +419,7 @@ The spectrum reads the queue between the engine and the DMA without taking from 
 
 The thread decodes the playing track's cover in slices (`View::slice`, unit 4o). `follow_cover` only notes the picture's place in the file; each pass then runs the decoder from the `cover` overlay until 5 ms after the pass started (at least 3 ms while the library comes up) and a millisecond before the next frame is due, then the frame, if one is due, draws with what WORK has left. A pass that ran a slice draws no frame, and no slice runs while a frame must be drawn at once (`urgent`) or on the EQ screens, whose frames need the window. The decoder checks the time through `Host::more` after each MCU, each marker segment and each MCU row it restores; a segment it skips whole (an AC refinement scan of a kept file) and the reduction of an MCU row run on past the deadline, which is where the longest passes come from.
 
-Until the cover is ready Now Playing shows the track's text and the no-art tile; the cover then replaces the tile in one frame. Every cover is fitted to Now Playing's 176 px box in place, 8 rows a slice (`gfx::fit_cover_rows`), before it shows, so the box never shows a half-reduced cover.
+Until the cover is ready Now Playing shows the track's text and the no-art tile; the cover then replaces the tile in one frame. Every cover reaches Now Playing's 176 px box before it shows, so the box never shows a half-reduced cover: the decoder shrinks a larger picture to the box itself, and a smaller one is fitted to it in place, 8 rows a slice (`gfx::fit_cover_rows`).
 
 The picture's bytes come through `neo_tags::Stream`, one read of the card at a time, each in its own engine lock (`Picture`, `device/src/view.rs`).
 ID3v2, FLAC and MP4 keep the picture as it is. Vorbis comments keep it as base64 text (`METADATA_BLOCK_PICTURE`), which the stream decodes as it reads; four characters give three bytes, so such a file is read for a third longer.
@@ -428,11 +428,13 @@ A slot of the album grid's covers says 2 for an album without a cover. It said 0
 
 Core 1 reads all of an Ogg file's comments, cover included, before the first sound, for the page checksums. `tests/test_ogg_cover.py` reports both times.
 
-The JPEG decoder (`crates/cover`, T.81) reduces in the IDCT: an image at least 2, 4 or 8 times the 190 px target side decodes at 1/2, 1/4 or 1/8 scale (4-point, 2-point or DC-only IDCTs), so no cover runs a full 8-point IDCT unless it is under 380 px. A box filter then takes it to at most 190 px.
+The JPEG decoder (`crates/cover`, T.81) reduces in the IDCT: an image at least 2, 4 or 8 times the target side, Now Playing's 176 px, decodes at 1/2, 1/4 or 1/8 scale (4-point, 2-point or DC-only IDCTs), so no cover runs a full 8-point IDCT unless it is under 352 px. A box filter then takes it to the target by exact area: a pixel that lies over two output pixels counts in both by its share.
+
+**Colour.** The cover is rounded to RGB565 once, at the end. The filter works in 8 bits and 8 of fraction, `Decoder::start_shown` adds the interface's contrast (a fifth, about the middle) there, and a 4 x 4 ordered dither picks between the two nearest levels, so a sky shows no bands. The colour of the outer frame is averaged before the contrast. A picture smaller than the box comes from the decoder as it is (`Decoder::toned`), and `fit_cover_rows` grows it and adds the contrast on the RGB565 levels, without dither.
 
 Progressive files decode within COVER's 72,200 bytes, with no other RAM:
 
-- An image at least 8 times the target (1,520 px and up) whose first scan holds the DC of every component, as libjpeg and Pillow write it, decodes from that scan's DC alone at 1/8 scale, streaming like a baseline file; the later scans are skipped.
+- An image at least 8 times the target (1,408 px and up) whose first scan holds the DC of every component, as libjpeg and Pillow write it, decodes from that scan's DC alone at 1/8 scale, streaming like a baseline file; the later scans are skipped.
 - Smaller images clear COVER and keep their coefficients there at the coarsest scale that fits, 64, 16, 4 or 1 of each block's 64 (k of 8, 4, 2 or 1 a side), as 16-bit values; the AC refinement scans are skipped, the first AC pass of each coefficient counted at the middle of its range. At 4:2:0 that is up to about 155 px at k 8, about 310 px at k 4, about 620 px at k 2 and about 1,240 px at k 1. An image too large for k 1 shows when its first scan is an interleaved DC scan, and the no-art tile otherwise.
 
 So every progressive cover from Pillow or libjpeg's defaults shows; one written with a component-by-component DC scan above about 1,240 px (4:2:0) shows the tile. There is no PNG decoder: a PNG cover shows the tile, as before.
@@ -443,7 +445,7 @@ The decoded cover stays in COVER for the playing track: leaving and coming back 
 
 Entropy decoding cannot be skipped, so a large cover is decoded once and kept. The next select of that track reads the decoded cover back from `/NEOCE.IDX`. On the emulated player a 1400 x 1400 baseline JPEG costs 178 M thread instructions to decode (864 ms at 205.7 MHz) and 4.0 M to read back (19 ms).
 
-**What is kept.** The cover as Now Playing draws it: scaled and contrasted for the 176 x 176 box (`gfx::fit_cover`), as RGB565 in the order the screen takes it, with the theater frame colour sampled from the picture as decoded. A hit shows the same pixels and the same ground as a decode, which `tests/test_cover_cache.py` compares on the panel. A cover is stored only if its decode took at least 300 ms (`STORE_MIN_MS`), since a small one decodes about as fast as the card gives it back and is not worth the 62 KB of card writes. A 500 x 500 cover reaches the screen in about 250 ms and is not stored; a 1000 x 1000 one takes over 300 ms to decode and is.
+**What is kept.** The cover as Now Playing draws it: at the size of the 176 x 176 box, with its contrast and dither, as RGB565 in the order the screen takes it, with the theater frame colour sampled from the picture as decoded. A hit shows the same pixels and the same ground as a decode, which `tests/test_cover_cache.py` compares on the panel. A cover is stored only if its decode took at least 300 ms (`STORE_MIN_MS`), since a small one decodes about as fast as the card gives it back and is not worth the 62 KB of card writes. A 500 x 500 cover reaches the screen in about 250 ms and is not stored; a 1000 x 1000 one takes over 300 ms to decode and is.
 
 **The key.** A track's identity: the three location words and the records key of its index entry (`Index::entry`, `Entry::key`). The key hashes the long name, the 8.3 record, the first cluster, the size and the times, so a cover that is replaced, a file that is rewritten or one that moves misses. The resumed track at power-on has no index entry while the library builds, so it is not cached.
 
@@ -454,7 +456,7 @@ sector 0               the directory
 sector 1 + 121 * s     slot s, 12 slots, 121 sectors (61,952 bytes, 176 x 176 x 2) each
 
 directory (one sector)
-  0    "NCV2"
+  0    "NCV3"
   4    the box the pixels were made for, width << 16 | height
   8    12, the slots
   12   the sequence number the next store takes
@@ -471,7 +473,7 @@ directory (one sector)
 
 **Reading.** `View::load_cached` reads 8 sectors (one CMD18) per engine lock, a slice at a time like the decoder, and adds up the CRC-32 as it goes. Only a cover whose CRC matches is shown. A slot that fails it, or a card that does not answer, falls back to the decode, which stores over the same slot.
 
-**Power cuts.** A cut in the pixels leaves the slot's old entry in the directory over half-new pixels, and the CRC fails, so the read is a miss. A cut after the pixels leaves the same. The directory is one sector, written last, so it is the old one or the new one. Like the index writes, this assumes the card writes a 512-byte block whole or not at all. A damaged directory (its CRC, magic, box or slot count) reads as empty, and an entry that cannot be right (a size over the box, no pixels) as an empty slot.
+**Power cuts.** A cut in the pixels leaves the slot's old entry in the directory over half-new pixels, and the CRC fails, so the read is a miss. A cut after the pixels leaves the same. The directory is one sector, written last, so it is the old one or the new one. Like the index writes, this assumes the card writes a 512-byte block whole or not at all. A damaged directory (its CRC, magic, box or slot count) reads as empty, as does one from a firmware that made covers another way (`NCV2` and before), and an entry that cannot be right (a size over the box, no pixels) as an empty slot.
 
 **Building the index.** `Library::reserve` takes the region's clusters 64 a step and lets the card go in between. All at once are 1,000 clusters on a card of 512-byte ones, which held it for 120 ms and left a gap in a 96 kHz, 24-bit track. The clusters belong to the file and are not written, which a checked slot does not need. Whatever those clusters held before, a directory that fails its CRC is empty, and an entry that passes it is correct for its identity. A card with no room for 973 more sectors gives the clusters back (`Volume::truncate`) and keeps an index without a cache. A rebuild writes a new file with an empty cache, so a change of the card's folders drops every cached cover. The marks come first in the file, so a card with room for them alone keeps them.
 
@@ -580,7 +582,7 @@ Hardware has not run this layout.
 
 - **STAGED**, 64 KiB. Its 20 ms target needs at most 30 KiB (192 kHz, 24 bits), but before a program reload the player moves core 1's PCM out into the whole queue so the output plays through the reload. `tests/test_latency.py` joins FLAC to ALAC at 192 kHz and 24 bits with no gap: the ALAC's first word comes 38 ms after the FLAC's last was staged, with 9.3 ms still staged of the 42.7 ms the queue holds at that rate. At 96 kHz the same join took 33 ms with 52 ms left (unit 4e's probe). A smaller queue would run the output dry at 176.4 and 192 kHz.
 - **ARENA**, 160 KiB. It sets the library's capacity. 20,000 tracks in 212 folders take 42,672 bytes before the play order and 82,672 with it (`tests/test_library.py`); 36,000 tracks take 144,000 bytes for the tracks and their places, and the claim of about 36,000 leaves the rest for about 1,600 folders. A build uses the free top as scratch (the album table and one folder's sort keys).
-- **COVER**, 72,200: the 190 px cover, kept while Now Playing can show it, and lent to the album grid. **BLOB**, 38,912: the fonts and icons every frame draws from. **RING**, 8,280: two halves of 512 frames at 176.4 and 192 kHz.
+- **COVER**, 72,200: the cover, or a progressive file's coefficients, kept while Now Playing can show it, and lent to the album grid. **BLOB**, 38,912: the fonts and icons every frame draws from. **RING**, 8,280: two halves of 512 frames at 176.4 and 192 kHz.
 - **WORK**, 19,424 since unit 4l (15,840 before), is already lent twice: the JPEG decoder's scratch while a cover decodes, the drawing strips otherwise. Since unit 4o the two share it during a decode: the decoder keeps at most 15,616 bytes between slices (`Decoder::work_used`: 2,304 of output sums, the 4 KiB input, 9,216 of planes) and the frames draw from the rest, in strips of 3 rows at least. The cover decode cannot share with the library's build scratch: at power-on the resumed track's cover decodes while the library comes up. The EQ design has no buffer of its own: its 31 bands go back by value on the thread's stack.
 
 ### The reserve
@@ -679,13 +681,17 @@ The initial comes from the file name the folder is sorted by, not the title tag 
 A playlist's own order is not sorted, so it has no jump; the Playlists screen (at most 32 names, held in RAM) is searched row by row.
 The row landed on goes to the top of the list, and a tile shows the initial, the body face magnified three times, while Find lasts.
 
-### One copy
+### One press, one change
 
-Once OK in Add has put a song or an album in Play next or Up next, the panel says "Added" and OK does nothing more until the wheel or the destination moves (`Ui::done`). Any key but OK moves on.
+`Ui` keeps what OK in Add last did, added or taken, and when (`Ui::did`). It is set by what the card answers (`Ui::kept`, `Ui::marked`); what is queued has no answer but a full queue, so it is set as OK is pressed. It does not rest on whether the destination was known to hold the song: that lookup waits for the wheel to rest.
+
+While it lasts the panel says "Added" or "Taken out of", OK does nothing, and the destination does not move, even a made list its last song has just left. It ends with any key but OK, or with another track on Now Playing. It also ends after 1.5 s, except for a song added to Play next or Up next, where a second OK would queue a silent copy. A list emptied that way then gives its place to "New playlist".
 
 ### Teaching Power
 
-After 1.5 s without a key, a screen with modes says in one line what a tap of Power does there (`Ui::teaches`). The line stands where Find's would, is drawn once and moves nothing. On a list it takes the last row's place, the rows ending above it, and waits while the selection is in that row. The first tap into a mode sets `taught on` in `/NEOCE.CFG`, and the line never shows again. A file without it means not yet taught.
+After 1.5 s without a key, a screen with modes says in one line what a tap of Power does there (`Ui::teaches`). The line stands where Find's would, is drawn once and moves nothing. On a list it takes the last row's place, the rows ending above it, and waits while the selection is in that row. The first tap into a mode sets `taught on` in `/NEOCE.CFG`. A song with words is another lesson: until Find has been entered on Now Playing with one, its line names them ("Power: words, add, about" at first, then "Power: words"), and that tap sets `taught words`. A file without the setting means neither. Find's own line on such a song reads "Find words: OK when done".
+
+OK held on Now Playing past the point where a release goes back says "Keep holding: Home" in the same row. A turn of the wheel then ends the hold.
 
 ### Up next
 
@@ -778,7 +784,7 @@ If the last track has left its list by then, its folder plays on instead.
 
 ### Lyrics
 
-In Find, Now Playing shows a track's lyrics in place of its cover when the track has them. The time and the progress line stay under them, as in Find without lyrics. The wheel then steps a line.
+In Find, Now Playing shows a track's lyrics in place of its cover when the track has them. The time and the progress line stay under them, as in Find without lyrics. The wheel then steps a line. The words are read from the card when `Ui::wants_words` says so: in Find, and on Now Playing until Find has shown a song's words, while the line that teaches them may still show.
 
 Where they come from, in order:
 

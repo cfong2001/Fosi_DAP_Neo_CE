@@ -24,6 +24,10 @@ pub const DONE_MS: u32 = 1_000;
 pub const MODE_MS: u32 = 25_000;
 /// The rest after which a new listener is told what Power does.
 pub const TEACH_MS: u32 = 1_500;
+/// What `taught` in the settings has reached: Power tapped into a mode, and
+/// a song's words shown by Find.
+const POWER_LEARNT: u8 = 1;
+const FOUND_WORDS: u8 = 2;
 /// Albums a detent moves the shelf in Find, where they have no letters.
 const SHELF_PAGE: u16 = 5;
 /// How long the question before a list is deleted stands.
@@ -357,6 +361,16 @@ pub enum Mode {
 /// favourites, then made list `dest - LISTS`.
 pub const PLAY_NEXT: u8 = 0;
 pub const UP_NEXT: u8 = 1;
+/// What OK in Add has just done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Did {
+    Added,
+    Taken,
+}
+
+/// How long the panel says it, but for what is queued to play, which it
+/// says until the wheel, a volume key or another track.
+pub const DID_MS: u32 = 1_500;
 pub const FAVOURITES: u8 = 2;
 pub const LISTS: u8 = 3;
 /// The interface redraws at most this often without an input: 62.5 frames
@@ -462,13 +476,10 @@ pub struct Ui {
     mode: Mode,
     /// Where Add puts things, as last chosen.
     dest: u8,
-    /// When the panel came up, and when something was last put in.
-    added: (u32, u32),
-    /// The last of them was a song taken out.
-    took: bool,
-    /// What Add last put in the queue, until a key moves on: the row, or
-    /// the track playing. All ones for nothing.
-    queued: u32,
+    /// When the panel came up.
+    added: u32,
+    /// What OK in Add last did, and when; `None` once a key has moved on.
+    did: Option<(Did, u32)>,
     gestures: Gestures,
     last_input: u32,
     hidden: bool,
@@ -585,9 +596,8 @@ impl Ui {
             bare: false,
             mode: Mode::Play,
             dest: PLAY_NEXT,
-            added: (now, now.wrapping_sub(FLASH_MS)),
-            took: false,
-            queued: !0,
+            added: now,
+            did: None,
             gestures: Gestures::default(),
             last_input: now,
             hidden: false,
@@ -692,16 +702,22 @@ impl Ui {
             return None;
         }
         self.enter(next, now, state);
-        // Power has been found: the line that teaches it is done with.
-        (!state.settings.taught).then_some(Command::Taught)
+        // Power has been found, and with Find on a song with words, those:
+        // the lines that teach them are done with.
+        let words = next == Mode::Find && self.has_words(state);
+        let level = POWER_LEARNT + u8::from(words);
+        (state.settings.taught < level).then_some(Command::Taught(level))
     }
 
     /// The line that says what a tap of Power does here: after a rest, on a
-    /// screen with modes, until Power has been tapped into one.
+    /// screen with modes, until Power has been tapped into one; and on a
+    /// song with words, until Find has shown them.
     #[inline(never)]
     pub(crate) fn teaches(&self, now: u32, state: &AppState) -> Option<&'static str> {
+        let words = self.has_words(state);
+        let learnt = state.settings.taught >= POWER_LEARNT;
         let resting = self.mode == Mode::Play
-            && !state.settings.taught
+            && state.settings.taught < POWER_LEARNT + u8::from(words)
             && !self.locked
             && !self.hidden
             && self.toast(now).is_none()
@@ -715,7 +731,10 @@ impl Ui {
             return None;
         }
         Some(match self.screen() {
+            Screen::NowPlaying if words && learnt => "Power: words",
+            Screen::NowPlaying if words => "Power: words, add, about",
             Screen::NowPlaying => "Power: find, add, about",
+            Screen::Queue if add => "Power: find or take out",
             _ if add => "Power: find or add",
             _ => "Power: find",
         })
@@ -738,7 +757,7 @@ impl Ui {
             if !offers(self.dest, state) {
                 self.dest = PLAY_NEXT;
             }
-            self.added = (now, now.wrapping_sub(FLASH_MS));
+            self.added = now;
         }
         if mode == Mode::Find && self.screen() != Screen::NowPlaying {
             self.jump(0, state, now);
@@ -781,6 +800,11 @@ impl Ui {
 
     /// OK in Add: the selection goes where the panel says, or comes out.
     fn put(&mut self, now: u32, state: &AppState) -> Option<Command> {
+        // A second OK would queue a copy without a word, take back what the
+        // first one did, or take out the song that slid under the same key.
+        if self.did(now).is_some() {
+            return None;
+        }
         let cursor = usize::from(self.level().cursor);
         let entry = match self.screen() {
             Screen::Queue => {
@@ -788,7 +812,7 @@ impl Ui {
                     return None;
                 }
                 self.set_cursor(cursor as u16, state.queue.len - 1, now);
-                (self.added.1, self.took) = (now, true);
+                self.did = Some((Did::Taken, now));
                 return Some(Command::Unqueue(cursor));
             }
             Screen::Browse => {
@@ -807,16 +831,11 @@ impl Ui {
         };
         match self.dest {
             PLAY_NEXT | UP_NEXT => {
-                // A second OK would queue a copy without a word.
-                if self.done(state) {
-                    return None;
-                }
                 if state.queued >= QUEUE {
                     self.show(Toast::QueueFull, now);
                     return None;
                 }
-                (self.added.1, self.took) = (now, false);
-                self.queued = self.at_hand(state);
+                self.did = Some((Did::Added, now));
                 let next = self.dest == PLAY_NEXT;
                 Some(Command::Enqueue { entry, next })
             }
@@ -828,18 +847,13 @@ impl Ui {
         }
     }
 
-    /// What OK in Add would take: the row, or on Now Playing the track.
-    fn at_hand(&self, state: &AppState) -> u32 {
-        if self.screen() == Screen::NowPlaying {
-            state.playing.map_or(0, |p| p.track)
-        } else {
-            self.level().cursor.into()
-        }
-    }
-
-    /// Add has just queued what is at hand.
-    pub(crate) fn done(&self, state: &AppState) -> bool {
-        matches!(self.dest, PLAY_NEXT | UP_NEXT) && self.queued == self.at_hand(state)
+    /// What OK in Add has just done, while the panel says so and another OK
+    /// does nothing.
+    #[inline(never)]
+    pub(crate) fn did(&self, now: u32) -> Option<Did> {
+        let (did, at) = self.did?;
+        let stays = did == Did::Added && self.dest < FAVOURITES;
+        (stays || now.wrapping_sub(at) < DID_MS).then_some(did)
     }
 
     /// The EQ screens' state.
@@ -988,6 +1002,27 @@ impl Ui {
         self.mode == Mode::Find && self.screen() == Screen::NowPlaying
     }
 
+    /// Now playing needs the track's words: Find steps through them, and
+    /// the line that teaches Power names them while it may still show. The
+    /// firmware reads them from the card when this says so, and not else.
+    pub fn wants_words(&self, taught: u8) -> bool {
+        self.screen() == Screen::NowPlaying && (self.mode == Mode::Find || taught < FOUND_WORDS)
+    }
+
+    /// Now playing's song has words.
+    fn has_words(&self, state: &AppState) -> bool {
+        self.screen() == Screen::NowPlaying
+            && state
+                .playing
+                .and_then(|p| p.lyrics)
+                .is_some_and(|l| l.len > 0)
+    }
+
+    /// OK is held on the player past going back: Home comes if it stays.
+    pub(crate) fn homing(&self) -> bool {
+        self.gestures.homing()
+    }
+
     /// How far its panel still is from standing, how bright it is from the
     /// last addition and how far that song still is from where it goes, of
     /// 256, and whether it was taken out.
@@ -1000,11 +1035,14 @@ impl Ui {
                 0
             }
         };
+        // With nothing done, long enough ago that nothing still moves.
+        let long = now.wrapping_sub(FLASH_MS.max(SONG_MS));
+        let (did, at) = self.did.unwrap_or((Did::Added, long));
         (
-            left(self.added.0, SLIDE_MS),
-            left(self.added.1, FLASH_MS),
-            left(self.added.1, SONG_MS),
-            self.took,
+            left(self.added, SLIDE_MS),
+            left(at, FLASH_MS),
+            left(at, SONG_MS),
+            did == Did::Taken,
         )
     }
 
@@ -1012,9 +1050,15 @@ impl Ui {
     /// `None` when it had no room or the card cannot keep it.
     pub fn kept(&mut self, now: u32, has: Option<bool>) {
         match has {
-            Some(has) => (self.added.1, self.took) = (now, !has),
+            Some(has) => self.answered(now, has),
             None => self.show(Toast::ListFull, now),
         }
+    }
+
+    /// The card did it: the destination has it now, or has it no more.
+    fn answered(&mut self, now: u32, has: bool) {
+        let did = if has { Did::Added } else { Did::Taken };
+        self.did = Some((did, now));
     }
 
     /// Milliseconds since the scrolling text last restarted.
@@ -1053,14 +1097,14 @@ impl Ui {
     /// no more, or the card cannot keep it.
     pub fn marked(&mut self, now: u32, favourite: Option<bool>) {
         match favourite {
-            Some(is) => (self.added.1, self.took) = (now, !is),
+            Some(is) => self.answered(now, is),
             None => self.show(Toast::Unkept, now),
         }
     }
 
     /// The queue took only some of an album, or none.
     pub fn full(&mut self, now: u32) {
-        self.queued = !0;
+        self.did = None;
         self.show(Toast::QueueFull, now);
     }
 
@@ -1083,7 +1127,7 @@ impl Ui {
             self.pop(now);
             self.slide = None;
         }
-        self.queued = !0;
+        self.did = None;
         self.show(Toast::Reading, now);
     }
 
@@ -1255,8 +1299,9 @@ impl Ui {
             if idle || !self.has_mode(self.mode, state) {
                 self.leave(now, state);
             }
-            // The list was emptied, or is another card's.
-            if self.mode == Mode::Add && !offers(self.dest, state) {
+            // The list was emptied, or is another card's. It stays while
+            // the panel says what OK did to it, so no other takes that OK.
+            if self.mode == Mode::Add && self.did(now).is_none() && !offers(self.dest, state) {
                 self.dest = new_list(state).map_or(PLAY_NEXT, |list| LISTS + list);
             }
         }
@@ -1276,6 +1321,8 @@ impl Ui {
             self.track = track;
             if self.screen() == Screen::NowPlaying {
                 self.scroll_since = now;
+                // The panel is about another song.
+                self.did = None;
             }
         }
         if self.screen() == Screen::NowPlaying
@@ -1389,9 +1436,9 @@ impl Ui {
         }
         self.last_input = now;
         self.low_battery(now, state);
-        // Any other key moves on from what OK queued.
+        // Any other key moves on from what OK did.
         if !matches!(input, Input::Press(Button::Ok)) {
-            self.queued = !0;
+            self.did = None;
         }
         let lists = match input {
             Input::Press(Button::Power) => true,
@@ -1406,8 +1453,8 @@ impl Ui {
                 && self.screen() == Screen::NowPlaying
                 && !self.seeking();
         let side = match input {
-            Input::Long(Button::VolUp) | Input::Press(Button::Next) => 1,
-            Input::Long(Button::VolDown) | Input::Press(Button::Prev) => -1,
+            Input::Long(Button::VolUp) => 1,
+            Input::Long(Button::VolDown) => -1,
             _ => 0,
         };
         if side != 0 {
@@ -1426,17 +1473,6 @@ impl Ui {
             self.scroll_since = now;
         }
         match input {
-            Input::Long(Button::Back) => {
-                self.depth = 1;
-                self.turn_page(Side::Left, now);
-                self.scroll_since = now;
-                return None;
-            }
-            Input::Press(Button::Play) => return Some(Command::TogglePause),
-            Input::Press(Button::Next) => return Some(Command::Next),
-            Input::Press(Button::Prev) => return Some(Command::Prev),
-            Input::Long(Button::Next) => return Some(Command::Seek(10)),
-            Input::Long(Button::Prev) => return Some(Command::Seek(-10)),
             Input::Press(Button::Ok) if self.locked => return Some(Command::TogglePause),
             // The Neo's hold-to-skip, as NeoPod has it.
             Input::Long(Button::VolUp) => return Some(Command::Next),
@@ -1473,11 +1509,18 @@ impl Ui {
                 }
                 Input::Wheel(steps) => Some(Command::Volume(steps)),
                 Input::Press(Button::Ok) => Some(Command::TogglePause),
-                Input::Press(Button::Back) | Input::Long(Button::Ok) => {
-                    self.pop(now);
-                    if self.screen() == Screen::Home {
-                        self.grow(state, now);
+                // OK's hold goes back here as it is let go, so that one
+                // held on goes Home with no other screen on the way.
+                Input::Long(Button::Ok) => {
+                    // Let go before a tick saw the hold: no release is to
+                    // come, so it goes back now.
+                    if !self.gestures.back_on_release() {
+                        self.leave_player(now, state);
                     }
+                    None
+                }
+                Input::Press(Button::Back) => {
+                    self.leave_player(now, state);
                     None
                 }
                 _ => None,
@@ -1489,9 +1532,13 @@ impl Ui {
         }
     }
 
-    /// OK still held after it went back: on to the player, or home when it
-    /// was the player that it left.
+    /// OK held on: to the player, or home when it was held on the player.
     fn far(&mut self, now: u32, state: &AppState) -> Option<Command> {
+        // The hold that began on the player has not gone back yet: it does
+        // now, unseen on the way to Home.
+        if self.screen() == Screen::NowPlaying && self.from_player {
+            self.leave_player(now, state);
+        }
         let screen = self.screen();
         if matches!(
             screen,
@@ -1511,6 +1558,15 @@ impl Ui {
             Screen::Eq => Some(Command::RestoreEq),
             Screen::BtScan => Some(Command::BtScan(false)),
             _ => None,
+        }
+    }
+
+    /// Back from Now Playing: the cover shrinks into Home's card.
+    #[inline(never)]
+    fn leave_player(&mut self, now: u32, state: &AppState) {
+        self.pop(now);
+        if self.screen() == Screen::Home {
+            self.grow(state, now);
         }
     }
 
@@ -1542,6 +1598,7 @@ impl Ui {
     }
 
     /// The editor's wheel and OK while a mode or a grab holds them.
+    #[inline(always)]
     fn eq_input(&mut self, input: Input, state: &AppState) -> Option<Command> {
         let fast = self.gestures.wheel_speed() == Speed::Fast;
         let e = &mut self.eq;
@@ -2015,6 +2072,7 @@ impl Ui {
         }
     }
 
+    #[inline(never)]
     fn turn_page(&mut self, side: Side, now: u32) {
         // A mode is its screen's, and so is a question.
         self.mode = Mode::Play;

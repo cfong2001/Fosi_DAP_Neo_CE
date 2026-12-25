@@ -39,7 +39,7 @@ shot made_new
 press ok                    # adds the album
 wait 60
 shot made_added
-wait 500
+wait 1500                    # then OK would take it out
 shot made_has
 wheel 7
 wait 400
