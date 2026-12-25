@@ -69,7 +69,7 @@ impl Lot {
     pub const FIELD: u8 = 30;
     pub const WHEAT: u8 = 31;
     /// With more it is a tower, and fills its lot.
-    const LOW: i32 = 8;
+    pub(crate) const LOW: i32 = 8;
 
     pub const fn new(hue: u8, floors: i32, seed: u8) -> Lot {
         let floors = if floors < 1 {
@@ -761,6 +761,8 @@ impl Plate {
 }
 
 /// A hop's line up to `shown` of 256 of it.
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
 fn trace(hop: &[[i16; 2]], shown: i32, c: u16, left: i32, out: &mut Tile) {
     let end = left + COLS as i32;
     let most = shown as usize * POINTS / 256;
@@ -795,6 +797,8 @@ pub(crate) const DITHER: [[i32; 4]; 4] = [
 ];
 
 impl Beam {
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     fn draw(&self, left: i32, out: &mut Tile) {
         let (x, tall) = (i32::from(self.x) - left, i32::from(self.tall));
         let from = (x - i32::from(self.wide) / 2).max(0);
@@ -821,6 +825,8 @@ impl Beam {
 }
 
 impl Glow {
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     fn draw(&self, left: i32, out: &mut Tile) {
         let (cx, cy, r) = (
             i32::from(self.x) - left,

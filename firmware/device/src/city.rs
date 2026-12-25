@@ -23,6 +23,9 @@ use core::mem::MaybeUninit;
 use neo_city::build::{self, Album, Build, Head, Song, Source, Step, list_stamp};
 use neo_city::maps::LOTS;
 use neo_city::plan::{self, CITIES, LISTS, Plan, ROOM, Seed};
+#[cfg(neo_hand)]
+use neo_city::plate::hand::Sheet;
+use neo_city::plate::hand::TILES;
 use neo_city::plate::{Lot, Plate, Tile};
 use neo_city::town::{self, Act, At, Key, Line, Now, Text, Town, World};
 use neo_city::{COLS, Disk, HEIGHT, WIDTH};
@@ -38,6 +41,8 @@ use neo_ui::{Screen, Ui};
 
 use super::{Strip, View, WORK, cover_bytes, start};
 use crate::board::{Board, now_ms};
+#[cfg(neo_hand)]
+use crate::hand::{HAND, Hand};
 use crate::library::{self, Library, Shy};
 
 const PLATE_AT: usize = 2 * LOTS;
@@ -575,7 +580,8 @@ struct CityTable {
     frame: Frame,
 }
 
-/// The app state, the panel, and whether `Here` has a build or a town.
+/// The app state, the panel, and whether `Here` has a build or a town. Says
+/// whether core 1 waits for the drawing code.
 type Frame = for<'a> fn(
     &Ui,
     &AppState<'a>,
@@ -584,7 +590,7 @@ type Frame = for<'a> fn(
     &mut Scene<'a>,
     (&mut Board, &neo_hal::panel::Panel),
     bool,
-);
+) -> bool;
 
 crate::overlay! {
     /// A frame of the city.
@@ -600,7 +606,7 @@ fn frame<'a>(
     scene: &mut Scene<'a>,
     (bus, panel): (&mut Board, &neo_hal::panel::Panel),
     ready: bool,
-) {
+) -> bool {
     let (before, here) = parts();
     let (lots, plate) = before.split_at_mut(PLATE_AT);
     // SAFETY: LOTS lots of any value, a `Plate` that `start` fills before it
@@ -656,21 +662,65 @@ fn frame<'a>(
     let pixels =
         unsafe { core::slice::from_raw_parts_mut(work.as_mut_ptr().cast::<u16>(), 2 * TILE) };
     let mut tiles = pixels.split_at_mut(TILE);
-    for left in (0..WIDTH).step_by(COLS) {
+    #[cfg(neo_hand)]
+    let mut hand = seen.as_ref().and_then(|(city, eye, shine)| {
+        let sheet = Sheet::new(city, eye, shine);
+        Hand::lend(bus, plate, &sheet, city.grids.map(|g| g.lots))
+    });
+    // Core 1's tiles come from the first on, core 0's from the last back.
+    let (mut first, mut last) = (0, TILES);
+    while first < last {
         let pixels = &mut *tiles.0;
-        if let Some((city, eye, shine)) = &seen {
-            plate.draw(city, eye, shine, left, tile_at(pixels, left));
-        }
-        send(scene, fonts, (&mut *bus, panel), left, pixels);
+        #[cfg(neo_hand)]
+        let mine = match &mut hand {
+            Some(h) => {
+                if h.take(bus, first, tile_at(pixels, first)) {
+                    false
+                } else if h.leaves(last - 1) {
+                    true
+                } else {
+                    // Core 1 is at the last one.
+                    if h.lost(bus) {
+                        hand = None;
+                    }
+                    continue;
+                }
+            }
+            None => true,
+        };
+        #[cfg(not(neo_hand))]
+        let mine = true;
+        let tile = if mine {
+            last -= 1;
+            if let Some((city, eye, shine)) = &seen {
+                let left = last as usize * COLS;
+                plate.draw(city, eye, shine, left, tile_at(pixels, last));
+            }
+            last
+        } else {
+            first += 1;
+            first - 1
+        };
+        send(
+            scene,
+            fonts,
+            (&mut *bus, panel),
+            tile as usize * COLS,
+            pixels,
+        );
         tiles = (tiles.1, tiles.0);
     }
     panel.idle(bus);
     scene.clear();
+    #[cfg(neo_hand)]
+    return ready && Hand::wanted(bus);
+    #[cfg(not(neo_hand))]
+    false
 }
 
-/// The tile from column `left` on in its buffer: where [`Strip`] looks for
-/// it.
-fn tile_at(pixels: &mut [u16], left: usize) -> &mut Tile {
+/// A tile in its buffer: where [`Strip`] looks for it.
+fn tile_at(pixels: &mut [u16], tile: u32) -> &mut Tile {
+    let left = tile as usize * COLS;
     let tile = &mut pixels[left..left + COLS * ROWS];
     // SAFETY: as many pixels, and arrays of arrays of them have no gaps.
     unsafe { &mut *tile.as_mut_ptr().cast::<Tile>() }
@@ -948,8 +998,12 @@ pub fn paint<'a>(
     if city.stage == Stage::Town {
         TOWN.call(|t| (t.go)(now, heard.then_some(levels)));
     }
-    CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready))
-        .is_some()
+    let drawn = CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready));
+    #[cfg(neo_hand)]
+    if drawn == Some(true) {
+        HAND.call(|t| (t.place)());
+    }
+    drawn.is_some()
 }
 
 /// Whether a frame at `now` would show anything new.

@@ -9,7 +9,7 @@ use crate::{Disk, cos, sin};
 
 /// Tiles along each window, and its lots.
 const TILES: [i32; GRIDS] = [6, 6, 4];
-const AREA: [usize; GRIDS] = [
+pub const AREA: [usize; GRIDS] = [
     (TILES[0] * TILES[0]) as usize * 256,
     (TILES[1] * TILES[1]) as usize * 256,
     (TILES[2] * TILES[2]) as usize * 256,

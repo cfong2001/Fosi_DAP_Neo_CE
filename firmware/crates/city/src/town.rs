@@ -1032,11 +1032,13 @@ fn middle_of(plan: &Plan, area: usize) -> Spot {
 mod tests {
     extern crate std;
     use super::*;
+    use crate::COLS;
     use crate::HEIGHT;
     use crate::build::Source;
     use crate::build::tests::{Made, Mem, build};
     use crate::maps::LOTS;
     use crate::plate::Plate;
+    use crate::plate::hand::{Sheet, TILES};
     use std::boxed::Box;
     use std::vec;
     use std::vec::Vec;
@@ -1220,6 +1222,14 @@ mod tests {
                 let (city, eye, shine) = t.scene(&lots);
                 plate.start(&city, &eye, &shine);
                 plate.picture(&city, &eye, &shine, &mut px);
+                // Core 1 draws the same from what it gets.
+                let sheet = Sheet::new(&city, &eye, &shine);
+                let tile = now / 40 % TILES;
+                let mut out = [[0; COLS]; HEIGHT as usize];
+                sheet.draw(&plate, city.grids.map(|g| g.lots), tile, &mut out);
+                for (row, whole) in out.iter().zip(px.chunks_exact(WIDTH)) {
+                    assert_eq!(row, &whole[tile as usize * COLS..][..COLS]);
+                }
             }
             assert!(t.whole());
             if let Some(dir) = &shots {

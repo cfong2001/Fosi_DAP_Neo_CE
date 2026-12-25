@@ -9,6 +9,7 @@
 #![no_std]
 
 mod column;
+pub mod hand;
 mod plate;
 mod sky;
 

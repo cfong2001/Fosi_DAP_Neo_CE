@@ -140,6 +140,13 @@ name = "neo-hal-regs"
 version = "0.0.0"
 
 [[package]]
+name = "neo-hand"
+version = "0.0.0"
+dependencies = [
+ "neo-plate",
+]
+
+[[package]]
 name = "neo-link"
 version = "0.0.0"
 
