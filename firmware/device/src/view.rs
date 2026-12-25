@@ -1943,7 +1943,15 @@ impl View {
             retained.invalidate();
             let m = &self.m;
             let out = (&mut *bus, panel);
-            if city::paint(&m.city, ui, &state, now, &fonts, scene, &m.levels.now, out) {
+            if city::paint(
+                &m.city,
+                (ui, &state),
+                now,
+                &fonts,
+                scene,
+                &m.levels.now,
+                out,
+            ) {
                 return;
             }
         }

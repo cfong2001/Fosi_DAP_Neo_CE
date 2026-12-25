@@ -29,6 +29,8 @@ mod board;
 mod bt;
 mod eq;
 mod guard;
+#[cfg(all(feature = "city", neo_hand))]
+mod hand;
 mod input;
 mod library;
 mod lyrics;

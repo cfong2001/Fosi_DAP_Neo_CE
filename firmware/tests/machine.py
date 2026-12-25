@@ -339,8 +339,9 @@ class Mailbox:
 class Core1:
     """Core 1 under Unicorn on the shared HIGHRAM and mailbox."""
 
-    def __init__(self, highram, mailbox, build=CORE1_BUILD):
-        self.highram, self.mailbox, self.build = highram, mailbox, build
+    def __init__(self, highram, mailbox, build=None):
+        # The programs' symbols: a test of a build with its own sets CORE1_BUILD.
+        self.highram, self.mailbox, self.build = highram, mailbox, build or CORE1_BUILD
         self.running = False
         self.failure = None
         self.program = None
