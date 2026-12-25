@@ -5,7 +5,8 @@ A decoder's core draws tiles of the city where it would sleep, in the RAM its
 program leaves (core1/hand, device/src/hand.rs). Ten songs of SECONDS s, one
 for each program, follow each other, and the city stays on the panel through
 them all. No song has an underrun, core 1 draws under the programs in HELPED
-and under no other, and every frame takes under FRAME_MS.
+and under no other. A frame takes under FRAME_MS, or under START_MS as a song
+starts: its program is loaded and its sound buffered first.
 
 Needs: ./build.sh --city, ffmpeg, and the core-1 vectors.
 
@@ -24,7 +25,8 @@ import test_settings_write as tw
 
 SECONDS = 2
 ENOUGH = 40
-FRAME_MS = 45                       # core 0 alone, a song starting
+FRAME_MS, START_MS = 45, 90
+START = 150                         # ms from a change of song that count as its start
 TOLD_DONE = 0x0102_1060 + 6 * 4      # neo_plate::hand::Told::done
 NOISE = ['-f', 'lavfi', '-i', f'anoisesrc=r=44100:d={SECONDS}:c=pink:a=0.3:s=7', '-ac', '2']
 #          8.3 name       program   how ffmpeg makes it, or a vector
@@ -72,23 +74,28 @@ def main():
     p.until(lambda: p.frames(), 6_000, 10)
     # The songs follow each other, round and round, until each has been on
     # show for ENOUGH frames.
-    seen = {name: [[], 0, 0] for _, name, _ in SONGS}
-    while any(len(ms) < ENOUGH for ms, _, _ in seen.values()):
+    seen = {name: [[], 0, 0, []] for _, name, _ in SONGS}
+    last, since = None, p.board.ms
+    while any(len(got[0]) < ENOUGH for got in seen.values()):
         assert p.board.ms < 90_000, f'too few frames: { {n: len(v[0]) for n, v in seen.items()} }'
         under = p.underruns()
         p.laps(10)
         got = seen[p.board.core1.program]
-        got[0] += p.frames()
+        if p.board.core1.program != last:
+            last, since = p.board.core1.program, p.board.ms
+        got[3 if p.board.ms - since < START else 0] += p.frames()
         # Tiles core 1 has done of the frame under way.
         got[1] = max(got[1], struct.unpack('<I', p.board.highram.read(TOLD_DONE, 4))[0])
         got[2] += p.underruns() - under
-    for name, (ms, tiles, under) in seen.items():
-        print(f'  {name:<7} {len(ms):>3} frames, {sum(ms) / len(ms):.1f} ms each, longest {max(ms):.1f}; core 1 '
+    for name, (ms, tiles, under, starts) in seen.items():
+        print(f'  {name:<7} {len(ms):>3} frames, {sum(ms) / len(ms):.1f} ms each, longest {max(ms):.1f}, '
+              f'{max(starts):.1f} at a start; core 1 '
               f'drew up to {tiles} of {tc.STRIPS} tiles; {under} underruns', flush=True)
-    for name, (ms, tiles, under) in seen.items():
+    for name, (ms, tiles, under, starts) in seen.items():
         assert under == 0, f'{name}: {under} underruns'
         assert (tiles > 0) == (name in HELPED), f'{name}: core 1 drew {tiles} tiles'
         assert max(ms) < FRAME_MS, f'{name}: a frame of {max(ms):.1f} ms'
+        assert max(starts) < START_MS, f'{name}: a frame of {max(starts):.1f} ms at a start'
     print(f'test_city_formats: passed; {time.monotonic() - started:.0f} s')
 
 
