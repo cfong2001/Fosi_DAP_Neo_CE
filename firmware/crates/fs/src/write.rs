@@ -33,6 +33,8 @@ pub trait BlockWrite: BlockDevice {
 const UNKNOWN: u32 = u32::MAX;
 
 const NOWHERE: u32 = u32::MAX;
+/// No cluster is 0, and FSInfo's hint may be anything.
+const NONE_FREE: u32 = 0;
 
 /// Places of its chain a [`NewFile`] keeps.
 const MARKS: usize = 32;
@@ -61,7 +63,8 @@ pub struct NewFile {
     taken: u32,
     free: Option<u32>,
     held: bool,
-    /// Where to look for the first free cluster.
+    /// Where to look for the first free cluster, [`NONE_FREE`] once there is
+    /// none: that search reads the whole FAT, so it is not made again.
     hint: u32,
 }
 
@@ -242,12 +245,18 @@ impl<D: BlockWrite> Volume<D> {
     fn chain_at(&mut self, file: &mut NewFile, index: u32) -> Result<u32, Error<D::Error>> {
         while file.clusters <= index {
             self.hold(file)?;
-            let hint = if file.last != 0 {
-                file.last + 1
-            } else {
-                file.hint
+            let hint = match file.hint {
+                NONE_FREE => return Err(Error::Full),
+                hint if file.last == 0 => hint,
+                _ => file.last + 1,
             };
-            let cluster = self.find_free(hint)?;
+            let cluster = match self.find_free(hint) {
+                Err(Error::Full) => {
+                    file.hint = NONE_FREE;
+                    return Err(Error::Full);
+                }
+                found => found?,
+            };
             self.fat_set(cluster, self.eoc())?;
             if file.last == 0 {
                 file.first = cluster;
@@ -506,6 +515,7 @@ impl<D: BlockWrite> Volume<D> {
         let freed = self.free_chain(next)?;
         self.fat_flush()?;
         file.last = tail;
+        file.hint = tail;
         file.clusters = want;
         file.taken = file.taken.saturating_sub(freed);
         file.at = (NOWHERE, 0);
