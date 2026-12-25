@@ -13,6 +13,8 @@ pub const LOT: i32 = 1_024;
 /// A floor's height, and a window's width with its wall.
 const FLOOR: i32 = 150;
 const PANE: i32 = 146;
+/// How high the loudest sound lifts a house.
+const BAR: i32 = 2 * LOT;
 /// Shades of haze.
 const HAZE: usize = 16;
 /// From here on a block of 2 by 2 lots is drawn as one: 50 lots off.
@@ -231,9 +233,10 @@ pub struct Shine<'a> {
     /// The songs heard, the last one first: they glow, and a line runs
     /// through the last few.
     pub heard: &'a [Spot],
-    /// How loud it was, the latest first: it runs out over the city from the
-    /// song playing, a lot at a time, and lifts what it passes.
-    pub wave: &'a [u8],
+    /// What was heard, the latest first, a row of [`BANDS`] each: the houses
+    /// are its bars. The bass is in the playing song's own column, a band is
+    /// a lot further to both sides, and each moment runs on down the streets.
+    pub wave: &'a [[u8; BANDS]],
     /// Buildings with a beam of light over them, and how strong it is.
     pub beams: &'a [(Spot, u8)],
     /// The roads' lights, in eighths of a lot.
@@ -244,6 +247,8 @@ pub struct Shine<'a> {
     pub words: i32,
 }
 
+/// The bands of the music.
+pub const BANDS: usize = 24;
 /// Songs back that the line goes through, and its points for each.
 const HOPS: usize = 7;
 const POINTS: usize = 20;
@@ -448,7 +453,7 @@ impl Plate {
             }
         }
         // Nothing before this comes up into the picture.
-        let from = (eye.y - (city.most * FLOOR * city.rise >> 7)).max(0) * 256
+        let from = (eye.y - (city.most * FLOOR * city.rise >> 7) - 2_100).max(0) * 256
             / (HEIGHT - eye.horizon).max(1);
         let from = from.max(200);
         let turn = (sin(eye.yaw) >> 4, cos(eye.yaw) >> 4);
@@ -793,12 +798,12 @@ impl Run<'_, '_> {
                 let mut coat = if lot.is_alight() { ALIGHT } else { 0 };
                 let mut tall = lot.floors() * FLOOR * city.rise >> 8;
                 if waves && tall > 0 {
-                    let (a, b) = ((x - from.0).abs(), (z - from.1).abs());
-                    let d = a.max(b) + (a.min(b) * 3 >> 3);
-                    if let Some(&up) = self.shine.wave.get((d << half) as usize) {
-                        // A tower sways less.
-                        tall += tall.min(Lot::LOW * FLOOR) * i32::from(up) >> 8;
-                        coat = coat.max(usize::from(up >> 6).min(ALIGHT - 1));
+                    let (band, ago) = ((x - from.0).abs() << half, (z - from.1).abs() << half);
+                    if (band as usize) < BANDS && (ago as usize) < self.shine.wave.len() {
+                        let up = i32::from(self.shine.wave[ago as usize][band as usize]);
+                        // Its own height counts less here than the sound.
+                        tall = (tall >> 1) + (up * BAR >> 8);
+                        coat = coat.max((up as usize + 40 >> 6).min(ALIGHT));
                     }
                 }
                 let playing = lot.is_alight() && waves && from == (x, z);

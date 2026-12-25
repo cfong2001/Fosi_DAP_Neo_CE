@@ -30,7 +30,7 @@ impl View {
 
     /// Close to a song's building.
     pub const fn song(spot: Spot) -> View {
-        View::at(spot, 21, 11, 62)
+        View::at(spot, 34, 25, 40)
     }
 
     /// Before a tower of `floors`.
@@ -181,8 +181,10 @@ impl Flight {
             } else {
                 0
             };
-            self.back.step(to.back + lift * 3 / 8, 560, most);
-            self.up.step(to.up + lift / 3, 560, most);
+            let (back, up) = (to.back + lift * 3 / 8, to.up + lift / 3);
+            let fall = ((self.up.at >> 8) - up).abs() * 2;
+            self.back.step(back, 560, most.max(fall));
+            self.up.step(up, 560, most.max(fall));
             self.horizon.step(to.horizon, 520, most);
             self.yaw.step(self.turn, 760, 50_000);
         }
