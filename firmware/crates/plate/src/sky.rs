@@ -1,15 +1,16 @@
-//! The sky: blue, paler to the horizon, with flat clouds that drift.
+//! The sky and the sea under it. The sky is blue, paler to the horizon, with flat clouds that drift.
 //!
 //! The clouds are squares on a level sheet over the eye. Along a row of the
 //! screen the way over that sheet is straight, so a pixel costs two sums and
 //! a look at one bit.
 
-use crate::plate::{DITHER, Eye};
+use crate::plate::{DITHER, Eye, Shine};
 use crate::{FOCAL, Rgb, STRIP, WIDTH, cos, hash, mix, pack, sin};
 
 /// Straight up, and what the clouds are lit with.
 const BLUE: Rgb = [22, 74, 168];
 const WHITE: Rgb = [232, 240, 250];
+const SEA: Rgb = [20, 76, 134];
 /// Squares from the eye up to the clouds.
 const HIGH: i32 = 9;
 /// Rows over the horizon where the clouds begin to show.
@@ -56,6 +57,7 @@ const fn noise(x: u32, z: u32, shift: u32) -> u32 {
 struct Row {
     blue: [u16; 4],
     cloud: [u16; 4],
+    sea: [u16; 4],
     /// The place on the sheet at the first column, and the way to the next,
     /// 65,536ths of a square.
     at: [i32; 2],
@@ -66,9 +68,10 @@ struct Row {
 pub struct Sky([Row; STRIP]);
 
 impl Sky {
-    /// `run` drives the clouds, `air` is the colour at the horizon.
+    /// The land and the sea are lost in the air at `reach`, in rows' measure.
     #[inline(always)]
-    pub fn new(eye: &Eye, air: Rgb, run: u32, top: i32, end: i32) -> Sky {
+    pub fn new(eye: &Eye, shine: &Shine, reach: i32, top: i32, end: i32) -> Sky {
+        let (air, run) = (shine.air, shine.run);
         let mut rows = [Row::default(); STRIP];
         let (s, c) = (sin(eye.yaw) >> 4, cos(eye.yaw) >> 4);
         for (row, y) in rows.iter_mut().zip(top..end) {
@@ -76,6 +79,10 @@ impl Sky {
             let blue = mix(air, BLUE, (up * 2).min(256));
             // They come out of the haze, and one sees through them a little.
             let cloud = mix(blue, WHITE, ((up - LOW) * 6).clamp(0, 200));
+            // How far off the sea is in this row, of 256.
+            let far = eye.y * 256 / (y - eye.horizon).max(1);
+            let far = (far / (reach >> 8).max(1)).min(256);
+            let sea = mix(SEA, air, far * far >> 8);
             // A pattern hides the steps between the panel's shades.
             let four = |c: Rgb| {
                 core::array::from_fn(|x| {
@@ -88,6 +95,7 @@ impl Sky {
             *row = Row {
                 blue: four(blue),
                 cloud: four(cloud),
+                sea: four(sea),
                 at: [
                     far(FOCAL * s - half * c) + (eye.x << 3) + (run << 9) as i32,
                     far(FOCAL * c + half * s) + (eye.z << 3),
@@ -98,7 +106,13 @@ impl Sky {
         Sky(rows)
     }
 
-    /// The pixel at column `x` of the strip's row `i`.
+    /// The deep sea's pixel at column `x` of the strip's row `i`.
+    #[inline(always)]
+    pub fn sea(&self, i: usize, x: usize) -> u16 {
+        self.0[i].sea[x & 3]
+    }
+
+    /// The sky's pixel at column `x` of the strip's row `i`.
     #[inline(always)]
     pub fn at(&self, i: usize, x: usize) -> u16 {
         let row = &self.0[i];

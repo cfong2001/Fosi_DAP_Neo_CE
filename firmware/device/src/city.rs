@@ -688,18 +688,21 @@ fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>, n
         let (face, color) = if at {
             (Face::Body, BRIGHT)
         } else {
-            (Face::Small, SOFT)
+            (Face::Small, BRIGHT)
         };
-        scene.push(
-            Rect::new(x - 60, y, 120, 20),
-            Paint::Text {
-                text: Label::Str(town.names[area].as_str()),
-                face,
-                color,
-                align: Align::Center,
-                overflow: Overflow::Clip,
-            },
-        );
+        // Its shadow first: the land under it is bright.
+        for (by, color) in [(1, 0), (0, color)] {
+            scene.push(
+                Rect::new(x - 60 + by, y + by, 120, 20),
+                Paint::Text {
+                    text: Label::Str(town.names[area].as_str()),
+                    face,
+                    color,
+                    align: Align::Center,
+                    overflow: Overflow::Clip,
+                },
+            );
+        }
     }
     let [a, b, c] = &town.words;
     let [a, b, c] = [a, b, c].map(|l| Label::Str(l.as_str()));

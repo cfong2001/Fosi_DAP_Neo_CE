@@ -451,8 +451,8 @@ pub struct Plate {
     coats: [[[Coat; HAZE]; HUES]; COATS],
     /// Land, by its kinds.
     land: [[Coat; HAZE]; 32],
-    /// Water and a glint on it, a road and its lights.
-    flats: [[u16; HAZE]; 5],
+    /// A glint on water, a road and its lights.
+    flats: [[u16; HAZE]; 4],
     beams: [Beam; BEAMS],
     beaming: usize,
     glows: [Glow; GLOWS],
@@ -533,7 +533,7 @@ impl Plate {
             walls: [0; 2],
             ground: 0,
         }; HAZE]; 32],
-        flats: [[0; HAZE]; 5],
+        flats: [[0; HAZE]; 4],
         beams: [Beam {
             x: 0,
             y: 0,
@@ -594,7 +594,6 @@ impl Plate {
             }
         }
         let flats = [
-            [20, 76, 134],
             [120, 176, 214],
             [40, 42, 50],
             [150, 92, 40],
@@ -733,7 +732,7 @@ impl Plate {
     pub fn draw(&mut self, city: &City, eye: &Eye, shine: &Shine, top: i32, out: &mut [u16]) {
         let end = top + (out.len() / WIDTH) as i32;
         debug_assert!(end - top <= STRIP as i32);
-        let sky = Sky::new(eye, shine.air, shine.run, top, end);
+        let sky = Sky::new(eye, shine, self.reach, top, end);
         for x in (0..WIDTH).step_by(1 + usize::from(shine.coarse)) {
             let mut col = self.columns[x];
             let mut run = Run {
@@ -1017,9 +1016,9 @@ impl Run<'_, '_> {
                         if lot.floors() > 0 || lot == Lot::GROUND {
                             self.fill(end, row, coat.ground);
                         } else if lot == Lot::WATER {
-                            self.water(end, row, k, self.plate.flats[0][k]);
+                            self.water(end, row, k, None);
                         } else if lot == Lot::land(Lot::SHALLOW, 0) {
-                            self.water(end, row, k, coat.roof);
+                            self.water(end, row, k, Some(coat.roof));
                         } else if land {
                             self.fill(end, row, coat.roof);
                         } else {
@@ -1101,16 +1100,19 @@ impl Run<'_, '_> {
         )
     }
 
-    /// Water, and what glints on it.
-    fn water(&mut self, a: i32, b: i32, k: usize, dark: u16) {
-        let glint = self.plate.flats[1][k];
+    /// Water, the deep sea without a colour of its own, and what glints on
+    /// it.
+    fn water(&mut self, a: i32, b: i32, k: usize, color: Option<u16>) {
+        let glint = self.plate.flats[0][k];
         let (y, mut at, n) = self.part(a, b);
         let of = self.x as u32 >> 2 ^ (self.shine.run >> 3) << 17;
         for y in y..y + n {
             self.out[at] = if hash(of ^ (y as u32) << 8) & 63 == 0 {
                 glint
+            } else if let Some(c) = color {
+                c
             } else {
-                dark
+                self.sky.sea((y - self.top) as usize, self.x)
             };
             at += WIDTH;
         }
@@ -1118,12 +1120,12 @@ impl Run<'_, '_> {
 
     /// A road between rows `a` and `b`, its light between `near` and `far`.
     fn road(&mut self, lot: Lot, (a, b): (i32, i32), (near, far): (i32, i32), k: usize) {
-        self.fill(a, b, self.plate.flats[2][k]);
+        self.fill(a, b, self.plate.flats[1][k]);
         if near < far && near > 200 {
             let eye = self.eye;
             let which = match (self.shine.run >> 2).wrapping_sub(lot.hue() as u32) & 7 {
-                0 => 4,
-                1 | 2 => 3,
+                0 => 3,
+                1 | 2 => 2,
                 _ => return,
             };
             let (from, to) = (under(eye.y, far), under(eye.y, near));
@@ -1324,8 +1326,11 @@ impl Run<'_, '_> {
                 if on[1] > 0 { nz } else { nz - 1 },
             )
         };
-        let k = ((col.at as u32 * self.plate.haze) >> 20).min(HAZE as u32 - 1) as usize;
-        self.fill(end, row, self.plate.flats[0][k]);
+        let (y, mut at, n) = self.part(end, row);
+        for y in y..y + n {
+            self.out[at] = self.sky.sea((y - self.top) as usize, self.x);
+            at += WIDTH;
+        }
         if end < self.top {
             col.row = self.top as i16;
             return;

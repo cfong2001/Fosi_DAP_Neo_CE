@@ -16,7 +16,7 @@ use crate::plan::{
     grown, tower,
 };
 use crate::plate::{BANDS, Eye, HUES, LOT, Lot, Shine, Spot, middle};
-use crate::{Disk, Rgb, sin};
+use crate::{Disk, Rgb, WIDTH, sin};
 
 /// What a town asks of the player and its library.
 pub trait World: Disk {
@@ -945,6 +945,9 @@ impl Town {
                         && (0..240).contains(&x)
                         && (14..240).contains(&y)
                     {
+                        // The whole name stays on the screen.
+                        let half = 6 + self.names[a].as_str().len() as i32 * 9 / 2;
+                        let x = x.clamp(half, WIDTH as i32 - half);
                         self.signs[self.signed] = (a as u8, x as i16, y as i16);
                         self.signed += 1;
                     }
@@ -1028,11 +1031,11 @@ mod tests {
     extern crate std;
     use super::*;
     use crate::HEIGHT;
+    use crate::STRIP;
     use crate::build::Source;
     use crate::build::tests::{Made, Mem, build};
     use crate::maps::LOTS;
     use crate::plate::Plate;
-    use crate::{STRIP, WIDTH};
     use std::boxed::Box;
     use std::vec;
     use std::vec::Vec;
