@@ -65,14 +65,14 @@ impl View {
         View::at(spot, far * 4, far * 5 / 2, 40)
     }
 
-    /// Over the whole city.
-    pub const fn whole(wide: i32, long: i32) -> View {
-        View::at(
-            ((wide / 2) as i16, (long / 2) as i16),
-            wide * 5 / 2,
-            wide * 3 / 2,
-            14,
-        )
+    /// Over a whole city `wide` lots wide.
+    pub const fn whole(middle: Spot, wide: i32) -> View {
+        View::at(middle, wide * 5 / 2, wide * 3 / 2, 14)
+    }
+
+    /// From high up, over a map `across` lots wide.
+    pub const fn map(middle: Spot, across: i32) -> View {
+        View::at(middle, across * 25 / 8, across * 3, -40)
     }
 }
 
@@ -171,8 +171,8 @@ impl Flight {
                 let way = -(self.yaw.at >> 8);
                 self.turn = (self.yaw.at >> 8) + (way + 0x8000 & 0xFFFF) - 0x8000;
             }
-            // 48 lots a second at most.
-            let most = 48 * LOT;
+            // 48 lots a second at most, but any way takes about a second.
+            let most = (48 * LOT).max(far * 3);
             self.x.step(to.x, 520, most);
             self.z.step(to.z, 520, most);
             // It rises for the way that is left.
