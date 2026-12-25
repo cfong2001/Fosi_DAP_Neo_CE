@@ -471,3 +471,24 @@ fn a_chain_through_holes_reads_back_what_was_written() {
         put(&mut vol, n, 700);
     }
 }
+
+/// A card found full once is not searched again, until clusters go back.
+#[test]
+fn a_full_card_is_searched_once() {
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut vol = Volume::mount(Counted(volume("fat16_mbr"), reads.clone())).unwrap();
+    let mut file = vol.create(NAME).unwrap();
+    while let Ok(whole) = vol.grow(&mut file, u64::from(u32::MAX), 64) {
+        assert!(!whole);
+    }
+    let full = file.allocated(&vol);
+    let before = reads.get();
+    for _ in 0..100 {
+        assert!(vol.grow(&mut file, u64::from(u32::MAX), 64).is_err());
+    }
+    assert_eq!(reads.get(), before);
+    vol.truncate(&mut file, full / 2).unwrap();
+    assert!(vol.grow(&mut file, full, u32::MAX).unwrap());
+    vol.discard(file).unwrap();
+    check(&vol.into_device().0).unwrap();
+}

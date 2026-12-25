@@ -1387,18 +1387,23 @@ pub(crate) mod tests {
     /// The bytes the firmware lends are fewer than twice these words.
     pub const LENT: usize = 30_700;
 
+    fn asked(name: &str, or: u32) -> u32 {
+        std::env::var(name).map_or(or, |n| n.parse().unwrap())
+    }
+
+    fn plan(songs: usize) -> Plan {
+        let number = asked("CITY_SEED", 9);
+        Plan::new(
+            songs,
+            Seed {
+                number,
+                ..Seed::default()
+            },
+        )
+    }
+
     pub fn build(made: &mut Made) -> (Build, Mem) {
-        let seed = std::env::var("CITY_SEED").map_or(9, |n| n.parse().unwrap());
-        let mut b = Build::new(
-            Plan::new(
-                made.songs(),
-                Seed {
-                    number: seed,
-                    ..Seed::default()
-                },
-            ),
-            made,
-        );
+        let mut b = Build::new(plan(made.songs()), made);
         let mut disk = Mem(vec![0xEE; 512 * b.plan.sectors() as usize], 0);
         let mut words = vec![0x5A5A; LENT];
         let mut last = 0;
@@ -1420,33 +1425,31 @@ pub(crate) mod tests {
         (b, disk)
     }
 
-    /// Where the time goes: `CITY_SONGS=9000 cargo test --release phases -- --nocapture`.
+    /// Where the time goes:
+    /// `CITY_SONGS=9000 CITY_SEED=3 cargo test --release phases -- --nocapture`.
     #[test]
     fn phases() {
-        let songs = std::env::var("CITY_SONGS").map_or(600, |n| n.parse().unwrap());
+        let songs = asked("CITY_SONGS", 600) as usize;
         let mut made = Made::new(songs);
-        let plan = Plan::new(
-            songs,
-            Seed {
-                number: 9,
-                ..Seed::default()
-            },
-        );
+        let plan = plan(songs);
         let mut b = Build::new(plan, &made);
         let mut disk = Mem(vec![0xEE; 512 * plan.sectors() as usize], 0);
         let mut words = vec![0; LENT];
         let mut of: Vec<(Phase, u32, usize, u128)> = Vec::new();
         while b.phase != Phase::Done {
             let (phase, reads, at) = (b.phase, disk.1, std::time::Instant::now());
-            if b.on_land() {
-                b.earth(&mut disk, &mut words);
+            let step = if b.on_land() {
+                b.earth(&mut disk, &mut words)
             } else {
-                b.step(&mut made, &mut disk, &mut words);
-            }
-            if of.last().is_none_or(|l| l.0 != phase) {
+                b.step(&mut made, &mut disk, &mut words)
+            };
+            assert!(step != Step::Failed, "{b:?}");
+            // Paint and Tiles take turns.
+            let i = of.iter().position(|l| l.0 == phase).unwrap_or(of.len());
+            if i == of.len() {
                 of.push((phase, 0, 0, 0));
             }
-            let l = of.last_mut().unwrap();
+            let l = &mut of[i];
             (l.1, l.2, l.3) = (l.1 + 1, l.2 + disk.1 - reads, l.3 + at.elapsed().as_nanos());
         }
         let tiles: Vec<_> = (0..LEVELS).map(|l| plan.tiles(l)).collect();
