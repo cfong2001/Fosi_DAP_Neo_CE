@@ -46,7 +46,7 @@ ELF = FIRMWARE / 'target' / 'city' / 'thumbv7m-none-eabi' / 'release' / 'neo-dev
 machine.CORE1_BUILD = FIRMWARE / 'target' / 'city' / 'core1-hand'
 SONGS = 600
 KINDS = ['Ambient', 'Techno', 'Jazz', 'Hip Hop', 'Metal', 'Classical', 'Folk', 'Soul', 'Indie Rock', 'Pop']
-FRAME_MS = 45
+FRAME_MS = 36                       # paused, at 96 MHz: the panel's bus alone takes 22.4
 SPARE = 1_024
 IDX, CFG = 'NEOCE   IDX', 'NEOCE   CFG'
 MAP_BYTES = 512 * 26_300             # crates/playback library.rs
@@ -54,16 +54,16 @@ STRIPS = 20                         # tiles of a frame, each a DMA run
 CONFIG = (b'neo-settings 1\ntaught on\npower-off 0\nscreen-off 0\nrepeat all\nlast /M00/S000.FLA\n')
 
 
-def card():
+def card(songs=SONGS, more=()):
     tracks = []
-    for n in range(SONGS):
+    for n in range(songs):
         artist = n * 7 % 60
         tags = [f'TITLE=Song {n}', f'ALBUM=Album {n * 7 % 120}', f'ARTIST=Artist {artist}',
                 f'GENRE={KINDS[artist % 10]}']
         data = tu.flac(tu.LONG, tags) if n % 10 == 0 else test_library.minimal_flac(tags)
         tracks.append((f'S{n:03}    FLA', data))
-    folders = [(f'M{k:02}        ', tracks[k * 100:(k + 1) * 100]) for k in range(SONGS // 100)]
-    return tw.card([(CFG, CONFIG.ljust(4096, b'\n'))] + folders)
+    folders = [(f'M{k:02}        ', tracks[k * 100:(k + 1) * 100]) for k in range(-(-songs // 100))]
+    return tw.card([(CFG, CONFIG.ljust(4096, b'\n')), *more] + folders)
 
 
 def region(blocks):
@@ -171,9 +171,9 @@ def first_time(raw):
     p.do('press ok')
     p.until(lambda: p.report()[0] == 1, 1_500)
     p.walk('playing', 'wait 1200')
-    was = p.report()[6]
+    was = p.report()[1]
     p.walk('next', 'wheel 1\nwait 900')
-    assert p.report()[6] != was, 'the wheel did not skip'
+    assert p.report()[1] != was, 'the wheel did not skip'
     p.do('press ok\nhold ok 800\nhold ok 800\nhold ok 800\nhold ok 800\nhold ok 800\nwait 300')
     p.shot('left')
     p.frames()
@@ -220,6 +220,34 @@ def again(raw, blocks, total):
           f'mode off on the card; a tap of Power shuffled it and flew to the song; 0 underruns')
 
 
+def crowded(raw):
+    """A card with room for the index and not for the map."""
+    blocks, _ = card(10)
+    fat = tw.fat_entries(blocks)
+    used = sum(1 for c in range(2, tp.CLUSTERS + 2) if fat[c] & 0x0FFFFFFF)
+    room = MAP_BYTES // 512
+    before, total = card(10, [('FILLER  BIN', bytes((tp.CLUSTERS - used - room) * 512))])
+    p = Player(raw, before, total)
+    p.until(lambda: IDX in tw.root_files(p.card()) and p.report()[0] == 1, 9_000, 100)
+    size = tw.root_files(p.card())[IDX][1]
+    assert size < MAP_BYTES, size
+    p.do('press ok\npress ok\nhold ok 800\nwheel 1\nwait 300')
+    p.shot('crowded home')
+    home = p.frame()
+    p.do('press ok\nwait 600')
+    p.shot('crowded music')
+    assert p.frame() != home, 'Music did not open'
+    p.frames()
+    p.laps(200)
+    assert not p.frames(), 'the city draws without a map'
+    p.do('wheel 1\npress ok\nwait 400')
+    p.shot('crowded list')
+    after = p.card()
+    tw.check_clean(after, total, 'the crowded card')
+    tw.check_reach(before, after, 'the crowded card')
+    print(f'crowded: with {room} free clusters the index is {size:,} bytes and Music opens as text')
+
+
 def main():
     started = time.monotonic()
     if len(sys.argv) > 1:
@@ -227,6 +255,7 @@ def main():
     raw = IMAGE.read_bytes()
     blocks, total = first_time(raw)
     again(raw, blocks, total)
+    crowded(raw)
     print(f'test_city: passed; {time.monotonic() - started:.0f} s')
 
 
