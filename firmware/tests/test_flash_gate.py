@@ -96,16 +96,15 @@ def test_patched_stock_image_is_refused():
     # keep every other module stock.
     minimal = (fg.REPO / 'release' / 'DP3_V137_CE_minimal.img').read_bytes()
     template = fg.TEMPLATE.read_bytes()
-    with pytest.raises(fg.Refused, match='core-1 modules: module 71 record'):
-        fg.gate(minimal, template)
-    decoders = with_stock_decoders(minimal, template)
     with pytest.raises(fg.Refused, match='overlays: magic'):
-        fg.gate(decoders, template)
+        fg.gate(minimal, template)
     start, end = fg.overlays.region(fg.Image(template))
-    stock_39 = bytearray(decoders)
+    stock_39 = bytearray(minimal)
     stock_39[start:end] = template[start:end]
-    with pytest.raises(fg.Refused, match='module 1'):
+    with pytest.raises(fg.Refused, match='core-1 modules: module 71 record'):
         fg.gate(refix(bytes(stock_39)), template)
+    with pytest.raises(fg.Refused, match='module 1'):
+        fg.gate(with_stock_decoders(bytes(stock_39), template), template)
 
 
 # Rule 4: modules 71..80 hold CE's core-1 programs.
