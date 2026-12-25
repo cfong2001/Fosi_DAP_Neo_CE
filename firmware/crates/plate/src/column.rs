@@ -7,6 +7,41 @@ use crate::plate::{
 };
 use crate::{COLS, FOCAL, HEIGHT, WIDTH, faint, hash, lit, mix, pack, spread};
 
+/// Nearer than this a building has its shape, its windows and its tiles.
+const CLOSE: i32 = 15_000;
+
+/// How high the 4 by 4 parts of a building are, two bits each: a yard, half
+/// of it, three quarters, or all. Eight for houses, then eight for towers.
+const SHAPES: [u32; 16] = [
+    shape([0o3333, 0o3003, 0o3003, 0o3333]),
+    shape([0o3333, 0o3333, 0o1100, 0o1100]),
+    shape([0o2222, 0o3333, 0o3333, 0o2222]),
+    shape([0o3300, 0o3300, 0o3322, 0o3322]),
+    shape([0o3003, 0o3333, 0o3333, 0o3003]),
+    shape([0o3311, 0o3311, 0o1111, 0o0011]),
+    shape([0o1331, 0o1331, 0o1331, 0o1331]),
+    shape([0o3333, 0o3000, 0o3000, 0o2222]),
+    shape([0o1111, 0o1331, 0o1331, 0o1111]),
+    shape([0o2222, 0o2332, 0o2332, 0o2222]),
+    shape([0o3311, 0o3311, 0o1111, 0o1111]),
+    shape([0o3322, 0o3322, 0o1122, 0o1122]),
+    shape([0o3113, 0o3113, 0o3113, 0o3113]),
+    shape([0o1111, 0o1333, 0o1333, 0o1333]),
+    shape([0o2222, 0o3333, 0o3333, 0o1111]),
+    shape([0o3332, 0o3331, 0o3311, 0o2111]),
+];
+
+/// Rows of parts, a digit each.
+const fn shape(rows: [u32; 4]) -> u32 {
+    let mut of = 0;
+    let mut i = 0;
+    while i < 16 {
+        of |= (rows[i / 4] >> 3 * (i % 4) & 3) << 2 * i;
+        i += 1;
+    }
+    of
+}
+
 /// How a column's ray runs: per unit of the measure, 65,536ths of a lot
 /// along x and z, and the measure from one lot to the next along each.
 #[derive(Clone, Copy)]
@@ -143,7 +178,7 @@ pub(crate) fn column(
 
 impl Run<'_, '_> {
     /// Paints from row `a` up to the last one drawn, and is there.
-    #[inline(always)]
+    #[inline(never)]
     fn fill(&mut self, a: i32, c: u16) {
         let from = a.max(0);
         self.paint(from, self.row, c);
@@ -237,51 +272,35 @@ impl Run<'_, '_> {
                         }
                     }
                 } else if lot.floors() > 0 {
-                    let shape = lot.shape();
-                    let (ax, bx) = ACROSS[usize::from(on[0] < 0)][shape[0]];
-                    let (az, bz) = DEEP[usize::from(on[1] < 0)][shape[1]];
-                    let (qx, qz) = (lx >> 2, lz >> 2);
-                    let (ax, az) = (inx + (qx * ax >> 8), inz + (qz * az >> 8));
-                    let leaves = (inx + (qx * bx >> 8)).min(inz + (qz * bz >> 8));
-                    let across = ax > az;
-                    let step = ax.max(az);
                     let coat = if lot.is_alight() { ALIGHT } else { up };
                     let coat = &plate.coats[coat][lot.hue()][k];
-                    if step >= 200 && step < leaves {
-                        let side = usize::from(across);
-                        let low = [x * LOT - eye.x, z * LOT - eye.z];
-                        if playing {
-                            self.playing(lot, coat, (step, leaves), tall, side, low[side]);
-                        } else {
-                            let foot = horizon + under(eye.y, step);
-                            if foot < self.row {
-                                self.fill(foot, coat.ground);
-                            }
-                            let close = step < 15_000;
-                            let brow = horizon + under(over, step);
-                            if brow < self.row {
-                                if close {
-                                    let along = ray.at(side, step) - low[side];
-                                    let c = coat.walls[side];
-                                    let face = Face {
-                                        lot,
-                                        c,
-                                        step,
-                                        along,
-                                        tall,
-                                        now: false,
-                                    };
-                                    self.wall(&face, brow);
-                                } else {
+                    if half == 0 && inx.max(inz) < CLOSE && !playing {
+                        self.parts((x, z), lot, coat, [inx, inz], tall);
+                    } else {
+                        let shape = lot.shape();
+                        let (ax, bx) = ACROSS[usize::from(on[0] < 0)][shape[0]];
+                        let (az, bz) = DEEP[usize::from(on[1] < 0)][shape[1]];
+                        let (qx, qz) = (lx >> 2, lz >> 2);
+                        let leaves = (inx + (qx * bx >> 8)).min(inz + (qz * bz >> 8));
+                        let (ax, az) = (inx + (qx * ax >> 8), inz + (qz * az >> 8));
+                        let side = usize::from(ax > az);
+                        let step = ax.max(az);
+                        if step >= 200 && step < leaves {
+                            if playing {
+                                let low = [x * LOT - eye.x, z * LOT - eye.z][side];
+                                self.playing(lot, coat, (step, leaves), tall, side, low);
+                            } else {
+                                let foot = horizon + under(eye.y, step);
+                                if foot < self.row {
+                                    self.fill(foot, coat.ground);
+                                }
+                                let brow = horizon + under(over, step);
+                                if brow < self.row {
                                     self.fill(brow, coat.walls[side]);
                                 }
-                            }
-                            if over > 0 {
-                                let back = horizon + under(over, leaves);
-                                if back < self.row {
-                                    if close {
-                                        self.tiles(lot, coat.roof, back, over, low);
-                                    } else {
+                                if over > 0 {
+                                    let back = horizon + under(over, leaves);
+                                    if back < self.row {
                                         self.fill(back, coat.roof);
                                     }
                                 }
@@ -344,8 +363,87 @@ impl Run<'_, '_> {
         (place.x, place.z, place.at) = (x, z, at);
     }
 
+    /// A building close by, of 4 by 4 parts whose heights its seed picks:
+    /// nothing of them is stored. It is at `x` and `z`, and the ray comes to
+    /// its lot along each at `lot_at`.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn parts(&mut self, (x, z): (i32, i32), lot: Lot, coat: &Coat, lot_at: [i32; 2], tall: i32) {
+        let (eye, horizon, lots) = (self.eye, self.eye.horizon, self.ray.lot);
+        let low = [x * LOT - eye.x, z * LOT - eye.z];
+        let sides = lot.shape();
+        let sides = [
+            ACROSS[usize::from(self.on[0] < 0)][sides[0]],
+            DEEP[usize::from(self.on[1] < 0)][sides[1]],
+        ];
+        // Where it comes to the building, along each, and leaves it.
+        let from = [0, 1].map(|i| lot_at[i] + ((lots[i] >> 2) * sides[i].0 >> 8));
+        let to = [0, 1].map(|i| lot_at[i] + ((lots[i] >> 2) * sides[i].1 >> 8));
+        let mut side = usize::from(from[0] > from[1]);
+        let mut at = from[0].max(from[1]);
+        let end = to[0].min(to[1]);
+        if at < 200 {
+            return;
+        }
+        let seed = lot.seed();
+        let tower = lot.floors() > Lot::LOW;
+        let shape = SHAPES[(seed & 7) as usize | usize::from(tower) << 3];
+        // Seen from the other side, or built the other way round.
+        let turn = [0, 1].map(|i| if self.on[i] < 0 { 3 } else { 0 } ^ (seed >> 3 + i & 1) * 3);
+        let part = [0, 1].map(|i| (to[i] - from[i] >> 2).max(1));
+        // Which part along each, and where the ray leaves it.
+        let mut n = [0; 2];
+        let mut next = [from[0] + part[0], from[1] + part[1]];
+        for i in 0..2 {
+            while next[i] <= at && n[i] < 3 {
+                next[i] += part[i];
+                n[i] += 1;
+            }
+        }
+        while at < end && self.row > 0 {
+            let out = next[0].min(next[1]).min(end);
+            let (x, z) = (n[0] ^ turn[0], n[1] ^ turn[1]);
+            let high = (shape >> (z * 8 + x * 2) & 3) as i32;
+            if high > 0 {
+                let tall = tall * (high + 1) >> 2;
+                let over = eye.y - tall;
+                let foot = horizon + under(eye.y, at);
+                if foot < self.row {
+                    self.fill(foot, coat.ground);
+                }
+                let brow = horizon + under(over, at);
+                if brow < self.row {
+                    let face = Face {
+                        lot,
+                        c: coat.walls[side],
+                        step: at,
+                        along: self.ray.at(side, at) - low[side],
+                        tall,
+                        now: false,
+                    };
+                    self.wall(&face, brow);
+                }
+                if over > 0 {
+                    let back = horizon + under(over, out);
+                    if back < self.row {
+                        self.tiles(lot, coat.roof, back, over, low);
+                    }
+                }
+            }
+            at = out;
+            let i = usize::from(next[1] < next[0]);
+            side = 1 - i;
+            next[i] += part[i];
+            n[i] += 1;
+            if n[i] > 3 {
+                break;
+            }
+        }
+    }
+
     /// The building that plays stands out: higher, white, and it shows what
     /// stands behind it nothing of its lot.
+    #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn playing(
         &mut self,
@@ -387,6 +485,7 @@ impl Run<'_, '_> {
     }
 
     /// The unit a column is in, when its place is a block of them.
+    #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn near(&self, place: &Place) -> (i32, i32) {
         let unit = |i: usize, v: i32, eye: i32, low: i32, high: i32| {
@@ -409,6 +508,7 @@ impl Run<'_, '_> {
 
     /// Water up to row `a`, the deep sea without a colour of its own, and
     /// what glints on it.
+    #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn water(&mut self, a: i32, k: usize, color: Option<u16>) {
         let from = a.max(0);
@@ -442,6 +542,7 @@ impl Run<'_, '_> {
     }
 
     /// A road up to row `a`, its light between `near` and `far`.
+    #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn road(&mut self, lot: Lot, a: i32, (near, far): (i32, i32), k: usize) {
         let row = self.row;
@@ -577,6 +678,7 @@ impl Run<'_, '_> {
 
     /// Off the world: the sea, up to where the ray meets the world or is
     /// lost.
+    #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn outside(&mut self, place: &mut Place) {
         let (eye, ray, city, on) = (self.eye, self.ray, self.city, self.on);
