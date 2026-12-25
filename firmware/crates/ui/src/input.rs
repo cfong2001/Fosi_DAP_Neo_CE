@@ -93,9 +93,6 @@ pub enum Button {
     Ok,
     /// Back, or the menu key.
     Back,
-    Play,
-    Prev,
-    Next,
     Power,
     VolUp,
     VolDown,

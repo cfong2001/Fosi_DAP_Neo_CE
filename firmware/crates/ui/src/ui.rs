@@ -1011,6 +1011,13 @@ impl Ui {
         self.mode == Mode::Find && self.screen() == Screen::NowPlaying
     }
 
+    /// Now playing needs the track's words: Find steps through them, and
+    /// the line that teaches Power names them while it may still show. The
+    /// firmware reads them from the card when this says so, and not else.
+    pub fn wants_words(&self, taught: bool) -> bool {
+        self.screen() == Screen::NowPlaying && (self.mode == Mode::Find || !taught)
+    }
+
     /// How far its panel still is from standing, how bright it is from the
     /// last addition and how far that song still is from where it goes, of
     /// 256, and whether it was taken out.
@@ -1429,8 +1436,8 @@ impl Ui {
                 && self.screen() == Screen::NowPlaying
                 && !self.seeking();
         let side = match input {
-            Input::Long(Button::VolUp) | Input::Press(Button::Next) => 1,
-            Input::Long(Button::VolDown) | Input::Press(Button::Prev) => -1,
+            Input::Long(Button::VolUp) => 1,
+            Input::Long(Button::VolDown) => -1,
             _ => 0,
         };
         if side != 0 {
@@ -1449,17 +1456,6 @@ impl Ui {
             self.scroll_since = now;
         }
         match input {
-            Input::Long(Button::Back) => {
-                self.depth = 1;
-                self.turn_page(Side::Left, now);
-                self.scroll_since = now;
-                return None;
-            }
-            Input::Press(Button::Play) => return Some(Command::TogglePause),
-            Input::Press(Button::Next) => return Some(Command::Next),
-            Input::Press(Button::Prev) => return Some(Command::Prev),
-            Input::Long(Button::Next) => return Some(Command::Seek(10)),
-            Input::Long(Button::Prev) => return Some(Command::Seek(-10)),
             Input::Press(Button::Ok) if self.locked => return Some(Command::TogglePause),
             // The Neo's hold-to-skip, as NeoPod has it.
             Input::Long(Button::VolUp) => return Some(Command::Next),

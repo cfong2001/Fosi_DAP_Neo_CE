@@ -273,6 +273,8 @@ pub struct Sim {
     pub elapsed_ms: u32,
     pub no_art: bool,
     pub lyrics: Vec<SimLyrics>,
+    /// The screen needs the words, as at the last [`Sim::prepare`].
+    words: bool,
     pub eq: SimEq,
     pub playlists: Vec<Playlist<'static>>,
     /// The folder each playlist opens as.
@@ -568,6 +570,7 @@ impl Sim {
             elapsed_ms: 72_000,
             no_art: false,
             lyrics: Vec::new(),
+            words: false,
             eq,
             playlists,
             playlist_folders: vec![3, 2],
@@ -851,6 +854,7 @@ impl Sim {
                 favourite: self.favourites.iter().flatten().any(|&f| f == i),
                 lyrics: t
                     .lyrics
+                    .filter(|_| self.words)
                     .map(|k| self.lyrics[k].view(self.elapsed_ms, t.duration_ms)),
             }
         });
@@ -1267,7 +1271,9 @@ impl Sim {
 
     /// What the EQ screens show, for the interface's `shown`, at the
     /// playing track's rate (44.1 kHz with none), as the device has it.
-    pub fn prepare(&mut self, shown: Option<EqShown>) {
+    pub fn prepare(&mut self, ui: &neo_ui::Ui) {
+        self.words = ui.wants_words(self.settings.taught);
+        let shown = ui.eq_shown();
         let rate = self.playing.map_or(44100, |t| self.tracks[t].rate);
         self.eq.prepare(shown, rate);
     }

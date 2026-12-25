@@ -7,9 +7,9 @@ wait 4970                   # 4990 ms after the release, which ends 20 ms before
 shot focus_4990_visible
 wait 10
 shot focus_hidden
-press play                  # pauses, and the controls are back
+press ok                    # pauses, and the controls are back
 shot focus_woken
-press play
+press ok
 wait 5000
 play 3
 wait 10

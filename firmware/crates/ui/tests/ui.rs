@@ -170,12 +170,12 @@ fn focus_hides_after_five_idle_seconds_and_the_first_press_already_acts() {
     ui.tick(1_000 + FOCUS_HIDE_MS, &s);
     assert!(ui.focus_hidden());
     assert_eq!(
-        press(&mut ui, Button::Play, 7_000, &s),
+        press(&mut ui, Button::Ok, 7_000, &s),
         Some(Command::TogglePause)
     );
     assert!(!ui.focus_hidden());
     assert_eq!(
-        press(&mut ui, Button::Play, 7_100, &s),
+        press(&mut ui, Button::Ok, 7_100, &s),
         Some(Command::TogglePause)
     );
     // The volume and a skip work without the controls, which stay hidden.
@@ -397,22 +397,6 @@ fn music_opens_what_the_tags_name_and_remembers_the_way() {
         press(&mut ui, Button::Back, 0, &s);
         assert_eq!(ui.screen(), Screen::Home);
     }
-}
-
-#[test]
-fn long_back_returns_home_from_any_depth() {
-    let e = entries();
-    let s = state(&e, 0, None);
-    let mut ui = Ui::new(0);
-    ui.raw(Raw::Wheel(5), 0, &s);
-    press(&mut ui, Button::Ok, 0, &s);
-    press(&mut ui, Button::Ok, 0, &s);
-    assert_eq!(ui.screen(), Screen::Eq);
-    ui.raw(Raw::Down(Button::Back), 100, &s);
-    assert_eq!(ui.tick(100 + LONG_PRESS_MS, &s), None);
-    assert_eq!(ui.raw(Raw::Up(Button::Back), 900, &s), None);
-    assert_eq!(ui.stack().len(), 1);
-    assert_eq!(ui.screen(), Screen::Home);
 }
 
 #[test]
@@ -1510,8 +1494,9 @@ fn a_mode_never_outlives_its_screen() {
     for screen in [Screen::NowPlaying, Screen::Browse] {
         let mut ui = at(screen, &s);
         adding(&mut ui, &s);
-        for now in [200, 800] {
-            ui.input(Input::Long(Button::Back), now, &s);
+        // Out of the mode, then back to Home.
+        for now in [200, 400, 600] {
+            ui.input(Input::Press(Button::Back), now, &s);
         }
         assert_eq!((ui.screen(), ui.mode()), (Screen::Home, Mode::Play));
         let mut ui = at(screen, &s);

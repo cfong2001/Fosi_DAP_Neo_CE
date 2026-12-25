@@ -156,6 +156,9 @@ fn a_song_with_words_has_the_wheel_step_through_them() {
         "lrc 0 ember.lrc; {PLAYER}; elapsed 40; taught off; wait 2000"
     ));
     assert!(words(&mut at).contains("Power: words, add, about"));
+    // Taught, Now playing reads no words until Find asks.
+    let taught = run(&format!("lrc 0 ember.lrc; {PLAYER}; wait 2000"));
+    assert!(taught.sim.state().playing.unwrap().lyrics.is_none());
     let line = |at: &Run| {
         at.sim
             .state()

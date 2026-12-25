@@ -1272,8 +1272,9 @@ const FOOT: Rect = Rect::new(PAD, 284, WIDTH - 2 * PAD, 15);
 
 /// The first line of Add's panel, a sentence that the destination's name
 /// ends: what OK does, the song or album, cut to fit, and "to" or "from".
-/// Out of line, so that the two overlays with the panel share it.
-#[inline(never)]
+/// Inlined, so that the two overlays with the panel hold it and module 0 does
+/// not.
+#[inline(always)]
 fn sentence<'a>(
     scene: &mut Scene<'a>,
     y: i16,
@@ -1282,19 +1283,33 @@ fn sentence<'a>(
     fonts: &Fonts,
 ) {
     let end = WIDTH - PAD;
-    // Where the name is cut, so that "from" fits after it.
-    let cut = end - 36;
+    // Where the name is cut, so that the word after it fits.
+    let cut = end - 4 - fonts.measure(Face::Body, to);
     let mut x = PAD;
     let mut color = p.fg;
     for (s, end) in [(does, end), (what, cut), (to, end)] {
         // A pixel over, for the fonts of a test, which have no widths.
-        let w = (fonts.measure(Face::Small, s) + 1).min(end - x);
-        let at = Rect::new(x, y, w, 15);
+        let w = (fonts.measure(Face::Body, s) + 1).min(end - x);
+        let at = Rect::new(x, y, w, 20);
         let (l, over) = (Label::Str(s), Overflow::Ellipsis);
-        text(scene, at, l, Face::Small, color, Align::Left, over);
+        text(scene, at, l, Face::Body, color, Align::Left, over);
         x += w + 3;
         // The middle one, the name, is dim.
         color ^= p.fg ^ p.dim;
+    }
+}
+
+/// What Add calls destination `d`, and its colour.
+#[inline(never)]
+fn destination(d: u8) -> (&'static str, [u8; 3]) {
+    const OWN: [(&str, [u8; 3]); LISTS as usize] = [
+        ("Play next", [70, 72, 78]),
+        ("Up next", [60, 84, 104]),
+        ("Favourites", [196, 48, 80]),
+    ];
+    match d.checked_sub(LISTS) {
+        Some(list) => MADE[usize::from(list)],
+        None => OWN[usize::from(d)],
     }
 }
 
@@ -1311,13 +1326,7 @@ fn add_panel<'a>(
     now: u32,
     fonts: &Fonts,
 ) {
-    let colour = |d: u8| match d {
-        PLAY_NEXT => [70, 72, 78],
-        UP_NEXT => [60, 84, 104],
-        FAVOURITES => [196, 48, 80],
-        d => MADE[usize::from(d - LISTS)].1,
-    };
-    let own = colour(dest);
+    let (called, own) = destination(dest);
     let (rise, bright, fall, took) = ui.added(now);
     let [r, g, b] = own;
     let lit = crate::shelf::tamed([r / 5 * 3, g / 5 * 3, b / 5 * 3]);
@@ -1356,22 +1365,20 @@ fn add_panel<'a>(
         Some(what) if dest == PLAY_NEXT => ("OK queues", what, "to"),
         Some(what) => ("OK adds", what, "to"),
     };
-    let name = match dest {
-        PLAY_NEXT => "Play next",
-        UP_NEXT => "Up next",
-        FAVOURITES => "Favourites",
-        // A list its last song has just left ("Taken out of") keeps its name.
-        _ if n == 0 && !said.0.starts_with('T') => "New playlist",
-        _ => MADE[usize::from(dest - LISTS)].0,
+    // A list its last song has just left ("Taken out of") keeps its name.
+    let name = if dest >= LISTS && n == 0 && !said.0.starts_with('T') {
+        "New playlist"
+    } else {
+        called
     };
-    sentence(scene, y + 8, said, &p, fonts);
+    sentence(scene, y + 6, said, &p, fonts);
     let face = fonts.title_face(name);
     let mut line = |y: i16, x: i16, w: i16, l, face: Face, color, align| {
         let area = Rect::new(x, y, w, face.line_height());
         text(scene, area, l, face, color, align, Overflow::Ellipsis);
     };
     let wide = WIDTH - 2 * PAD;
-    line(y + 27, PAD, wide, Label::Str(name), face, p.fg, Align::Left);
+    line(y + 29, PAD, wide, Label::Str(name), face, p.fg, Align::Left);
     line(
         y + 62,
         PAD,
@@ -1416,16 +1423,12 @@ fn add_panel<'a>(
             let Some(d) = beside(dest, up, state) else {
                 continue;
             };
-            let name = match d {
-                PLAY_NEXT => "Play next",
-                UP_NEXT => "Up next",
-                FAVOURITES => "Favourites",
-                d if Some(d) == new => "New playlist",
-                // The colour is enough to tell them apart.
-                d => {
-                    let name = MADE[usize::from(d - LISTS)].0;
-                    name.strip_suffix(" playlist").unwrap_or(name)
-                }
+            let name = destination(d).0;
+            let name = if Some(d) == new {
+                "New playlist"
+            } else {
+                // The colour is enough to tell the made lists apart.
+                name.strip_suffix(" playlist").unwrap_or(name)
             };
             let sign = if up { '+' } else { '-' };
             let label = Label::Buf(Buf::format(format_args!("{sign} {name}")));
@@ -1444,7 +1447,7 @@ fn add_panel<'a>(
         let color = if d == dest {
             p.fg
         } else {
-            let [r, g, b] = colour(d).map(u32::from);
+            let [r, g, b] = destination(d).1.map(u32::from);
             rgb(mix(r << 16 | g << 8 | b, 0xffffff, 70))
         };
         let dot = Rect::new(x, y + 90 - size / 2, size, size);
@@ -2570,8 +2573,11 @@ fn player<'a>(
         }
         status_icons(scene, state, 8, ink, ground);
     }
+    let words = np
+        .lyrics
+        .filter(|l| l.len > 0 && ui.wants_words(state.settings.taught));
     // Find on a song with words: they stand where the cover did.
-    if let Some(lyrics) = np.lyrics.filter(|l| find && l.len > 0) {
+    if let Some(lyrics) = words.filter(|_| find) {
         lyric_lines(
             scene,
             ui,
@@ -2607,11 +2613,10 @@ fn player<'a>(
             Overflow::Clip,
         );
         let small = Face::Small;
-        let words = np.lyrics.is_some_and(|l| l.len > 0);
         text(
             scene,
             FOOT,
-            Label::Str(if words {
+            Label::Str(if words.is_some() {
                 "Find words: OK when done"
             } else {
                 FINDING
@@ -2686,7 +2691,7 @@ fn player<'a>(
     if let Some(line) = ui.teaches(now, state) {
         // In the times' row, where Find's line goes. A song with words
         // names them.
-        let line = if np.lyrics.is_some_and(|l| l.len > 0) {
+        let line = if words.is_some() {
             "Power: words, add, about"
         } else {
             line

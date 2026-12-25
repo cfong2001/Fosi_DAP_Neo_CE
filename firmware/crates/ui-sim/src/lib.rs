@@ -92,9 +92,6 @@ fn button(name: &str) -> Result<Button, String> {
     Ok(match name {
         "ok" => Button::Ok,
         "back" => Button::Back,
-        "play" => Button::Play,
-        "prev" => Button::Prev,
-        "next" => Button::Next,
         "power" => Button::Power,
         "volup" => Button::VolUp,
         "voldown" => Button::VolDown,
@@ -159,7 +156,7 @@ impl<'f> Run<'f> {
 
     /// A key or the wheel, now.
     pub fn feed(&mut self, raw: Raw) {
-        self.sim.prepare(self.ui.eq_shown());
+        self.sim.prepare(&self.ui);
         let cmd = {
             let state = self.sim.state();
             self.ui.raw(raw, self.now, &state)
@@ -187,7 +184,7 @@ impl<'f> Run<'f> {
         // Tick every 10 ms, as the device's frame loop would.
         while self.now < to {
             self.now = (self.now + 10).min(to);
-            self.sim.prepare(self.ui.eq_shown());
+            self.sim.prepare(&self.ui);
             let cmd = {
                 let state = self.sim.state();
                 self.ui.tick(self.now, &state)
@@ -200,7 +197,7 @@ impl<'f> Run<'f> {
 
     /// Repaints what changed, as the device does, and gives the panel.
     pub fn frame(&mut self) -> &[u16] {
-        self.sim.prepare(self.ui.eq_shown());
+        self.sim.prepare(&self.ui);
         self.sim.look(&self.ui);
         let scene = Self::scene(
             &self.sim,

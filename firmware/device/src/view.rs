@@ -1994,9 +1994,9 @@ impl View {
             self.follow_cover(position);
         }
         // The resumed track has no place in the index yet, nor lyrics. Its
-        // words are read once Find asks for them.
+        // words are read once the screen needs them.
         let position = position.filter(|&p| p != library::RESUMED);
-        let on = self.ui.seeking();
+        let on = self.ui.wants_words(library.settings.look.taught);
         if self.m.lyrics.follow(position, on, times(&snap)) {
             self.urgent = true;
         }
