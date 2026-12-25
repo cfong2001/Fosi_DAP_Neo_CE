@@ -109,6 +109,22 @@ fn a_second_ok_queues_no_copy() {
     assert_eq!(at.sim.queue.len(), 3);
 }
 
+#[test]
+fn an_album_becomes_favourites_whole() {
+    let mut at = run(&format!("{MUSIC}; wheel 1; press ok"));
+    assert!(at.sim.albums());
+    then(&mut at, "press power; press power");
+    while at.ui.adding() != Some(FAVOURITES) {
+        then(&mut at, "press volup");
+    }
+    let count = |at: &Run| at.sim.favourites.as_ref().map_or(0, Vec::len);
+    then(&mut at, "press ok");
+    assert!(count(&at) > 1);
+    assert!(words(&mut at).contains("OK takes out\n"));
+    then(&mut at, "press ok");
+    assert_eq!(count(&at), 0);
+}
+
 /// The mode table, row by row.
 #[test]
 fn the_readme_mode_table_holds() {

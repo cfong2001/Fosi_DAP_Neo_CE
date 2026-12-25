@@ -779,22 +779,6 @@ impl Sim {
         self.items().iter().position(|it| it.target == playing)
     }
 
-    /// Marks a track, or takes its mark off: whether it has one now.
-    fn favour(&mut self, entry: Option<usize>) -> Option<bool> {
-        let track = match entry {
-            Some(i) => self.items().get(i).map(|it| it.target),
-            None => self.playing,
-        }?;
-        let marked = self.favourites.as_mut()?;
-        let on = !marked.contains(&track);
-        if on {
-            marked.push(track);
-        } else {
-            marked.retain(|&t| t != track);
-        }
-        Some(on)
-    }
-
     /// How many artists, albums and genres there are, counted once.
     fn counts(&self) -> [u16; 4] {
         let (tracks, counts) = self.counted.get();
@@ -1030,7 +1014,12 @@ impl Sim {
                 self.direct = true;
             }
             Command::OpenAuto(list) => (self.auto, self.tags) = (Some(list), None),
-            Command::Favourite(entry) => answer = Some(self.favour(entry)),
+            Command::Favourite(entry) => {
+                let tracks = self.chosen(&items, entry);
+                let own = self.favourites.as_mut().filter(|_| !tracks.is_empty());
+                self.has = own.map(|own| turn(own, tracks));
+                answer = Some(self.has);
+            }
             Command::OpenPlaylist(i) => {
                 (self.auto, self.tags) = (None, None);
                 if let Some(&folder) = self.playlist_folders.get(i) {
@@ -1064,15 +1053,7 @@ impl Sim {
                 if tracks.is_empty() {
                     return None;
                 }
-                let own = &mut self.made[usize::from(list)];
-                let all = tracks.iter().all(|t| own.contains(t));
-                own.retain(|t| !(all && tracks.contains(t)));
-                if !all {
-                    let new = tracks.into_iter().filter(|t| !own.contains(t));
-                    let new: Vec<usize> = new.collect();
-                    own.extend(new);
-                }
-                self.has = Some(!all);
+                self.has = Some(turn(&mut self.made[usize::from(list)], tracks));
                 answer = Some(self.has);
             }
             Command::Clear(list) => self.made[usize::from(list)].clear(),
@@ -1414,4 +1395,17 @@ fn sort_items(items: &mut Vec<Item>) {
         sorted.push(items.remove(at));
     }
     *items = sorted;
+}
+
+/// Puts `tracks` in a list, or takes them out if it had them all: whether
+/// it has them now.
+fn turn(own: &mut Vec<usize>, tracks: Vec<usize>) -> bool {
+    let all = tracks.iter().all(|t| own.contains(t));
+    own.retain(|t| !(all && tracks.contains(t)));
+    for t in tracks {
+        if !all && !own.contains(&t) {
+            own.push(t);
+        }
+    }
+    !all
 }
