@@ -545,6 +545,8 @@ impl<'f> Run<'f> {
                 }
                 (s.playing, s.base) = (Some(t), t);
                 s.paused = words.next() == Some("paused");
+                // What is up next changed with it.
+                s.refresh();
             }
             "stop" => s.playing = None,
             // `marks off`: a card that cannot keep favourites.

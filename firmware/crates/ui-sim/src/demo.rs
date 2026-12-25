@@ -790,7 +790,7 @@ impl Sim {
         counts
     }
 
-    fn refresh(&mut self) {
+    pub(crate) fn refresh(&mut self) {
         self.listed = self.items();
         let items = &self.listed;
         let albums = items.iter().any(|i| i.kind == EntryKind::Album);
