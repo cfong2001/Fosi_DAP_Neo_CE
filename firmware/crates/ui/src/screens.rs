@@ -1270,8 +1270,36 @@ pub(crate) const FIND: &str = "Find";
 pub(crate) const FINDING: &str = "Find: OK when done";
 const FOOT: Rect = Rect::new(PAD, 284, WIDTH - 2 * PAD, 15);
 
-/// The panel of Add, under what is being added: the destination's name, the
-/// largest text there, on its colour; what OK does; what the destination
+/// The first line of Add's panel, a sentence that the destination's name
+/// ends: what OK does, the song or album, cut to fit, and "to" or "from".
+/// Out of line, so that the two overlays with the panel share it.
+#[inline(never)]
+fn sentence<'a>(
+    scene: &mut Scene<'a>,
+    y: i16,
+    (does, what, to): (&'a str, &'a str, &'a str),
+    p: &Palette,
+    fonts: &Fonts,
+) {
+    let end = WIDTH - PAD;
+    // Where the name is cut, so that "from" fits after it.
+    let cut = end - 36;
+    let mut x = PAD;
+    let mut color = p.fg;
+    for (s, end) in [(does, end), (what, cut), (to, end)] {
+        // A pixel over, for the fonts of a test, which have no widths.
+        let w = (fonts.measure(Face::Small, s) + 1).min(end - x);
+        let at = Rect::new(x, y, w, 15);
+        let (l, over) = (Label::Str(s), Overflow::Ellipsis);
+        text(scene, at, l, Face::Small, color, Align::Left, over);
+        x += w + 3;
+        // The middle one, the name, is dim.
+        color ^= p.fg ^ p.dim;
+    }
+}
+
+/// The panel of Add, under what is being added: what OK does; the
+/// destination's name, the largest text there, on its colour; what the destination
 /// holds; and a dot for each destination. Inlined, so that the lists' and
 /// Now playing's overlays each hold it and module 0 does not.
 #[inline(always)]
@@ -1291,7 +1319,8 @@ fn add_panel<'a>(
     };
     let own = colour(dest);
     let (rise, bright, fall, took) = ui.added(now);
-    let lit = crate::shelf::tamed(own.map(|v| v / 5 * 3));
+    let [r, g, b] = own;
+    let lit = crate::shelf::tamed([r / 5 * 3, g / 5 * 3, b / 5 * 3]);
     let p = Palette::between(&lit, &theater(own), (bright * 200 / 256) as u8);
     let y = ADD_Y + ((HEIGHT - ADD_Y) as i32 * rise / 256) as i16;
     scene.push(Rect::new(0, y, WIDTH, HEIGHT - y), Paint::Fill(p.bg));
@@ -1301,20 +1330,6 @@ fn add_panel<'a>(
         None if dest == FAVOURITES => state.favourites.unwrap_or(0),
         None => state.queued as u16,
     };
-    let name = match dest {
-        PLAY_NEXT => "Play next",
-        UP_NEXT => "Up next",
-        FAVOURITES => "Favourites",
-        _ if n == 0 => "New playlist",
-        _ => MADE[usize::from(dest - LISTS)].0,
-    };
-    let mut line = |y: i16, x: i16, w: i16, l, face: Face, color, align| {
-        let area = Rect::new(x, y, w, face.line_height());
-        text(scene, area, l, face, color, align, Overflow::Ellipsis);
-    };
-    let wide = WIDTH - 2 * PAD;
-    let face = fonts.title_face(name);
-    line(y + 5, PAD, wide, Label::Str(name), face, p.fg, Align::Left);
     let cursor = usize::from(ui.level().cursor);
     let what = match ui.screen() {
         Screen::Browse => state.library.entry(cursor).filter(|e| addable(e.kind)),
@@ -1327,35 +1342,36 @@ fn add_panel<'a>(
     });
     // Only what is queued is on the queue's screen, so it comes out.
     let out = state.has == Some(true) || ui.screen() == Screen::Queue;
-    let does = match what {
-        None => "Choose songs or albums",
-        _ if ui.done(state) => "Added",
-        _ if out => "OK takes out",
-        _ => "OK adds",
+    // What OK does, what to, and the word that leads on to the name.
+    let said = match what {
+        _ if ui.done(now, state) => {
+            if ui.removed() {
+                ("Taken out of", "", "")
+            } else {
+                ("Added", what.unwrap_or(""), "to")
+            }
+        }
+        None => ("Choose songs or albums to add to", "", ""),
+        Some(what) if out => ("OK takes out", what, "from"),
+        Some(what) if dest == PLAY_NEXT => ("OK queues", what, "to"),
+        Some(what) => ("OK adds", what, "to"),
     };
-    let w = fonts.measure(Face::Body, does);
-    line(
-        y + 34,
-        PAD,
-        wide,
-        Label::Str(does),
-        Face::Body,
-        p.fg,
-        Align::Left,
-    );
-    if let Some(what) = what {
-        let label = Label::Str(what);
-        let x = PAD + w + 5;
-        line(
-            y + 34,
-            x,
-            wide - w - 5,
-            label,
-            Face::Body,
-            p.dim,
-            Align::Left,
-        );
-    }
+    let name = match dest {
+        PLAY_NEXT => "Play next",
+        UP_NEXT => "Up next",
+        FAVOURITES => "Favourites",
+        // A list its last song has just left ("Taken out of") keeps its name.
+        _ if n == 0 && !said.0.starts_with('T') => "New playlist",
+        _ => MADE[usize::from(dest - LISTS)].0,
+    };
+    sentence(scene, y + 8, said, &p, fonts);
+    let face = fonts.title_face(name);
+    let mut line = |y: i16, x: i16, w: i16, l, face: Face, color, align| {
+        let area = Rect::new(x, y, w, face.line_height());
+        text(scene, area, l, face, color, align, Overflow::Ellipsis);
+    };
+    let wide = WIDTH - 2 * PAD;
+    line(y + 27, PAD, wide, Label::Str(name), face, p.fg, Align::Left);
     line(
         y + 62,
         PAD,
@@ -1365,9 +1381,8 @@ fn add_panel<'a>(
         p.dim,
         Align::Right,
     );
-    let [r, g, b] = own.map(u32::from);
-    let base = r << 16 | g << 8 | b;
-    let tints = [160, 110].map(|n| rgb(mix(base, 0xffffff, n)));
+    let base = u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
+    let tints = [rgb(mix(base, 0xffffff, 160)), rgb(mix(base, 0xffffff, 110))];
     // How far the song just put in is above its place, or the one taken
     // out above the slot it left.
     let fall = (SONG * if took { 256 - fall } else { fall } / 256) as i16;
@@ -1375,17 +1390,25 @@ fn add_panel<'a>(
     song_row(scene, y + 80, n, !out, (moving, took), tints);
     // The dots, in the order Vol+ steps them, the new playlist last.
     let new = new_list(state).map(|list| LISTS + list);
-    let all = (0..LISTS + MADE.len() as u8).filter(|&d| {
-        Some(d) != new
-            && if ui.screen() == Screen::Queue {
-                d == UP_NEXT
-            } else {
-                offers(d, state)
-            }
-    });
-    let all = all.chain(new.filter(|_| ui.screen() != Screen::Queue));
-    let count = all.clone().count() as i16;
-    let mut x = (WIDTH - 12 * count - 4) / 2;
+    let queue = ui.screen() == Screen::Queue;
+    let mut all = [0u8; LISTS as usize + MADE.len()];
+    let mut count = 0;
+    for d in 0..LISTS + MADE.len() as u8 {
+        let shown = if queue {
+            d == UP_NEXT
+        } else {
+            Some(d) != new && offers(d, state)
+        };
+        if shown {
+            all[count] = d;
+            count += 1;
+        }
+    }
+    if let Some(d) = new.filter(|_| !queue) {
+        all[count] = d;
+        count += 1;
+    }
+    let mut x = (WIDTH - 12 * count as i16 - 4) / 2;
     // Beside the dots, where Vol- and Vol+ go from here.
     if ui.screen() != Screen::Queue {
         let room = x - 10;
@@ -1416,7 +1439,7 @@ fn add_panel<'a>(
             text(scene, area, label, face, p.dim, align, over);
         }
     }
-    for d in all {
+    for &d in &all[..count] {
         let size: i16 = if d == dest { 16 } else { 8 };
         let color = if d == dest {
             p.fg
@@ -2584,10 +2607,15 @@ fn player<'a>(
             Overflow::Clip,
         );
         let small = Face::Small;
+        let words = np.lyrics.is_some_and(|l| l.len > 0);
         text(
             scene,
             FOOT,
-            Label::Str(FINDING),
+            Label::Str(if words {
+                "Find words: OK when done"
+            } else {
+                FINDING
+            }),
             small,
             ink,
             Align::Center,
@@ -2656,7 +2684,13 @@ fn player<'a>(
         return;
     }
     if let Some(line) = ui.teaches(now, state) {
-        // In the times' row, where Find's line goes.
+        // In the times' row, where Find's line goes. A song with words
+        // names them.
+        let line = if np.lyrics.is_some_and(|l| l.len > 0) {
+            "Power: words, add, about"
+        } else {
+            line
+        };
         let small = Face::Small;
         let line = Label::Str(line);
         text(scene, FOOT, line, small, ink, Align::Center, Overflow::Clip);

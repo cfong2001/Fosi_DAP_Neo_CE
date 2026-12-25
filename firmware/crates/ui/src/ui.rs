@@ -357,6 +357,11 @@ pub enum Mode {
 /// favourites, then made list `dest - LISTS`.
 pub const PLAY_NEXT: u8 = 0;
 pub const UP_NEXT: u8 = 1;
+/// What [`Ui`] keeps after Add took something out.
+const GONE: u32 = !1;
+/// How long OK then takes nothing more out: the next song has slid under
+/// the same key.
+pub const GONE_MS: u32 = 1_500;
 pub const FAVOURITES: u8 = 2;
 pub const LISTS: u8 = 3;
 /// The interface redraws at most this often without an input: 62.5 frames
@@ -467,7 +472,7 @@ pub struct Ui {
     /// The last of them was a song taken out.
     took: bool,
     /// What Add last put in the queue, until a key moves on: the row, or
-    /// the track playing. All ones for nothing.
+    /// the track playing. [`GONE`] after a removal, all ones for nothing.
     queued: u32,
     gestures: Gestures,
     last_input: u32,
@@ -781,6 +786,11 @@ impl Ui {
 
     /// OK in Add: the selection goes where the panel says, or comes out.
     fn put(&mut self, now: u32, state: &AppState) -> Option<Command> {
+        // A second OK would queue a copy without a word, or take out the
+        // song that slid under the same key.
+        if self.done(now, state) {
+            return None;
+        }
         let cursor = usize::from(self.level().cursor);
         let entry = match self.screen() {
             Screen::Queue => {
@@ -788,7 +798,7 @@ impl Ui {
                     return None;
                 }
                 self.set_cursor(cursor as u16, state.queue.len - 1, now);
-                (self.added.1, self.took) = (now, true);
+                (self.added.1, self.took, self.queued) = (now, true, GONE);
                 return Some(Command::Unqueue(cursor));
             }
             Screen::Browse => {
@@ -805,12 +815,11 @@ impl Ui {
             // The track playing.
             _ => None,
         };
+        if state.has == Some(true) {
+            self.queued = GONE;
+        }
         match self.dest {
             PLAY_NEXT | UP_NEXT => {
-                // A second OK would queue a copy without a word.
-                if self.done(state) {
-                    return None;
-                }
                 if state.queued >= QUEUE {
                     self.show(Toast::QueueFull, now);
                     return None;
@@ -829,6 +838,7 @@ impl Ui {
     }
 
     /// What OK in Add would take: the row, or on Now Playing the track.
+    #[inline(always)]
     fn at_hand(&self, state: &AppState) -> u32 {
         if self.screen() == Screen::NowPlaying {
             state.playing.map_or(0, |p| p.track)
@@ -837,9 +847,22 @@ impl Ui {
         }
     }
 
-    /// Add has just queued what is at hand.
-    pub(crate) fn done(&self, state: &AppState) -> bool {
-        matches!(self.dest, PLAY_NEXT | UP_NEXT) && self.queued == self.at_hand(state)
+    /// OK in Add has done its work here, and another does nothing: it took
+    /// something out ([`GONE_MS`] long), or what is at hand is queued.
+    #[inline(never)]
+    pub(crate) fn done(&self, now: u32, state: &AppState) -> bool {
+        if self.queued == GONE {
+            // `took`: the card did take it.
+            self.took && now.wrapping_sub(self.added.1) < GONE_MS
+        } else {
+            self.queued == self.at_hand(state)
+        }
+    }
+
+    /// The last thing Add did was to take something out.
+    #[inline(always)]
+    pub(crate) fn removed(&self) -> bool {
+        self.queued == GONE
     }
 
     /// The EQ screens' state.
@@ -1473,11 +1496,14 @@ impl Ui {
                 }
                 Input::Wheel(steps) => Some(Command::Volume(steps)),
                 Input::Press(Button::Ok) => Some(Command::TogglePause),
-                Input::Press(Button::Back) | Input::Long(Button::Ok) => {
-                    self.pop(now);
-                    if self.screen() == Screen::Home {
-                        self.grow(state, now);
-                    }
+                // OK's hold goes back here as it is let go, so that one
+                // held on goes Home with no other screen on the way.
+                Input::Long(Button::Ok) => {
+                    self.gestures.back_on_release();
+                    None
+                }
+                Input::Press(Button::Back) => {
+                    self.leave_player(now, state);
                     None
                 }
                 _ => None,
@@ -1489,9 +1515,13 @@ impl Ui {
         }
     }
 
-    /// OK still held after it went back: on to the player, or home when it
-    /// was the player that it left.
+    /// OK held on: to the player, or home when it was held on the player.
     fn far(&mut self, now: u32, state: &AppState) -> Option<Command> {
+        // The hold that began on the player has not gone back yet: it does
+        // now, unseen on the way to Home.
+        if self.screen() == Screen::NowPlaying && self.from_player {
+            self.leave_player(now, state);
+        }
         let screen = self.screen();
         if matches!(
             screen,
@@ -1511,6 +1541,15 @@ impl Ui {
             Screen::Eq => Some(Command::RestoreEq),
             Screen::BtScan => Some(Command::BtScan(false)),
             _ => None,
+        }
+    }
+
+    /// Back from Now Playing: the cover shrinks into Home's card.
+    #[inline(never)]
+    fn leave_player(&mut self, now: u32, state: &AppState) {
+        self.pop(now);
+        if self.screen() == Screen::Home {
+            self.grow(state, now);
         }
     }
 
@@ -1542,6 +1581,7 @@ impl Ui {
     }
 
     /// The editor's wheel and OK while a mode or a grab holds them.
+    #[inline(always)]
     fn eq_input(&mut self, input: Input, state: &AppState) -> Option<Command> {
         let fast = self.gestures.wheel_speed() == Speed::Fast;
         let e = &mut self.eq;
@@ -2015,6 +2055,7 @@ impl Ui {
         }
     }
 
+    #[inline(never)]
     fn turn_page(&mut self, side: Side, now: u32) {
         // A mode is its screen's, and so is a question.
         self.mode = Mode::Play;

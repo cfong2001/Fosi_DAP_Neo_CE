@@ -129,6 +129,8 @@ struct Held {
     fired: bool,
     /// OK's [`Input::Far`] may still come.
     far: bool,
+    /// Letting go goes back ([`Gestures::back_on_release`]).
+    back: bool,
 }
 
 /// Tracks the one button being held.
@@ -161,6 +163,7 @@ impl Gestures {
                     },
                     fired: false,
                     far: false,
+                    back: false,
                 };
                 None
             }
@@ -168,8 +171,11 @@ impl Gestures {
                 let held = core::mem::take(&mut self.held);
                 // The times decide, not when `tick` last ran: the keys'
                 // handler and the thread read one press alike.
-                if held.button != Some(button) || held.fired {
+                if held.button != Some(button) {
                     return None;
+                }
+                if held.fired {
+                    return held.back.then_some(Input::Press(Button::Back));
                 }
                 let time = now.wrapping_sub(held.since);
                 if time < held.long {
@@ -187,12 +193,18 @@ impl Gestures {
         self.held.far = false;
     }
 
+    /// The hold that just became long acts as it ends: let go, it gives
+    /// [`Button::Back`]; held on, [`Input::Far`] alone.
+    pub fn back_on_release(&mut self) {
+        self.held.back = true;
+    }
+
     /// Call on every frame: fires the long press of a button held long enough.
     pub fn tick(&mut self, now: u32) -> Option<Input> {
         let held = &mut self.held;
         let button = held.button?;
         if held.far && now.wrapping_sub(held.since) >= FAR_PRESS_MS {
-            held.far = false;
+            (held.far, held.back) = (false, false);
             return Some(Input::Far);
         }
         if held.fired || button == Button::Power || now.wrapping_sub(held.since) < held.long {

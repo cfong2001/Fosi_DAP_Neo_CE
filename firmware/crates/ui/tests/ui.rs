@@ -855,7 +855,7 @@ fn the_cover_grows_from_home_to_the_player_and_back() {
     assert!(widths.is_sorted() && widths[0] < widths[3], "{widths:?}");
     assert_eq!(cover(&ui, 1_000 + GROW_MS), neo_ui::scene::shadow_box(ART));
     assert_eq!(ui.page(1_050), None);
-    ui.input(Input::Long(Button::Ok), 3_000, &s);
+    ui.input(Input::Press(Button::Back), 3_000, &s);
     assert_eq!(ui.screen(), Screen::Home);
     assert!(cover(&ui, 3_000).w > cover(&ui, 3_100).w);
     assert_eq!(cover(&ui, 3_000 + GROW_MS), screens::ART_HOME);
@@ -1297,7 +1297,7 @@ fn going_back_from_the_playing_album_never_meets_the_list_it_replaced() {
     assert_eq!(ui.screen(), Screen::Browse);
     ui.input(Input::Long(Button::Ok), 4_000, &s);
     assert_eq!(ui.screen(), Screen::NowPlaying);
-    ui.input(Input::Long(Button::Ok), 5_000, &s);
+    ui.input(Input::Press(Button::Back), 5_000, &s);
     assert_eq!(ui.screen(), Screen::Home);
 }
 

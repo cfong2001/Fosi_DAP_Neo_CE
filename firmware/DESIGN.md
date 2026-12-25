@@ -679,13 +679,13 @@ The initial comes from the file name the folder is sorted by, not the title tag 
 A playlist's own order is not sorted, so it has no jump; the Playlists screen (at most 32 names, held in RAM) is searched row by row.
 The row landed on goes to the top of the list, and a tile shows the initial, the body face magnified three times, while Find lasts.
 
-### One copy
+### One press, one change
 
-Once OK in Add has put a song or an album in Play next or Up next, the panel says "Added" and OK does nothing more until the wheel or the destination moves (`Ui::done`). Any key but OK moves on.
+Once OK in Add has put a song or an album in Play next or Up next, the panel says "Added" and OK does nothing more until the wheel or a volume key moves. After it takes something out, the panel says "Taken out of" and OK does nothing for 1.5 s: in the list on screen the next song has slid under the same key (`Ui::done`).
 
 ### Teaching Power
 
-After 1.5 s without a key, a screen with modes says in one line what a tap of Power does there (`Ui::teaches`). The line stands where Find's would, is drawn once and moves nothing. On a list it takes the last row's place, the rows ending above it, and waits while the selection is in that row. The first tap into a mode sets `taught on` in `/NEOCE.CFG`, and the line never shows again. A file without it means not yet taught.
+After 1.5 s without a key, a screen with modes says in one line what a tap of Power does there (`Ui::teaches`). The line stands where Find's would, is drawn once and moves nothing. On a list it takes the last row's place, the rows ending above it, and waits while the selection is in that row. The first tap into a mode sets `taught on` in `/NEOCE.CFG`, and the line never shows again. A file without it means not yet taught. On a song with words, the line and Find's own name them ("Power: words, add, about", "Find words: OK when done").
 
 ### Up next
 

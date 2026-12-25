@@ -125,6 +125,59 @@ fn an_album_becomes_favourites_whole() {
     assert_eq!(count(&at), 0);
 }
 
+#[test]
+fn two_quick_presses_take_one_song_out() {
+    // Two favourites, taken out in the list of them.
+    let mut at = run(&format!(
+        "{MUSIC}; wheel 2; press ok; press power; press power"
+    ));
+    while at.ui.adding() != Some(FAVOURITES) {
+        then(&mut at, "press volup");
+    }
+    then(&mut at, "press ok; wheel 1; press ok");
+    then(
+        &mut at,
+        &format!("hold ok 500; hold ok 500; hold ok 500; wheel -9; {PLAYLISTS}; press ok"),
+    );
+    then(&mut at, "press power; press power");
+    let marked = |at: &Run| at.sim.favourites.as_ref().map_or(0, Vec::len);
+    assert_eq!(marked(&at), 2);
+    at.line("press ok").unwrap();
+    at.line("press ok").unwrap();
+    assert_eq!(marked(&at), 1);
+    assert!(words(&mut at).contains("Taken out of"));
+    then(&mut at, "wait 1500; press ok");
+    assert_eq!(marked(&at), 0);
+}
+
+#[test]
+fn a_song_with_words_has_the_wheel_step_through_them() {
+    let mut at = run(&format!(
+        "lrc 0 ember.lrc; {PLAYER}; elapsed 40; taught off; wait 2000"
+    ));
+    assert!(words(&mut at).contains("Power: words, add, about"));
+    let line = |at: &Run| {
+        at.sim
+            .state()
+            .playing
+            .and_then(|p| p.lyrics)
+            .unwrap()
+            .current
+    };
+    then(&mut at, "press power; press ok");
+    then(&mut at, "press power");
+    assert!(words(&mut at).contains("Find words"));
+    for steps in [1, 1, 1, -1] {
+        let before = line(&at).map_or(-1, |l| l as i32);
+        at.line(&format!("wheel {steps}")).unwrap();
+        assert_eq!(
+            line(&at).map_or(-1, |l| l as i32),
+            before + steps,
+            "{before} {steps}"
+        );
+    }
+}
+
 /// The mode table, row by row.
 #[test]
 fn the_readme_mode_table_holds() {
@@ -166,6 +219,9 @@ fn the_readme_how_to_table_holds() {
     assert_eq!(at.ui.screen(), Screen::Music);
     then(&mut at, "hold ok 1500");
     assert_eq!(at.ui.screen(), Screen::NowPlaying);
+    // Go Home from there.
+    let home = run(&format!("play 0; {songs}; hold ok 1500; hold ok 1500"));
+    assert_eq!(home.ui.screen(), Screen::Home);
     // Skip a song.
     let playing = at.sim.playing;
     then(&mut at, "hold volup 500");
@@ -232,4 +288,21 @@ fn the_readme_how_to_table_holds() {
     assert!(at.ui.locked());
     then(&mut at, "press power");
     assert!(!at.ui.locked());
+}
+
+#[test]
+fn a_list_keeps_its_name_as_its_last_song_leaves() {
+    let mut at = run(&format!(
+        "{MUSIC}; wheel 2; press ok; press power; press power"
+    ));
+    while at.ui.adding() != Some(FAVOURITES) {
+        then(&mut at, "press volup");
+    }
+    then(&mut at, "press volup");
+    let new = words(&mut at);
+    assert!(new.contains("New playlist"), "{new}");
+    then(&mut at, "press ok; wait 2000; press ok");
+    let said = words(&mut at);
+    assert!(said.contains("Taken out of"), "{said}");
+    assert!(!said.contains("\nNew playlist"), "{said}");
 }
