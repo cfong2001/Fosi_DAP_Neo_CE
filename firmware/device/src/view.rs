@@ -2034,9 +2034,11 @@ impl View {
             self.follow_cover(position);
         }
         // The resumed track has no place in the index yet, nor lyrics. Its
-        // words are read once the screen needs them.
+        // words are read once the screen needs them, after a frame that is
+        // due: finding them takes 150 ms in a folder of 1,000 songs.
         let position = position.filter(|&p| p != library::RESUMED);
-        let on = self.ui.wants_words(library.settings.look.taught);
+        let taught = library.settings.look.taught;
+        let on = !self.urgent && self.ui.wants_words(taught, pass);
         if self.m.lyrics.follow(position, on, times(&snap)) {
             self.urgent = true;
         }

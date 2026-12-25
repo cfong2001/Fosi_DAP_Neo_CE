@@ -818,7 +818,7 @@ If the last track has left its list by then, its folder plays on instead.
 
 ### Lyrics
 
-In Find, Now Playing shows a track's lyrics in place of its cover when the track has them. The time and the progress line stay under them, as in Find without lyrics. The wheel then steps a line. The words are read from the card when `Ui::wants_words` says so: in Find, and on Now Playing until Find has shown a song's words, while the line that teaches them may still show.
+In Find, Now Playing shows a track's lyrics in place of its cover when the track has them. The time and the progress line stay under them, as in Find without lyrics. The wheel then steps a line. The words are read from the card when `Ui::wants_words` says so: in Find, and on Now Playing until Find has shown a song's words, once the line that teaches them is due, 1.5 s after the last key. The search reads the song's whole folder, so a frame that is due goes first: in a folder of 1,000 songs Now Playing used to come 162 ms after OK, and now comes in 21.
 
 Where they come from, in order:
 
