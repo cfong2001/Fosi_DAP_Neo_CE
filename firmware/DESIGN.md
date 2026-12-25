@@ -542,7 +542,7 @@ The layout needs no library, so it is done while the land is, and stays when son
 
 **Frames in each format.** On the emulated player a frame of the city takes 12.6 to 13.8 ms with core 1 drawing, and 18.3 to 18.9 ms for the four formats that core 0 draws alone. A new song costs one longer frame, since its program is loaded and its sound buffered before the picture goes on: 14 to 50 ms, and 78 ms before a Vorbis song. `tests/test_city_formats.py` plays all ten and checks that none has an underrun.
 
-**Overlays.** `land` (12,268 bytes) makes the land and says where a song that was played has its buildings, `streets` (7,680) lays out the cities, `map` (11,000) writes the map, `town` (16,439) moves the eye, reads the tiles and has the words, `city` (17,480) draws a frame, and `hand` (12,248) holds core 1's code and puts it in place. Every frame loads `town` and `city`.
+**Overlays.** `land` (12,712 bytes) makes the land and says where a song that was played has its buildings, `streets` (7,920) lays out the cities, `map` (11,188) writes the map, `town` (16,635) moves the eye, reads the tiles and has the words, `city` (17,480) draws a frame, and `hand` (11,932) holds core 1's code and puts it in place. Every frame loads `town` and `city`.
 
 **Where one stood.** Another screen has the town's memory while it shows, so `City::within` keeps a `Place`: the level, the place on the map, the neighborhood and the song or the room. `Town::resume` goes back there, and `Town::follow` then finds the song playing. A list that no longer has that song gives way to the genres' city.
 
