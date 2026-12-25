@@ -228,13 +228,27 @@ fn stand(n: usize) -> (i32, i32) {
     tower(n)
 }
 
+/// The view of the map over an area.
+fn map_of(plan: &Plan, area: usize) -> View {
+    let wide = if area < CITIES {
+        // The city, and a side of the next one.
+        plan.city * 5 / 2 + 60
+    } else {
+        110
+    };
+    View::map(middle_of(plan, area), wide)
+}
+
 impl Town {
-    pub fn new(plan: Plan, head: Head, now: u32) -> Town {
-        let mut t = Town {
-            plan,
-            head,
+    /// It is large: this writes it where the caller wants it, and has no
+    /// second one on the stack.
+    #[inline(always)]
+    pub fn new(plan: &Plan, head: &Head, now: u32) -> Town {
+        Town {
+            plan: *plan,
+            head: *head,
             maps: Maps::default(),
-            fly: Flight::new(View::map((0, 0), 60), now),
+            fly: Flight::new(map_of(plan, GENRE), now),
             eye: Eye::default(),
             at: At::Map,
             area: GENRE,
@@ -277,9 +291,7 @@ impl Town {
             showing: 0,
             signs: [(0, 0, 0); AREAS],
             signed: 0,
-        };
-        t.fly = Flight::new(t.map(), now);
-        t
+        }
     }
 
     pub fn at(&self) -> At {
@@ -331,22 +343,12 @@ impl Town {
         self.area.checked_sub(CITIES).filter(|&l| l < LISTS)
     }
 
-    fn middle(&self, area: usize) -> Spot {
-        middle_of(&self.plan, area)
-    }
-
     fn towers(&self, list: usize) -> usize {
         self.head.towers[list].into()
     }
 
     fn map(&self) -> View {
-        let wide = if self.area < CITIES {
-            // The city, and a side of the next one.
-            self.plan.city * 5 / 2 + 60
-        } else {
-            110
-        };
-        View::map(self.middle(self.area), wide)
+        map_of(&self.plan, self.area)
     }
 
     pub fn say(&mut self, words: &'static str, now: u32) {
@@ -1067,7 +1069,7 @@ mod tests {
         let mut made = Made::new(songs);
         let (b, disk) = build(&mut made);
         let mut home = Home(made, disk);
-        let mut t = Town::new(b.plan, b.head, 0);
+        let mut t = Town::new(&b.plan, &b.head, 0);
         t.enter(&mut home);
         (t, home)
     }

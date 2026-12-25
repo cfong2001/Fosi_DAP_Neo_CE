@@ -76,8 +76,16 @@ struct Outline {
 }
 
 impl Outline {
+    const EMPTY: Outline = Outline {
+        side: 0,
+        fine: 0,
+        parts: [0; OUTLINE],
+        before: [0; OUTLINE],
+    };
+
+    /// Draws an empty one, in place: it is large for the stack.
     #[inline(always)]
-    fn new(songs: i32, seed: u32) -> Outline {
+    fn draw(&mut self, songs: i32, seed: u32) {
         let mut fine = 0;
         while songs > PARTS << (2 * fine) {
             fine += 1;
@@ -104,26 +112,20 @@ impl Outline {
             *n = some.min(*n);
             some -= *n;
         }
-        let mut o = Outline {
-            side,
-            fine,
-            parts: [0; OUTLINE],
-            before: [0; OUTLINE],
-        };
+        (self.side, self.fine) = (side, fine);
         let mut n = 0;
         for i in 0..side * side {
             let word = i as usize / 32;
             if i % 32 == 0 {
-                o.before[word] = n;
+                self.before[word] = n;
             }
             let left = &mut left[far(i)];
             if *left > 0 {
                 *left -= 1;
-                o.parts[word] |= 1 << (i % 32);
+                self.parts[word] |= 1 << (i % 32);
                 n += 1;
             }
         }
-        o
     }
 
     /// The place of the song at `rank`, in songs from the square's corner.
@@ -299,24 +301,26 @@ impl Plan {
     pub fn new(songs: usize, from: Seed) -> Plan {
         let seed = from.number;
         let songs = songs as i32;
-        let outline = Outline::new(songs, seed);
-        let last = (outline.side << outline.fine) - 1;
-        let city = even(last + last / BLOCK + 3);
-        // The world in fields as big as a slot; a city takes some a side.
-        let side = (city + SLOT - 1) / SLOT;
-        let (w, h) = (3 * side + 3, 2 * side + 3);
         let mut plan = Plan {
             songs,
-            outline,
-            city,
+            outline: Outline::EMPTY,
+            city: 0,
             seed,
             warm: from.warm,
             rain: from.rain,
             corners: [(0, 0); AREAS],
-            wide: w * SLOT + 2 * EDGE,
-            long: h * SLOT + 2 * EDGE,
+            wide: 0,
+            long: 0,
             levels: [0; LEVELS + 1],
         };
+        plan.outline.draw(songs, seed);
+        let last = (plan.outline.side << plan.outline.fine) - 1;
+        let city = even(last + last / BLOCK + 3);
+        // The world in fields as big as a slot; a city takes some a side.
+        let side = (city + SLOT - 1) / SLOT;
+        let (w, h) = (3 * side + 3, 2 * side + 3);
+        plan.city = city;
+        (plan.wide, plan.long) = (w * SLOT + 2 * EDGE, h * SLOT + 2 * EDGE);
         let mut at = plan.places_at(CITIES);
         for level in 0..LEVELS {
             plan.levels[level] = at;

@@ -431,6 +431,26 @@ crate::overlay! {
     };
 }
 
+/// The town in place of the build, whose plan it takes. Its own function, so
+/// that what it needs of the stack is free again once the town reads the card.
+#[inline(never)]
+fn raise<'a>(
+    head: &MaybeUninit<Head>,
+    what: &'a mut MaybeUninit<What>,
+    now: u32,
+) -> Option<&'a mut Town> {
+    // SAFETY: `Stage::Enter` comes after both were written.
+    let (head, was) = unsafe { (head.assume_init_ref(), what.assume_init_ref()) };
+    let plan = match was {
+        What::Build(build) => build.plan,
+        What::Town(town) => town.plan,
+    };
+    match what.write(What::Town(Town::new(&plan, head, now))) {
+        What::Town(town) => Some(town),
+        What::Build(_) => None,
+    }
+}
+
 /// The map is whole: the town over it.
 fn enter(city: &mut City, now: u32) {
     let (_, here) = parts();
@@ -438,14 +458,7 @@ fn enter(city: &mut City, now: u32) {
     let Some(mut lib) = Lib::new(Some(&here.lists)) else {
         return;
     };
-    // SAFETY: `Stage::Enter` comes after it was written.
-    let head = unsafe { here.head.assume_init() };
-    // SAFETY: as above. It is still the build, which has the plan.
-    let plan = match unsafe { here.what.assume_init_ref() } {
-        What::Build(build) => build.plan,
-        What::Town(town) => town.plan,
-    };
-    let What::Town(town) = here.what.write(What::Town(Town::new(plan, head, now))) else {
+    let Some(town) = raise(&here.head, &mut here.what, now) else {
         return;
     };
     town.enter(&mut lib);
