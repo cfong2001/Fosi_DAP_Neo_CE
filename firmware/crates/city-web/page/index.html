@@ -36,6 +36,10 @@ kbd{font:inherit;font-weight:600}
 <main>
 <section><h1>Your library is a map</h1>
 <p>Turn the wheel to choose a place. Press OK to go in, and hold it to go back. Tap Power to shuffle. The keys are the player's own, and the line under it says what they do.</p>
+<h2>Use your own songs</h2>
+<p>Choose some audio files, and the page makes a world of them. The buildings jump to your music. The files stay in this browser.</p>
+<label class="pick"><input id="files" type="file" accept="audio/*,.flac,.opus,.ape,.m4a" multiple><span id="own">Choose songs</span></label>
+<h2>What is on the map</h2>
 <ul><li><b>Three cities</b> each hold every song, by genre, by artist or by the date you added it.</li>
 <li><b>Playlists are villages.</b> Add a song from Now Playing and a house goes up.</li>
 <li><b>Five landmarks</b> hold the rest of the player. The White House has the settings, the Concert hall has the sound, and each coloured block is one feature. Go in, turn to one and press OK to change it.</li></ul>
@@ -44,9 +48,6 @@ kbd{font:inherit;font-weight:600}
 <ul><li><b>Colours</b> are genres in the first city, and letters or months in the others.</li>
 <li><b>The brightest building</b> is the song playing.</li>
 <li><b>Beams</b> stand on the next song and your favourites while one plays, and on an artist's songs as you choose.</li></ul>
-<h2>Use your own songs</h2>
-<p>Choose some audio files, and the page makes a world of them. The buildings move with your music. The files stay in this browser.</p>
-<label class="pick"><input id="files" type="file" accept="audio/*,.flac,.opus,.ape,.m4a" multiple><span id="own">Choose songs</span></label>
 <form id="world"><h2>Grow another world</h2>
 <label>World <input id="number" type="number" min="1" max="999999" value="2026" inputmode="numeric"></label>
 <label>Warmth <input id="warm" type="range" min="-100" max="100" step="10" value="0"></label>
@@ -63,12 +64,13 @@ kbd{font:inherit;font-weight:600}
 <dt>12 landscapes</dt><dd>are mixed from 14 small tiles by warmth, rain and height. The tiles are drawn in letters in the source, so a new one takes a few lines.</dd>
 <dt>8,684 songs</dt><dd>with their real names, tags and lengths, by 1,391 artists. They come from the <a href="https://github.com/mdeff/fma" target="_blank" rel="noopener">FMA dataset</a> (CC BY 4.0).</dd>
 </dl><p style="margin-top:18px">The map, the flight and the drawing are the firmware's own code. It has not run on a real player yet. An emulated player draws a frame of the streets in about 13 ms while a song plays, and the decoder's processor draws part of it.</p>
-<p>You hear 28 of the songs here, 30 seconds of each. Shuffle plays those first, and they are the Red playlist. Any other song gets a made-up tune of 16 seconds.</p>
-<details><summary>Who made the 28 songs</summary><ul id="credits"></ul><p>The clips are cut from the FMA dataset, set to one loudness and packed smaller.</p></details>
+<p class="bare">The page has these songs' names and not their sound, so each gets a made-up tune of 16 seconds. For real music, choose your own songs.</p>
+<p class="heard">You hear 28 of the songs here, 30 seconds of each. Shuffle plays those first, and they are the Red playlist. Any other song gets a made-up tune of 16 seconds.</p>
+<details class="heard"><summary>Who made the 28 songs</summary><ul id="credits"></ul><p>The clips are cut from the FMA dataset, set to one loudness and packed smaller.</p></details>
 <p>On a keyboard: arrows turn the wheel, <kbd>Enter</kbd> is OK, <kbd>P</kbd> is Power, <kbd>+</kbd> and <kbd>-</kbd> are the volume. A key held is a hold.</p></section>
 </main>
 <script type="module">
-const $=i=>document.getElementById(i),get=(u,k)=>fetch(u).then(r=>r[k]());
+const $=i=>document.getElementById(i),get=(u,k)=>fetch(window.files?.[u]||u).then(r=>r[k]());
 const [wasm,songs,credits]=await Promise.all([get('world.wasm','arrayBuffer'),get('songs.txt','arrayBuffer'),get('credits.json','json')]);
 const x=(await WebAssembly.instantiate(wasm,{})).instance.exports;
 const give=(...parts)=>{let n=parts.reduce((a,b)=>a+b.byteLength,0),to=x.buffer(n);for(const b of parts){new Uint8Array(x.memory.buffer,to,b.byteLength).set(new Uint8Array(b));to+=b.byteLength}};
@@ -141,7 +143,8 @@ $('files').onchange=async e=>{const all=[];for(const f of e.target.files){$('own
   quietly();have.clear();all.forEach((s,i)=>have.set(i,()=>s[4].arrayBuffer()));give(new TextEncoder().encode([kinds.join('\t'),...all.map((s,i)=>[s[0],s[1],s[2],0,kinds.indexOf(s[3]),i,180000].join('\t'))].join('\n')).buffer);x.load(now());was=-1;
   $('own').textContent=`A world of your ${all.length} songs`;start();x.shuffle(now())};
 const quietly=()=>{if(ac)quiet();sound=null};
-for(const c of credits){const li=document.createElement('li'),a=document.createElement('a'),b=document.createElement('a');a.href=c.at;a.textContent=c.title;b.href=c.by;b.textContent=c.by.includes('zero')?'CC0 1.0':'CC BY '+c.by.match(/by\/([\d.]+)/)[1];a.target=b.target='_blank';a.rel=b.rel='noopener';li.append(a,` by ${c.artist}, `,b);$('credits').append(li)}
+for(const e of document.querySelectorAll(credits.length?'.bare':'.heard'))e.remove();
+if(credits.length)for(const c of credits){const li=document.createElement('li'),a=document.createElement('a'),b=document.createElement('a');a.href=c.at;a.textContent=c.title;b.href=c.by;b.textContent=c.by.includes('zero')?'CC0 1.0':'CC BY '+c.by.match(/by\/([\d.]+)/)[1];a.target=b.target='_blank';a.rel=b.rel='noopener';li.append(a,` by ${c.artist}, `,b);$('credits').append(li)}
 // A button that was clicked gives the keys back to the player.
 $('neo').addEventListener('click',e=>{if(e.detail)document.activeElement.blur()});
 window.world={x,now};requestAnimationFrame(draw);setTimeout(()=>{if(x.playing()<0&&!touched)x.shuffle(now())},2400);

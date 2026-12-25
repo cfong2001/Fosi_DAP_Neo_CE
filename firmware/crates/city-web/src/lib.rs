@@ -4,7 +4,10 @@
 //! then `page/index.html` with the module beside it as `world.wasm`, and
 //! `songs.txt`: a line of genres, then a line a song with its artist, album,
 //! title, seconds, genre's place in the first line, any number and, if the
-//! page has its sound, how long that is in milliseconds, between tabs.
+//! page has its sound, how long that is in milliseconds, between tabs. The
+//! sounds are `a/N.mp3` for song N, and `credits.json` names who made them: a
+//! list of `{id, title, artist, by, at}`, a licence's and a song's address,
+//! or `[]`.
 #![cfg(feature = "page")]
 
 use neo_city::build::{self, Album, Build, Song, Source, Step};
@@ -251,7 +254,7 @@ impl Page {
             let (s, more) = (self.dice(n), 1 + self.dice(9));
             self.card.plays[s] += more as u16;
         }
-        for (list, count) in [(0, 38), (2, 19)] {
+        for (list, count) in [(0, 38), (1, 7), (2, 19)] {
             for _ in 0..count {
                 let s = self.dice(n) as u16;
                 if !self.card.lists[list].contains(&s) {
@@ -259,9 +262,12 @@ impl Page {
                 }
             }
         }
-        // The songs one can hear are a playlist.
+        // The songs one can hear, if any, are a playlist.
         let heard = (0..n).filter(|&s| self.card.songs[s].sound > 0);
-        self.card.lists[1] = heard.take(ROOM).map(|s| s as u16).collect();
+        let heard: Vec<u16> = heard.take(ROOM).map(|s| s as u16).collect();
+        if !heard.is_empty() {
+            self.card.lists[1] = heard;
+        }
         self.make(now);
         self.fill_menus();
     }
