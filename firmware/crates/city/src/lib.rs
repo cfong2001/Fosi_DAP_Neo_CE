@@ -1,18 +1,20 @@
-//! The library as a street at night, in three dimensions: an album is a
-//! building with its cover on the front, and the camera rides past them.
+//! The library as a city, in three dimensions: an album is a building with
+//! its cover on the front and on the roof, and a neighborhood is an avenue
+//! of them. The camera flies over it and rides down its streets.
 //!
-//! No frame is held. [`View::new`] casts one ray for each of the screen's
-//! 240 columns and notes what it meets: a front or the side of a building
-//! in the first row, a building of the second row over it, and the skyline.
-//! [`View::draw`] then fills any strip of rows from those notes, column by
-//! column, and the wet road mirrors what stands on it. Whole numbers only.
+//! The city is a plan of square lots. For each of the screen's 240 columns
+//! a ray goes out over the plan from lot to lot, and what it meets is
+//! painted from the bottom of the screen up: ground, a wall, its roof, and
+//! whatever stands taller behind. A strip leaves off where the one above it
+//! goes on, so nothing is held but each column's place, and strips are
+//! drawn from the last to the first. Whole numbers only.
 
 #![no_std]
 
 pub mod land;
 mod ride;
 
-pub use ride::{FLOOR_ROWS, Ride, Scene, floors_for, height_of, row_of_floor};
+pub use ride::{Door, FLOOR_ROWS, Ride, Scene, floors_for, height_of, row_of_floor};
 
 /// Pixels across the panel and down.
 pub const WIDTH: usize = 240;
@@ -31,10 +33,6 @@ const KERB: Len = floors(9) / 2;
 /// A building with the alley after it, along one side.
 const LOT: Len = floors(12);
 const WIDE: Len = floors(10);
-/// How deep a building goes back from its front.
-const DEEP: Len = floors(9);
-/// The second row's fronts.
-const BEHIND: Len = floors(26);
 /// The cover on a front: from the left edge, from the ground, and its side.
 const COVER_IN: Len = floors(1);
 const COVER_UP: Len = floors(1);
@@ -43,8 +41,6 @@ const COVER: Len = floors(8);
 const FOCAL: i32 = 190;
 /// The horizon's row.
 const HORIZON: i32 = 206;
-/// Floors a pixel spans where the haze has taken all, 65,536ths.
-const FAR: i32 = 40_000;
 
 /// Whole turns are 65,536.
 pub type Angle = i32;
@@ -110,15 +106,36 @@ pub struct Album<'a> {
     pub cover: Option<(&'a [u8], usize)>,
     /// The colour of its lights.
     pub glow: Rgb,
-    /// Floors: more songs, more floors.
-    pub floors: u8,
+    /// Its height: more songs, more floors.
+    pub tall: Len,
     /// What the building's look is drawn from.
     pub seed: u32,
 }
 
-/// The street's albums by their place in the list.
-pub trait Street {
-    fn album(&self, i: i32) -> Option<Album<'_>>;
+/// What stands on a lot of the plan.
+#[derive(Clone, Copy, Debug)]
+pub enum Lot<'a> {
+    /// A building, its front to the avenue on its right or its left, or
+    /// among others.
+    Building(Album<'a>, Stands),
+    /// An avenue, in the light of its neighborhood.
+    Avenue(Rgb),
+    Ground,
+    Water,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stands {
+    Left,
+    Right,
+    Among,
+}
+
+/// The city by lots: `x` across, `z` ahead.
+pub trait Plan {
+    fn lot(&self, x: i32, z: i32) -> Lot<'_>;
+    /// Whether the road runs on through row `z`, for its lamps and cars.
+    fn road(&self, x: i32, z: i32) -> bool;
 }
 
 /// Where the eye is and what the sky does.
@@ -129,6 +146,12 @@ pub struct Camera {
     pub z: Len,
     /// 0 looks along the street, a quarter turn to the right-hand fronts.
     pub yaw: Angle,
+    /// The horizon's row: over the screen's middle, the eye looks down.
+    pub horizon: i32,
+    /// Floors a pixel spans where the haze has taken all, 65,536ths.
+    pub reach: i32,
+    /// The avenue the lamps and cars are on.
+    pub avenue: i32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -136,18 +159,20 @@ pub struct Light<'a> {
     pub sky: Sky,
     /// The music's bars, low to high, 0 to 255. Empty in silence.
     pub levels: &'a [u8],
-    /// The building whose windows show them, or with [`ALL`] every one's.
-    pub playing: Option<i32>,
+    /// The lot whose windows show them, or with [`ALL`] every one's.
+    pub playing: Option<Spot>,
     /// The building whose floors carry its songs' names, and the height of
     /// the one lit.
-    pub names: Option<(i32, Len)>,
+    pub names: Option<(Spot, Len)>,
     /// The road is dimmed from this row down, for words on it.
     pub words: i32,
     pub now: u32,
 }
 
+/// A lot by its place.
+pub type Spot = (i16, i16);
 /// Every building shows the music.
-pub const ALL: i32 = -1;
+pub const ALL: Spot = (i16::MIN, 0);
 
 /// An hour of the day's colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,38 +214,46 @@ pub const DAWN: Sky = Sky {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum What {
+    /// The front, with the cover.
     #[default]
-    Nothing,
     Front,
     Side,
-    Behind,
+    /// The road and other ground between two rows, seen from above.
+    Flat,
+    /// The avenue's.
+    Lane,
+    Pool,
 }
 
-/// A wall a column's ray meets.
+/// A wall a column's ray meets, or a stretch of ground.
 #[derive(Clone, Copy, Debug, Default)]
 struct Wall {
     what: What,
-    /// The album, or the building of the second row.
-    who: i32,
+    spot: Spot,
     /// Along the wall.
     u: Len,
     /// Floors a pixel spans, 65,536ths.
     step: i32,
-    /// The rows of its roof and its foot.
+    /// The rows of its roof's far edge, its top and its foot.
+    back: i16,
     top: i16,
     foot: i16,
+    /// The kerb's row.
+    kerb: i16,
 }
 
-/// What a column's ray meets.
+/// A column's way over the plan.
 #[derive(Clone, Copy, Debug, Default)]
 struct Column {
-    near: Wall,
-    behind: Wall,
-    /// The kerb's row, and the skyline's.
-    kerb: i16,
-    skyline: i16,
-    /// The place in the skyline, for its windows and the stars.
-    around: i32,
+    /// Rows from here down are drawn.
+    row: i16,
+    /// The next lot, and where the ray comes into it.
+    x: i16,
+    z: i16,
+    at: i32,
+    /// What is being painted, unless `free`.
+    wall: Wall,
+    free: bool,
 }
 
 /// Lights that hang in the street: lamps and cars.
@@ -248,13 +281,47 @@ pub struct View {
 
 const fn rows(d: Len, step: i32) -> i32 {
     // 256ths of a floor over 65,536ths of a floor a pixel.
-    let v = d * 256 / step;
+    let v = d * 256 / if step < 1 { 1 } else { step };
     if v > 2_000 {
         2_000
     } else if v < -2_000 {
         -2_000
     } else {
         v
+    }
+}
+
+/// A column's direction: the ray's, 1,024ths of a unit a pixel, and one
+/// over each part.
+#[derive(Clone, Copy)]
+struct Ray {
+    d: [i32; 2],
+    over: [u32; 2],
+}
+
+impl Ray {
+    fn new(cam: &Camera, x: usize) -> Ray {
+        let (s, c) = (sin(cam.yaw) >> 4, cos(cam.yaw) >> 4);
+        let sx = x as i32 - WIDTH as i32 / 2;
+        let d = [sx * c + FOCAL * s, FOCAL * c - sx * s];
+        Ray {
+            d,
+            over: d.map(|d| (1 << 30) / d.unsigned_abs().max(1)),
+        }
+    }
+
+    /// Floors a pixel where the ray has gone `far` along part `i`; negative
+    /// behind the eye.
+    #[inline]
+    fn to(&self, i: usize, far: Len) -> i32 {
+        let far = if self.d[i] < 0 { -far } else { far };
+        (i64::from(far) * i64::from(self.over[i]) >> 12).clamp(-(1 << 30), 1 << 30) as i32
+    }
+
+    /// Where it is then along part `i`, from the eye.
+    #[inline]
+    fn at(&self, i: usize, step: i32) -> Len {
+        (i64::from(step) * i64::from(self.d[i]) >> 18) as i32
     }
 }
 
@@ -285,11 +352,21 @@ impl Default for View {
 impl View {
     pub const EMPTY: View = View {
         columns: [Column {
-            near: Wall::NONE,
-            behind: Wall::NONE,
-            kerb: 0,
-            skyline: 0,
-            around: 0,
+            row: 0,
+            x: 0,
+            z: 0,
+            at: 0,
+            wall: Wall {
+                what: What::Flat,
+                spot: (0, 0),
+                u: 0,
+                step: 0,
+                back: 0,
+                top: 0,
+                foot: 0,
+                kerb: 0,
+            },
+            free: true,
         }; WIDTH],
         glows: [Glow {
             x: 0,
@@ -302,118 +379,30 @@ impl View {
         lights: 0,
     };
 
-    /// Casts the frame's rays.
-    pub fn cast(&mut self, street: &impl Street, cam: Camera, light: &Light) {
-        // 1,024ths.
-        let (s, c) = (sin(cam.yaw) >> 4, cos(cam.yaw) >> 4);
-        for (x, column) in self.columns.iter_mut().enumerate() {
-            let sx = x as i32 - WIDTH as i32 / 2;
-            let (dx, dz) = (sx * c + FOCAL * s, FOCAL * c - sx * s);
-            *column = Self::ray(street, cam, dx, dz);
-            // Angles near enough: 65,536 / (2 pi FOCAL) a pixel.
-            column.around = (cam.yaw & 0xFFFF) / 55 + x as i32;
-            let block = column.around.rem_euclid(1192) >> 4;
-            let h = hash(block as u32 ^ 0x51AB);
-            let notch = i32::from(h >> 8 & 3 == 0 && column.around & 15 > 9) * 7;
-            column.skyline = (HORIZON - 14 - (h & 31) as i32 - notch) as i16;
-        }
-        self.hang(cam, light, (s, c));
-    }
-
-    fn ray(street: &impl Street, cam: Camera, dx: i32, dz: i32) -> Column {
-        let mut col = Column {
-            kerb: HORIZON as i16,
-            ..Column::default()
+    /// Starts a frame.
+    pub fn start(&mut self, plan: &impl Plan, cam: &Camera, light: &Light) {
+        let here = Column {
+            row: HEIGHT as i16,
+            x: cam.x.div_euclid(LOT) as i16,
+            z: cam.z.div_euclid(LOT) as i16,
+            at: 0,
+            wall: Wall::default(),
+            free: true,
         };
-        let side = if dx < 0 { -1 } else { 1 };
-        let out = dx.abs().max(1);
-        // From the eye to the plane `d` out from the street's middle, in
-        // floors a pixel.
-        let to = |d: Len| (((d - side * cam.x) as u32) << 18) / out as u32;
-        let along = |step: i32| cam.z + ((i64::from(step) * i64::from(dz)) >> 18) as i32;
-        let place = |w: &mut Wall, tall: Len| {
-            w.top = (HORIZON - rows(tall - cam.y, w.step)) as i16;
-            w.foot = (HORIZON + rows(cam.y, w.step)) as i16;
-        };
-        let kerb = to(KERB);
-        if kerb < FAR as u32 {
-            col.kerb = (HORIZON + rows(cam.y, kerb as i32)) as i16;
-        }
-        let step = to(FRONT);
-        // The side's albums are the even or the odd ones.
-        let odd = i32::from(side > 0);
-        let start = odd * (LOT / 2);
-        if step < FAR as u32 {
-            let z = along(step as i32) - start;
-            let (lot, u) = (z.div_euclid(LOT), z.rem_euclid(LOT));
-            let who = 2 * lot + odd;
-            if u < WIDE {
-                if let Some(a) = street.album(who) {
-                    col.near = Wall {
-                        what: What::Front,
-                        who,
-                        // Read from left to right on both sides.
-                        u: if side > 0 { WIDE - 1 - u } else { u },
-                        step: step as i32,
-                        ..Wall::default()
-                    };
-                    place(&mut col.near, roof(a.seed, a.height(), WIDE, u));
-                }
-            } else if dz != 0 {
-                // Into the alley: the next building's side, or the last's.
-                let (who, wall) = if dz > 0 {
-                    (who + 2, (lot + 1) * LOT + start)
-                } else {
-                    (who, lot * LOT + WIDE + start)
-                };
-                let step = ((i64::from(wall - cam.z) << 18) / i64::from(dz)) as i32;
-                let x = ((i64::from(step) * i64::from(out)) >> 18) as i32 + side * cam.x;
-                let u = x - FRONT;
-                if step > 0
-                    && step < FAR
-                    && (0..DEEP).contains(&u)
-                    && let Some(a) = street.album(who)
-                {
-                    col.near = Wall {
-                        what: What::Side,
-                        who,
-                        u,
-                        step,
-                        ..Wall::default()
-                    };
-                    let edge = roof(a.seed, a.height(), WIDE, 0);
-                    place(&mut col.near, edge);
-                }
-            }
-        }
-        let step = to(BEHIND);
-        if step < FAR as u32 {
-            let z = along(step as i32);
-            let lot = floors(14);
-            let (who, u) = (z.div_euclid(lot) * 2 + odd, z.rem_euclid(lot));
-            let seed = hash(who as u32 ^ 0x9E37);
-            if u < floors(13) {
-                col.behind = Wall {
-                    what: What::Behind,
-                    who,
-                    u,
-                    step: step as i32,
-                    ..Wall::default()
-                };
-                let tall = floors(14 + (seed & 15) as i32);
-                place(&mut col.behind, roof(seed, tall, floors(13), u));
-            }
-        }
-        col
+        self.columns = [here; WIDTH];
+        let turn = (sin(cam.yaw) >> 4, cos(cam.yaw) >> 4);
+        self.hang(plan, cam, light, turn);
     }
 
     /// Places the lamps and the cars.
-    fn hang(&mut self, cam: Camera, light: &Light, (s, c): (i32, i32)) {
+    fn hang(&mut self, plan: &impl Plan, cam: &Camera, light: &Light, (s, c): (i32, i32)) {
         let mut n = 0;
+        let middle = cam.avenue * LOT + LOT / 2;
+        let road = |z: Len| plan.road(cam.avenue, z.div_euclid(LOT));
         let mut put = |x: Len, y: Len, z: Len, size: Len, color: Rgb, post: bool| {
             let (rx, rz) = (x - cam.x, z - cam.z);
             let depth = (rx * s + rz * c) >> 10;
-            if depth < 300 || depth > floors(70) || n == GLOWS {
+            if depth < 300 || depth > cam.reach * 7 / 4 || n == GLOWS || !road(z) {
                 return;
             }
             let across = (rx * c - rz * s) >> 10;
@@ -421,18 +410,18 @@ impl View {
             if !(-30..270).contains(&px) {
                 return;
             }
-            let fade = 256 - depth * 256 / floors(76);
+            let fade = 256 - depth * 128 / cam.reach;
             self.glows[n] = Glow {
                 x: px as i16,
-                y: (HORIZON - (y - cam.y) * FOCAL / depth) as i16,
+                y: (cam.horizon - (y - cam.y) * FOCAL / depth) as i16,
                 r: (size * FOCAL / depth).clamp(1, 26) as i16,
                 color: pack(color.map(|v| (i32::from(v) * fade >> 8) as u8)),
                 post: if post {
-                    (HORIZON + cam.y * FOCAL / depth) as i16
+                    (cam.horizon + cam.y * FOCAL / depth) as i16
                 } else {
                     0
                 },
-                foot: (HORIZON + cam.y * FOCAL / depth) as i16,
+                foot: (cam.horizon + cam.y * FOCAL / depth) as i16,
             };
             n += 1;
         };
@@ -447,63 +436,55 @@ impl View {
                 let ahead = (z - cam.z) * way > 0;
                 let color = if ahead { [255, 30, 24] } else { [255, 240, 200] };
                 for wing in [-90, 90] {
-                    put(lane + wing, 170, z, 84, color, false);
+                    put(middle + lane + wing, 170, z, 84, color, false);
                 }
             }
         }
         // Lamps by the alleys.
         let first = (cam.z - floors(20)).div_euclid(LOT);
-        for k in first..first + 6 {
-            for (side, start) in [(-1, 0), (1, LOT / 2)] {
-                let z = k * LOT + WIDE + (LOT - WIDE) / 2 + start;
-                put(side * (KERB + 90), floors(5), z, 300, [255, 176, 92], true);
+        for k in first..first + 9 {
+            for side in [-1, 1] {
+                let z = k * LOT + WIDE + (LOT - WIDE) / 2;
+                let x = middle + side * (KERB + 90);
+                put(x, floors(5), z, 300, [255, 176, 92], true);
             }
         }
         self.lights = n;
     }
 
-    /// Fills columns `from..to` of the rows from `top` on, `stride` pixels a
-    /// row, whose first is column 0.
-    pub fn draw(
-        &self,
-        street: &impl Street,
-        light: &Light,
-        top: i32,
-        (from, to): (usize, usize),
-        out: &mut [u16],
-        stride: usize,
-    ) {
-        let rows = out.len() / stride;
+    /// Draws the strip of rows from `top` on: the lowest strip first.
+    pub fn draw(&mut self, plan: &impl Plan, cam: &Camera, light: &Light, top: i32, out: &mut [u16]) {
+        let rows = out.len() / WIDTH;
         debug_assert!(rows <= STRIP);
         let mut run = Run {
             out,
-            stride,
             x: 0,
             top,
             end: top + rows as i32,
+            cam,
             light,
             sky: [[0; 4]; STRIP],
             far: [[0; 2]; STRIP],
-            road: [[0; 3]; STRIP],
+            road: [[0; 2]; STRIP],
             slide: [0; STRIP],
-            coats: [Coat::NONE; 2],
+            coats: [Coat::NONE; COATS],
         };
         for k in 0..rows {
             run.line(k, top + k as i32);
         }
-        for (x, col) in self.columns.iter().enumerate().take(to).skip(from) {
+        for (x, col) in self.columns.iter_mut().enumerate() {
             run.x = x;
-            run.column(street, col);
+            run.column(plan, col);
         }
         let Run { end, out, .. } = run;
         for g in &self.glows[..self.lights] {
-            g.draw(top, end, (from, to), out, stride);
+            g.draw(top, end, (0, WIDTH), out, WIDTH);
         }
-        for (row, y) in out.chunks_mut(stride).zip(top..) {
+        for (row, y) in out.chunks_mut(WIDTH).zip(top..) {
             if y >= light.words {
                 // Half the light, by way of a few rows of three quarters.
                 let some = y < light.words + 8;
-                for p in &mut row[from..to] {
+                for p in row {
                     let half = *p >> 1 & 0x7BEF;
                     *p = if some { half + (half >> 1 & 0x7BEF) } else { half };
                 }
@@ -514,19 +495,8 @@ impl View {
 
 impl Album<'_> {
     fn height(&self) -> Len {
-        floors(i32::from(self.floors).max(12))
+        self.tall
     }
-}
-
-impl Wall {
-    const NONE: Wall = Wall {
-        what: What::Nothing,
-        who: 0,
-        u: 0,
-        step: 0,
-        top: 0,
-        foot: 0,
-    };
 }
 
 impl Sky {
@@ -560,29 +530,30 @@ impl Sky {
 /// A strip being drawn, a column at a time.
 struct Run<'o, 'l> {
     out: &'o mut [u16],
-    stride: usize,
     /// The column.
     x: usize,
     top: i32,
     end: i32,
+    cam: &'o Camera,
     light: &'o Light<'l>,
     /// Each row's sky, in the four columns of its dither.
     sky: [[u16; 4]; STRIP],
     /// The skyline and its windows.
     far: [[u16; 2]; STRIP],
-    /// The road, the pavement in the dark and by a building.
-    road: [[u16; 3]; STRIP],
+    /// The road, and the pavement.
+    road: [[u16; 2]; STRIP],
     /// How far the ripples slide each row of the road.
     slide: [i8; STRIP],
-    /// The last paint mixed for the first row and for the second: the
-    /// columns side by side mostly share it.
-    coats: [Coat; 2],
+    /// The last paints mixed: columns side by side mostly share them.
+    coats: [Coat; COATS],
 }
+
+const COATS: usize = 16;
 
 /// What a wall is painted with, its haze already in.
 #[derive(Clone, Copy)]
 struct Coat {
-    of: (What, i32, i32),
+    of: (What, Spot, i32),
     wall: u16,
     trim: u16,
     lamp: [u16; 2],
@@ -595,7 +566,7 @@ struct Coat {
 
 impl Coat {
     const NONE: Coat = Coat {
-        of: (What::Nothing, 0, 0),
+        of: (What::Flat, (0, 0), -1),
         wall: 0,
         trim: 0,
         lamp: [0; 2],
@@ -605,7 +576,7 @@ impl Coat {
         haze: 0,
     };
 
-    fn mix(of: (What, i32, i32), sky: &Sky, seed: u32, glow: Rgb) -> Coat {
+    fn mix(of: (What, Spot, i32), sky: &Sky, seed: u32, glow: Rgb) -> Coat {
         const STONE: [Rgb; 4] = [[70, 62, 78], [92, 70, 66], [58, 68, 84], [84, 80, 84]];
         const LAMPS: [[Rgb; 2]; 4] = [
             [[255, 206, 128], [214, 150, 84]],
@@ -615,7 +586,6 @@ impl Coat {
         ];
         let (what, _, far) = of;
         let far = 256 - ((256 - far) * (256 - far) >> 8);
-        let far = if what == What::Behind { far.max(90) } else { far };
         let shade = i32::from(sky.walls) * if what == What::Side { 5 } else { 8 } / 8;
         let stone = mix([0; 3], STONE[(seed >> 3 & 3) as usize], shade);
         let hazed = |c: Rgb| pack(mix(c, sky.haze, far));
@@ -743,20 +713,21 @@ const FRAME: Len = 60;
 impl Run<'_, '_> {
     /// Works out row `y`'s own colours.
     fn line(&mut self, k: usize, y: i32) {
-        let sky = &self.light.sky;
-        if y < HORIZON {
-            self.sky[k] = sky.row(y);
+        let (sky, horizon) = (&self.light.sky, self.cam.horizon);
+        if y < horizon {
+            // The sky as it is over a horizon at its usual place.
+            let up = y + HORIZON - horizon;
+            self.sky[k] = sky.row(up);
             // The haze lies thicker toward the ground.
-            let t = (y - (HORIZON - 52)).clamp(0, 52) * 3;
+            let t = (y - (horizon - 52)).clamp(0, 52) * 3;
             let base = mix(sky.haze, [0; 3], 110);
             self.far[k] = [base, [226, 170, 110]].map(|c| pack(mix(c, sky.haze, t)));
-        }
-        if y < HORIZON {
             return;
         }
         self.slide[k] = (hash((y as u32 >> 1) + (self.light.now >> 6 << 9)) & 7) as i8 - 3;
-        let t = (256 - (y - HORIZON) * 5).clamp(0, 220);
-        self.road[k] = [[14, 14, 22], [34, 32, 42], [54, 50, 62]].map(|c| pack(mix(c, sky.haze, t)));
+        let step = self.cam.y * 256 / (y - horizon).max(1);
+        let t = (step * 224 / self.cam.reach).clamp(0, 224);
+        self.road[k] = [[14, 14, 22], [54, 50, 62]].map(|c| pack(mix(c, sky.haze, t)));
     }
 
     /// The strip's pixels of rows `a..b`: the first row, its pixel, and how
@@ -766,7 +737,7 @@ impl Run<'_, '_> {
         let (a, b) = (a.max(self.top), b.min(self.end));
         (a < b).then(|| {
             let k = (a - self.top) as usize;
-            (a, k * self.stride + self.x, (b - a) as usize)
+            (a, k * WIDTH + self.x, (b - a) as usize)
         })
     }
 
@@ -774,114 +745,315 @@ impl Run<'_, '_> {
     #[inline]
     fn fill(&mut self, a: i32, b: i32, c: u16) {
         if let Some((_, at, n)) = self.part(a, b) {
-            for p in self.out[at..].iter_mut().step_by(self.stride).take(n) {
+            for p in self.out[at..].iter_mut().step_by(WIDTH).take(n) {
                 *p = c;
             }
         }
     }
 
-    fn column(&mut self, street: &impl Street, col: &Column) {
-        let near = (col.near.what != What::Nothing).then_some(&col.near);
-        let behind = (col.behind.what != What::Nothing).then_some(&col.behind);
-        let near_top = near.map_or(HORIZON, |w| i32::from(w.top));
-        let behind_top = behind.map_or(HORIZON, |w| i32::from(w.top)).min(near_top);
-        let line = i32::from(col.skyline).min(behind_top);
+    fn column(&mut self, plan: &impl Plan, col: &mut Column) {
+        let ray = Ray::new(self.cam, self.x);
+        while i32::from(col.row) > self.top {
+            if col.free {
+                if !self.next(plan, col, &ray) {
+                    let row = i32::from(col.row);
+                    self.beyond(row);
+                    col.row = self.top as i16;
+                    // The rest of the column is sky as well.
+                    col.at = i32::MAX;
+                    return;
+                }
+                col.free = false;
+            }
+            let w = col.wall;
+            let limit = i32::from(col.row);
+            let done = match w.what {
+                What::Front | What::Side => self.building(plan, &w, limit, &ray),
+                _ => {
+                    let from = i32::from(w.top);
+                    self.flat(plan, &w, from, limit);
+                    from
+                }
+            };
+            if done < self.top {
+                return;
+            }
+            col.row = done.min(limit) as i16;
+            col.free = true;
+        }
+    }
+
+    /// Goes on over the plan to the next thing to paint. False where the
+    /// haze has all.
+    fn next(&self, plan: &impl Plan, col: &mut Column, ray: &Ray) -> bool {
+        let cam = self.cam;
+        let high = cam.y > floors(14);
+        let eye = [cam.x, cam.z];
+        while col.at < cam.reach {
+            let spot = (col.x, col.z);
+            let lot = [i32::from(col.x) * LOT, i32::from(col.z) * LOT];
+            // Where the ray leaves the lot.
+            let edge = |i: usize| {
+                let far = lot[i] + if ray.d[i] < 0 { 0 } else { LOT };
+                ray.to(i, far - eye[i])
+            };
+            let (ex, ez) = (edge(0), edge(1));
+            let (into, out) = (col.at, ex.min(ez));
+            if ex < ez {
+                col.x += if ray.d[0] < 0 { -1 } else { 1 };
+            } else {
+                col.z += if ray.d[1] < 0 { -1 } else { 1 };
+            }
+            col.at = out.max(into);
+            let foot = |step: i32| (cam.horizon + rows(cam.y, step)) as i16;
+            let (a, stands) = match plan.lot(i32::from(spot.0), i32::from(spot.1)) {
+                Lot::Building(a, stands) => (a, stands),
+                // On the street the ground is painted with what stands on it.
+                _ if !high => continue,
+                l => {
+                    let what = match l {
+                        Lot::Avenue(_) => What::Lane,
+                        Lot::Water => What::Pool,
+                        _ => What::Flat,
+                    };
+                    let top = foot(out);
+                    if i32::from(top) >= i32::from(col.row) {
+                        continue;
+                    }
+                    col.wall = Wall {
+                        what,
+                        spot,
+                        top,
+                        foot: foot(into),
+                        ..Wall::default()
+                    };
+                    return true;
+                }
+            };
+            // The building's walls, and where the ray crosses them.
+            let west = match stands {
+                Stands::Left => LOT - WIDE,
+                Stands::Right => 0,
+                Stands::Among => (LOT - WIDE) / 2,
+            };
+            let low = [lot[0] + west, lot[1]];
+            let cross = |i: usize| {
+                let (a, b) = (low[i] - eye[i], low[i] + WIDE - eye[i]);
+                if ray.d[i] < 0 {
+                    (ray.to(i, b), ray.to(i, a))
+                } else {
+                    (ray.to(i, a), ray.to(i, b))
+                }
+            };
+            let ((ax, bx), (az, bz)) = (cross(0), cross(1));
+            let (step, leaves) = (ax.max(az), bx.min(bz));
+            if step >= leaves || step < 24 {
+                continue;
+            }
+            // Which wall, and how far along it.
+            let across = ax > az;
+            let i = usize::from(across);
+            let along = (ray.at(i, step) + eye[i] - low[i]).clamp(0, WIDE - 1);
+            // Left to right as the eye has it.
+            let u = if (ray.d[1 - i] < 0) == across { along } else { WIDE - 1 - along };
+            let front = across && (stands == Stands::Left) == (ray.d[0] < 0) && stands != Stands::Among;
+            // From above, the walls to the eye carry the covers too.
+            let tall = if a.tall < floors(9) { a.tall } else { roof(a.seed, a.tall, WIDE, along) };
+            let top = cam.horizon - rows(tall - cam.y, step);
+            let back = if tall < cam.y { cam.horizon - rows(tall - cam.y, leaves) } else { top };
+            if top.min(back) >= i32::from(col.row) {
+                continue;
+            }
+            let kerb = if front {
+                ray.to(0, if ray.d[0] < 0 { FRONT - KERB } else { KERB - FRONT }).abs()
+            } else {
+                0
+            };
+            col.wall = Wall {
+                what: if front { What::Front } else { What::Side },
+                spot,
+                u,
+                step,
+                back: back as i16,
+                top: top as i16,
+                foot: foot(step),
+                kerb: if front { foot((step - kerb).max(1)) } else { foot(step) },
+            };
+            return true;
+        }
+        false
+    }
+
+    /// A building and the ground before it, above row `limit`. The row
+    /// they reach up to.
+    fn building(&mut self, plan: &impl Plan, w: &Wall, limit: i32, ray: &Ray) -> i32 {
+        let (foot, kerb) = (i32::from(w.foot), i32::from(w.kerb));
+        let face = self.face(plan, w);
+        if self.end > foot && foot < limit {
+            self.ground(foot, kerb.min(limit), 1);
+            if w.what == What::Front {
+                self.fill(kerb, (kerb + 2).min(limit), pack([96, 90, 104]));
+            }
+            if w.what == What::Front && self.cam.y < floors(14) {
+                self.wet(&face, w, kerb + 2, limit);
+            } else {
+                self.ground(kerb + 2, limit, 0);
+            }
+        }
+        self.wall(&face, w, foot.min(limit));
+        let (back, top) = (i32::from(w.back), i32::from(w.top));
+        if back < top {
+            self.top(plan, &face, w, back, top.min(limit), ray);
+        }
+        back.min(top)
+    }
+
+    /// The roof between rows `a..b`, with the cover on it.
+    fn top(&mut self, plan: &impl Plan, f: &Face, w: &Wall, a: i32, b: i32, ray: &Ray) {
+        let Some((y, at, n)) = self.part(a, b) else {
+            return;
+        };
+        let Lot::Building(album, stands) = plan.lot(i32::from(w.spot.0), i32::from(w.spot.1)) else {
+            return;
+        };
+        let cam = self.cam;
+        let over = (i32::from(w.top) - cam.horizon) * w.step >> 8;
+        let west = match stands {
+            Stands::Left => LOT - WIDE,
+            Stands::Right => 0,
+            Stands::Among => (LOT - WIDE) / 2,
+        };
+        let (x0, z0) = (
+            i32::from(w.spot.0) * LOT + west + COVER_IN - cam.x,
+            i32::from(w.spot.1) * LOT + COVER_IN - cam.z,
+        );
+        for (p, y) in self.out[at..].iter_mut().step_by(WIDTH).take(n).zip(y..) {
+            *p = f.coat.dark;
+            let Some((tile, across)) = album.cover else {
+                continue;
+            };
+            let step = over * 256 / (y - cam.horizon).max(1);
+            let (u, v) = (ray.at(0, step) - x0, ray.at(1, step) - z0);
+            *p = f.coat.trim;
+            if (0..COVER).contains(&u) && (0..COVER).contains(&v) {
+                let side = across as i32 * 4;
+                let (tx, ty) = ((u * side / COVER) as usize, (side - 1 - v * side / COVER) as usize);
+                let b = &tile[(ty / 4 * across + tx / 4) * 8..][..8];
+                let four = neo_core::tile::colours_of(b);
+                let c = four[usize::from(b[4 + ty % 4]) >> (2 * (tx % 4)) & 3];
+                *p = lit(c, f.coat.keep, f.coat.haze);
+            }
+        }
+    }
+
+    /// Ground seen from above, of one lot.
+    fn flat(&mut self, plan: &impl Plan, w: &Wall, a: i32, b: i32) {
+        let Some((y, at, n)) = self.part(a, b) else {
+            return;
+        };
+        let k = (y - self.top) as usize;
+        let light = match plan.lot(i32::from(w.spot.0), i32::from(w.spot.1)) {
+            Lot::Avenue(glow) => pack(mix([0; 3], glow, 120)),
+            Lot::Water => pack([4, 14, 30]),
+            _ => 0,
+        };
+        let to = self.out[at..].iter_mut().step_by(WIDTH);
+        for ((p, two), k) in to.zip(&self.road[k..k + n]).zip(k..) {
+            *p = if light == 0 { two[0] } else { add(two[0], light) };
+            if w.what == What::Pool
+                && hash((self.x as u32 >> 1) ^ (k as u32 + self.top as u32) << 9 ^ self.light.now >> 8 << 20) & 63 == 0
+            {
+                *p = add(*p, pack([70, 80, 110]));
+            }
+        }
+    }
+
+    /// Past the last of the city: ground to the horizon, and the sky.
+    fn beyond(&mut self, row: i32) {
+        let horizon = self.cam.horizon;
+        self.ground(horizon, row, 0);
+        // Angles near enough: 65,536 / (2 pi FOCAL) a pixel.
+        let around = (self.cam.yaw & 0xFFFF) / 55 + self.x as i32;
+        let h = hash((around.rem_euclid(1192) >> 4) as u32 ^ 0x51AB);
+        let notch = i32::from(h >> 8 & 3 == 0 && around & 15 > 9) * 7;
+        let line = (horizon - 14 - (h & 31) as i32 - notch).min(row);
         if let Some((y, at, n)) = self.part(0, line) {
             let x = self.x & 3;
             let k = (y - self.top) as usize;
-            let to = self.out[at..].iter_mut().step_by(self.stride);
+            let to = self.out[at..].iter_mut().step_by(WIDTH);
             for (p, four) in to.zip(&self.sky[k..k + n]) {
                 *p = four[x];
             }
             if self.light.sky.stars {
-                let h = hash(col.around as u32 ^ 0x77);
-                let star = (h & 255) as i32;
+                let h = hash(around as u32 ^ 0x77);
+                let star = (h & 255) as i32 + horizon - HORIZON;
                 if h >> 8 & 7 == 0 && star >= y && star < y + n as i32 {
                     let v = 90 + (h >> 11 & 127) as u8;
-                    let at = (star - self.top) as usize * self.stride + self.x;
+                    let at = (star - self.top) as usize * WIDTH + self.x;
                     self.out[at] = pack([v, v, v.saturating_add(30)]);
                 }
             }
         }
-        if let Some((y, at, n)) = self.part(line, behind_top.min(HORIZON)) {
+        if let Some((y, at, n)) = self.part(line, row.min(horizon)) {
             let some = u32::from(self.light.sky.windows) / 2;
             let k = (y - self.top) as usize;
-            let odd = col.around & 1 != 0;
-            let to = self.out[at..].iter_mut().step_by(self.stride);
+            let odd = around & 1 != 0;
+            let to = self.out[at..].iter_mut().step_by(WIDTH);
             for ((p, two), y) in to.zip(&self.far[k..k + n]).zip(y..) {
+                let up = (y - horizon) as u32;
                 let lamp = !odd
-                    && y & 1 == 0
-                    && hash((col.around >> 1) as u32 ^ (y as u32 >> 1) << 12) & 255 < some;
+                    && up & 1 == 0
+                    && hash((around >> 1) as u32 ^ (up >> 1) << 12) & 255 < some;
                 *p = two[usize::from(lamp)];
             }
         }
-        if let Some(w) = behind
-            && self.part(behind_top, near_top.min(i32::from(w.foot))).is_some()
-        {
-            let face = self.face(street, w);
-            self.wall(&face, w, near_top.min(i32::from(w.foot)));
-        }
-        let foot = near.or(behind).map_or(HORIZON, |w| i32::from(w.foot)).max(HORIZON);
-        let kerb = i32::from(col.kerb).max(foot);
-        if self.end > foot {
-            let paved = if near.is_some() { 2 } else { 1 };
-            self.ground(foot, kerb, paved);
-            self.fill(kerb, kerb + 2, pack([96, 90, 104]));
-        }
-        let Some(w) = near else {
-            self.ground(kerb + 2, HEIGHT, 0);
-            return;
-        };
-        let face = self.face(street, w);
-        self.wall(&face, w, foot);
-        self.wet(&face, w, kerb + 2);
     }
 
     fn ground(&mut self, a: i32, b: i32, which: usize) {
         if let Some((y, at, n)) = self.part(a, b) {
             let k = (y - self.top) as usize;
-            let to = self.out[at..].iter_mut().step_by(self.stride);
-            for (p, three) in to.zip(&self.road[k..k + n]) {
-                *p = three[which];
+            let to = self.out[at..].iter_mut().step_by(WIDTH);
+            for (p, two) in to.zip(&self.road[k..k + n]) {
+                *p = two[which];
             }
         }
     }
 
-    fn face<'a>(&mut self, street: &'a impl Street, w: &Wall) -> Face<'a> {
-        let album = match w.what {
-            What::Behind => None,
-            _ => street.album(w.who),
+    fn face<'a>(&mut self, plan: &'a impl Plan, w: &Wall) -> Face<'a> {
+        let album = match plan.lot(i32::from(w.spot.0), i32::from(w.spot.1)) {
+            Lot::Building(a, _) => a,
+            _ => Album::default(),
         };
-        let seed = album.map_or_else(|| hash(w.who as u32 ^ 0x9E37), |a| a.seed);
         // 32 steps of haze.
-        let of = (w.what, w.who, (w.step * 32 / FAR).min(32) * 8);
-        let last = &mut self.coats[usize::from(w.what == What::Behind)];
+        let of = (w.what, w.spot, (w.step * 32 / self.cam.reach).min(32) * 8);
+        let last = (w.spot.0 as usize * 2 + w.spot.1 as usize * 6 + usize::from(w.what == What::Side))
+            % COATS;
+        let last = &mut self.coats[last];
         if last.of != of {
-            let glow = album.map_or([120, 90, 160], |a| a.glow);
-            *last = Coat::mix(of, &self.light.sky, seed, glow);
+            *last = Coat::mix(of, &self.light.sky, album.seed, album.glow);
         }
         let front = w.what == What::Front;
         let bars = self.light.levels;
-        let lit_to = if front && [Some(w.who), Some(ALL)].contains(&self.light.playing) && !bars.is_empty() {
+        let lit_to = if front && [Some(w.spot), Some(ALL)].contains(&self.light.playing) && !bars.is_empty() {
             let i = ((w.u >> 8) as usize * bars.len() / 10).min(bars.len() - 1);
-            let tall = album.map_or(0, |a| a.height()) / 256;
+            let tall = album.height() / 256;
             FIRST + i32::from(bars[i]) * (tall - FIRST) / 256
         } else {
             0
         };
         Face {
             coat: *last,
-            seed,
+            seed: album.seed,
             front,
             cover: album
-                .and_then(|a| a.cover)
+                .cover
                 .filter(|_| front && (COVER_IN..COVER_IN + COVER).contains(&w.u)),
             u: w.u,
             lit_to,
             names: self
                 .light
                 .names
-                .filter(|&(who, _)| front && who == w.who)
+                .filter(|&(who, _)| front && who == w.spot)
                 .map(|(_, at)| at >> 8),
             roof: (i32::from(w.foot) - i32::from(w.top)) * w.step >> 8,
         }
@@ -931,7 +1103,7 @@ impl Run<'_, '_> {
         let step = (side << 16) / (b - a);
         let mut v = (y - a) * step + step / 2;
         let (mut block, mut four) = (i32::MAX, [0; 4]);
-        for p in self.out[at..].iter_mut().step_by(self.stride).take(n) {
+        for p in self.out[at..].iter_mut().step_by(WIDTH).take(n) {
             if v >> 18 != block {
                 block = v >> 18;
                 four = f.block(cover, tx, block as usize * 4, f.coat.keep);
@@ -957,7 +1129,7 @@ impl Run<'_, '_> {
         let mut h = ((i32::from(w.foot) - y) * w.step) as u32 >> less;
         let step = w.step as u32 >> less;
         let (mut floor, mut lamp) = (u32::MAX, 0);
-        for p in self.out[at..].iter_mut().step_by(self.stride).take(n) {
+        for p in self.out[at..].iter_mut().step_by(WIDTH).take(n) {
             if h >> 16 != floor {
                 floor = h >> 16;
                 lamp = f.window(floor as i32, windows, haze);
@@ -970,10 +1142,10 @@ impl Run<'_, '_> {
 
     /// The road from row `a` down, with the wall's picture in it: two rows
     /// at a time, each pair slid a little by the ripples.
-    fn wet(&mut self, f: &Face, w: &Wall, a: i32) {
+    fn wet(&mut self, f: &Face, w: &Wall, a: i32, limit: i32) {
         let foot = i32::from(w.foot);
-        let dry = (2 * foot - i32::from(w.top)).min(HEIGHT);
-        self.ground(dry.max(a), HEIGHT, 0);
+        let dry = (2 * foot - i32::from(w.top)).min(limit);
+        self.ground(dry.max(a), limit, 0);
         let Some((y, mut at, n)) = self.part(a, dry) else {
             return;
         };
@@ -996,7 +1168,7 @@ impl Run<'_, '_> {
             for _ in 0..rows {
                 let k = (y - self.top) as usize;
                 self.out[at] = if c == 0 { self.road[k][0] } else { add(self.road[k][0], c) };
-                at += self.stride;
+                at += WIDTH;
                 y += 1;
             }
         }
