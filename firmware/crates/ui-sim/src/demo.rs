@@ -285,8 +285,9 @@ pub struct Sim {
     listed: Vec<Item>,
     /// The tracks [`Sim::counts`] counted last, and its answer.
     counted: std::cell::Cell<(usize, [u16; 4])>,
-    /// The track of the play order the queue was put after; Next goes
-    /// back to the order after it once the queue is played.
+    /// What plays in turn, the list a track was chosen in, and the place in it
+    /// of the track that plays or that a queued one followed.
+    pub order: Vec<usize>,
     pub base: usize,
     /// Each cover as the album grid's tile, and the tiles of the rows
     /// browsed, when those are albums.
@@ -575,6 +576,7 @@ impl Sim {
             queue: Vec::new(),
             listed: Vec::new(),
             counted: Default::default(),
+            order: Vec::new(),
             base: 0,
             auto: None,
             tags: None,
@@ -814,13 +816,13 @@ impl Sim {
             })
             .collect();
         // The queue, then the rest in turn.
-        let after = self.playing.map_or(self.tracks.len(), |_| self.base + 1);
+        let rest = self.order.get(self.base + 1..).unwrap_or(&[]);
+        let rest = rest.iter().filter(|_| self.playing.is_some());
         self.queued = self
             .queue
             .iter()
-            .copied()
-            .chain(after..self.tracks.len())
-            .map(|t| Entry {
+            .chain(rest)
+            .map(|&t| Entry {
                 kind: EntryKind::Track,
                 file_name: self.tracks[t].file,
                 title: self.tracks[t].title,
@@ -945,7 +947,11 @@ impl Sim {
         };
         self.elapsed_ms += ms;
         if self.elapsed_ms >= self.tracks[t].duration_ms {
-            self.apply(Command::Next);
+            if self.settings.play_mode == PlayMode::One {
+                self.elapsed_ms = 0;
+            } else {
+                self.apply(Command::Next);
+            }
         }
     }
 
@@ -974,7 +980,12 @@ impl Sim {
                 let it = items.get(i)?;
                 match it.kind {
                     EntryKind::Track => {
-                        self.base = it.target;
+                        let tracks = |r: &[Item]| -> Vec<usize> {
+                            let r = r.iter().filter(|it| it.kind == EntryKind::Track);
+                            r.map(|it| it.target).collect()
+                        };
+                        self.order = tracks(&items);
+                        self.base = tracks(&items[..i]).len();
                         self.playing = Some(it.target);
                         self.paused = false;
                         self.elapsed_ms = 0;
@@ -1031,20 +1042,23 @@ impl Sim {
             Command::TogglePause => self.paused = !self.paused,
             Command::Next | Command::Prev => {
                 if let Some(p) = self.playing {
-                    let n = self.tracks.len();
-                    self.playing = Some(match cmd {
-                        Command::Next if !self.queue.is_empty() => self.queue.remove(0),
+                    let n = self.order.len();
+                    let round = s.play_mode != PlayMode::Once;
+                    self.playing = match cmd {
+                        Command::Next if !self.queue.is_empty() => Some(self.queue.remove(0)),
+                        // The last track ends the list, unless it repeats.
+                        Command::Next if self.base + 1 >= n && !round => None,
                         Command::Next => {
                             self.base = (self.base + 1) % n;
-                            self.base
+                            Some(self.order[self.base])
                         }
                         // Back from a queued track to the one it followed.
-                        _ if p != self.base => self.base,
+                        _ if p != self.order[self.base] => Some(self.order[self.base]),
                         _ => {
-                            self.base = (self.base + n - 1) % n;
-                            self.base
+                            self.base = self.base.saturating_sub(1);
+                            Some(self.order[self.base])
                         }
-                    });
+                    };
                     self.elapsed_ms = 0;
                 }
             }
@@ -1073,8 +1087,8 @@ impl Sim {
                 let track = if queued {
                     self.queue.remove(i)
                 } else {
-                    self.base = (self.base + 1 + i - self.queue.len()).min(self.tracks.len() - 1);
-                    self.base
+                    self.base = (self.base + 1 + i - self.queue.len()).min(self.order.len() - 1);
+                    self.order[self.base]
                 };
                 (self.playing, self.paused, self.elapsed_ms) = (Some(track), false, 0);
             }
@@ -1112,6 +1126,7 @@ impl Sim {
             Command::SetPlayMode(m) => s.play_mode = m,
             Command::ShuffleAll => {
                 s.play_mode = PlayMode::Shuffle;
+                self.order = (0..self.tracks.len()).collect();
                 (self.base, self.playing) = (0, Some(0));
                 (self.paused, self.elapsed_ms) = (false, 0);
             }
