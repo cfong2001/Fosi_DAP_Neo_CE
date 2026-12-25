@@ -265,7 +265,12 @@ impl Page {
         let safe = |s: &str| s.replace(['/', '|'], "-");
         for t in &self.card.songs {
             let (artist, album) = (&self.card.artists[t.artist], &self.card.albums[t.album].0);
-            let path = format!("Music/{}/{}/{}.mp3", safe(artist), safe(album), safe(&t.title));
+            let path = format!(
+                "Music/{}/{}/{}.mp3",
+                safe(artist),
+                safe(album),
+                safe(&t.title)
+            );
             sim.add_track(
                 &path,
                 demo::Track {

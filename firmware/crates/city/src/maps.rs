@@ -54,12 +54,12 @@ impl Maps {
     pub fn aim(&mut self, plan: &Plan, eye: &Eye, lots: &mut [Lot]) {
         let mut lots = split(lots);
         if !self.set {
-            while eye.y / LOT >> self.scale > HIGH && self.scale < SCALES {
+            while (eye.y / LOT) >> self.scale > HIGH && self.scale < SCALES {
                 self.scale += 1;
             }
         }
         while self.set {
-            let high = eye.y / LOT >> self.scale;
+            let high = (eye.y / LOT) >> self.scale;
             if high > HIGH && self.scale < SCALES {
                 self.coarser(plan, &mut lots);
             } else if high < LOW && self.scale > 0 {
@@ -69,10 +69,10 @@ impl Maps {
             }
         }
         // It sees ahead: more so from higher up.
-        let units = |v: i32| v / LOT >> self.scale;
+        let units = |v: i32| (v / LOT) >> self.scale;
         let ahead = 26 + (units(eye.y) >> 1);
-        let x = units(eye.x) + (ahead * sin(eye.yaw) >> 14);
-        let z = units(eye.z) + (ahead * cos(eye.yaw) >> 14);
+        let x = units(eye.x) + ((ahead * sin(eye.yaw)) >> 14);
+        let z = units(eye.z) + ((ahead * cos(eye.yaw)) >> 14);
         self.eye = (x, z);
         for g in (0..GRIDS).rev() {
             let side = TILE << g;
@@ -105,11 +105,11 @@ impl Maps {
 
     /// The place at `spot` has changed on the card.
     pub fn stale_at(&mut self, spot: Spot) {
-        for g in 0..GRIDS {
+        for (g, side) in TILES.into_iter().enumerate() {
             let half = self.scale + g as u32 + TILE.trailing_zeros();
             let x = (i32::from(spot.0) >> half) - self.from[g].0;
             let z = (i32::from(spot.1) >> half) - self.from[g].1;
-            if (0..TILES[g]).contains(&x) && (0..TILES[g]).contains(&z) {
+            if (0..side).contains(&x) && (0..side).contains(&z) {
                 self.have[g] &= !bit(g, x, z);
             }
         }
@@ -260,28 +260,39 @@ impl Maps {
             let Some((g, x, z)) = self.missing() else {
                 return true;
             };
-            // Tiles in a row follow each other on the card.
-            let lacks = |x: i32| x < TILES[g] && self.have[g] & bit(g, x, z) == 0;
-            let mut from = x;
-            while from > 0 && lacks(from - 1) && x - from + 1 < room {
-                from -= 1;
-            }
-            let mut to = x + 1;
-            while to - from < room && lacks(to) {
-                to += 1;
+            // Four next to each other follow each other on the card: those of
+            // them still missing, and what is between.
+            let level = self.scale as usize + g;
+            let (wx, wz) = (self.from[g].0 + x, self.from[g].1 + z);
+            let four = [0, 1, 2, 3].map(|k| ((wx & !1) + (k & 1), (wz & !1) + (k >> 1)));
+            let mine = (wx & 1) + 2 * (wz & 1);
+            let lacks = |k: i32| {
+                let (x, z) = four[k as usize];
+                let (x, z) = (x - self.from[g].0, z - self.from[g].1);
+                let there = (0..TILES[g]).contains(&x) && (0..TILES[g]).contains(&z);
+                (there && self.have[g] & bit(g, x, z) == 0).then_some((x, z))
+            };
+            let (mut from, mut to) = (mine, mine + 1);
+            for k in 0..4 {
+                if lacks(k).is_some() && to.max(k + 1) - from.min(k) <= room {
+                    (from, to) = (from.min(k), to.max(k + 1));
+                }
             }
             let n = (to - from) as usize;
-            let level = self.scale as usize + g;
-            let (wx, wz) = (self.from[g].0 + from, self.from[g].1 + z);
-            let Some(sector) = plan.tile(level, wx, wz) else {
+            let (fx, fz) = four[from as usize];
+            let Some(sector) = plan.tile(level, fx, fz) else {
                 return false;
             };
             if !disk.read(sector, &mut buffer[..512 * n]) {
                 return false;
             }
             let wide = (TILES[g] * TILE) as usize;
-            for (k, b) in buffer[..512 * n].chunks_exact(512).enumerate() {
-                let x = from + k as i32;
+            let read = [0, 1, 2, 3].map(|k| lacks(k).filter(|_| (from..to).contains(&k)));
+            for (k, tile) in read.into_iter().enumerate() {
+                let Some((x, z)) = tile else {
+                    continue;
+                };
+                let b = &buffer[512 * (k - from as usize)..][..512];
                 let at = (z * TILE) as usize * wide + (x * TILE) as usize;
                 for (row, b) in b.chunks_exact(32).enumerate() {
                     let to = &mut lots[g][at + row * wide..][..16];
@@ -347,18 +358,18 @@ impl Maps {
         };
         let top = GRIDS - 1;
         let half = self.scale as usize + top;
-        let low = |v: i32| (v * TILE << top).max(0);
+        let low = |v: i32| ((v * TILE) << top).max(0);
         let high = |v: i32, most: i32| {
-            let most = (most + (1 << half) - 1 >> half) << top;
-            ((v + TILES[top]) * TILE << top).min(most)
+            let most = ((most + (1 << half) - 1) >> half) << top;
+            (((v + TILES[top]) * TILE) << top).min(most)
         };
         City {
             scale: self.scale,
             grids: [grid(0, a), grid(1, b), grid(2, c)],
             low: (low(self.from[top].0), low(self.from[top].1)),
             high: (
-                high(self.from[top].0, plan.wide),
-                high(self.from[top].1, plan.long),
+                high(self.from[top].0, plan.side()),
+                high(self.from[top].1, plan.side()),
             ),
             rise,
             most: Lot::MOST,

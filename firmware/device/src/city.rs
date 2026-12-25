@@ -172,6 +172,13 @@ impl Disk for Lib<'_> {
     fn write(&mut self, sector: u32, block: &[u8; 512]) -> bool {
         library::write_map(self.map + 512 * u64::from(sector), block)
     }
+
+    fn put(&mut self, sector: u32, words: &[u16]) -> bool {
+        // SAFETY: the same bytes; the core has a word's lower one first, as
+        // the card does.
+        let bytes = unsafe { core::slice::from_raw_parts(words.as_ptr().cast(), 2 * words.len()) };
+        library::write_map(self.map + 512 * u64::from(sector), bytes)
+    }
 }
 
 impl Source for Lib<'_> {

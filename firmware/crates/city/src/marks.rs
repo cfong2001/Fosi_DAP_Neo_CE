@@ -205,10 +205,10 @@ mod tests {
 
     #[test]
     fn every_drawing_is_whole() {
-        for mark in 0..LANDMARKS {
+        for (mark, name) in NAMES.iter().enumerate() {
             let s = shape(mark);
-            assert_eq!(s.rows.len() as i32 % s.wide, 0, "{}", NAMES[mark]);
-            assert!(!s.rows.contains(&b' '), "{}", NAMES[mark]);
+            assert_eq!(s.rows.len() as i32 % s.wide, 0, "{name}");
+            assert!(!s.rows.contains(&b' '), "{name}");
         }
     }
 }
