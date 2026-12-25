@@ -17,8 +17,9 @@
 //! Six overlays share the work. "land" opens the map, and builds it with
 //! "streets" and "map". "town"
 //! has the keys, the next song and the eye's way over the map, and "city"
-//! draws what the eye sees: a frame takes these two in turn. "capital" puts
-//! up the buildings that show the settings, where one sees them.
+//! draws what the eye sees: a frame takes these two in turn, and between them
+//! "light", which has the colours and the sky ready. "capital" puts up the
+//! buildings that show the settings, where one sees them.
 
 use core::mem::MaybeUninit;
 
@@ -670,6 +671,34 @@ fn shuffle(seed: u32) -> Option<usize> {
     town::shuffle(&mut lib, plan, head, seed, scratch, out)
 }
 
+struct LightTable {
+    start: fn(),
+}
+
+crate::overlay! {
+    /// The colours of a frame, its sky, and what hangs in it.
+    static LIGHT: LightTable = "light", LightTable { start: light };
+}
+
+/// Has the plate ready for the frame that follows.
+fn light() {
+    let (before, here) = parts();
+    let (lots, plate) = before.split_at_mut(PLATE_AT);
+    // SAFETY: called in `Stage::Town` alone; LOTS lots and a `Plate` of any
+    // value.
+    let (lots, plate, what) = unsafe {
+        (
+            core::slice::from_raw_parts(lots.as_ptr().cast::<Lot>(), LOTS),
+            &mut *plate.as_mut_ptr().cast::<Plate>(),
+            here.what.assume_init_ref(),
+        )
+    };
+    if let What::Town(town) = what {
+        let seen = town.scene(lots);
+        plate.start(&seen.0, &seen.1, &seen.2);
+    }
+}
+
 struct CityTable {
     frame: Frame,
 }
@@ -703,8 +732,8 @@ fn frame<'a>(
 ) -> bool {
     let (before, here) = parts();
     let (lots, plate) = before.split_at_mut(PLATE_AT);
-    // SAFETY: LOTS lots of any value, a `Plate` that `start` fills before it
-    // is read, both aligned (above); WORK is free, as no cover decodes while
+    // SAFETY: LOTS lots of any value, a `Plate` that [`light`] filled before
+    // this, both aligned (above); WORK is free, as no cover decodes while
     // the city has COVER, and the last frame's strips have gone.
     let (lots, plate, work) = unsafe {
         (
@@ -719,11 +748,10 @@ fn frame<'a>(
         Some(What::Town(town)) => {
             let town = &*town;
             let seen = town.scene(lots);
-            plate.start(&seen.0, &seen.1, &seen.2);
             // Its string would leave with the overlay the other words are of.
             if town.says(now) {
                 scene.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
-                line(scene, 12, Label::Str(town::EMPTY), Face::Body, BRIGHT);
+                centred(scene, 12, Label::Str(town::EMPTY), Face::Body, BRIGHT);
             }
             Some(seen)
         }
@@ -733,14 +761,14 @@ fn frame<'a>(
                 _ => 0,
             };
             scene.push(Rect::SCREEN, Paint::Fill(0));
-            line(
+            centred(
                 scene,
                 132,
                 Label::Str("Building your city"),
                 Face::Body,
                 0xFFFF,
             );
-            line(
+            centred(
                 scene,
                 182,
                 Label::Str("Once for this card"),
@@ -845,7 +873,9 @@ fn send(
     panel.send(bus, left as u16, 0, COLS as u16, ROWS as u16, address);
 }
 
-fn line<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color: u16) {
+/// A line of words in the middle. Two overlays have it, each its own.
+#[inline(always)]
+fn centred<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color: u16) {
     scene.push(
         Rect::new(12, y, 216, 22),
         Paint::Text {
@@ -856,6 +886,12 @@ fn line<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color: u
             overflow: Overflow::Ellipsis,
         },
     );
+}
+
+/// "town" has this one.
+#[inline(never)]
+fn line<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color: u16) {
+    centred(scene, y, text, face, color);
 }
 
 /// Greys of the words.
@@ -1125,6 +1161,7 @@ pub fn paint<'a>(
                 _ => break,
             }
         }
+        LIGHT.call(|t| (t.start)());
     }
     let drawn = CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready));
     #[cfg(neo_hand)]

@@ -358,6 +358,7 @@ pub const fn grown(count: usize) -> (&'static str, i32) {
 }
 
 /// The floors of a village's tower for a song that looks like `look`.
+#[inline(always)]
 pub fn floors(look: Lot, count: usize) -> i32 {
     let tall = 8 + (look.seed() % 7) as i32 + look.floors();
     tall.min(Lot::MOST) * grown(count).1 / 256

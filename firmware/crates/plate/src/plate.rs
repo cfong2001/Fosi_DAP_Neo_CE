@@ -9,7 +9,7 @@
 //! is: a column is walked once, nothing of it is held, and no tile needs
 //! another, so they can be drawn in any order and by either core.
 
-use crate::column::column;
+use crate::column::{Edge, column, smooth};
 use crate::sky::Sky;
 use crate::{
     Angle, COLS, FOCAL, HEIGHT, Rgb, WIDTH, Wide, add, add_two, cos, faint, mix, pack, sin, spread,
@@ -461,6 +461,8 @@ pub struct Shine<'a> {
     pub beams: &'a [(Spot, u8)],
     /// The roads' lights, in eighths of a lot.
     pub run: u32,
+    /// The moment, in ms, for the sea.
+    pub time: u32,
     /// How much of 256 of the line from the last song is there.
     pub line: i32,
     /// From this row on it is dimmed, for words.
@@ -795,13 +797,19 @@ impl Plate {
     #[inline(never)]
     pub fn draw(&self, city: &City, eye: &Eye, shine: &Shine, left: usize, out: &mut Tile) {
         let mut sky = [0; COLS];
+        let mut edges = [Edge::default(); COLS];
         for x in (0..COLS).step_by(1 + usize::from(shine.coarse)) {
-            sky[x] = column(self, (city, eye, shine), left + x, out);
+            (sky[x], edges[x]) = column(self, (city, eye, shine), left + x, out);
             if shine.coarse {
                 sky[x + 1] = sky[x];
             }
         }
         self.sky.fill(&sky, left, out);
+        if !shine.coarse {
+            for (x, edge) in edges.into_iter().enumerate() {
+                smooth(out, x, edge, sky[x]);
+            }
+        }
         if shine.coarse {
             let all = sky.iter().copied().min().unwrap_or(0) as usize;
             for two in out[all..].as_flattened_mut().chunks_exact_mut(2) {

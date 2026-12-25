@@ -5,7 +5,7 @@ use crate::plate::{
     ALIGHT, BANDS, BAR, City, Coat, Eye, FAR, FLOOR, Grid, HAZE, LOT, Lot, PANE, Plate, STREET,
     Shine, Tile,
 };
-use crate::{COLS, FOCAL, HEIGHT, WAYS, WIDTH, faint, hash, lit, mix, pack, spread};
+use crate::{COLS, FOCAL, HEIGHT, SPREAD, WAYS, WIDTH, faint, hash, lit, mix, pack, spread};
 
 /// Nearer than this a building has its shape, its windows and its tiles.
 const CLOSE: i32 = 15_000;
@@ -60,6 +60,8 @@ const fn shape(rows: [u32; 4]) -> u32 {
 pub(crate) struct Ray {
     d: [i32; 2],
     lot: [i32; 2],
+    /// What the next column's has more along each.
+    more: [i32; 2],
 }
 
 impl Ray {
@@ -69,7 +71,11 @@ impl Ray {
         let d = [sx * c + FOCAL * s, FOCAL * c - sx * s].map(|d| if d == 0 { 1 } else { d });
         // A ray along a street never meets its walls: far is far enough.
         let lot = d.map(|d| ((LOT as u32) << 18).div_ceil(d.unsigned_abs()).min(1 << 19) as i32);
-        Ray { d, lot }
+        Ray {
+            d,
+            lot,
+            more: [c, -s],
+        }
     }
 
     /// The measure where the ray has gone `far` along x or z.
@@ -89,6 +95,20 @@ impl Ray {
     }
 }
 
+/// Half of each of two colours.
+#[inline(always)]
+const fn half_way(a: u16, b: u16) -> u16 {
+    (a & b) + (((a ^ b) & 0xF7DE) >> 1)
+}
+
+/// How fast an edge moves over the screen that a ray meets where it has gone
+/// some way along a direction in which it runs `d`, and the next column's ray
+/// `more`: 4,096ths of its rows from the horizon.
+#[inline(always)]
+fn lean(d: i32, more: i32) -> i32 {
+    ((more << 12) / d).clamp(-1 << 18, 1 << 18)
+}
+
 /// Half a street's width, and half a line's on it and that line's length.
 const STREET_HALF: i32 = 290;
 const LINE: [i32; 2] = [200, 26];
@@ -97,8 +117,9 @@ const LINE: [i32; 2] = [200, 26];
 /// across it.
 #[derive(Clone, Copy)]
 struct Turned {
-    /// How the ray runs along each, as [`Ray::d`].
+    /// How the ray runs along each, as [`Ray::d`], and how each edge leans.
     d: [i32; 2],
+    lean: [i32; 2],
     /// Where the box begins from the eye.
     low: [i32; 2],
     /// The measure where the ray comes to it, and leaves it.
@@ -112,6 +133,7 @@ impl Turned {
     fn new(ray: &Ray, way: usize, mid: [i32; 2], half: [i32; 2]) -> Turned {
         let mut of = Turned {
             d: [0; 2],
+            lean: [0; 2],
             low: [0; 2],
             from: [0; 2],
             to: [0; 2],
@@ -127,6 +149,8 @@ impl Turned {
                 ((u64::from(far) * u64::from(lot)) >> 10).min(1 << 25) as i32
             };
             of.d[i] = d;
+            let more = (ray.more[0] * c + ray.more[1] * s) >> 8;
+            of.lean[i] = lean(if d == 0 { 1 } else { d }, more);
             of.low[i] = at - half[i];
             (of.from[i], of.to[i]) = (to(near), to(near + 2 * half[i]));
         }
@@ -138,6 +162,13 @@ impl Turned {
     fn meets(&self) -> (usize, i32) {
         let side = usize::from(self.from[0] > self.from[1]);
         (side, self.from[0].max(self.from[1]))
+    }
+
+    /// The side by which it leaves, and the measure there.
+    #[inline(always)]
+    fn leaves(&self) -> (usize, i32) {
+        let side = usize::from(self.to[1] < self.to[0]);
+        (side, self.to[0].min(self.to[1]))
     }
 
     /// How far along `side` from its corner the ray is.
@@ -155,10 +186,16 @@ const fn sun(way: usize, side: usize) -> u32 {
     20 + ((12 * square.unsigned_abs()) >> 8)
 }
 
-/// Rows from the horizon to what is `d` under the eye.
+/// Eighths of a row from the horizon to what is `d` under the eye.
 #[inline(always)]
 const fn under(d: i32, step: i32) -> i32 {
-    d * 256 / step
+    d * (256 * 8) / step
+}
+
+/// The spread colours `a` and `b`: so many 32nds of `a`.
+#[inline(always)]
+const fn blend(a: u32, b: u32, t: u32) -> u16 {
+    faint(((a * t + b * (32 - t)) >> 5) & SPREAD, 32)
 }
 
 /// What a column is drawn with.
@@ -166,19 +203,67 @@ struct Run<'o, 'l> {
     out: &'o mut Tile,
     /// The screen's column.
     x: usize,
-    /// Rows from here down are drawn.
+    /// Rows from here down are drawn, and the edge there.
     row: i32,
+    edge: Edge,
     /// The colour of the last ground that was no street.
     side: u16,
-    /// The next row up with a glint on it, if there is water, and the state
-    /// that says where the one after is.
-    glint: (i32, u32),
     plate: &'l Plate,
     city: &'l City<'l>,
     eye: &'l Eye,
     shine: &'l Shine<'l>,
     ray: Ray,
     on: [i32; 2],
+}
+
+/// The upper end of what a column has drawn.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Edge {
+    /// Eighths of a row.
+    pub(crate) at: i32,
+    /// 256ths of a row that it goes down or up to the next column.
+    lean: i32,
+    /// The rows of what is under it.
+    under: i32,
+}
+
+/// An edge that goes less than so much to the next column is level: it stays
+/// sharp, as the upright ones do.
+const LEVEL: i32 = 10;
+
+/// Smooths a slanted edge in column `x` of a tile, with `over` rows above it: each
+/// pixel on it has a share of both sides, over as many rows as it crosses in
+/// a column. False without one: both sides are alike.
+#[inline(never)]
+pub(crate) fn smooth(out: &mut Tile, x: usize, edge: Edge, over: i32) -> bool {
+    let lean = edge.lean.abs();
+    let row = (edge.at + 4) >> 3;
+    if row <= 0 || row >= HEIGHT {
+        return true;
+    }
+    let (a, b) = (out[row as usize][x], out[row as usize - 1][x]);
+    if a == b {
+        return false;
+    }
+    if lean < LEVEL {
+        return true;
+    }
+    let (a, b) = (spread(a), spread(b));
+    let wide = (lean >> 5).min(8 * over.min(edge.under)).max(8);
+    let share = 32 * 256 / wide;
+    let mut y = ((edge.at - wide / 2) >> 3).max(0);
+    let end = ((edge.at + wide / 2 + 7) >> 3).min(HEIGHT);
+    while y < end {
+        let p = &mut out[y as usize][x];
+        let t = ((((y * 8 + 4 - edge.at) * share) >> 8) + 16).clamp(0, 32) as u32;
+        *p = if y < row {
+            blend(a, spread(*p), t)
+        } else {
+            blend(spread(*p), b, t)
+        };
+        y += 1;
+    }
+    true
 }
 
 /// Where a ray is: its lot or block, of which grid, and how far it has come,
@@ -207,14 +292,18 @@ pub(crate) fn column(
     (city, eye, shine): (&City, &Eye, &Shine),
     x: usize,
     out: &mut Tile,
-) -> i32 {
+) -> (i32, Edge) {
     let ray = Ray::new(plate.turn, x as i32);
     let mut run = Run {
         out,
         x,
         row: HEIGHT,
+        edge: Edge {
+            at: 8 * HEIGHT,
+            lean: 0,
+            under: 0,
+        },
         side: plate.coats[0][0][0].ground,
-        glint: (HEIGHT, hash(x as u32 >> 2 ^ (shine.run >> 3) << 17)),
         plate,
         city,
         eye,
@@ -254,16 +343,30 @@ pub(crate) fn column(
             run.walk(&mut place);
         }
     }
-    run.row.max(0)
+    (run.row.max(0), run.edge)
 }
 
 impl Run<'_, '_> {
     /// Paints from row `a` up to the last one drawn, and is there.
     #[inline(never)]
-    fn fill(&mut self, a: i32, c: u16) {
-        let from = a.max(0);
+    fn fill(&mut self, a: i32, lean: i32, c: u16) {
+        let from = ((a + 4) >> 3).max(0);
         self.paint(from, self.row, c);
-        self.row = a;
+        self.done(a, lean);
+    }
+
+    /// All is drawn up to `a`: the edge under it can be smoothed.
+    #[inline(never)]
+    fn done(&mut self, a: i32, lean: i32) {
+        let row = (a + 4) >> 3;
+        let rows = self.row - row;
+        let lean = (((a >> 3) - self.eye.horizon).clamp(-512, 512) * lean) >> 4;
+        if rows > 0 {
+            let new = self.shine.coarse || smooth(self.out, self.x % COLS, self.edge, rows);
+            self.edge.under = if new { rows } else { self.edge.under + rows };
+        }
+        (self.edge.at, self.edge.lean) = (a, lean);
+        self.row = row;
     }
 
     #[inline(always)]
@@ -280,7 +383,8 @@ impl Run<'_, '_> {
     #[inline(always)]
     fn walk(&mut self, place: &mut Place) {
         let (plate, city, eye, shine) = (self.plate, self.city, self.eye, self.shine);
-        let (ray, on, horizon) = (self.ray, self.on, eye.horizon);
+        let (ray, on, horizon) = (self.ray, self.on, 8 * eye.horizon);
+        let leans = [0, 1].map(|i| lean(ray.d[i], ray.more[i]));
         let half = place.level;
         // Where these lots begin, and how many there are along each.
         let Grid { lots, from, span } = city.grids[half as usize];
@@ -341,10 +445,11 @@ impl Run<'_, '_> {
             // the roof's height, is under the row reached. No division.
             let mut over = eye.y - tall;
             // Far off, both are too much for 32 bits: an eighth will do.
-            let hidden = over > 0 && over << 5 >= (self.row - horizon) * (out >> 3);
+            let hidden = over > 0 && over << 5 >= (self.row - eye.horizon) * (out >> 3);
             if !hidden || playing {
                 let k = ((at as u32 * plate.haze) >> 20).min(HAZE as u32 - 1) as usize;
                 let (inx, inz) = (ex - lx, ez - lz);
+                let leaves = leans[usize::from(ex >= ez)];
                 let grass = plate.land[Lot::GRASS as usize][k].roof;
                 if lot.is_land() {
                     let coat = &plate.land[lot.kind()][k];
@@ -355,6 +460,15 @@ impl Run<'_, '_> {
                             && lot.kind() != Lot::FIELD.into()
                             && lot.kind() != Lot::WHEAT.into()
                             && inx.max(inz) < 2 * CLOSE;
+                    // Hills are lit from the west.
+                    let roof = if tree { grass } else { coat.roof };
+                    let ground = if tall > 0 && !lot.is_hall() && !tree && x > ox {
+                        let west = lots[i as usize - 1];
+                        let west = if west.is_land() { west.up() } else { 0 };
+                        lit(roof, (29 + (lot.up() - west).clamp(-3, 3)) as u32)
+                    } else {
+                        roof
+                    };
                     if tree {
                         self.tree((x, z), lot, tall, k);
                         over = eye.y;
@@ -362,31 +476,35 @@ impl Run<'_, '_> {
                         // A block of land fills its lot.
                         let step = inx.max(inz).max(200);
                         let brow = horizon + under(over, step);
-                        if brow < self.row {
+                        if brow < self.edge.at {
                             let side = usize::from(inx > inz);
-                            let c = coat.walls[side];
+                            let c = if lot.is_hall() {
+                                coat.walls[side]
+                            } else {
+                                lit(ground, 27)
+                            };
                             if lines && lot.is_hall() {
                                 // Columns, and the beam on them.
                                 let eye = [eye.x, eye.z][side];
                                 let foot = horizon + under(over + FLOOR, step);
-                                if foot < self.row {
+                                if foot < self.edge.at {
                                     let dark = c - (c >> 2 & 0x39E7);
                                     let on = (self.ray.at(side, step) + eye) & 128 != 0;
-                                    self.fill(foot, if on { coat.roof } else { dark });
+                                    let c = if on { coat.roof } else { dark };
+                                    self.fill(foot, leans[1 - side], c);
                                 }
                             }
-                            self.fill(brow, c);
+                            self.fill(brow, leans[1 - side], c);
                         }
                     }
                     if over > 0 {
                         let back = horizon + under(over, out);
-                        if back < self.row {
+                        if back < self.edge.at {
                             if lot == Lot::land(Lot::SHALLOW, 0) {
-                                self.water(back, k, Some(coat.roof));
+                                self.water(back, leaves, Some(coat.roof));
                             } else {
-                                let c = if tree { grass } else { coat.roof };
-                                self.side = c;
-                                self.fill(back, c);
+                                self.side = ground;
+                                self.fill(back, leaves, ground);
                             }
                         }
                     }
@@ -397,8 +515,7 @@ impl Run<'_, '_> {
                     let size = lot.half().map(|v| v << half);
                     let of = Turned::new(&ray, lot.faces(), mid(x, z), size);
                     let (side, step) = of.meets();
-                    let leaves = of.to[0].min(of.to[1]);
-                    if step >= 200 && step < leaves {
+                    if step >= 200 && step < of.leaves().1 {
                         if playing {
                             // It stands out, higher and white.
                             let tall = (tall * 3 / 2).max((8 * FLOOR) >> city.scale);
@@ -413,19 +530,19 @@ impl Run<'_, '_> {
                         }
                     }
                     let end = horizon + under(eye.y, out);
-                    if end < self.row {
+                    if end < self.edge.at {
                         self.side = yard;
-                        self.fill(end, yard);
+                        self.fill(end, leaves, yard);
                     }
                 } else {
                     let end = horizon + under(eye.y, out);
-                    if end < self.row {
+                    if end < self.edge.at {
                         if lot == Lot::WATER {
-                            self.water(end, k, None);
+                            self.water(end, leaves, None);
                         } else if lot == Lot::GROUND {
-                            self.fill(end, plate.coats[0][0][k].ground);
+                            self.fill(end, leaves, plate.coats[0][0][k].ground);
                         } else {
-                            self.road(lot, (x, z), mid(x, z), (at, out), (lines, k));
+                            self.road(lot, (x, z), mid(x, z), (at, out, leaves), (lines, k));
                         }
                     }
                 }
@@ -494,15 +611,16 @@ impl Run<'_, '_> {
     /// wall and its roof, plain or with the windows of `lot`, which plays.
     #[inline(never)]
     fn slab(&mut self, of: &Turned, tall: i32, c: [u16; 3], plays: Option<Lot>) {
-        let (eye, horizon) = (self.eye, self.eye.horizon);
+        let (eye, horizon) = (self.eye, 8 * self.eye.horizon);
         let (side, step) = of.meets();
+        let lean = of.lean[1 - side];
         let over = eye.y - tall;
         let foot = horizon + under(eye.y, step);
-        if foot < self.row {
-            self.fill(foot, c[0]);
+        if foot < self.edge.at {
+            self.fill(foot, lean, c[0]);
         }
         let brow = horizon + under(over, step);
-        if brow < self.row {
+        if brow < self.edge.at {
             if let Some(lot) = plays {
                 let face = Face {
                     lot,
@@ -512,15 +630,16 @@ impl Run<'_, '_> {
                     tall,
                     now: true,
                 };
-                self.wall(&face, brow);
+                self.wall(&face, brow, lean);
             } else {
-                self.fill(brow, c[1]);
+                self.fill(brow, lean, c[1]);
             }
         }
         if over > 0 {
-            let back = horizon + under(over, of.to[0].min(of.to[1]));
-            if back < self.row {
-                self.fill(back, c[2]);
+            let (side, step) = of.leaves();
+            let back = horizon + under(over, step);
+            if back < self.edge.at {
+                self.fill(back, of.lean[side], c[2]);
             }
         }
     }
@@ -530,8 +649,14 @@ impl Run<'_, '_> {
     #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     #[inline(never)]
     fn parts(&mut self, lot: Lot, (coat, yard): (&Coat, u16), of: &Turned, tall: i32) {
-        let (eye, horizon) = (self.eye, self.eye.horizon);
-        let &Turned { low, from, to, d } = of;
+        let (eye, horizon) = (self.eye, 8 * self.eye.horizon);
+        let &Turned {
+            low,
+            from,
+            to,
+            d,
+            lean,
+        } = of;
         let (mut side, mut at) = of.meets();
         let end = to[0].min(to[1]);
         let own = shade((low[0] + eye.x) >> 10, (low[1] + eye.z) >> 10);
@@ -558,11 +683,11 @@ impl Run<'_, '_> {
                 let tall = (tall * (high + 1)) >> 2;
                 let over = eye.y - tall;
                 let foot = horizon + under(eye.y, at);
-                if foot < self.row {
-                    self.fill(foot, yard);
+                if foot < self.edge.at {
+                    self.fill(foot, lean[1 - side], yard);
                 }
                 let brow = horizon + under(over, at);
-                if brow < self.row {
+                if brow < self.edge.at {
                     let light = (own * sun(lot.faces(), side)) >> 5;
                     let face = Face {
                         lot,
@@ -572,12 +697,13 @@ impl Run<'_, '_> {
                         tall,
                         now: false,
                     };
-                    self.wall(&face, brow);
+                    self.wall(&face, brow, lean[1 - side]);
                 }
                 if over > 0 {
                     let back = horizon + under(over, out);
-                    if back < self.row {
-                        self.tiles(lot, lit(coat.roof, own), back, over, of);
+                    if back < self.edge.at {
+                        let leaves = lean[usize::from(next[1] < next[0])];
+                        self.tiles(lot, lit(coat.roof, own), (back, leaves), over, of);
                     }
                 }
             }
@@ -614,39 +740,36 @@ impl Run<'_, '_> {
         )
     }
 
-    /// Water up to row `a`, the deep sea without a colour of its own, and
-    /// what glints on it.
-    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
+    /// Water up to row `a`, the deep sea without a colour of its own, with
+    /// its waves.
     #[inline(never)]
-    fn water(&mut self, a: i32, k: usize, color: Option<u16>) {
-        let from = a.max(0);
-        let to = self.row;
-        if let Some(c) = color {
-            self.paint(from, to, c);
-        } else {
-            let (x, dither) = (self.x % COLS, self.x & 3);
-            let rows = from as usize..to as usize;
-            if let (Some(out), Some(sea)) =
-                (self.out.get_mut(rows.clone()), self.plate.sky.sea.get(rows))
-            {
-                for (r, sea) in out.iter_mut().zip(sea) {
-                    r[x] = sea[dither];
-                }
+    fn water(&mut self, a: i32, lean: i32, color: Option<u16>) {
+        let from = ((a + 4) >> 3).max(0);
+        let rows = from as usize..self.row.max(0) as usize;
+        let x = self.x % COLS;
+        let sky = &self.plate.sky;
+        let near = color.map(|c| {
+            let c = spread(c);
+            // Toward black under the water's own shade, and toward white.
+            let to = [(0, 26), (0, 28), (0, 30), (0, 32)];
+            let white = [(SPREAD, 30), (SPREAD, 28), (SPREAD, 25), (SPREAD, 16)];
+            let [[a, b, c1, d], [e, f, g, h]] =
+                [to, white].map(|four| four.map(|(to, t)| blend(c, to, t)));
+            [a, b, c1, d, e, f, g, h]
+        });
+        // The field is half a lot from place to place.
+        let d = self.ray.d.map(|d| d >> 5);
+        let (u, v) = (self.eye.x << 9, self.eye.z << 9);
+        if let (Some(out), Some(far)) = (self.out.get_mut(rows.clone()), sky.far.get(rows)) {
+            for (y, (r, &far)) in (from as usize..).zip(out.iter_mut().zip(far)) {
+                let far = i32::from(far);
+                let u = (d[0].wrapping_mul(far).wrapping_add(u) >> 18 & 31) as usize;
+                let v = (d[1].wrapping_mul(far).wrapping_add(v) >> 18 & 31) as usize;
+                let c = near.as_ref().unwrap_or(&sky.sea[y / 2]);
+                r[x] = c[usize::from(sky.waves[v][u] >> 3) & 7];
             }
         }
-        // Four columns have one each 64 rows or so.
-        let (mut y, mut h) = self.glint;
-        while y >= to {
-            y -= 1 + (h & 127) as i32;
-            h = h.rotate_right(7).wrapping_mul(0x2C1B_3C6D);
-        }
-        while y >= from {
-            self.paint(y, y + 1, self.plate.flats[k].roof);
-            y -= 1 + (h & 127) as i32;
-            h = h.rotate_right(7).wrapping_mul(0x2C1B_3C6D);
-        }
-        self.glint = (y, h);
-        self.row = a;
+        self.done(a, lean);
     }
 
     /// A street through the lot at `x` and `z`, which the ray is on from
@@ -659,27 +782,31 @@ impl Run<'_, '_> {
         lot: Lot,
         (x, z): (i32, i32),
         mid: [i32; 2],
-        (at, out): (i32, i32),
+        (at, out, leaves): (i32, i32, i32),
         (lines, k): (bool, usize),
     ) {
-        let (eye, horizon) = (self.eye, self.eye.horizon);
+        let (eye, horizon) = (self.eye, 8 * self.eye.horizon);
         let flat = &self.plate.flats[k];
         let (row, side) = (self.row, self.side);
         let to = |step: i32| horizon + under(eye.y, step.clamp(at, out).max(1));
         let end = to(out);
         if !lines {
             let c = if lot.is_street() { flat.walls[0] } else { side };
-            return self.fill(end, c);
+            return self.fill(end, leaves, c);
         }
         let (way, off) = lot.runs();
         // Square to its way, a quarter turn on.
         let [c, s] = WAYS[way];
         let mid = [mid[0] - s * off / 4, mid[1] + c * off / 4];
         let of = Turned::new(&self.ray, way, mid, [LOT, STREET_HALF]);
-        for (step, c) in [(of.from[1], side), (of.to[1], flat.walls[0]), (out, side)] {
+        for (step, lean, c) in [
+            (of.from[1], of.lean[1], side),
+            (of.to[1], of.lean[1], flat.walls[0]),
+            (out, leaves, side),
+        ] {
             let a = to(step);
-            if a < self.row {
-                self.fill(a, c);
+            if a < self.edge.at {
+                self.fill(a, lean, c);
             }
         }
         let of = Turned::new(&self.ray, way, mid, LINE);
@@ -689,8 +816,8 @@ impl Run<'_, '_> {
             // Someone drives here at night.
             let light = (self.shine.run >> 2).wrapping_sub((x + z) as u32) & 7 == 0;
             let c = if light { flat.ground } else { flat.walls[1] };
-            let foot = to(near);
-            let (a, b) = (to(far).min(foot - 1).max(end).max(0), foot.min(row));
+            let [foot, far, end] = [to(near), to(far), end].map(|v| (v + 4) >> 3);
+            let (a, b) = (far.min(foot - 1).max(end).max(0), foot.min(row));
             if a < b {
                 self.paint(a, b, c);
             }
@@ -700,8 +827,8 @@ impl Run<'_, '_> {
     /// A wall up to its `brow`: darker toward its foot, and with its
     /// windows.
     #[inline(never)]
-    fn wall(&mut self, face: &Face, brow: i32) {
-        let foot = self.row;
+    fn wall(&mut self, face: &Face, top: i32, lean: i32) {
+        let (foot, brow) = (self.row, (top + 4) >> 3);
         let &Face {
             lot,
             c,
@@ -778,7 +905,7 @@ impl Run<'_, '_> {
         }
         let s = spread(c);
         let x = self.x % COLS;
-        let rows = brow.max(0) as usize..self.row as usize;
+        let rows = brow.max(0) as usize..foot as usize;
         for r in self.out.get_mut(rows).unwrap_or_default().iter_mut().rev() {
             if high >= until {
                 (window, until) = turn(high);
@@ -790,18 +917,18 @@ impl Run<'_, '_> {
             high += step;
             shade = shade.wrapping_add_signed(less);
         }
-        self.row = brow;
+        self.done(top, lean);
     }
 
     /// A roof close by up to row `a`, `over` under the eye, of tiles in
     /// slightly different shades.
     #[inline(never)]
-    fn tiles(&mut self, lot: Lot, c: u16, a: i32, over: i32, of: &Turned) {
+    fn tiles(&mut self, lot: Lot, c: u16, (a, lean): (i32, i32), over: i32, of: &Turned) {
         let seed = lot.seed() << 10;
         let shades = [27, 28, 29, 30].map(|a| lit(c, a));
         let (d, low) = (of.d, of.low);
         let (mut last, mut c) = (64, c);
-        let from = a.max(0);
+        let from = ((a + 4) >> 3).max(0);
         let x = self.x % COLS;
         let rows = from as usize..self.row as usize;
         let over = over * 32;
@@ -817,7 +944,7 @@ impl Run<'_, '_> {
             }
             r[x] = c;
         }
-        self.row = a;
+        self.done(a, lean);
     }
 
     /// Off the world: the sea, up to where the ray meets the world or is
@@ -861,10 +988,9 @@ impl Run<'_, '_> {
                 _ => v,
             }
         });
-        let end = eye.horizon + under(eye.y, out);
-        if end < self.row {
-            let k = ((place.at as u32 * self.plate.haze) >> 20).min(HAZE as u32 - 1) as usize;
-            self.water(end, k, None);
+        let end = 8 * eye.horizon + under(eye.y, out);
+        if end < self.edge.at {
+            self.water(end, 0, None);
         }
         (place.x, place.z, place.at) = (to[0], to[1], out);
     }

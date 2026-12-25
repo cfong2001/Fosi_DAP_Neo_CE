@@ -274,10 +274,10 @@ fn stand(n: usize) -> (i32, i32) {
 /// The view of the map over an area.
 fn map_of(plan: &Plan, area: usize) -> View {
     let wide = if area < CITIES {
-        // The city, and a side of the next one.
-        plan.city * 5 / 2 + 60
+        // The city, the coast round it and what is next to it.
+        plan.city * 15 / 4 + 90
     } else {
-        110
+        165
     };
     View::map(middle_of(plan, area), wide)
 }
@@ -1173,6 +1173,7 @@ impl Town {
     }
 
     /// What there is to draw: the city, the eye over it, and its lights.
+    #[inline(always)]
     pub fn scene<'a>(&'a self, lots: &'a [Lot]) -> (crate::plate::City<'a>, Eye, Shine<'a>) {
         let city = self.maps.city(&self.plan, lots, self.rise);
         let shine = Shine {
@@ -1199,6 +1200,7 @@ impl Town {
             wave: &self.wave,
             beams: &self.shown[..self.showing],
             run: self.turns,
+            time: self.last,
             // The capital's blades are whole.
             line: if self.door.is_some() { 256 } else { self.line },
             words: if self.at == At::Playing { 246 } else { 252 },
