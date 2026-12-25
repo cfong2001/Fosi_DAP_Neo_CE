@@ -445,39 +445,43 @@ The decoded cover stays in COVER for the playing track: leaving and coming back 
 
 Entropy decoding cannot be skipped, so a large cover is decoded once and kept. The next select of that track reads the decoded cover back from `/NEOCE.IDX`. On the emulated player a 1400 x 1400 baseline JPEG costs 178 M thread instructions to decode (864 ms at 205.7 MHz) and 4.0 M to read back (19 ms).
 
-**What is kept.** The cover as Now Playing draws it: at the size of the 176 x 176 box, with its contrast and dither, as RGB565 in the order the screen takes it, with the theater frame colour sampled from the picture as decoded. A hit shows the same pixels and the same ground as a decode, which `tests/test_cover_cache.py` compares on the panel. A cover is stored only if its decode took at least 300 ms (`STORE_MIN_MS`), since a small one decodes about as fast as the card gives it back and is not worth the 62 KB of card writes. A 500 x 500 cover reaches the screen in about 250 ms and is not stored; a 1000 x 1000 one takes over 300 ms to decode and is.
+**What is kept.** The cover as Now Playing draws it: at the size of the 176 x 176 box, with its contrast and dither, as RGB565 in the order the screen takes it, with the theater frame colour sampled from the picture as decoded. A hit shows the same pixels and the same ground as a decode, which `tests/test_cover_cache.py` compares on the panel. A cover is stored only if its decode took at least 50 ms (`STORE_MIN_MS`). On the emulated player a skip to a track whose cover is in the cache shows it 28 to 34 ms after the press whatever the picture's size was. Decoding takes 54 ms from the press for a 120 x 120 JPEG, 129 ms for 240 x 240, 184 ms for 500 x 500, 270 ms for 800 x 800 and 393 ms for 1000 x 1000. So only the smallest pictures are not worth their 62 KB of card writes.
 
 **The key.** A track's identity: the three location words and the records key of its index entry (`Index::entry`, `Entry::key`). The key hashes the long name, the 8.3 record, the first cluster, the size and the times, so a cover that is replaced, a file that is rewritten or one that moves misses. The resumed track at power-on has no index entry while the library builds, so it is not cached.
 
-**The layout.** The index file holds the cache after its heap, and the marks ("Lists that fill themselves"), as a region of 1,453 sectors (743,936 bytes). Header words 14 and 15 give its byte offset and length. The loader believes them only if the whole region lies inside the file, so a file that is too short for it has no cache.
+**The layout.** The index file ends with the cache's region, after the catalog, the marks and the album grid's covers. Header words 14 and 15 give its byte offset and length. The loader believes them only if the whole region lies inside the file, so a file that is too short for it has no cache. The region is slots of 122 sectors (62,464 bytes), a head and the pixels, and the number of slots is the region's length over that. There is no directory.
 
 ```text
-sector 0               the directory
-sector 1 + 121 * s     slot s, 12 slots, 121 sectors (61,952 bytes, 176 x 176 x 2) each
+slot (122 sectors)
+  sector 0       the head
+  sectors 1..    the pixels, up to 176 x 176 x 2 bytes
 
-directory (one sector)
-  0    "NCV3"
-  4    the box the pixels were made for, width << 16 | height
-  8    12, the slots
-  12   the sequence number the next store takes
-  32   12 entries of 32 bytes: identity (4 words), CRC-32 of the pixels,
-       sequence number (0 is empty), w, h, flags, frame colour
-  508  CRC-32 of bytes 0 to 507
+head (one sector)
+  0    "NCS1"
+  4    whose cover it is, 4 words
+  20   CRC-32 of the pixels
+  24   serial number, above those of its set when it was stored
+  28   w, 30 h
+  32   flags, 33 the frame colour
+  36   the box the pixels were made for, width << 16 | height
+  40   CRC-32 of bytes 0 to 39
 ```
 
-**The size budget.** The card pays 743,936 bytes, fixed, whatever the cache holds. RAM pays 112 bytes of `.bss` in `VIEW` and a 512-byte buffer on the stack while a sector moves. Module 0's code grew by 1,616 bytes and the cover overlay by 2,556, of the window's 17,724. The pixels move through COVER, which the decoder already owns. `crates/cover/src/cache.rs` is the layout and `neo_playback::library::Builder::with_cache` reserves the room.
+**The size.** A power of two of slots, at least two for each album, from 12 to 1,024 (750 KB to 61 MB). The card's free space caps it at one slot for each 4 MiB free before rounding up, which is at most one for each 2 MiB and so under a twentieth of the free space. The count is the one FSInfo holds as the build starts (`Volume::free_mib`). A FAT16 card has none, and neither has a FAT32 card after a write that was cut short, and they get the 12 slots. `crates/cover/src/cache.rs` has the layout and the size, and `neo_playback::library::Builder::with_cache` reserves the room.
 
-**Eviction.** A ring. A store takes the slot of the same identity, else an empty slot, else the oldest. A hit does not move an entry, and 12 covers fill it: a 13th evicts the first. A playlist of more than 12 large covers played in order therefore misses each time. Each file is its own identity, so tracks of one album with the same picture each take a slot.
+**Finding and eviction.** Set-associative, as the album grid's slots are: a hash of the identity picks four slots in a row (`neo_cover::thumb::place`), and the cover is in one of them, so a lookup reads at most four heads. A store takes the slot of the same identity, else one that is empty or holds a cover that is not looked for there, else the one of the four with the lowest serial. A hit does not change a serial. A set can fill while others have room: with 700 covers in 1,024 slots, `crates/cover/tests/cache.rs` finds 654 of them again. Each file is its own identity, so tracks of one album with the same picture each take a slot.
 
-**Writing.** `View::store_step` runs after the cover shows, one sector a pass, in its own engine lock, only in a pass that draws no frame and does no slice, as the settings file is written. A track change ends it. The slot's pixels go first, then the directory sector. Every write is `Volume::rewrite` in place, so no FAT or directory sector changes and the volume stays as sound as before. The audio keeps its 20 ms of staging as for a settings write, and `tests/test_cover_cache.py` and `tests/test_cover.py` count no underrun.
+**Writing.** `View::store_step` runs after the cover shows, one sector a pass, in its own engine lock, only in a pass that draws no frame and does no slice, as the settings file is written. The first pass reads the four heads and picks the slot. The pixels follow, then the heads are read again for the serial and the slot's head is written. A track change ends it. Every write is `Volume::rewrite` in place, so no FAT or directory sector changes and the volume stays as sound as before. The audio keeps its 20 ms of staging as for a settings write, and `tests/test_cover_cache.py` and `tests/test_cover.py` count no underrun.
 
 **Reading.** `View::load_cached` reads 8 sectors (one CMD18) per engine lock, a slice at a time like the decoder, and adds up the CRC-32 as it goes. Only a cover whose CRC matches is shown. A slot that fails it, or a card that does not answer, falls back to the decode, which stores over the same slot.
 
-**Power cuts.** A cut in the pixels leaves the slot's old entry in the directory over half-new pixels, and the CRC fails, so the read is a miss. A cut after the pixels leaves the same. The directory is one sector, written last, so it is the old one or the new one. Like the index writes, this assumes the card writes a 512-byte block whole or not at all. A damaged directory (its CRC, magic, box or slot count) reads as empty, as does one from a firmware that made covers another way (`NCV2` and before), and an entry that cannot be right (a size over the box, no pixels) as an empty slot.
+**Power cuts.** The head is one sector, written last, so it is the old one or the new one. A cut in the pixels leaves an old head over half-new pixels, and their CRC fails, so the read is a miss. Like the index writes, this assumes the card writes a 512-byte block whole or not at all. A head with another CRC, magic or box, or a size that cannot be right, is an empty slot, so a firmware that draws covers another way changes the magic.
 
-**Building the index.** `Library::reserve` takes the region's clusters 64 a step and lets the card go in between. All at once are 1,000 clusters on a card of 512-byte ones, which held it for 120 ms and left a gap in a 96 kHz, 24-bit track. The clusters belong to the file and are not written, which a checked slot does not need. Whatever those clusters held before, a directory that fails its CRC is empty, and an entry that passes it is correct for its identity. A card with no room for 973 more sectors gives the clusters back (`Volume::truncate`) and keeps an index without a cache. A rebuild writes a new file with an empty cache, so a change of the card's folders drops every cached cover. The marks come first in the file, so a card with room for them alone keeps them.
+**Building the index.** `Library::reserve` takes the region's clusters 64 a step and lets the card go in between. The clusters belong to the file and are not written, which a checked slot does not need: whatever they held before, a head that fails its CRC is empty, and one that passes it is correct for its identity. On the emulated card a build of 700 albums with 1,024 slots takes 0.22 s longer than one with the 12 slots of before on 32 KB clusters (2.47 s for 2.25 s) and 1.8 s longer on 4 KB clusters (4.20 s for 2.42 s). A card with no room for the region gives its clusters back (`Volume::truncate`) and keeps an index without a cache. It is the last region, so it is the first one a full card gives up.
 
-**Checked by.** `crates/cover/tests/cache.rs` (the directory, eviction, damage), `crates/playback/tests/library.rs` (the region in the header, old versions), `crates/fs/tests/write.rs` (`truncate`) and `tests/test_cover_cache.py` on the emulated player: first and repeat views with identical pixels and ground, a resumed cover, three kinds of corruption, a replaced cover, a full cache, an old index and a card with no room.
+**A rebuild loses the covers.** A rebuild writes a new file with an empty cache, so a change of the card's folders drops every cached cover, and each is decoded again when its track next plays. The small covers are copied into the new file, but up to 61 MB is too much to copy. Handing the clusters from the old file to the new one would cut the chain of the index that is still in use, needs a new operation in `neo-fs`, and does not fit the library overlay.
+
+**Checked by.** `crates/cover/tests/cache.rs` (the size, the heads, which slot a store takes), `crates/playback/tests/library.rs` (the region in the header, old versions), `crates/fs/tests/write.rs` (`truncate`) and `tests/test_cover_cache.py` on the emulated player: first and repeat views with identical pixels and ground, a resumed cover, three kinds of corruption, a replaced cover, more covers than slots, an old index and a card with no room.
 
 ### The album grid
 
@@ -670,7 +674,7 @@ A track is its library position: folders by path, then files by name, both in na
 So a track costs 2 bytes of RAM and 2 more per place in the play order, whatever its names and tags; the device's 160 KiB arena holds about 36,000 tracks.
 Tracks, folders and playlists are counted in 16 bits, so a card holds at most 65,534 of each.
 
-Names, tags and where each file is live in `/NEOCE.IDX`: a header with its version (10), the card's fingerprint, the RAM image, a table of each position's entry, a heap of entries, the catalog of albums, the marks, the cover cache's region and the album grid's covers. A track's record in the table is 12 bytes: where its entry is, the hash of its path and the date its file came to the card.
+Names, tags and where each file is live in `/NEOCE.IDX`: a header with its version (10), the card's fingerprint, the RAM image, a table of each position's entry, a heap of entries, the catalog of albums, the marks, the album grid's covers and the cover cache's region. A track's record in the table is 12 bytes: where its entry is, the hash of its path and the date its file came to the card.
 A track's entry holds its first cluster, size, codec, disc and track number, ReplayGain, file name, title, album and artist, and where its directory records are: its folder's first cluster, the record's position in the folder, and a key over its records.
 The player opens a track from its entry, with no directory walk.
 The interface reads names through a cache of four sectors of the file, inside the engine lock, only when the visible rows or the playing track change; a frame draws from RAM (`device/src/view.rs`, `Window`).
