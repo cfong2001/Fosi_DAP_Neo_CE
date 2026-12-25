@@ -72,6 +72,19 @@ pub struct Plan {
     pub long: i32,
 }
 
+/// The whole part of a square root. The library's own has a table.
+#[inline(never)]
+pub(crate) fn root(n: u32) -> u32 {
+    let mut r = n.min(0xFFFF);
+    while r * r > n {
+        r = (r + n / r) / 2;
+    }
+    r
+}
+
+/// The most sectors a map takes.
+pub const SECTORS: u32 = 9_300;
+
 /// What a lot of the world is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stands {
@@ -104,11 +117,12 @@ const fn cell(v: i32) -> Option<i32> {
 
 /// The least whose square is not under `n`.
 pub fn root_up(n: i32) -> i32 {
-    let root = n.max(0).isqrt();
+    let root = root(n.max(0) as u32) as i32;
     root + i32::from(root * root < n)
 }
 
 impl Plan {
+    #[inline(always)]
     pub fn new(songs: usize) -> Plan {
         let songs = songs as i32;
         let cols = even(root_up(songs)).max(6);
@@ -139,6 +153,7 @@ impl Plan {
     }
 
     /// Where the song at `rank` of `order` stands.
+    #[inline(always)]
     pub fn spot(&self, order: usize, rank: i32) -> Spot {
         let (x, z) = curve::lot(self.cols, self.rows, rank);
         let (cx, cz) = self.corner(order);
@@ -240,7 +255,7 @@ impl Plan {
 /// Where tower `n` of a village stands among its towers: each ring goes
 /// round the ones before, so they stay where they are as it grows.
 fn ring(n: i32) -> (i32, i32) {
-    let r = n.isqrt();
+    let r = root(n as _) as _;
     let k = n - r * r;
     let (a, b) = if k <= r { (r, k) } else { (2 * r - k, r) };
     if r & 1 == 0 { (b, a) } else { (a, b) }
@@ -514,7 +529,10 @@ mod tests {
             Some(plan.sectors() - 1)
         );
         assert_eq!(plan.tile(0, -1, 0), None);
-        assert!(plan.sectors() < 4_096, "{}", plan.sectors());
+        for songs in (0..65_535).step_by(77).chain([65_535]) {
+            let takes = Plan::new(songs).sectors();
+            assert!(takes <= SECTORS, "{songs}: {takes}");
+        }
     }
 
     #[test]

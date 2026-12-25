@@ -1,0 +1,830 @@
+//! The library as a city (`neo_city`): Music opens it, and what a key asks
+//! of it goes to the player here. Its map is a region of the index file,
+//! made the first time it opens, a slice at a time while the music goes on,
+//! and changed in place as songs are played and lists grow.
+//!
+//! The player's cover gives COVER up while the city shows:
+//!
+//! ```text
+//! COVER, 72,200 bytes
+//!        0  LOTS lots, the three windows on the map
+//!   45,056  the plate a frame is drawn with
+//!   61,536  Here: the lists, and the town or its build
+//! ```
+//!
+//! A build has all before `Here` for its tables.
+//!
+//! Three overlays share the work. "map" opens the map and builds it. "town"
+//! has the keys, the next song and the eye's way over the map, and "city"
+//! draws what the eye sees: a frame takes these two in turn.
+
+use core::mem::MaybeUninit;
+
+use neo_city::build::{self, Album, Build, Head, Song, Source, Step, list_stamp};
+use neo_city::maps::LOTS;
+use neo_city::plan::{self, CITIES, LISTS, Plan, ROOM};
+use neo_city::plate::{Lot, Plate};
+use neo_city::town::{self, Act, At, Key, Line, Now, Text, Town, World};
+use neo_city::{Disk, HEIGHT, WIDTH};
+use neo_playback::Repeat;
+use neo_playback::catalog::{self, By, Catalog, Group};
+use neo_playback::library::{Card, Item, Scope};
+use neo_playback::marks::{self, Auto};
+use neo_ui::gfx::{Damage, Rect};
+use neo_ui::scene::{Align, Buf, Label, Overflow, Paint, Scene, WAVE_PERIOD, render};
+use neo_ui::state::{AppState, Command};
+use neo_ui::text::{Face, Fonts};
+use neo_ui::{Screen, Ui};
+
+use super::{Strip, View, WORK, cover_bytes, start};
+use crate::board::{Board, now_ms};
+use crate::library::{self, Library, Shy};
+
+const PLATE_AT: usize = 2 * LOTS;
+const HERE_AT: usize = PLATE_AT + size_of::<Plate>();
+const _: () = assert!(HERE_AT % 4 == 0 && PLATE_AT.is_multiple_of(align_of::<Plate>()));
+const _: () = assert!(
+    HERE_AT + size_of::<Here>() <= 2 * super::COVER_SIDE as usize * super::COVER_SIDE as usize
+);
+/// A build's slice of a pass, and how often it says how far it is.
+const SLICE_MS: u32 = 40;
+const TELL_MS: u32 = 400;
+/// Sectors of the map a frame reads at most.
+const READS: usize = 12;
+/// Rows of a strip: two of them fit WORK, one going to the panel while the
+/// next is drawn.
+const ROWS: usize = 20;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Not on show.
+    Off,
+    /// Lists read so far, one a pass.
+    Lists(u8),
+    /// The map is to be opened.
+    Map,
+    Build,
+    /// It is whole.
+    Enter,
+    Town,
+}
+
+/// What of the city stays while others have COVER.
+pub struct City {
+    stage: Stage,
+    /// The place in the play order it follows, and the song there.
+    song: Option<(usize, usize)>,
+    /// One was among its streets when it was last left.
+    within: bool,
+    told: u32,
+}
+
+impl City {
+    pub const OFF: City = City {
+        stage: Stage::Off,
+        song: None,
+        within: false,
+        told: 0,
+    };
+
+    /// Another card, or another index: the map is opened again.
+    pub fn forget(&mut self) {
+        if self.stage != Stage::Off {
+            self.stage = Stage::Lists(0);
+        }
+        self.within = false;
+    }
+}
+
+struct Lists {
+    songs: [[u16; ROOM]; LISTS],
+    n: [u8; LISTS],
+}
+
+#[expect(clippy::large_enum_variant, reason = "one, in COVER")]
+enum What {
+    Build(Build),
+    Town(Town),
+}
+
+struct Here {
+    lists: Lists,
+    /// The map's, once it is whole.
+    head: MaybeUninit<Head>,
+    what: MaybeUninit<What>,
+}
+
+/// COVER's bytes before `Here`, and `Here`, whose lists may not have been
+/// read yet: any bytes are a list.
+fn parts() -> (&'static mut [u8], &'static mut Here) {
+    // SAFETY: COVER's only borrow while the city shows, which `follow_city`
+    // sees to; each caller drops it before it returns. It is word-aligned,
+    // and `Here` fits (above).
+    unsafe {
+        let (before, here) = cover_bytes().split_at_mut(HERE_AT);
+        (before, &mut *here.as_mut_ptr().cast())
+    }
+}
+
+/// The library as the map's makers ask for it.
+struct Lib<'a> {
+    library: &'static Library,
+    lists: Option<&'a Lists>,
+    catalog: Option<Catalog>,
+    map: u64,
+    /// The artist of the album asked for last, and which one that is.
+    artist: (usize, Option<Group>),
+}
+
+impl<'a> Lib<'a> {
+    #[inline(always)]
+    fn new(lists: Option<&'a Lists>) -> Option<Lib<'a>> {
+        let library = library::get();
+        Some(Lib {
+            library,
+            lists,
+            catalog: library.catalog(),
+            map: library.map_at()?,
+            artist: (0, None),
+        })
+    }
+
+    #[inline(always)]
+    fn words<'b>(&self, item: Item, which: usize, out: &'b mut [u8]) -> &'b str {
+        let bytes = neo_rt::engine(|| self.library.text(item, which, out));
+        core::str::from_utf8(bytes).unwrap_or("")
+    }
+}
+
+impl Disk for Lib<'_> {
+    fn read(&mut self, sector: u32, out: &mut [u8]) -> bool {
+        Shy.read(self.map + 512 * u64::from(sector), out)
+    }
+
+    fn write(&mut self, sector: u32, block: &[u8; 512]) -> bool {
+        library::write_map(self.map + 512 * u64::from(sector), block)
+    }
+}
+
+impl Source for Lib<'_> {
+    fn songs(&self) -> usize {
+        self.library.index().tracks()
+    }
+
+    fn albums(&self) -> usize {
+        self.library.index().albums()
+    }
+
+    fn stamp(&self) -> u32 {
+        self.library.fingerprint()
+    }
+
+    fn song(&mut self, at: usize) -> Option<Song> {
+        let index = self.library.index();
+        let (ident, day) = index.stamp(&mut Shy, at)?;
+        let size = index.entry(&mut Shy, at)?.location[1];
+        Some(Song { ident, day, size })
+    }
+
+    fn album_of(&self, at: usize) -> Option<u16> {
+        self.library.index().album_of(at)
+    }
+
+    fn album(&mut self, row: usize) -> Option<Album> {
+        let c = self.catalog?;
+        let album = c.album(&mut Shy, By::Artist, row)?;
+        // The rows are asked for in order: the artist is this or a later one.
+        let (mut i, mut group) = self.artist;
+        if group.is_none_or(|g| usize::from(g.first) > row) {
+            (i, group) = (0, c.group(&mut Shy, By::Artist, 0));
+        }
+        while group.is_some_and(|g| usize::from(g.first) + usize::from(g.count) <= row) {
+            i += 1;
+            group = c.group(&mut Shy, By::Artist, i);
+        }
+        self.artist = (i, group);
+        let mut text = [0; 64];
+        let item = Item::Album(album.text);
+        Some(Album {
+            id: album.id,
+            artist: i as u16,
+            family: plan::family(self.words(item, catalog::GENRE, &mut text)),
+            letter: plan::letter(self.words(item, catalog::ARTIST, &mut text)),
+        })
+    }
+
+    fn marks(&mut self, part: usize, each: &mut dyn FnMut(u32, u16)) -> bool {
+        let mut block = [0; 512];
+        if let Some(at) = self.library.marks_at()
+            && Shy.read(at + 512 * part as u64, &mut block)
+        {
+            marks::each(&block, each);
+        }
+        part + 1 < marks::SECTORS
+    }
+
+    fn list(&mut self, list: usize, out: &mut [u16]) -> usize {
+        let Some(lists) = self.lists else {
+            return 0;
+        };
+        let n = usize::from(lists.n[list]).min(out.len());
+        out[..n].copy_from_slice(&lists.songs[list][..n]);
+        n
+    }
+}
+
+impl World for Lib<'_> {
+    fn list(&mut self, list: usize, out: &mut [u16]) -> usize {
+        Source::list(self, list, out)
+    }
+
+    fn name(&mut self, list: usize, out: &mut Line) {
+        let name = match list {
+            0 => neo_ui::state::Auto::Favourites,
+            n => neo_ui::state::Auto::Made(n as u8 - 1),
+        };
+        out.put(name.name());
+    }
+
+    fn text(&mut self, song: u16, what: Text, out: &mut Line) {
+        let mut text = [0; 63];
+        let which = match what {
+            Text::Title => 1,
+            Text::Album => 2,
+            Text::Artist => 3,
+        };
+        let song = Item::Track(song.into());
+        out.put(match (self.words(song, which, &mut text), what) {
+            ("", Text::Title) => self.words(song, 0, &mut text),
+            (words, _) => words,
+        });
+    }
+}
+
+/// `list` as the marks name it: the favourites, then the made ones.
+fn auto(list: u8) -> Auto {
+    match list {
+        0 => Auto::Favourites,
+        n => Auto::Made(n - 1),
+    }
+}
+
+crate::overlay! {
+    /// The city's map: whether the card's is this library's, and its build.
+    static MAP: MapTable = "map", MapTable { open, build, touch };
+}
+
+struct MapTable {
+    open: fn(u32) -> Stage,
+    build: fn(u32) -> Stage,
+    touch: fn(usize, bool),
+}
+
+/// Looks at the card's map: whole, or what there is to build.
+fn open(_: u32) -> Stage {
+    let (_, here) = parts();
+    let Some(mut lib) = Lib::new(Some(&here.lists)) else {
+        return Stage::Off;
+    };
+    let build = match read_head(&mut lib) {
+        Some(head) => {
+            here.head.write(head);
+            let lists = &here.lists;
+            let same = |l: usize| head.lists[l] == list_stamp(&lists.songs[l][..lists.n[l].into()]);
+            if (0..LISTS).all(same) {
+                return Stage::Enter;
+            }
+            Build::villages(Plan::new(Source::songs(&lib)), head)
+        }
+        None => Build::new(&lib),
+    };
+    here.what.write(What::Build(build));
+    Stage::Build
+}
+
+/// Goes on with the build that [`open`] began, for a slice from `now` on.
+fn build(now: u32) -> Stage {
+    let (before, here) = parts();
+    let (Some(mut source), Some(mut disk)) =
+        (Lib::new(Some(&here.lists)), Lib::new(Some(&here.lists)))
+    else {
+        return Stage::Off;
+    };
+    // SAFETY: `open` wrote it, and COVER before `Here` is whole words of any
+    // value.
+    let (what, words) = unsafe {
+        (
+            here.what.assume_init_mut(),
+            core::slice::from_raw_parts_mut(before.as_mut_ptr().cast(), HERE_AT / 2),
+        )
+    };
+    let What::Build(build) = what else {
+        return Stage::Off;
+    };
+    loop {
+        match build.step(&mut source, &mut disk, words) {
+            Step::Working if now_ms().wrapping_sub(now) < SLICE_MS => {}
+            Step::Working => return Stage::Build,
+            Step::Done => {
+                return match read_head(&mut disk) {
+                    Some(head) => {
+                        here.head.write(head);
+                        Stage::Enter
+                    }
+                    None => Stage::Off,
+                };
+            }
+            Step::Failed => return Stage::Off,
+        }
+    }
+}
+
+/// The head of the card's map, if it is this library's.
+#[inline(always)]
+fn read_head(lib: &mut Lib) -> Option<Head> {
+    let (stamp, songs) = (Source::stamp(lib), Source::songs(lib));
+    Head::read(lib).filter(|h| h.stamp == stamp && h.songs as usize == songs)
+}
+
+struct TownTable {
+    enter: fn(&mut City, u32),
+    follow: fn(&City, u32),
+    go: fn(u32, Option<&[u8; neo_city::plate::BANDS]>),
+    key: fn(Key, u32) -> Act,
+    shuffle: fn(u32) -> Option<usize>,
+}
+
+crate::overlay! {
+    /// The city's keys, its songs and its shuffle, and the eye's way over it
+    /// from frame to frame.
+    static TOWN: TownTable = "town", TownTable {
+        enter,
+        follow,
+        go,
+        key,
+        shuffle,
+    };
+}
+
+/// The map is whole: the town over it.
+fn enter(city: &mut City, now: u32) {
+    let (_, here) = parts();
+    city.stage = Stage::Off;
+    let Some(mut lib) = Lib::new(Some(&here.lists)) else {
+        return;
+    };
+    // SAFETY: `Stage::Enter` comes after it was written.
+    let head = unsafe { here.head.assume_init() };
+    let plan = Plan::new(Source::songs(&lib));
+    let What::Town(town) = here.what.write(What::Town(Town::new(plan, head, now))) else {
+        return;
+    };
+    town.enter(&mut lib);
+    city.stage = Stage::Town;
+    if city.song.is_some() {
+        follow_song(city, town, &mut lib, now);
+        if city.within {
+            town.find(&mut lib);
+        }
+    }
+}
+
+/// Another song plays, or this one in another order.
+fn follow(city: &City, now: u32) {
+    let (_, here) = parts();
+    // SAFETY: called in `Stage::Town` alone.
+    if let (What::Town(town), Some(mut lib)) = (
+        unsafe { here.what.assume_init_mut() },
+        Lib::new(Some(&here.lists)),
+    ) {
+        follow_song(city, town, &mut lib, now);
+    }
+}
+
+#[inline(never)]
+fn follow_song(city: &City, town: &mut Town, lib: &mut Lib, now: u32) {
+    if let Some((place, song)) = city.song {
+        let next = library::get().position_at(place + 1);
+        let next = next.filter(|&n| n < Source::songs(lib)).map(|n| n as u16);
+        town.follow(song as u16, next, now, lib);
+    }
+}
+
+/// Moves the eye and the lights on to `now`, and reads what it comes to see.
+fn go(now: u32, levels: Option<&[u8; neo_city::plate::BANDS]>) {
+    let (before, here) = parts();
+    // SAFETY: called in `Stage::Town` alone; LOTS lots of any value, and
+    // WORK as bytes: no cover decodes while the city has COVER, and the last
+    // frame's strips have gone.
+    let (what, lots, buffer) = unsafe {
+        (
+            here.what.assume_init_mut(),
+            core::slice::from_raw_parts_mut(before.as_mut_ptr().cast::<Lot>(), LOTS),
+            core::slice::from_raw_parts_mut((*WORK.0.get()).as_mut_ptr().cast::<u8>(), 512 * READS),
+        )
+    };
+    if let (What::Town(town), Some(mut lib)) = (what, Lib::new(Some(&here.lists))) {
+        town.frame(&Now { now, levels }, &mut lib, lots, buffer);
+    }
+}
+
+fn key(key: Key, now: u32) -> Act {
+    let (_, here) = parts();
+    let Some(mut lib) = Lib::new(Some(&here.lists)) else {
+        return Act::Home;
+    };
+    // SAFETY: `View::city_key` calls this in `Stage::Town` alone.
+    match unsafe { here.what.assume_init_mut() } {
+        What::Town(town) => town.key(key, now, &mut lib),
+        What::Build(_) => Act::Home,
+    }
+}
+
+/// `song` was played: its building grows in each of the cities. `shown` is
+/// whether the city is on show.
+#[inline(never)]
+fn touch(song: usize, shown: bool) {
+    // No list is asked for: COVER may be another's.
+    let Some(mut lib) = Lib::new(None) else {
+        return;
+    };
+    if read_head(&mut lib).is_none() {
+        return;
+    }
+    let plan = Plan::new(Source::songs(&lib));
+    for order in 0..CITIES {
+        let lot = build::touch(&mut lib, &plan, order, song, true);
+        if let Some((spot, _)) = lot.filter(|_| shown) {
+            // SAFETY: the city shows, in `Stage::Town`.
+            if let What::Town(town) = unsafe { parts().1.what.assume_init_mut() } {
+                town.changed_at(spot);
+            }
+        }
+    }
+}
+
+/// Puts the play order as a shuffle by neighborhood. Inside the engine lock.
+fn shuffle(seed: u32) -> Option<usize> {
+    let (_, here) = parts();
+    let mut lib = Lib::new(Some(&here.lists))?;
+    // SAFETY: called in `Stage::Town` alone.
+    let What::Town(Town { plan, head, .. }) = (unsafe { here.what.assume_init_ref() }) else {
+        return None;
+    };
+    let songs = plan.songs as usize;
+    let library = library::get_mut();
+    let filled = library.fill_order(|spare| {
+        let (out, scratch) = spare.split_at_mut_checked(songs)?;
+        if scratch.is_empty() {
+            return None;
+        }
+        town::shuffle(&mut lib, plan, head, seed, scratch, out)
+    });
+    filled.then_some(0)
+}
+
+struct CityTable {
+    frame: Frame,
+}
+
+/// The app state, the panel, and whether `Here` has a build or a town.
+type Frame = for<'a> fn(
+    &Ui,
+    &AppState<'a>,
+    u32,
+    &Fonts,
+    &mut Scene<'a>,
+    (&mut Board, &neo_hal::panel::Panel),
+    bool,
+);
+
+crate::overlay! {
+    /// A frame of the city.
+    static CITY: CityTable = "city", CityTable { frame };
+}
+
+#[inline(never)]
+fn frame<'a>(
+    ui: &Ui,
+    state: &AppState<'a>,
+    now: u32,
+    fonts: &Fonts,
+    scene: &mut Scene<'a>,
+    (bus, panel): (&mut Board, &neo_hal::panel::Panel),
+    ready: bool,
+) {
+    let (before, here) = parts();
+    let (lots, plate) = before.split_at_mut(PLATE_AT);
+    // SAFETY: LOTS lots of any value, a `Plate` that `start` fills before it
+    // is read, both aligned (above); WORK is free, as no cover decodes while
+    // the city has COVER, and the last frame's strips have gone.
+    let (lots, plate, work) = unsafe {
+        (
+            core::slice::from_raw_parts_mut(lots.as_mut_ptr().cast::<Lot>(), LOTS),
+            &mut *plate.as_mut_ptr().cast::<Plate>(),
+            &mut *(*WORK.0.get()).as_mut_ptr(),
+        )
+    };
+    scene.clear();
+    // SAFETY: the caller's `ready` says a build or a town is there.
+    let what = ready.then(|| unsafe { here.what.assume_init_mut() });
+    let seen = match what {
+        Some(What::Town(town)) => {
+            let town = &*town;
+            let seen = town.scene(lots);
+            plate.start(&seen.0, &seen.1, &seen.2);
+            words(scene, town, state, now);
+            Some(seen)
+        }
+        what => {
+            let part = match what {
+                Some(What::Build(build)) => build.part(),
+                _ => 0,
+            };
+            scene.push(Rect::SCREEN, Paint::Fill(0));
+            line(
+                scene,
+                132,
+                Label::Str("Building your city"),
+                Face::Body,
+                0xFFFF,
+            );
+            line(
+                scene,
+                182,
+                Label::Str("Once for this card"),
+                Face::Small,
+                0x8C71,
+            );
+            scene.push(Rect::new(40, 164, 160, 6), Paint::Fill(0x2945));
+            let done = (160 * part / 256) as i16;
+            scene.push(Rect::new(40, 164, done.max(2), 6), Paint::Fill(0xFEE0));
+            None
+        }
+    };
+    neo_ui::screens::over_city(scene, ui, state, now);
+    // SAFETY: WORK again, now for two strips of whole rows, each written
+    // before it is sent, and sent before it is written again.
+    let pixels = unsafe {
+        core::slice::from_raw_parts_mut(work.as_mut_ptr().cast::<u16>(), 2 * ROWS * WIDTH)
+    };
+    let mut strips = pixels.split_at_mut(ROWS * WIDTH);
+    for top in (0..HEIGHT).step_by(ROWS).rev() {
+        let pixels = &mut *strips.0;
+        if let Some((city, eye, shine)) = &seen {
+            plate.draw(city, eye, shine, top, pixels);
+        }
+        let mut one = Damage::default();
+        one.add(Rect::new(0, top as i16, WIDTH as i16, ROWS as i16));
+        let address = pixels.as_ptr() as u32;
+        let mut strip = Strip {
+            top: top as i16,
+            rows: ROWS as i16,
+            width: WIDTH,
+            pixels,
+        };
+        render(scene, &one, &mut strip, fonts);
+        panel.send(bus, 0, top as u16, WIDTH as u16, ROWS as u16, address);
+        strips = (strips.1, strips.0);
+    }
+    panel.idle(bus);
+    scene.clear();
+}
+
+fn line<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color: u16) {
+    scene.push(
+        Rect::new(12, y, 216, 22),
+        Paint::Text {
+            text,
+            face,
+            color,
+            align: Align::Center,
+            overflow: Overflow::Ellipsis,
+        },
+    );
+}
+
+/// Greys of the words.
+const BRIGHT: u16 = 0xFFFF;
+const SOFT: u16 = 0xAD55;
+const FAINT: u16 = 0x8410;
+
+/// What stands over the city: the places' names on the map, where one is,
+/// and of the song playing how far it is.
+#[inline(never)]
+fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>, now: u32) {
+    for &(area, x, y) in town.signs() {
+        let area = usize::from(area);
+        let at = town.area() == area;
+        let (face, color) = if at {
+            (Face::Body, BRIGHT)
+        } else {
+            (Face::Small, SOFT)
+        };
+        scene.push(
+            Rect::new(x - 60, y, 120, 20),
+            Paint::Text {
+                text: Label::Str(town.names[area].as_str()),
+                face,
+                color,
+                align: Align::Center,
+                overflow: Overflow::Clip,
+            },
+        );
+    }
+    let [a, b, c] = &town.words;
+    let [a, b, c] = [a, b, c].map(|l| Label::Str(l.as_str()));
+    match town.at() {
+        At::Map | At::Above | At::Artist => {
+            line(scene, 264, a, Face::Body, BRIGHT);
+            line(scene, 288, b, Face::Small, SOFT);
+        }
+        At::Song => {
+            line(scene, 256, a, Face::Body, BRIGHT);
+            line(scene, 277, b, Face::Body, SOFT);
+            line(scene, 300, c, Face::Small, FAINT);
+        }
+        At::Playing => {
+            line(scene, 248, a, Face::Body, BRIGHT);
+            line(scene, 268, b, Face::Body, SOFT);
+            if let Some(np) = &state.playing {
+                let all = np.duration_ms.max(1);
+                let part = np.elapsed_ms.min(all);
+                scene.push(
+                    Rect::new(14, 290, 212, 12),
+                    Paint::Wave {
+                        fraction: (u64::from(part) * 1_000 / u64::from(all)) as u16,
+                        phase: (part / 40 % WAVE_PERIOD as u32) as u8,
+                        swell: if np.playing { 255 } else { 0 },
+                        played: BRIGHT,
+                        unplayed: 0x630C,
+                    },
+                );
+                for (ms, align) in [(part, Align::Left), (np.duration_ms, Align::Right)] {
+                    let s = ms / 1_000;
+                    let time = Buf::format(format_args!("{}:{:02}", s / 60, s % 60));
+                    scene.push(
+                        Rect::new(14, 302, 212, 18),
+                        Paint::Text {
+                            text: Label::Buf(time),
+                            face: Face::Small,
+                            color: SOFT,
+                            align,
+                            overflow: Overflow::Clip,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    if town.says(now) {
+        scene.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
+        line(scene, 12, Label::Str(town.saying), Face::Body, BRIGHT);
+    }
+}
+
+impl View {
+    /// Whether the city has COVER: it does while it shows. Then reads, makes
+    /// or follows what it needs, a slice a pass.
+    pub(super) fn follow_city(&mut self, song: Option<usize>, place: usize) -> bool {
+        let on = self.ui.city() && !self.ui.locked();
+        let city = &mut self.m.city;
+        if !on {
+            if city.stage == Stage::Town {
+                // SAFETY: the stage says a town is there.
+                let what = unsafe { parts().1.what.assume_init_ref() };
+                city.within = matches!(what, What::Town(t) if t.at() != At::Map);
+            }
+            (city.stage, city.song) = (Stage::Off, None);
+            return false;
+        }
+        let now = now_ms();
+        if city.stage == Stage::Off {
+            self.m.job = None;
+            self.m.cover = None;
+            self.m.store = None;
+            city.stage = Stage::Lists(0);
+            city.told = now.wrapping_sub(TELL_MS);
+        }
+        if !library::get().ready() {
+            return true;
+        }
+        let song = song.filter(|&s| s != library::RESUMED).map(|s| (place, s));
+        let new = city.song != song;
+        match city.stage {
+            Stage::Lists(n) if usize::from(n) < LISTS => {
+                library::open_list(auto(n));
+                let lists = &mut parts().1.lists;
+                let songs = library::get().listed();
+                let few = songs.len().min(ROOM);
+                lists.songs[usize::from(n)][..few].copy_from_slice(&songs[..few]);
+                lists.n[usize::from(n)] = few as u8;
+                city.stage = Stage::Lists(n + 1);
+                return true;
+            }
+            Stage::Lists(_) => city.stage = Stage::Map,
+            _ => {}
+        }
+        city.song = song;
+        let stage = city.stage;
+        let done = match stage {
+            Stage::Town if new => TOWN.call(|t| (t.follow)(city, now)),
+            Stage::Town => Some(()),
+            Stage::Enter => TOWN.call(|t| (t.enter)(city, now)),
+            Stage::Build => MAP.call(|t| city.stage = (t.build)(now)),
+            _ => MAP.call(|t| city.stage = (t.open)(now)),
+        };
+        if done.is_none() {
+            city.stage = Stage::Off;
+        }
+        if city.stage == Stage::Off {
+            // No map: the library as text.
+            self.ui.without_city(now);
+            self.urgent = true;
+            return false;
+        }
+        true
+    }
+
+    /// A key of the city, and what it asks of the player.
+    #[inline(never)]
+    pub(super) fn city_key(&mut self, key: Key, now: u32) {
+        let act = if self.m.city.stage == Stage::Town {
+            TOWN.call(|t| (t.key)(key, now)).unwrap_or(Act::Home)
+        } else if key == Key::Back {
+            Act::Home
+        } else {
+            Act::None
+        };
+        let seed = self.next_seed();
+        match act {
+            Act::None => {}
+            Act::Home => self.ui.from_city(None),
+            Act::Texts => self.ui.from_city(Some(Screen::Music)),
+            Act::Equaliser => self.ui.from_city(Some(Screen::Eq)),
+            Act::Player => self.ui.from_city(Some(Screen::NowPlaying)),
+            Act::Toggle => crate::with_player(|p| self.apply(Command::TogglePause, p)),
+            Act::Skip(n) => {
+                let cmd = if n > 0 { Command::Next } else { Command::Prev };
+                crate::with_player(|p| self.apply(cmd, p));
+            }
+            Act::Play(song) => {
+                crate::with_player(|p| start(p, library::play_in(Scope::Album, song.into(), seed)));
+            }
+            Act::PlayList(list, row) => {
+                library::open_list(auto(list));
+                crate::with_player(|p| start(p, library::play_list(auto(list), row.into(), seed)));
+            }
+            Act::Shuffle => crate::with_player(|p| {
+                if TOWN.call(|t| (t.shuffle)(seed)).flatten().is_some() {
+                    let library = library::get_mut();
+                    library.settings.scope = neo_playback::settings::ScopeKind::Songs;
+                    library.settings.shuffle = true;
+                    library.settings.repeat = Repeat::All;
+                    p.set_repeat(Repeat::All);
+                    start(p, library::ordered());
+                }
+            }),
+        }
+        if matches!(act, Act::Play(_) | Act::PlayList(..) | Act::Shuffle) {
+            crate::settings_changed();
+        }
+    }
+
+    /// `song` was played to where it counts.
+    pub(super) fn city_played(&mut self, song: usize) {
+        let shown = self.m.city.stage == Stage::Town;
+        MAP.call(|t| (t.touch)(song, shown));
+    }
+}
+
+/// A frame of the city, if one is due while it is built. False when its
+/// overlay did not load.
+#[inline(always)]
+pub fn paint<'a>(
+    city: &City,
+    ui: &Ui,
+    state: &AppState<'a>,
+    now: u32,
+    fonts: &Fonts,
+    scene: &mut Scene<'a>,
+    levels: &[u8; neo_city::plate::BANDS],
+    out: (&mut Board, &neo_hal::panel::Panel),
+) -> bool {
+    let heard = state.playing.as_ref().is_some_and(|p| p.playing);
+    let ready = matches!(city.stage, Stage::Build | Stage::Enter | Stage::Town);
+    if city.stage == Stage::Town {
+        TOWN.call(|t| (t.go)(now, heard.then_some(levels)));
+    }
+    CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready))
+        .is_some()
+}
+
+/// Whether a frame at `now` would show anything new.
+pub fn due(city: &mut City, now: u32) -> bool {
+    let due = city.stage == Stage::Town || now.wrapping_sub(city.told) >= TELL_MS;
+    if due {
+        city.told = now;
+    }
+    due
+}

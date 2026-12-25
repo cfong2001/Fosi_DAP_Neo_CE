@@ -99,6 +99,8 @@ def check_packed(stock, candidate, far=()):
     report = check_blob(raw[:length])
     rest = bytearray(raw[length:])
     for a, b in far:
+        if not start <= a < end:
+            continue
         rest[a - start - length:b - start - length] = bytes(b - a)
     if any(rest):
         at = start + length + next(i for i, b in enumerate(rest) if b)

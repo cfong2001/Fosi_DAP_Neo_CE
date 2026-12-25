@@ -49,6 +49,7 @@ impl Part {
     }
 
     /// Its parts in the curve's order; a third without lots is none.
+    #[inline(always)]
     const fn cut(&self) -> [Part; 3] {
         let Part {
             at,
@@ -99,6 +100,7 @@ impl Part {
 }
 
 /// The lot `n` lots along the curve through `wide` by `long` of them.
+#[inline(always)]
 pub fn lot(wide: i32, long: i32, mut n: i32) -> (i32, i32) {
     let mut part = Part::whole(wide, long);
     while part.w > 1 && part.h > 1 {

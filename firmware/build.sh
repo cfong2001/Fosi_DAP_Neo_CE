@@ -4,6 +4,7 @@
 # With --test-119hz, build the experiment of release/test-119hz instead (the
 # device's panel-119hz feature), in a target directory and an output of its own.
 # With --shelf, build the interface with the album shelf the same way.
+# With --city, build the interface whose Music is a city the same way.
 # With --check, also fail unless the hash equals the one pinned in PINS.txt.
 # CARGO_TARGET_DIR is honoured, so two target directories can be compared.
 set -euo pipefail
@@ -25,13 +26,19 @@ for arg in "$@"; do
       target_dir=$target_dir/shelf
       features=(--no-default-features --features shelf)
       ;;
+    --city)
+      name=city/neo.img
+      out=out/city.img
+      target_dir=$target_dir/city
+      features=(--features city)
+      ;;
     --test-119hz)
       name=test-119hz/neo.img
       out=out/test-119hz.img
       target_dir=$target_dir/test-119hz
       features=(--features panel-119hz)
       ;;
-    *) echo "usage: $0 [--test-119hz | --shelf] [--check]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--test-119hz | --shelf | --city] [--check]" >&2; exit 2 ;;
   esac
 done
 export CARGO_TARGET_DIR=$target_dir

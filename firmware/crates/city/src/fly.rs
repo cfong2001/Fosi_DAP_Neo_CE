@@ -55,8 +55,8 @@ impl View {
 
     /// Over a neighborhood `across` lots wide.
     pub const fn quarter(spot: Spot, across: i32) -> View {
-        let far = if across < 14 {
-            14
+        let far = if across < 11 {
+            11
         } else if across > 34 {
             34
         } else {

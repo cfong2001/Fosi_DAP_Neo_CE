@@ -961,6 +961,9 @@ impl Tag {
 /// What the interface asks the firmware to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// A key pressed in the city.
+    #[cfg(feature = "city")]
+    City(neo_city::town::Key),
     /// Open or play `library.entries[index]`.
     OpenEntry(usize),
     /// Show the parent of the browsed folder.

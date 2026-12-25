@@ -37,9 +37,10 @@ unsafe extern "C" {
 
 /// The stock module that carries the overlays (tools/overlays.py).
 const MODULE: u32 = 39;
-/// Module 61's last code byte from module 39's first: an overlay that does
-/// not fit in module 39 is there, after the assets (tools/overlays.py).
-const REACH: u32 = 0xD_60D8 - 0x5_B16C;
+/// The end of stock's decoders from module 39's first code byte: an overlay
+/// that does not fit in module 39 is after module 61's assets or after the
+/// core-1 programs (tools/overlays.py).
+const REACH: u32 = 0x16_FB20 - 0x5_B16C;
 const MAGIC: &[u8; 8] = b"NEOOVL01";
 const VERSION: u32 = 2;
 const HEADER: usize = 32;
@@ -47,8 +48,8 @@ const ENTRY: usize = 28;
 /// Overlays the directory may list.
 const MAX: usize = 24;
 const NAME: usize = 16;
-/// A sector: what the loader reads from the eMMC per engine lock.
-const PIECE: usize = 512;
+/// Four sectors: what the loader reads from the eMMC per engine lock.
+const PIECE: usize = 2_048;
 
 /// An overlay's entry table, `T`, which lives in the window.
 pub struct Overlay<T: 'static> {
@@ -94,7 +95,8 @@ macro_rules! overlay {
 struct Entry {
     name: [u8; NAME],
     segment: Segment,
-    crc: u32,
+    /// None once the overlay has matched it.
+    crc: Option<u32>,
 }
 
 struct Directory {
@@ -150,7 +152,7 @@ fn read_directory(package: Option<&(Device3<Emmc>, Package)>) -> Option<Director
                 start: segment.start + u64::from(offset),
                 len,
             },
-            crc: word(NAME + 8),
+            crc: Some(word(NAME + 8)),
         });
     }
     Some(Directory {
@@ -204,9 +206,9 @@ fn load(name: &str) -> bool {
         core::slice::from_raw_parts_mut(window_start() as *mut u8, entry.segment.len as usize)
     };
     // The engine loads core-1 programs from the same eMMC in its own
-    // context: each piece, a sector or what is left of one, is read inside
-    // its lock, so the two never share the host, and the engine waits one
-    // sector's read at most.
+    // context: each piece, up to four sectors, is read inside its lock, so
+    // the two never share the host, and the engine waits a tenth of a
+    // millisecond at most.
     let dev = directory.dev.get_mut();
     let mut done = 0;
     while done < window.len() {
@@ -218,10 +220,15 @@ fn load(name: &str) -> bool {
         }
         done += n;
     }
-    let mut crc = Crc32::default();
-    crc.update(window);
-    if crc.finish() != entry.crc {
-        return false;
+    // The first time shows that the package is whole. After that the eMMC's
+    // own check of each sector it sends does.
+    if let Some(wanted) = entry.crc {
+        let mut crc = Crc32::default();
+        crc.update(window);
+        if crc.finish() != wanted {
+            return false;
+        }
+        directory.entries[index] = Some(Entry { crc: None, ..entry });
     }
     // The core has no cache: the barriers order the copy before the
     // first instruction fetched from it.

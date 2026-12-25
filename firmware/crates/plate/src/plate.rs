@@ -29,6 +29,7 @@ pub const HUES: usize = 16;
 /// colour, whether it is alight, and its shape from the seed of its sound.
 /// Without floors it is ground, water or a road.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(transparent)]
 pub struct Lot(u16);
 
 impl Lot {
@@ -201,6 +202,7 @@ impl City<'_> {
         x < self.low.0 || z < self.low.1 || x >= self.high.0 || z >= self.high.1
     }
 
+    #[inline(always)]
     fn at(&self, (x, z): Spot) -> Lot {
         let at = |(level, grid): (usize, &Grid)| {
             let half = self.scale + level as u32;
@@ -214,6 +216,7 @@ impl City<'_> {
     }
 
     /// The height of the roof at `spot`; 0 off the world.
+    #[inline(always)]
     pub fn roof(&self, spot: Spot) -> i32 {
         self.at(spot).floors() * FLOOR
     }
@@ -243,6 +246,7 @@ impl Eye {
     }
 
     /// A place's column and row, and the pixels a lot has there.
+    #[inline(always)]
     pub fn see(&self, (x, y, z): (i32, i32, i32)) -> Option<(i32, i32, i32)> {
         let (s, c) = (sin(self.yaw) >> 4, cos(self.yaw) >> 4);
         let (x, z) = (x - self.x, z - self.z);
@@ -451,6 +455,7 @@ impl Plate {
     };
 
     /// Starts a frame. The eye is [`Eye::scaled`] as the city is.
+    #[inline(never)]
     pub fn start(&mut self, city: &City, eye: &Eye, shine: &Shine) {
         // From higher up one sees further.
         let reach = ((22 * LOT >> city.scale) + eye.y * 2).min(260 * LOT);
@@ -610,6 +615,7 @@ impl Plate {
     }
 
     /// Draws the strip of rows from `top` on: the lowest strip first.
+    #[inline(never)]
     pub fn draw(&mut self, city: &City, eye: &Eye, shine: &Shine, top: i32, out: &mut [u16]) {
         let end = top + (out.len() / WIDTH) as i32;
         debug_assert!(end - top <= STRIP as i32);

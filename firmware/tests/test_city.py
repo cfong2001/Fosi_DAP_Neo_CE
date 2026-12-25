@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""The library as a city, `./build.sh --city`, on the emulated player with
+core 1 (device/src/city.rs, crates/city, crates/plate).
+
+The card has SONGS songs of ten kinds by sixty artists; a few have sound.
+
+1. Music, the first time: the map is built and written to its room in
+   /NEOCE.IDX, and no other block of the card changes. OK goes down from the
+   map to a neighborhood, an artist and a song, and plays it, the wheel skips
+   to the next one, a tap of Power opens the player and one in the city
+   shuffles. Holding OK goes back up, and from the map Home.
+2. Booted again on that card: the city is up at once, and the map's only
+   blocks written are those of a song that was played.
+
+Every frame takes under FRAME_MS, the code's two halves loaded for each and
+the lots read from the card in it. No case has an underrun, and the stack
+keeps SPARE bytes.
+
+Needs: ./build.sh --city (out/city.img, target/city), the core-1 vectors and
+fsck.fat.
+
+Usage: python3 firmware/tests/test_city.py [SHOTS]   (a folder for pictures)
+"""
+import struct
+import sys
+import time
+from pathlib import Path
+
+from unicorn import UC_HOOK_CODE
+
+FIRMWARE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(FIRMWARE / 'tests'))
+import panel  # noqa: E402
+import test_library  # noqa: E402
+import test_lists as tl  # noqa: E402
+import test_play as tp  # noqa: E402
+import test_settings_write as tw  # noqa: E402
+import test_ui as tu  # noqa: E402
+from machine import symbols  # noqa: E402
+
+IMAGE = FIRMWARE / 'out' / 'city.img'
+ELF = FIRMWARE / 'target' / 'city' / 'thumbv7m-none-eabi' / 'release' / 'neo-device'
+SONGS = 600
+KINDS = ['Ambient', 'Techno', 'Jazz', 'Hip Hop', 'Metal', 'Classical', 'Folk', 'Soul', 'Indie Rock', 'Pop']
+FRAME_MS = 45
+SPARE = 1_024
+IDX, CFG = 'NEOCE   IDX', 'NEOCE   CFG'
+MAP_BYTES = 512 * 9_300             # crates/playback library.rs
+STRIPS = 16                         # of a frame, each a DMA run
+CONFIG = (b'neo-settings 1\ntaught on\npower-off 0\nscreen-off 0\nrepeat all\nlast /M00/S000.FLA\n')
+
+
+def card():
+    tracks = []
+    for n in range(SONGS):
+        artist = n * 7 % 60
+        tags = [f'TITLE=Song {n}', f'ALBUM=Album {n * 7 % 120}', f'ARTIST=Artist {artist}',
+                f'GENRE={KINDS[artist % 10]}']
+        data = tu.flac(tu.LONG, tags) if n % 10 == 0 else test_library.minimal_flac(tags)
+        tracks.append((f'S{n:03}    FLA', data))
+    folders = [(f'M{k:02}        ', tracks[k * 100:(k + 1) * 100]) for k in range(SONGS // 100)]
+    return tw.card([(CFG, CONFIG.ljust(4096, b'\n'))] + folders)
+
+
+def region(blocks):
+    """The LBAs of the map in /NEOCE.IDX: the end of the small covers'."""
+    first, size = tw.root_files(blocks)[IDX]
+    lbas = [tp.DATA + c - 2 for c in tw.chain(blocks, first)]
+    head = blocks[lbas[0]]
+    at, length = struct.unpack_from('<II', head, 84)
+    assert head[92:96] == b'MAP1' and at + length <= size and length > MAP_BYTES, (at, length, size)
+    end = (at + length) // 512
+    return lbas[end - MAP_BYTES // 512:end]
+
+
+class Player(tl.Player):
+    """Goes by the clock, not from one rest to the next: the city draws one
+    frame after another."""
+    shots = None
+
+    def __init__(self, raw, blocks, total):
+        super().__init__(raw, blocks, total)
+        [entry] = [a & ~1 for name, a in symbols(ELF).items() if name.endswith('4View5frame')]
+        self.entries = []           # (core-0 time, DMA runs before it) per View::frame
+        uc, board = self.board.uc, self.board
+        uc.hook_add(UC_HOOK_CODE, lambda *_: self.entries.append((board.now(), len(board.vop_runs))),
+                    begin=entry, end=entry)
+        uc.ctl_remove_cache(entry, entry + 2)
+
+    def lap(self):
+        self.board.run_for(1)
+
+    def frames(self):
+        """The milliseconds of each whole frame of the city since the last call."""
+        done, runs = [], self.board.vop_runs
+        for (at, first), (_, end) in zip(self.entries, self.entries[1:]):
+            if end - first == STRIPS:
+                done.append((runs[end - 1][2] - at) / self.board.per_ms)
+        self.entries = self.entries[-1:]
+        return done
+
+    def shot(self, name):
+        """Waits for a frame's end, and returns how many colours it has."""
+        for _ in range(60):
+            if self.entries and len(self.board.vop_runs) == self.entries[-1][1] + STRIPS:
+                break
+            self.lap()
+        pixels = self.frame()
+        if self.shots:
+            Path(self.shots, f'{name}.png').write_bytes(panel.to_png(pixels))
+        return len(set(pixels))
+
+    def report(self):
+        bss = bytes(self.board.uc.mem_read(self.board.bss[0], self.board.bss[1] - self.board.bss[0]))
+        return struct.unpack_from('<11I', bss, bss.find(b'NEOPLAY1') + 8)
+
+    def until(self, what, limit):
+        """Laps until `what()`; the milliseconds it took."""
+        start = self.board.ms
+        while not what():
+            assert self.board.ms - start < limit, f'not within {limit} ms'
+            self.lap()
+        return self.board.ms - start
+
+    def walk(self, name, steps, colours=60):
+        self.do(steps)
+        got = self.shot(name)
+        ms = self.frames()
+        assert ms and max(ms) < FRAME_MS, f'{name}: frames of {[round(v, 1) for v in ms]} ms'
+        assert got > colours, f'{name}: {got} colours'
+        self.timed = getattr(self, 'timed', []) + ms
+        print(f'  {name:<14} {len(ms):>3} frames, {sum(ms) / len(ms):.1f} ms each, longest {max(ms):.1f}; '
+              f'{got} colours', flush=True)
+
+
+def first_time(raw):
+    before, total = card()
+    p = Player(raw, before, total)
+    p.until(lambda: IDX in tw.root_files(p.card()) and p.report()[0] == 1, 9_000)
+    p.laps(300)
+    p.do('press ok\npress ok\nhold ok 800\nwheel 1')    # paused, and Home's Music
+    p.shot('home')
+    built, made = p.card(), len(tw.writes(p.board))
+    p.frames()
+    p.do('press ok')
+    p.shot('building')
+    ms = p.until(lambda: blank(region(p.card())[0], p) is False, 6_000)
+    print(f'  the map of {SONGS} songs is on the card {ms} ms after OK', flush=True)
+    p.frames()
+    p.walk('map', 'wait 900')
+    log = {lba for lba, _ in tw.writes(p.board, made)}
+    own = set(region(built))
+    cfg = {tp.DATA + c - 2 for c in tw.chain(built, tw.root_files(built)[CFG][0])}
+    assert log and log <= own | cfg, f'the city wrote blocks {sorted(log - own - cfg)[:8]}'
+    p.walk('above', 'press ok\nwait 900')
+    p.walk('artist', 'press ok\nwait 700')
+    p.walk('song', 'press ok\nwait 700')
+    p.do('press ok')
+    p.until(lambda: p.report()[0] == 1, 1_500)
+    p.walk('playing', 'wait 1200')
+    was = p.report()[6]
+    p.walk('next', 'wheel 1\nwait 900')
+    assert p.report()[6] != was, 'the wheel did not skip'
+    p.do('press ok\nhold ok 800\nhold ok 800\nhold ok 800\nhold ok 800\nhold ok 800\nwait 300')
+    p.shot('left')
+    p.frames()
+    p.laps(300)
+    assert not p.frames(), 'the city still draws'
+    after = p.card()
+    tw.check_clean(after, total, 'the card with the map')
+    tw.check_reach(before, after, 'the city')
+    assert p.underruns() == 0
+    used = p.board.stack_used()
+    assert used < 16_384 - SPARE, f'the stack took {used} of 16384 bytes'
+    print(f'city: built in {ms} ms, {len(p.timed)} frames of {sum(p.timed) / len(p.timed):.1f} ms, longest '
+          f'{max(p.timed):.1f}; fsck.fat passes the card; stack {used} of 16384 bytes; 0 underruns', flush=True)
+    return after, total
+
+
+def blank(lba, p):
+    return not any(p.card().get(lba, bytes(512)))
+
+
+def again(raw, blocks, total):
+    p = Player(raw, blocks, total)
+    p.until(lambda: p.report()[0] == 1, 9_000)
+    p.do('press ok\npress ok\nhold ok 800\nwheel 1')
+    made = len(tw.writes(p.board))
+    p.frames()
+    start = p.board.ms
+    p.do('press ok')
+    p.until(lambda: p.frames(), 700)
+    ms = p.board.ms - start
+    p.walk('again', 'wait 600')
+    own = set(region(blocks))
+    log = {lba for lba, _ in tw.writes(p.board, made)} & own
+    assert not log, f'the map was written again: {len(log)} blocks'
+    p.do('press power')
+    p.until(lambda: p.report()[0] == 1, 1_500)
+    p.walk('shuffled', 'wait 1200')
+    assert p.underruns() == 0
+    print(f'again: the city was up {ms} ms after OK, with no write; a tap of Power shuffled it and flew to '
+          f'the song; 0 underruns')
+
+
+def main():
+    started = time.monotonic()
+    if len(sys.argv) > 1:
+        Player.shots = sys.argv[1]
+    raw = IMAGE.read_bytes()
+    blocks, total = first_time(raw)
+    again(raw, blocks, total)
+    print(f'test_city: passed; {time.monotonic() - started:.0f} s')
+
+
+if __name__ == '__main__':
+    main()

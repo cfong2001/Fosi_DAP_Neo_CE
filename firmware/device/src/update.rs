@@ -12,7 +12,8 @@
 //! restarted, if the guard left a note (`crate::guard`).
 //!
 //! All of it is an overlay (`crate::overlay`): it runs once at boot, so
-//! none of it needs to stay in module 0.
+//! none of it needs to stay in module 0. What opens the card shares the
+//! overlay, as both mount a volume.
 
 use neo_fs::Volume;
 use neo_hal::Bus;
@@ -29,16 +30,25 @@ use neo_update::stock::{self, CODE_LEN, Imports};
 
 use crate::board::Board;
 use crate::guard::{self, Kind, Reason};
+use crate::library::Library;
 use crate::programs::Emmc;
 
-/// The update path's entry point.
+/// The entry points of the update path and of the card's opening.
 pub struct Table {
     pub run: fn(Board, &Panel, &(Device3<Emmc>, Package)),
+    /// [`Library::mount`], once at boot.
+    pub mount: fn(&mut Library),
+    /// [`Library::follow_card`].
+    pub follow_card: fn(&mut Library, bool),
 }
 
 crate::overlay! {
-    /// The update path, run once at boot.
-    pub static OVERLAY: Table = "update", Table { run };
+    /// The update path, run once at boot, and the card's opening.
+    pub static OVERLAY: Table = "update", Table {
+        run,
+        mount: Library::mount,
+        follow_card: Library::follow_card,
+    };
 }
 
 const INK: u16 = 0xFFFF;

@@ -1,6 +1,6 @@
 [package]
 name = "neo-city"
-description = "The library as a street of a city at night, drawn a strip at a time"
+description = "The library as a city: its map on the card, its keys and its lights"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,4 @@ publish.workspace = true
 
 [dependencies]
 neo-core = { path = "../core" }
+neo-plate = { path = "../plate" }

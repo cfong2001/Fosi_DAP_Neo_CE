@@ -63,6 +63,7 @@ name = "neo-city"
 version = "0.0.0"
 dependencies = [
  "neo-core",
+ "neo-plate",
 ]
 
 [[package]]
@@ -89,6 +90,7 @@ name = "neo-device"
 version = "0.0.0"
 dependencies = [
  "neo-bt",
+ "neo-city",
  "neo-core",
  "neo-cover",
  "neo-eq",
@@ -137,6 +139,10 @@ name = "neo-lyrics"
 version = "0.0.0"
 
 [[package]]
+name = "neo-plate"
+version = "0.0.0"
+
+[[package]]
 name = "neo-playback"
 version = "0.0.0"
 dependencies = [
@@ -172,6 +178,7 @@ version = "0.0.0"
 name = "neo-ui"
 version = "0.0.0"
 dependencies = [
+ "neo-city",
  "neo-core",
  "neo-eq",
  "neo-playlist",

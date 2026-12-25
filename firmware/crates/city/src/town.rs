@@ -50,6 +50,11 @@ impl Line {
         core::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or("")
     }
 
+    pub fn put(&mut self, words: &str) {
+        self.len = 0;
+        let _ = self.write_str(words);
+    }
+
     fn set(&mut self, words: core::fmt::Arguments) {
         self.len = 0;
         let _ = self.write_fmt(words);
@@ -116,6 +121,7 @@ pub enum At {
 /// The songs heard that glow, and beams over songs.
 const HEARD: usize = 24;
 const BEAMS: usize = 40;
+const BEAMS_SHOWN: usize = 48;
 /// The rows of the music, each this many milliseconds.
 pub const ROWS: usize = 24;
 const ROW_MS: u32 = 60;
@@ -206,6 +212,11 @@ pub struct Town {
     rise: i32,
     line: i32,
     levels: [u8; BANDS],
+    // And what the last one showed: beams, and signs.
+    shown: [(Spot, u8); BEAMS_SHOWN],
+    showing: usize,
+    signs: [(u8, i16, i16); AREAS],
+    signed: usize,
 }
 
 impl Town {
@@ -253,6 +264,10 @@ impl Town {
             rise: 4,
             line: 256,
             levels: [0; BANDS],
+            shown: [((0, 0), 0); BEAMS_SHOWN],
+            showing: 0,
+            signs: [(0, 0, 0); AREAS],
+            signed: 0,
         };
         t.fly = Flight::new(t.map(), now);
         t
@@ -260,6 +275,11 @@ impl Town {
 
     pub fn at(&self) -> At {
         self.at
+    }
+
+    /// The place on the map: a city, then the villages and the towers.
+    pub fn area(&self) -> usize {
+        self.area
     }
 
     /// Reads what the map says. Call once, and as a list changes.
@@ -303,18 +323,7 @@ impl Town {
     }
 
     fn middle(&self, area: usize) -> Spot {
-        let ((x, z), (dx, dz)) = if area < CITIES {
-            let (w, h) = self.plan.city;
-            (self.plan.corner(area), (w / 2, h / 2))
-        } else {
-            let slot = area - CITIES;
-            let within = match slot {
-                TEXT | EQ => TOWER,
-                _ => across(self.towers(slot)).1,
-            };
-            (self.plan.slot(slot), within)
-        };
-        ((x + dx) as i16, (z + dz) as i16)
+        middle_of(&self.plan, &self.head, area)
     }
 
     fn towers(&self, list: usize) -> usize {
@@ -323,7 +332,8 @@ impl Town {
 
     fn map(&self) -> View {
         let wide = if self.area < CITIES {
-            (self.plan.city.0 * 9 / 4).max(110)
+            // The city, and a side of the next one.
+            self.plan.city.0 * 7 / 4 + 24
         } else {
             46
         };
@@ -339,9 +349,8 @@ impl Town {
         self.said.is_some_and(|t| now.wrapping_sub(t) < SAID_MS)
     }
 
-    /// Places one can go to on the map: a made list without songs is none.
     fn there(&self, area: usize) -> bool {
-        area <= CITIES || area - CITIES >= LISTS || self.towers(area - CITIES) > 0
+        there(&self.head, area)
     }
 
     pub fn key(&mut self, key: Key, now: u32, world: &mut dyn World) -> Act {
@@ -413,7 +422,7 @@ impl Town {
                     self.q = 0;
                     let order = self.area;
                     let song = self.playing.map(|(song, _)| song);
-                    let at = song.and_then(|s| rank(world, &self.plan, order, s.into()));
+                    let at = song.and_then(|s| self.rank(order, s, world));
                     if let Some(at) = at {
                         self.q = self.quarter_of(at.into(), world);
                     }
@@ -483,11 +492,23 @@ impl Town {
     }
 
     /// The neighborhood of a place in the order.
+    // Copies of the readers for this part of the code (`Build::spot`).
+
+    #[inline(never)]
+    fn rank(&self, order: usize, song: u16, world: &mut dyn World) -> Option<u16> {
+        rank(world, &self.plan, order, song.into())
+    }
+
+    #[inline(never)]
+    fn read_quarter(&self, order: usize, i: usize, world: &mut dyn World) -> Option<Quarter> {
+        Quarter::read(world, &self.plan, order, i)
+    }
+
     fn quarter_of(&self, i: usize, world: &mut dyn World) -> usize {
         let (mut lo, mut hi) = (0, usize::from(self.head.quarters[self.order()]));
         while hi - lo > 1 {
             let mid = (lo + hi) / 2;
-            match Quarter::read(world, &self.plan, self.order(), mid) {
+            match self.read_quarter(self.order(), mid, world) {
                 Some(q) if usize::from(q.first) <= i => lo = mid,
                 Some(_) => hi = mid,
                 None => return 0,
@@ -503,7 +524,7 @@ impl Town {
 
     /// Finds the places round `i` that are one artist's.
     fn find_run(&mut self, i: usize, world: &mut dyn World) {
-        let mut read = Reader::NEW;
+        let mut read = Reader::new();
         let end = self.bounds().1;
         let Some(row) = self.row(i, &mut read, world) else {
             self.run = (i, i + 1);
@@ -542,13 +563,13 @@ impl Town {
             }
         }
         let order = if area < CITIES { area } else { GENRE };
-        let i = rank(world, &self.plan, order, song.into())?;
+        let i = self.rank(order, song, world)?;
         let mut b = [0; 512];
         let sector = self.plan.places_at(order) + (usize::from(i) / PLACES) as u32;
         let tall = world
             .read(sector, &mut b)
             .then(|| place(&b, i.into()).lot.floors());
-        Some((self.plan.spot(order, i.into()), tall.unwrap_or(1)))
+        Some((lot_of(&self.plan, order, i.into()), tall.unwrap_or(1)))
     }
 
     fn tower(&self, list: usize, n: usize, song: u16, world: &mut dyn World) -> (Spot, i32) {
@@ -594,11 +615,11 @@ impl Town {
         if self.at == At::Playing {
             self.area = area;
             if area < CITIES
-                && let Some(i) = rank(world, &self.plan, area, song.into())
+                && let Some(i) = self.rank(area, song, world)
             {
                 self.i = i.into();
                 self.q = self.quarter_of(self.i, world);
-                self.quarter = Quarter::read(world, &self.plan, area, self.q).unwrap_or_default();
+                self.quarter = self.read_quarter(area, self.q, world).unwrap_or_default();
                 self.find_run(self.i, world);
             }
             self.show(world);
@@ -612,14 +633,14 @@ impl Town {
             line.len = 0;
         }
         if self.area < CITIES && self.at != At::Map {
-            let quarter = Quarter::read(world, &self.plan, self.area, self.q);
+            let quarter = self.read_quarter(self.area, self.q, world);
             self.quarter = quarter.unwrap_or_default();
         }
         if matches!(self.at, At::Artist | At::Song) {
             self.song = if self.village().is_some() {
                 self.list[self.i.min(ROOM - 1)]
             } else {
-                let mut read = Reader::NEW;
+                let mut read = Reader::new();
                 self.row(self.i, &mut read, world).map_or(0, |r| r.song)
             };
         }
@@ -731,7 +752,7 @@ pub fn shuffle(
     let mut from = 0;
     while from < songs {
         let n = scratch.len().min(songs - from);
-        let mut read = Reader::NEW;
+        let mut read = Reader::new();
         for (k, song) in scratch[..n].iter_mut().enumerate() {
             let i = from + k;
             let b = read.get(disk, plan.places_at(GENRE) + (i / PLACES) as u32)?;
@@ -767,6 +788,7 @@ pub struct Now<'a> {
 impl Town {
     /// Goes on to `now`: moves the eye, the lights and the music's rows, and
     /// reads what is missing of what it sees, as much as `buffer` holds.
+    #[inline(never)]
     pub fn frame(&mut self, on: &Now, disk: &mut dyn Disk, lots: &mut [Lot], buffer: &mut [u8]) {
         let now = on.now;
         let ms = now.wrapping_sub(self.last).min(120);
@@ -823,6 +845,7 @@ impl Town {
         self.maps.read(disk, &self.plan, lots, buffer);
         self.lights(ms);
         self.line = (now.wrapping_sub(self.hop).min(1_800) * 256 / 1_800) as i32;
+        self.show_over();
     }
 
     /// Where the eye should be, and the building it should see whole.
@@ -840,9 +863,7 @@ impl Town {
             At::Map => (self.map(), None),
             At::Above => (View::quarter(q.middle, q.across.into()), None),
             At::Artist => {
-                let spot = self
-                    .plan
-                    .spot(self.area, (self.run.0 + self.run.1) as i32 / 2);
+                let spot = lot_of(&self.plan, self.area, (self.run.0 + self.run.1) as i32 / 2);
                 (View::block(spot), None)
             }
             At::Song => match self.village() {
@@ -851,7 +872,7 @@ impl Town {
                     let ((x, z), (dx, dz)) = (self.plan.slot(list), tower(count, self.i));
                     one(((x + dx) as i16, (z + dz) as i16), 14)
                 }
-                None => one(self.plan.spot(self.area, self.i as i32), 5),
+                None => one(lot_of(&self.plan, self.area, self.i as i32), 5),
             },
             At::Playing => match self.here {
                 Some(spot) => one(spot, self.tall),
@@ -861,6 +882,7 @@ impl Town {
     }
 
     /// Neighborhoods brighten under the eye, and with the bass.
+    #[inline(never)]
     fn lights(&mut self, ms: u32) {
         let bass = i32::from(self.levels[1]) / 7;
         let hue = usize::from(self.quarter.hue) % HUES;
@@ -887,34 +909,45 @@ impl Town {
         self.beams[0].1 = (70 + (sin(self.turns as i32 * 2_400) >> 8).abs() * 2) as u8;
     }
 
-    /// What there is to draw: the city, the eye over it, and its lights.
-    /// `beams` is room for the beams.
-    pub fn scene<'a>(
-        &'a self,
-        lots: &'a [Lot],
-        beams: &'a mut [(Spot, u8); BEAMS_SHOWN],
-    ) -> (crate::plate::City<'a>, Eye, Shine<'a>) {
-        let city = self.maps.city(&self.plan, lots, self.rise);
+    /// Works out what a frame shows over the lots: the beams, and on the map
+    /// the places' names, that of the one it is at first.
+    fn show_over(&mut self) {
         let mut n = 0;
+        let beams = &mut self.shown;
         let mut beam = |spot: Spot, strong: u8| {
-            if n < BEAMS_SHOWN {
-                beams[n] = (spot, strong);
+            if let Some(b) = beams.get_mut(n) {
+                *b = (spot, strong);
                 n += 1;
             }
         };
+        self.signed = 0;
         match self.at {
             At::Map => {
-                for area in (0..AREAS).filter(|&a| self.there(a)) {
-                    beam(self.middle(area), if area == self.area { 230 } else { 70 });
+                let here = self.area;
+                for k in 0..=AREAS {
+                    // The one it is at first, and then not again.
+                    let a = if k == 0 { here } else { k - 1 };
+                    if (k > 0 && a == here) || !there(&self.head, a) {
+                        continue;
+                    }
+                    let spot = middle_of(&self.plan, &self.head, a);
+                    beam(spot, if k == 0 { 230 } else { 70 });
+                    let (x, z) = middle(spot);
+                    let deep = if a < CITIES { self.plan.city.1 / 2 } else { 12 };
+                    if let Some((x, y, _)) = self.eye.see((x, 0, z + deep * LOT))
+                        && (0..240).contains(&x)
+                        && (14..240).contains(&y)
+                    {
+                        self.signs[self.signed] = (a as u8, x as i16, y as i16);
+                        self.signed += 1;
+                    }
                 }
             }
             At::Artist | At::Song if self.area < CITIES => {
                 for i in (self.run.0..self.run.1).take(BEAMS_SHOWN) {
                     let on = self.at == At::Artist || i == self.i;
-                    beam(
-                        self.plan.spot(self.area, i as i32),
-                        if on { 200 } else { 50 },
-                    );
+                    let spot = lot_of(&self.plan, self.area, i as i32);
+                    beam(spot, if on { 200 } else { 50 });
                 }
             }
             At::Song | At::Above | At::Artist => {}
@@ -924,6 +957,12 @@ impl Town {
                 }
             }
         }
+        self.showing = n;
+    }
+
+    /// What there is to draw: the city, the eye over it, and its lights.
+    pub fn scene<'a>(&'a self, lots: &'a [Lot]) -> (crate::plate::City<'a>, Eye, Shine<'a>) {
+        let city = self.maps.city(&self.plan, lots, self.rise);
         let shine = Shine {
             hues: &COLOURS,
             light: &self.glow,
@@ -934,7 +973,7 @@ impl Town {
             levels: &self.levels,
             heard: &self.heard[..self.hearing],
             wave: &self.wave,
-            beams: &beams[..n],
+            beams: &self.shown[..self.showing],
             run: self.turns,
             line: self.line,
             words: if self.at == At::Playing { 246 } else { 252 },
@@ -944,15 +983,8 @@ impl Town {
 
     /// The places' names on the map: each area's, with the column and the
     /// row it goes over; the one it is at first.
-    pub fn signs(&self) -> impl Iterator<Item = (usize, i32, i32)> + '_ {
-        let all = core::iter::once(self.area).chain((0..AREAS).filter(|&a| a != self.area));
-        let on = self.at == At::Map;
-        all.filter(move |&a| on && self.there(a)).filter_map(|a| {
-            let (x, z) = middle(self.middle(a));
-            let deep = if a < CITIES { self.plan.city.1 / 2 } else { 12 };
-            let (x, y, _) = self.eye.see((x, 0, z + deep * LOT))?;
-            ((0..240).contains(&x) && (14..240).contains(&y)).then_some((a, x, y))
-        })
+    pub fn signs(&self) -> &[(u8, i16, i16)] {
+        &self.signs[..self.signed]
     }
 
     /// Whether anything still has to be read.
@@ -961,7 +993,32 @@ impl Town {
     }
 }
 
-pub const BEAMS_SHOWN: usize = 48;
+/// [`Plan::spot`], this part's copy.
+#[inline(never)]
+fn lot_of(plan: &Plan, order: usize, rank: i32) -> Spot {
+    plan.spot(order, rank)
+}
+
+/// Places one can go to on the map: a made list without songs is none.
+fn there(head: &Head, area: usize) -> bool {
+    area <= CITIES || area - CITIES >= LISTS || head.towers[area - CITIES] > 0
+}
+
+/// The middle of a city, or of what stands on a slot of the coast.
+fn middle_of(plan: &Plan, head: &Head, area: usize) -> Spot {
+    let ((x, z), (dx, dz)) = if area < CITIES {
+        let (w, h) = plan.city;
+        (plan.corner(area), (w / 2, h / 2))
+    } else {
+        let slot = area - CITIES;
+        let within = match slot {
+            TEXT | EQ => TOWER,
+            _ => across(head.towers[slot].into()).1,
+        };
+        (plan.slot(slot), within)
+    };
+    ((x + dx) as i16, (z + dz) as i16)
+}
 
 #[cfg(test)]
 mod tests {
@@ -1089,7 +1146,8 @@ mod tests {
     /// it leaves pictures there.
     #[test]
     fn every_place_can_be_drawn() {
-        let (mut t, mut w) = town(9_000);
+        let songs = std::env::var("CITY_SONGS").map_or(9_000, |n| n.parse().unwrap());
+        let (mut t, mut w) = town(songs);
         let mut lots = vec![Lot::GROUND; LOTS];
         let mut buffer = vec![0; 512 * 12];
         let mut plate = Box::new(Plate::EMPTY);
@@ -1131,8 +1189,7 @@ mod tests {
                 if f % 6 != 5 {
                     continue;
                 }
-                let mut beams = [((0, 0), 0); BEAMS_SHOWN];
-                let (city, eye, shine) = t.scene(&lots, &mut beams);
+                let (city, eye, shine) = t.scene(&lots);
                 plate.start(&city, &eye, &shine);
                 for (k, strip) in px.chunks_mut(WIDTH * STRIP).enumerate().rev() {
                     plate.draw(&city, &eye, &shine, (k * STRIP) as i32, strip);

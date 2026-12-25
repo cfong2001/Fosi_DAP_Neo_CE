@@ -50,6 +50,7 @@ const fn bit(g: usize, x: i32, z: i32) -> u64 {
 impl Maps {
     /// Moves the windows to where the eye looks. The first time, and after a
     /// change of scale, some of what they show is still to be read.
+    #[inline(never)]
     pub fn aim(&mut self, plan: &Plan, eye: &Eye, lots: &mut [Lot]) {
         let mut lots = split(lots);
         if !self.set {
@@ -245,6 +246,7 @@ impl Maps {
     /// Reads up to as many of the tiles still missing as `buffer` has
     /// sectors: the coarsest first, and of those the nearest. Whether the
     /// card gave them.
+    #[inline(never)]
     pub fn read(
         &mut self,
         disk: &mut dyn Disk,
@@ -331,6 +333,7 @@ impl Maps {
     }
 
     /// The city as the windows have it.
+    #[inline(always)]
     pub fn city<'a>(&self, plan: &Plan, lots: &'a [Lot], rise: i32) -> City<'a> {
         let (a, rest) = lots.split_at(AREA[0]);
         let (b, c) = rest.split_at(AREA[1]);

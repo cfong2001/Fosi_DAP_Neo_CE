@@ -13,10 +13,13 @@ default = ["grid", "shelf"]
 # both, what the state asks for. An image for a player has one.
 grid = []
 shelf = []
+# The library as a city, which Music opens (crates/city).
+city = ["dep:neo-city"]
 # Frames 8 ms apart, for a panel at 119 Hz (src/ui.rs, FRAME_MS).
 panel-119hz = []
 
 [dependencies]
+neo-city = { path = "../city", optional = true }
 neo-core = { path = "../core" }
 neo-eq = { path = "../eq" }
 neo-playlist = { path = "../playlist" }

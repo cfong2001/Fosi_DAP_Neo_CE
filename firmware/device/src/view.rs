@@ -60,6 +60,9 @@ use neo_bt::{Bt, Link, event};
 use neo_eq::presets::Name;
 use neo_playback::settings::BtDevice;
 
+#[cfg(feature = "city")]
+#[path = "city.rs"]
+mod city;
 #[cfg_attr(not(feature = "shelf"), path = "grid.rs")]
 #[cfg_attr(feature = "shelf", path = "shelf.rs")]
 mod grid;
@@ -1044,6 +1047,8 @@ struct Model {
     serial: u32,
     /// The album grid's covers, which take COVER while it shows.
     tiles: grid::Tiles,
+    #[cfg(feature = "city")]
+    city: city::City,
     /// What the screens show from the card, and the count of commands
     /// that may have changed it.
     window: &'static mut Window,
@@ -1096,6 +1101,8 @@ impl View {
                 store: None,
                 serial: 0,
                 tiles: grid::Tiles::OFF,
+                #[cfg(feature = "city")]
+                city: city::City::OFF,
                 // SAFETY: made once, with the view; this is its only reference.
                 window: unsafe { &mut *WINDOW_RAM.0.get() },
                 changes: 0,
@@ -1140,6 +1147,8 @@ impl View {
         self.m.eq.card_changed();
         self.m.now = None;
         self.m.tiles.forget();
+        #[cfg(feature = "city")]
+        self.m.city.forget();
         (self.m.counted, self.m.marked) = (false, false);
         self.m.window.forget();
         self.m.lyrics.forget();
@@ -1458,6 +1467,11 @@ impl View {
     /// already did. The EQ's commands run their overlay first, outside
     /// it; Bluetooth's and the clock's run in theirs.
     fn run(&mut self, cmd: Command, now: u32) {
+        #[cfg(feature = "city")]
+        if let Command::City(key) = cmd {
+            self.city_key(key, now);
+            return;
+        }
         if self.setup(cmd, now) {
             return;
         }
@@ -1648,6 +1662,8 @@ impl View {
         let (elapsed, duration) = times(snap);
         if track != library::RESUMED && self.m.heard.follow(track, elapsed, duration) {
             library::change_mark(track, Change::Played);
+            #[cfg(feature = "city")]
+            self.city_played(track);
         }
     }
 
@@ -1895,6 +1911,12 @@ impl View {
 
     #[inline(never)]
     fn frame(&mut self, now: u32, headphones: bool, bus: &mut Board, panel: &Panel) {
+        #[cfg(feature = "city")]
+        let town = self.ui.city() && !self.ui.locked();
+        #[cfg(feature = "city")]
+        if town && !city::due(&mut self.m.city, now) {
+            return;
+        }
         let snap = Snap::take();
         self.refresh(&snap);
         self.prepare(&snap);
@@ -1911,6 +1933,15 @@ impl View {
         self.hears = self.ui.hears(&state);
         let retained = &mut self.retained;
         let ui = &self.ui;
+        #[cfg(feature = "city")]
+        if town {
+            retained.invalidate();
+            let m = &self.m;
+            let out = (&mut *bus, panel);
+            if city::paint(&m.city, ui, &state, now, &fonts, scene, &m.levels.now, out) {
+                return;
+            }
+        }
         // The words a cover's decode keeps between slices; none once it
         // ended, was dropped, or before its first slice.
         let used = match &self.m.job {
@@ -1988,7 +2019,11 @@ impl View {
         let position = library.position_at(snap.place);
         // The grid has COVER while it shows, and the player's cover comes
         // back after it.
-        if self.follow_grid() {
+        #[cfg(feature = "city")]
+        let city = self.follow_city(position, snap.place);
+        #[cfg(not(feature = "city"))]
+        let city = false;
+        if city || self.follow_grid() {
             self.m.now = None;
         } else {
             self.follow_cover(position);
@@ -2412,6 +2447,9 @@ impl View {
                 }
                 let _ = kind;
             }
+            // [`View::run`] has these.
+            #[cfg(feature = "city")]
+            Command::City(_) => {}
             Command::ParentFolder => {
                 let index = library::get().index();
                 match self.m.browser.place {

@@ -156,6 +156,7 @@ impl Quarter {
         }
     }
 
+    #[inline(always)]
     pub fn read(disk: &mut dyn Disk, plan: &Plan, order: usize, i: usize) -> Option<Quarter> {
         let per = 512 / QUARTER;
         let mut b = [0; 512];
@@ -195,6 +196,7 @@ pub fn place(b: &[u8; 512], i: usize) -> Place {
 }
 
 /// Where song `at` is in `order`.
+#[inline(always)]
 pub fn rank(disk: &mut dyn Disk, plan: &Plan, order: usize, at: usize) -> Option<u16> {
     let mut b = [0; 512];
     let ok =
@@ -204,6 +206,7 @@ pub fn rank(disk: &mut dyn Disk, plan: &Plan, order: usize, at: usize) -> Option
 }
 
 /// What song `at` looks like.
+#[inline(always)]
 pub fn look(disk: &mut dyn Disk, plan: &Plan, at: usize) -> Option<Lot> {
     let mut b = [0; 512];
     let per = 512 / LOOK;
@@ -329,10 +332,13 @@ pub(crate) struct Reader {
 }
 
 impl Reader {
-    pub(crate) const NEW: Reader = Reader {
-        sector: u32::MAX,
-        b: [0; 512],
-    };
+    /// Not a constant, which the image would hold.
+    pub(crate) fn new() -> Reader {
+        Reader {
+            sector: u32::MAX,
+            b: [0; 512],
+        }
+    }
 
     pub(crate) fn get(&mut self, disk: &mut dyn Disk, sector: u32) -> Option<&[u8; 512]> {
         if self.sector != sector {
@@ -426,7 +432,8 @@ impl Build {
             Phase::Albums => {
                 if self.i == 0 {
                     // What the file held is no longer whole.
-                    if !disk.write(0, &[0; 512]) {
+                    let none = [0; 512];
+                    if !disk.write(0, &none) {
                         return None;
                     }
                     // Songs without an album come last.
@@ -534,7 +541,7 @@ impl Build {
                 let (table, places) = room.rest.split_at_mut(MONTHS + 3 * QUARTERS);
                 let (months, quarters) = table.split_at_mut(MONTHS);
                 let most = places.len() / 3;
-                let mut read = Reader::NEW;
+                let mut read = Reader::new();
                 let mut b = [0; 512];
                 let from = self.i;
                 let to = songs.min(from + 256);
@@ -719,16 +726,26 @@ impl Build {
     }
 
     /// Finds each neighborhood's middle, now that its songs have places.
+    // The city's code comes to memory in parts, of which two use the readers
+    // above: each part has its own copy of them.
+
+    #[inline(never)]
+    fn spot(&self, rank: i32) -> Spot {
+        self.plan.spot(self.order, rank)
+    }
+
+    #[inline(never)]
+    fn quarter(&self, disk: &mut dyn Disk, order: usize, i: usize) -> Option<Quarter> {
+        Quarter::read(disk, &self.plan, order, i)
+    }
+
     fn middles(&self, disk: &mut dyn Disk) -> Option<()> {
         let per = 512 / QUARTER;
         let mut b = [0; 512];
         for i in 0..usize::from(self.head.quarters[self.order]) {
-            let mut q = Quarter::read(disk, &self.plan, self.order, i)?;
+            let mut q = self.quarter(disk, self.order, i)?;
             let n = i32::from(q.count);
-            let spot = |k: i32| {
-                let at = i32::from(q.first) + (2 * k + 1) * n / 32;
-                self.plan.spot(self.order, at)
-            };
+            let spot = |k: i32| self.spot(i32::from(q.first) + (2 * k + 1) * n / 32);
             let (mut x, mut z) = (0, 0);
             for k in 0..16 {
                 let (a, b) = spot(k);
@@ -739,7 +756,7 @@ impl Build {
                 a * a + b * b
             };
             q.middle = (0..16).map(spot).min_by_key(|&s| near(s))?;
-            q.across = n.isqrt().min(255) as u8;
+            q.across = crate::plan::root(n as u32).min(255) as u8;
             let sector = self.plan.quarters_at(self.order) + (i / per) as u32;
             if !disk.read(sector, &mut b) {
                 return None;
@@ -763,7 +780,7 @@ impl Build {
             heads.fill(NONE);
             for order in 0..CITIES {
                 for k in 0..usize::from(self.head.quarters[order]) {
-                    let q = Quarter::read(disk, &self.plan, order, k)?;
+                    let q = self.quarter(disk, order, k)?;
                     let to = &mut colours[2 * (order * QUARTERS + k)..][..2];
                     to.copy_from_slice(&[q.first, q.hue.into()]);
                 }
@@ -1149,7 +1166,7 @@ pub(crate) mod tests {
     }
 
     /// The bytes the firmware lends are fewer than twice these words.
-    pub const LENT: usize = 34_000;
+    pub const LENT: usize = 30_700;
 
     pub fn build(made: &mut Made) -> (Build, Mem) {
         let mut b = Build::new(made);
