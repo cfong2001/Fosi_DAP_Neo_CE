@@ -204,6 +204,8 @@ pub struct Town {
     listed: usize,
     /// The song playing and the area it was played in, and its spot.
     playing: Option<(u16, usize)>,
+    /// Whether it still does, or is paused.
+    plays: bool,
     here: Option<Spot>,
     /// Where the first of the run's songs stand, the one in its middle, and
     /// the song one is at.
@@ -294,6 +296,7 @@ impl Town {
             list: [0; ROOM],
             listed: 0,
             playing: None,
+            plays: false,
             here: None,
             homes: [(0, 0); BEAMS_SHOWN],
             mid: (0, 0),
@@ -368,14 +371,6 @@ impl Town {
             (self.area, self.at) = (GENRE, At::Map);
         }
         self.show(world);
-    }
-
-    /// The song one is at: on show, or playing.
-    pub fn picked(&self) -> Option<u16> {
-        match self.at {
-            At::Song => Some(self.song),
-            _ => self.playing.map(|(song, _)| song),
-        }
     }
 
     /// Reads the village's list; without a song, one is on the map.
@@ -457,6 +452,8 @@ impl Town {
             Key::Ok => self.ok(now, world),
             Key::Back => self.back(world),
             Key::Mode if self.at == At::Playing => Act::Player,
+            // One's song is not lost to a tap: the next one opens it.
+            Key::Mode if self.plays && self.find(world) => Act::None,
             Key::Mode => {
                 self.shuffled = true;
                 self.at = At::Playing;
@@ -574,7 +571,7 @@ impl Town {
     }
 
     /// To the song playing, wherever one is; whether there is one.
-    pub fn find(&mut self, world: &mut dyn World) -> bool {
+    fn find(&mut self, world: &mut dyn World) -> bool {
         let Some((song, area)) = self.playing else {
             return false;
         };
@@ -730,6 +727,11 @@ impl Town {
         (((x + dx) as i16, (z + dz) as i16), floors(look, count))
     }
 
+    /// The music is over.
+    pub fn quiet(&mut self) {
+        self.plays = false;
+    }
+
     /// Another song plays: `next` comes after it.
     pub fn follow(&mut self, song: u16, next: Option<u16>, now: u32, world: &mut dyn World) {
         // It stays in its village as long as the list plays.
@@ -739,7 +741,7 @@ impl Town {
             Some((_, area)) => area,
             None => self.order(),
         };
-        self.playing = Some((song, area));
+        (self.playing, self.plays) = (Some((song, area)), true);
         let here = self.spot_of(song, area, world);
         (self.here, self.tall) = here.map_or((None, 1), |(spot, tall)| (Some(spot), tall));
         if let Some(spot) = self.here
@@ -1358,7 +1360,7 @@ mod tests {
         for turns in 0..AREAS as i8 {
             let mut t = again(&t, &mut w);
             t.key(Key::Turn(turns), 0, &mut w);
-            assert!(t.find(&mut w));
+            assert_eq!(t.key(Key::Mode, 0, &mut w), Act::None);
             for _ in 0..2 {
                 assert_eq!((t.at(), t.area(), t.q), (At::Playing, GENRE, at));
                 assert_eq!(t.here, Some(home(&t, &mut w)));

@@ -556,6 +556,8 @@ fn follow_song(city: &City, town: &mut Town, lib: &mut Lib, now: u32) {
         let next = library::get().position_at(place + 1);
         let next = next.filter(|&n| n < Source::songs(lib)).map(|n| n as u16);
         town.follow(song as u16, next, now, lib);
+    } else {
+        town.quiet();
     }
 }
 

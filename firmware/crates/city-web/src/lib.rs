@@ -3,7 +3,8 @@
 //! `cargo build --release --target wasm32-unknown-unknown -p neo-city-web --features page`,
 //! then `page/index.html` with the module beside it as `world.wasm`, and
 //! `songs.txt`: a line of genres, then a line a song with its artist, album,
-//! title, seconds and genre's place in the first line, between tabs.
+//! title, seconds, genre's place in the first line, any number and, if the
+//! page has its sound, how long that is in milliseconds, between tabs.
 #![cfg(feature = "page")]
 
 use neo_city::build::{self, Album, Build, Song, Source, Step};
@@ -11,20 +12,22 @@ use neo_city::plan::{self, CITIES, LISTS, Plan, ROOM, Seed};
 use neo_city::plate::*;
 use neo_city::town::{self, Act, At, Key, Line, Now, Text, Town, World};
 use neo_city::{Disk, HEIGHT, WIDTH};
+use neo_tags::Tags;
+use neo_ui::input::{Button, Raw};
 use neo_ui::rooms::{INSIDE, Room};
 use neo_ui::scene::{Align, Buf, Label, Overflow, Paint, Scene, WAVE_PERIOD, render};
+use neo_ui::state::Command;
 use neo_ui::text::Face;
-use neo_ui::ui::{Goes, Screen, SettingsItem};
+use neo_ui::ui::{Goes, SettingsItem};
 use neo_ui::{Band, Damage, Fonts, Rect};
 use neo_ui_sim::{Run, demo};
 use std::cell::RefCell;
 
+/// Milliseconds a song without a sound of its own gets.
 const EXCERPT: u32 = 16_000;
-/// A list by the player's own name for it.
-fn list_name(list: usize) -> &'static str {
-    let made = |n: usize| neo_ui::state::MADE[n].0;
-    list.checked_sub(1).map_or("Favourites", made)
-}
+
+/// The player's keys, by their number for the page.
+const KEYS: [Button; 4] = [Button::Ok, Button::Power, Button::VolUp, Button::VolDown];
 
 struct Track {
     artist: usize,
@@ -32,6 +35,8 @@ struct Track {
     title: String,
     secs: u32,
     genre: usize,
+    /// Milliseconds of it the page has, or none.
+    sound: u32,
 }
 
 #[derive(Default)]
@@ -78,6 +83,7 @@ impl Card {
                 title: v[2].into(),
                 secs: v[3].parse().unwrap(),
                 genre,
+                sound: v.get(6).map_or(0, |v| v.parse().unwrap()),
             });
         }
         c.plays = vec![0; c.songs.len()];
@@ -153,7 +159,8 @@ impl World for Card {
         Books(self).list(list, out)
     }
     fn name(&mut self, list: usize, out: &mut Line) {
-        out.put(list_name(list))
+        let made = |n: usize| neo_ui::state::MADE[n].0;
+        out.put(list.checked_sub(1).map_or("Favourites", made))
     }
     fn text(&mut self, song: u16, what: Text, out: &mut Line) {
         let t = &self.songs[usize::from(song)];
@@ -176,7 +183,6 @@ pub struct Page {
     pub paused: bool,
     since: u32,
     last: u32,
-    said: Option<(u32, String)>,
     rng: u32,
     lots: Vec<Lot>,
     buffer: Vec<u8>,
@@ -214,7 +220,6 @@ impl Page {
             paused: false,
             since: 0,
             last: 0,
-            said: None,
             rng: 0x1234_5678,
             lots: vec![Lot::GROUND; neo_city::maps::LOTS],
             buffer: vec![0; 512 * 12],
@@ -232,15 +237,21 @@ impl Page {
         self.rng ^= self.rng << 5;
         self.rng as usize % n.max(1)
     }
-    pub fn load(&mut self, text: &str) {
-        self.card = Card::new(text);
+    /// Another library, `text` as [the page's](self), of any size but none.
+    pub fn load(&mut self, text: &str, now: u32) {
+        *self = Page {
+            card: Card::new(text),
+            seed: self.seed,
+            rng: self.rng,
+            ..Page::new()
+        };
         let n = self.card.songs.len();
         // A history to start with.
         for _ in 0..420 {
             let (s, more) = (self.dice(n), 1 + self.dice(9));
             self.card.plays[s] += more as u16;
         }
-        for (list, count) in [(0, 38), (1, 7), (2, 19)] {
+        for (list, count) in [(0, 38), (2, 19)] {
             for _ in 0..count {
                 let s = self.dice(n) as u16;
                 if !self.card.lists[list].contains(&s) {
@@ -248,7 +259,10 @@ impl Page {
                 }
             }
         }
-        self.make(0);
+        // The songs one can hear are a playlist.
+        let heard = (0..n).filter(|&s| self.card.songs[s].sound > 0);
+        self.card.lists[1] = heard.take(ROOM).map(|s| s as u16).collect();
+        self.make(now);
         self.fill_menus();
     }
     /// The same card for the menus, which open on the city.
@@ -277,7 +291,7 @@ impl Page {
                     bits: 16,
                     kbps: 256,
                     size: u64::from(t.secs) * 32_000,
-                    duration_ms: t.secs * 1_000,
+                    duration_ms: if t.sound > 0 { t.sound } else { t.secs * 1_000 },
                     cover: None,
                     lyrics: None,
                     genre: Some(demo::leak(&self.card.genres[t.genre])),
@@ -304,7 +318,7 @@ impl Page {
     }
     /// Whether a menu shows, and not the city.
     fn menu(&self) -> bool {
-        !self.menus.ui.city()
+        !self.menus.ui.city() || self.menus.ui.locked()
     }
     /// The song for the menus.
     fn tell(&mut self) {
@@ -334,12 +348,6 @@ impl Page {
                 self.play(vec![song as u16], 0, now);
             }
         }
-    }
-    /// A step of the menus' script (`neo_ui_sim::Run::line`).
-    fn step(&mut self, line: &str, now: u32) {
-        self.tell();
-        let _ = self.menus.line(line);
-        self.hear(now);
     }
     fn go(&mut self, to: Goes, now: u32) {
         self.tell();
@@ -414,14 +422,9 @@ impl Page {
         if !self.playing {
             return -1;
         }
-        let s = self.queue[self.at];
-        i32::from(s) * 16 + self.card.songs[usize::from(s)].genre as i32 % 16
-    }
-    fn say(&mut self, words: &str, now: u32) {
-        self.said = Some((now, words.into()))
+        self.queue[self.at].into()
     }
     fn key(&mut self, key: Key, now: u32) {
-        self.said = None;
         let act = self.town.as_mut().unwrap().key(key, now, &mut self.card);
         match act {
             Act::None => {}
@@ -429,8 +432,7 @@ impl Page {
             Act::Player => self.go(Goes::Player, now),
             Act::Room(mark, n) => {
                 if INSIDE[usize::from(mark)][usize::from(n)] == Room::Set(SettingsItem::World) {
-                    let number = 1 + self.dice(999_999) as u32;
-                    self.world(number, self.seed.warm, self.seed.rain, now);
+                    self.another(now);
                 } else {
                     self.go(Goes::Room(mark, n), now);
                 }
@@ -464,9 +466,26 @@ impl Page {
                 )
                 .is_some()
                 {
+                    // Those with a sound first, their neighborhoods as they are.
+                    out.sort_by_key(|&s| self.card.songs[usize::from(s)].sound == 0);
                     self.play(out, 0, now)
                 }
             }
+        }
+    }
+    /// Milliseconds the song playing goes on for here.
+    fn length(&self) -> u32 {
+        match self.card.songs[usize::from(self.queue[self.at])].sound {
+            0 => EXCERPT,
+            ms => ms,
+        }
+    }
+    /// The song playing has a sound, which takes this long.
+    pub fn lasts(&mut self, ms: u32) {
+        if self.playing {
+            let song = &mut self.card.songs[usize::from(self.queue[self.at])];
+            song.sound = ms.max(1);
+            song.secs = song.secs.max(ms / 1_000);
         }
     }
     fn skip(&mut self, n: i32, now: u32) {
@@ -476,91 +495,55 @@ impl Page {
         let at = (self.at as i32 + n).rem_euclid(self.queue.len() as i32) as usize;
         self.play(self.queue.clone(), at, now);
     }
+    /// The wheel by `n` detents.
     pub fn wheel(&mut self, n: i32, now: u32) {
-        if self.menu() {
-            return self.step(&format!("wheel {n}"), now);
-        }
-        self.key(Key::Turn(n.clamp(-60, 60) as i8), now)
+        self.raw(Raw::Wheel(n.clamp(-60, 60) as i8), now)
     }
-    pub fn ok(&mut self, now: u32) {
-        if self.menu() {
-            return self.step("press ok", now);
-        }
-        self.key(Key::Ok, now)
+    /// One of KEYS goes down or comes up.
+    pub fn press(&mut self, key: usize, down: bool, now: u32) {
+        let key = KEYS[key];
+        self.raw(if down { Raw::Down(key) } else { Raw::Up(key) }, now)
     }
-    pub fn back(&mut self, now: u32) {
-        if self.menu() {
-            return self.step("hold ok 800", now);
-        }
-        self.key(Key::Back, now)
+    /// To the player's interface, which has the city's keys too.
+    fn raw(&mut self, raw: Raw, now: u32) {
+        self.tell();
+        self.menus.feed(raw);
+        self.asked(now);
     }
-    /// Out of the menus, back to the city.
-    fn home(&mut self, now: u32) {
-        for _ in 0..12 {
-            if !self.menu() {
-                return;
-            }
-            if self.menus.ui.screen() == Screen::Home {
-                self.step("press ok", now);
-            } else {
-                self.back(now);
-            }
-        }
-    }
-    /// Power tapped, which in the menus is the next mode.
-    pub fn power(&mut self, now: u32) {
-        if self.menu() {
-            return self.step("press power", now);
-        }
-        self.shuffle(now);
-    }
+    /// Shuffles, from the map: as a tap of Power there.
     pub fn shuffle(&mut self, now: u32) {
-        self.home(now);
-        if self.town.as_ref().unwrap().at() == At::Playing {
-            self.key(Key::Back, now)
-        }
         self.key(Key::Mode, now);
     }
-    /// To the map, and from there back to the song playing.
-    pub fn find(&mut self, now: u32) {
-        let menu = self.menu();
-        self.home(now);
-        let t = self.town.as_mut().unwrap();
-        if t.at() == At::Map && !menu {
-            t.find(&mut self.card);
+    /// Does what the interface asked for.
+    fn asked(&mut self, now: u32) {
+        self.hear(now);
+        for command in std::mem::take(&mut self.menus.sim.asked) {
+            match command {
+                Command::City(key) => self.key(key, now),
+                Command::NewWorld => self.another(now),
+                _ => {}
+            }
+        }
+        if self.menu() {
             return;
         }
-        while self.town.as_ref().unwrap().at() != At::Map {
-            self.key(Key::Back, now)
+        // A list was changed in the menus: its village is made again.
+        let sim = &self.menus.sim;
+        let lists = sim.favourites.iter().chain(&sim.made);
+        let mut changed = false;
+        for (to, list) in self.card.lists.iter_mut().zip(lists) {
+            let list = list.iter().take(ROOM).map(|&s| s as u16);
+            if !to.iter().copied().eq(list.clone()) {
+                (*to, changed) = (list.collect(), true);
+            }
+        }
+        if changed && let Some(t) = self.town.take() {
+            self.run(Build::villages(t.plan, t.head), Some(t.place()), now);
         }
     }
-    /// Puts the song on show, or else the one playing, into a list, or takes
-    /// it out: its village is drawn again.
-    pub fn put(&mut self, list: usize, now: u32) {
-        let picked = match &self.town {
-            Some(t) if !self.menu() => t.picked(),
-            _ => self.playing.then(|| self.queue[self.at]),
-        };
-        let Some(song) = picked else {
-            self.say("Go to a song first", now);
-            return;
-        };
-        let l = &mut self.card.lists[list];
-        let words = if let Some(i) = l.iter().position(|&s| s == song) {
-            l.remove(i);
-            format!("Out of {}", list_name(list))
-        } else if l.len() == ROOM {
-            format!("{} is full", list_name(list))
-        } else {
-            l.push(song);
-            format!("Now in {}", list_name(list))
-        };
-        self.home(now);
-        self.tell_lists();
-        let t = self.town.take().unwrap();
-        let place = t.place();
-        self.run(Build::villages(t.plan, t.head), Some(place), now);
-        self.said = Some((now, words));
+    fn another(&mut self, now: u32) {
+        let number = 1 + self.dice(999_999) as u32;
+        self.world(number, self.seed.warm, self.seed.rain, now);
     }
     pub fn world(&mut self, number: u32, warm: i32, rain: i32, now: u32) {
         self.seed = Seed { number, warm, rain };
@@ -572,20 +555,24 @@ impl Page {
         let sound = self.playing && !self.paused;
         if sound {
             self.since += ms;
-            if self.since > EXCERPT {
+            if self.since > self.length() {
                 self.skip(1, now)
             }
         }
+        self.tell();
+        let length = if self.playing { self.length() } else { 1 };
+        if self.playing {
+            let song = &self.card.songs[usize::from(self.queue[self.at])];
+            let ms = match song.sound {
+                0 => u64::from(song.secs) * 1_000 * u64::from(self.since) / u64::from(length),
+                _ => self.since.into(),
+            };
+            self.menus.sim.elapsed_ms = ms as u32;
+        }
+        self.menus.sim.spectrum = self.levels;
+        self.menus.advance(self.menus.now + ms);
+        self.asked(now);
         if self.menu() {
-            self.tell();
-            if self.playing {
-                let song = &self.card.songs[usize::from(self.queue[self.at])];
-                self.menus.sim.elapsed_ms =
-                    (song.secs as f32 * 1_000.0 * self.since as f32 / EXCERPT as f32) as u32;
-            }
-            self.menus.sim.spectrum = self.levels;
-            self.menus.advance(self.menus.now + ms);
-            self.hear(now);
             self.px.copy_from_slice(self.menus.frame());
             return self.show();
         }
@@ -651,11 +638,17 @@ impl Page {
                 line(&mut s, 248, a, Face::Body, 0xFFFF);
                 line(&mut s, 268, b, Face::Body, 0xC618);
                 if self.playing {
-                    let secs = self.card.songs[usize::from(self.queue[self.at])].secs;
+                    let song = &self.card.songs[usize::from(self.queue[self.at])];
+                    let secs = if song.sound > 0 {
+                        length / 1_000
+                    } else {
+                        song.secs
+                    };
                     s.push(
                         Rect::new(14, 290, 212, 12),
                         Paint::Wave {
-                            fraction: (self.since * 1_000 / EXCERPT).min(1_000) as u16,
+                            fraction: (u64::from(self.since) * 1_000 / u64::from(length)).min(1_000)
+                                as u16,
                             phase: (self.since / 40 % WAVE_PERIOD as u32) as u8,
                             swell: if sound { 255 } else { 0 },
                             played: 0xFFFF,
@@ -664,7 +657,7 @@ impl Page {
                     );
                     for (n, align) in [
                         (
-                            (u64::from(secs) * u64::from(self.since) / u64::from(EXCERPT)) as u32,
+                            (u64::from(secs) * u64::from(self.since) / u64::from(length)) as u32,
                             Align::Left,
                         ),
                         (secs, Align::Right),
@@ -687,15 +680,18 @@ impl Page {
                 }
             }
         }
-        let said = self
-            .said
-            .as_ref()
-            .filter(|(at, _)| now.wrapping_sub(*at) < 1_800)
-            .map(|s| s.1.as_str());
-        if let Some(words) = said.or(t.says(now).then_some(neo_city::town::EMPTY)) {
+        if t.says(now) {
             s.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
-            line(&mut s, 12, Label::Str(words), Face::Body, 0xFFFF);
+            line(
+                &mut s,
+                12,
+                Label::Str(neo_city::town::EMPTY),
+                Face::Body,
+                0xFFFF,
+            );
         }
+        let (ui, state) = (&self.menus.ui, self.menus.sim.state());
+        neo_ui::screens::over_city(&mut s, ui, &state, self.menus.now);
         render(
             &s,
             &Damage::full(),
@@ -744,16 +740,39 @@ pub extern "C" fn buffer(n: usize) -> *mut u8 {
         b.as_mut_ptr()
     })
 }
+/// The tags of the file in the buffer, as the player reads them: its artist,
+/// album, title and genre take the file's place there, between tabs.
+#[unsafe(no_mangle)]
+pub extern "C" fn tags() -> usize {
+    B.with_borrow_mut(|b| {
+        let mut tags = Tags::default();
+        let _ = neo_tags::read(&mut b.as_slice(), &mut [0; 4_096], &mut tags);
+        let all = [
+            tags.artist.as_str(),
+            tags.album.as_str(),
+            tags.title.as_str(),
+            tags.genre.as_str(),
+        ];
+        *b = all
+            .map(|t| t.replace(['\t', '\n', '\r'], " "))
+            .join("\t")
+            .into();
+        b.len()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn held() -> *const u8 {
+    B.with_borrow(|b| b.as_ptr())
+}
 give! {
-    load() = |p| B.with_borrow(|b| p.load(std::str::from_utf8(b).unwrap()));
+    load(now: u32) = |p| B.with_borrow(|b| p.load(std::str::from_utf8(b).unwrap(), now));
+    lasts(ms: u32) = |p| p.lasts(ms);
+    since() -> u32 = |p| p.since;
     levels() = |p| B.with_borrow(|b| p.levels.copy_from_slice(&b[..BANDS]));
     wheel(n: i32, now: u32) = |p| p.wheel(n, now);
-    ok(now: u32) = |p| p.ok(now);
-    back(now: u32) = |p| p.back(now);
-    find(now: u32) = |p| p.find(now);
+    press(key: usize, down: i32, now: u32) = |p| p.press(key, down != 0, now);
     shuffle(now: u32) = |p| p.shuffle(now);
-    power(now: u32) = |p| p.power(now);
-    put(list: usize, now: u32) = |p| p.put(list, now);
+    volume() -> i32 = |p| p.menus.sim.volume.into();
     world(number: u32, warm: i32, rain: i32, now: u32) = |p| p.world(number, warm, rain, now);
     number() -> u32 = |p| p.seed.number;
     playing() -> i32 = |p| p.song();

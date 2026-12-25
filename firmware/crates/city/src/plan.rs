@@ -169,7 +169,7 @@ impl Plan {
         };
         // The world in fields as big as a slot; a city takes some a side.
         let side = (city + SLOT - 1) / SLOT;
-        while plan.side() < (3 * side + 4) * SLOT + 2 * EDGE {
+        while plan.side() < (3 * side + 3) * SLOT + 2 * EDGE {
             plan.fine += 1;
         }
         let h = (plan.side() - 2 * EDGE) / SLOT;

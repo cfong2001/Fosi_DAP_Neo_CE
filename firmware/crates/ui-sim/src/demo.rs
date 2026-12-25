@@ -247,6 +247,8 @@ pub struct Sim {
     /// What a DAC session counted, for the self-check's last line.
     pub check_usb_audio: Option<neo_ui::state::UsbAudio>,
     pub volume: u8,
+    /// Commands that are not the menus' to do, until someone takes them.
+    pub asked: Vec<Command>,
     pub sleep: Option<u16>,
     pub spectrum: [u8; BARS],
     pub bt_device: Option<&'static str>,
@@ -603,6 +605,7 @@ impl Sim {
             entries: Vec::new(),
             queued: Vec::new(),
             volume: 50,
+            asked: Vec::new(),
             sleep: None,
             spectrum: [0; BARS],
         };
@@ -1168,7 +1171,7 @@ impl Sim {
             }
             Command::SetClock24(on) => s.clock_24h = on,
             #[cfg(feature = "city")]
-            Command::NewWorld | Command::City(_) => {}
+            Command::NewWorld | Command::City(_) => self.asked.push(cmd),
             Command::SelfCheck => {
                 self.check = SelfCheck::from_code(self.check_code);
                 self.check.usb_audio = self.check_usb_audio;
