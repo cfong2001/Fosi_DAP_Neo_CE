@@ -31,7 +31,7 @@ use core::fmt::Write;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use neo_cover::cache::{Identity, REGION_BYTES};
+use neo_cover::cache::{self, Identity};
 #[cfg(feature = "shelf")]
 use neo_cover::sleeve as thumb;
 #[cfg(not(feature = "shelf"))]
@@ -844,7 +844,7 @@ impl Queue for Tracks {
 #[allow(clippy::large_enum_variant)]
 /// Clusters a step takes for the cover cache. Each step holds the card for
 /// at most two sectors of each FAT, which an output ring outlasts at any
-/// rate; all of them at once are 1,000 clusters on a card of small ones.
+/// rate; all of them at once are thousands on a card of small ones.
 #[cfg(not(feature = "read-only"))]
 const RESERVE_STEP: u32 = 64;
 
@@ -1656,6 +1656,12 @@ impl Library {
         for stage in &mut self.staged.stage {
             stage.0 = 0;
         }
+        // Read before the new file takes its first cluster, which leaves
+        // the count unknown until it is committed.
+        #[cfg(not(feature = "read-only"))]
+        let free = vol.free_mib();
+        #[cfg(feature = "read-only")]
+        let free = 0;
         #[cfg(not(feature = "read-only"))]
         {
             self.staged.file = file.then(|| vol.create(b"NEOCE   IDX").ok()).flatten();
@@ -1682,7 +1688,7 @@ impl Library {
         let builder = if on_card {
             builder
                 .with_marks(marks::REGION)
-                .with_cache(REGION_BYTES)
+                .with_cache(free, cache::region)
                 .with_tiles(thumb::region)
         } else {
             builder
@@ -2500,6 +2506,14 @@ impl Library {
             e.location[2],
             e.key,
         ]))
+    }
+
+    /// Slots of the cover cache's region.
+    #[inline(always)]
+    pub fn cover_slots(&self) -> usize {
+        self.index
+            .cache()
+            .map_or(0, |(_, len)| len as usize / cache::SLOT)
     }
 
     /// Sectors of the cover cache's region from `sector`: `buf`'s length,

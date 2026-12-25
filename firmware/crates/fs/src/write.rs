@@ -186,6 +186,21 @@ impl<D: BlockWrite> Volume<D> {
         self.dev.write(lba, &b).map_err(Error::Device)
     }
 
+    /// The free space FSInfo counts in MiB, 0 where it has no count (FAT16,
+    /// or one a cut left unknown). Read through the block cache: a hint.
+    pub fn free_mib(&mut self) -> u32 {
+        let mut b = [0u8; 4];
+        if self.g.fsinfo == 0 || self.read_bytes(self.g.fsinfo + 488, &mut b).is_err() {
+            return 0;
+        }
+        let free = u32::from_le_bytes(b);
+        if free > self.g.clusters {
+            return 0;
+        }
+        // A FAT32 cluster is under 1 MiB.
+        free >> (20 - self.g.cluster_shift)
+    }
+
     /// Marks FSInfo's count unknown before `file` first changes the FAT.
     fn hold(&mut self, file: &mut NewFile) -> Result<(), Error<D::Error>> {
         if file.held {

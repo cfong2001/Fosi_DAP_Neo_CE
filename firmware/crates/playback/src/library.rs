@@ -29,8 +29,9 @@
 //!   the marks (`crate::marks`), at the byte offset and of the length the
 //!   header gives ([`Index::marks`]). The index does not read or write
 //!   them: the device does, in place;
-//! - after that, when the build reserved it ([`Builder::with_cache`]),
-//!   the cover cache's region, at the byte offset and of the length the
+//! - after that and the albums' small covers ([`Builder::with_tiles`]),
+//!   when the build reserved it ([`Builder::with_cache`]), the cover
+//!   cache's region, at the byte offset and of the length the
 //!   header gives ([`Index::cache`]). The index does not read or write it:
 //!   the device keeps decoded covers there (`neo_cover::cache`), in place,
 //!   never changing the file's clusters or its size.
@@ -539,7 +540,7 @@ impl<'a> Index<'a> {
 
     /// Where the file ends with its regions; `None` with none.
     pub fn regions_end(&self) -> Option<u64> {
-        let regions = [self.h.catalog, self.h.marks, self.h.cache, self.h.tiles];
+        let regions = [self.h.catalog, self.h.marks, self.h.tiles, self.h.cache];
         let last = regions.iter().rev().find(|r| r[1] > 0)?;
         Some(last[0] + last[1])
     }
@@ -561,10 +562,10 @@ impl<'a> Index<'a> {
     }
 
     /// Gives up the last region the index has, for a file that could not
-    /// take it: the small covers, the cover cache, the marks, the catalog.
+    /// take it: the cover cache, the small covers, the marks, the catalog.
     pub fn drop_last(&mut self) {
         let h = &mut self.h;
-        for r in [&mut h.tiles, &mut h.cache, &mut h.marks, &mut h.catalog] {
+        for r in [&mut h.cache, &mut h.tiles, &mut h.marks, &mut h.catalog] {
             if r[1] > 0 {
                 *r = [0, 0];
                 return;
@@ -1571,8 +1572,11 @@ pub struct Builder {
     /// bit each; `None` before the first of the folder.
     seen: Option<[u32; 4]>,
     top: usize,
-    /// Bytes of cover cache to reserve after the heap, and of marks.
-    cache: u64,
+    /// Bytes to reserve for the cover cache for so many albums on a card
+    /// with `free` MiB free.
+    cache: fn(usize, u32) -> u64,
+    free: u32,
+    /// Bytes of marks to reserve after the heap.
     marks: u64,
     /// Bytes to reserve for the small covers of so many albums.
     tiles: fn(usize) -> u64,
@@ -1625,17 +1629,19 @@ impl Builder {
             last_name: (0, 0),
             seen: None,
             top: len,
-            cache: 0,
+            cache: |_, _| 0,
+            free: 0,
             marks: 0,
             tiles: |_| 0,
         }
     }
 
-    /// Reserves `bytes` after the marks for the cover cache: the header
-    /// says where, and the caller makes the file that long
-    /// ([`Index::cache`]). Call before the first step.
-    pub fn with_cache(mut self, bytes: u64) -> Self {
-        self.cache = bytes;
+    /// Reserves what `bytes` says the cover cache for the albums found
+    /// takes on a card with `free` MiB free, last: the header says where,
+    /// and the caller makes the file that long ([`Index::cache`]). Call
+    /// before the first step.
+    pub fn with_cache(mut self, free: u32, bytes: fn(usize, u32) -> u64) -> Self {
+        (self.free, self.cache) = (free, bytes);
         self
     }
 
@@ -1646,7 +1652,7 @@ impl Builder {
     }
 
     /// Reserves what `bytes` says the small covers of the albums found
-    /// take, last, as for the cache.
+    /// take, before the cache's room.
     pub fn with_tiles(mut self, bytes: fn(usize) -> u64) -> Self {
         self.tiles = bytes;
         self
@@ -2137,9 +2143,10 @@ impl Builder {
             0
         };
         let h = &mut index.h;
-        let regions = [&mut h.catalog, &mut h.marks, &mut h.cache, &mut h.tiles];
+        let regions = [&mut h.catalog, &mut h.marks, &mut h.tiles, &mut h.cache];
         let tiles = (self.tiles)(self.album_count);
-        let sizes = [catalog, self.marks, self.cache, tiles];
+        let cache = (self.cache)(self.album_count, self.free);
+        let sizes = [catalog, self.marks, tiles, cache];
         for (region, len) in regions.into_iter().zip(sizes) {
             if at + len <= u64::from(u32::MAX) {
                 *region = [at, len];
