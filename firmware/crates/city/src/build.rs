@@ -378,8 +378,7 @@ const NONE: u16 = u16::MAX;
 /// The map on the card has no head: it is not whole.
 fn forget(disk: &mut dyn Disk) -> bool {
     // Not a constant, which the image would hold.
-    let mut none = [0; 512];
-    none[0] = b'-';
+    let none = [0; 512];
     disk.write(0, &none)
 }
 
