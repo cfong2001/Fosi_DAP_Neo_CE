@@ -22,7 +22,12 @@
 //! on a side (the IDCT of its lowest frequencies, T.81's basis sampled at
 //! the centres of the smaller pixels), the smallest that leaves at least
 //! the output size, so a large picture never runs a full-size IDCT; then
-//! a box filter takes it to the output size.
+//! a box filter takes it to the output size, a pixel that lies over two
+//! output pixels counting in both by its share.
+//!
+//! Colour: the filter works in 8 bits and more. A picture for the player
+//! ([`Decoder::start_shown`]) gets the interface's contrast there, and an
+//! ordered dither hides RGB565's steps, which would show as bands in a sky.
 //!
 //! A progressive file keeps every block's coefficients until its last
 //! scan. Two ways fit:
@@ -96,8 +101,9 @@ pub const MAX_SIDE: usize = 192;
 const INPUT: usize = 4096;
 /// Bytes of component planes: one MCU row.
 pub const PLANES: usize = 9 * 1024;
-/// Words of output sums, three a column.
-const SUMS: usize = 3 * MAX_SIDE;
+/// Words of output sums, three a column, and after them one reduced row
+/// at the output's width, three half words a column.
+const SUMS: usize = 3 * MAX_SIDE + 3 * MAX_SIDE / 2;
 /// Where each part of the work words starts.
 const INPUT_AT: usize = SUMS;
 const PLANES_AT: usize = INPUT_AT + INPUT / 4;
@@ -567,11 +573,14 @@ pub struct Decoder {
     /// Where the kept coefficients start in the output, and one MCU row's.
     store: u32,
     row_store: u32,
-    /// The box filter: the output row being summed, the reduced rows
-    /// pushed, and the first of them in that output row.
+    /// The box filter: the output row being summed, and what it still
+    /// lacks, in `sh`ths of a row (each reduced row brings `dh`).
     row: u32,
-    y: u32,
-    first: u32,
+    room: u32,
+    /// The picture is for the player's box ([`Decoder::start_shown`]).
+    shown: bool,
+    /// The sum of the outer frame's pixels, and how many.
+    frame: [u32; 4],
     /// The kept pass's next MCU row.
     next_row: u32,
     /// In the last pass, the pixel rows of MCU row `next_row` done; 0
@@ -622,8 +631,9 @@ impl Decoder {
             store: 0,
             row_store: 0,
             row: 0,
-            y: 0,
-            first: 0,
+            room: 0,
+            shown: false,
+            frame: [0; 4],
             next_row: 0,
             part: 0,
         }
@@ -647,9 +657,31 @@ impl Decoder {
         (self.hmax, self.vmax, self.mcus_x, self.mcus_y, self.k) = (1, 1, 0, 0, 8);
         (self.sw, self.sh, self.dw, self.dh) = (0, 0, 0, 0);
         (self.planes, self.store, self.row_store) = (0, 0, 0);
-        (self.row, self.y, self.first, self.next_row, self.part) = (0, 0, 0, 0, 0);
+        (self.row, self.room, self.next_row, self.part) = (0, 0, 0, 0);
+        (self.shown, self.frame) = (false, [0; 4]);
         self.max = max.clamp(1, MAX_SIDE as u16);
         self.stage = Stage::Start;
+    }
+
+    /// [`Decoder::start`] for the player's box of `max` pixels: the output
+    /// has the interface's contrast and is dithered, ready for the panel. A
+    /// picture smaller than the box comes as it is ([`Decoder::toned`]).
+    pub fn start_shown(&mut self, max: u16) {
+        self.start(max);
+        self.shown = true;
+    }
+
+    /// Whether the output is ready for the panel: it fills the box
+    /// [`Decoder::start_shown`] gave.
+    pub fn toned(&self) -> bool {
+        self.shown && self.dw.max(self.dh) == u32::from(self.max)
+    }
+
+    /// The average colour of the output's outer frame, before contrast: the
+    /// pixels within an eighth of the shorter side of any edge.
+    pub fn frame(&self) -> Option<[u8; 3]> {
+        let [r, g, b, n] = self.frame;
+        (n > 0).then(|| [r, g, b].map(|s| ((s + n / 2) / n) as u8))
     }
 
     /// The work words the decode needs from their start until it ends;
@@ -753,10 +785,7 @@ impl Decoder {
                                 self.bits.reset();
                                 self.stage = Stage::Markers;
                             }
-                            _ => {
-                                self.emit(sums, out);
-                                self.stage = Stage::Done;
-                            }
+                            _ => self.stage = Stage::Done,
                         }
                     }
                 }
@@ -780,7 +809,6 @@ impl Decoder {
                         self.next_row += 1;
                     }
                     if self.next_row == self.mcus_y {
-                        self.emit(sums, out);
                         self.stage = Stage::Done;
                     }
                 }
@@ -1072,6 +1100,7 @@ impl Decoder {
         self.last = ZIGZAG.iter().rposition(|&z| kept(z, k)).unwrap_or(0) as u8;
         (self.hmax, self.vmax, self.mcus_x, self.mcus_y) = (hmax, vmax, mcus_x, mcus_y);
         (self.sw, self.sh, self.dw, self.dh) = (sw, sh, dw, dh);
+        self.room = sh;
         Ok(())
     }
 
@@ -1341,12 +1370,15 @@ impl Decoder {
         let comps = &all[..usize::from(self.ncomp)];
         let (hmax, vmax) = (self.hmax, self.vmax);
         let (sw, dw) = (self.sw, self.dw);
+        let (sums, across) = sums.split_at_mut(3 * MAX_SIDE);
+        // SAFETY: the same memory, any bits valid both ways, u16 alignment 2.
+        let across = unsafe {
+            core::slice::from_raw_parts_mut(across.as_mut_ptr().cast::<u16>(), 3 * MAX_SIDE)
+        };
+        // A column's sum is `sw` weights of 8 bits; this times it, over
+        // 2^16, is the average in 256ths. 255 * 2^24 and the half fit.
+        let scale = (1 << 24) / sw;
         for py in part.start..rows {
-            let oy = self.y * self.dh / self.sh;
-            if oy != self.row {
-                self.emit(sums, out);
-                (self.row, self.first) = (oy, self.y);
-            }
             // A component's plane row for this pixel row, and whether its
             // columns are half as many as the widest's.
             let line = |c: &Component| {
@@ -1359,9 +1391,9 @@ impl Decoder {
             };
             let (luma, sl) = line(&comps[0]);
             let chroma = (comps.len() > 1).then(|| (line(&comps[1]), line(&comps[2])));
-            // The pixels of one output column are summed before they are
-            // added to it: `rem` tracks x * dw % sw as `x` goes up.
-            let (mut ox, mut rem) = (0, 0);
+            // Each reduced pixel is `dw` wide and each column `sw`, so a
+            // pixel over an edge gives each column its share.
+            let (mut ox, mut room) = (0, sw);
             let mut sum = [0u32; 3];
             for x in 0..sw as usize {
                 let y = i32::from(luma[x >> sl]);
@@ -1376,46 +1408,94 @@ impl Decoder {
                         [red, green, blue].map(|v| v.clamp(0, 255))
                     }
                 };
-                for (s, v) in sum.iter_mut().zip(rgb) {
-                    *s += v as u32;
-                }
-                rem += dw;
-                if rem >= sw {
-                    rem -= sw;
-                    for (t, s) in sums[ox * 3..][..3].iter_mut().zip(&mut sum) {
-                        *t += core::mem::take(s);
+                let mut wide = dw;
+                while wide >= room {
+                    for ((t, s), v) in across[ox * 3..][..3].iter_mut().zip(&mut sum).zip(rgb) {
+                        *t = (((*s + v as u32 * room) * scale + 0x8000) >> 16) as u16;
+                        *s = 0;
                     }
                     ox += 1;
+                    wide -= room;
+                    room = sw;
+                }
+                room -= wide;
+                for (s, v) in sum.iter_mut().zip(rgb) {
+                    *s += v as u32 * wide;
                 }
             }
-            if sum != [0; 3] {
-                for (t, s) in sums[ox * 3..][..3].iter_mut().zip(sum) {
-                    *t += s;
+            let across = &across[..dw as usize * 3];
+            let mut tall = self.dh;
+            while tall >= self.room {
+                for (t, &v) in sums.iter_mut().zip(across) {
+                    *t += u32::from(v) * self.room;
+                }
+                tall -= self.room;
+                self.room = self.sh;
+                self.emit(sums, out);
+            }
+            self.room -= tall;
+            if tall > 0 {
+                for (t, &v) in sums.iter_mut().zip(across) {
+                    *t += u32::from(v) * tall;
                 }
             }
-            self.y += 1;
         }
     }
 
     /// The output row being summed, written and cleared.
     fn emit(&mut self, sums: &mut [u32], out: &mut [u16]) {
-        let (sw, dw) = (self.sw, self.dw);
-        let rows = self.y - self.first;
-        if rows == 0 || self.row >= self.dh {
+        let (dw, dh, sh) = (self.dw, self.dh, self.sh);
+        let y = self.row;
+        if y >= dh {
             return;
         }
-        let line = &mut out[(self.row * dw) as usize..((self.row + 1) * dw) as usize];
-        for (ox, p) in line.iter_mut().enumerate() {
-            let ox = ox as u32;
-            // The reduced columns whose x * dw / sw is ox.
-            let n = ((ox + 1) * sw).div_ceil(dw) - (ox * sw).div_ceil(dw);
-            let n = (n * rows).max(1);
-            let s = &mut sums[ox as usize * 3..][..3];
-            let c = |v: u32, max: u32| ((v + n / 2) / n * max + 127) / 255;
-            *p = (c(s[0], 31) << 11 | c(s[1], 63) << 5 | c(s[2], 31)) as u16;
+        self.row += 1;
+        let toned = self.toned();
+        let band = (dw.min(dh) / 8).max(1);
+        let edge = y < band || y >= dh - band;
+        let line = &mut out[(y * dw) as usize..((y + 1) * dw) as usize];
+        for ((x, p), s) in (0..).zip(line).zip(sums.chunks_exact_mut(3)) {
+            // The average in 256ths of 8 bits.
+            let v = [0, 1, 2].map(|i| (s[i] + sh / 2) / sh);
             s.fill(0);
+            if edge || x < band || x >= dw - band {
+                for (t, v) in self.frame.iter_mut().zip(v) {
+                    *t += (v + 128) >> 8;
+                }
+                self.frame[3] += 1;
+            }
+            let [r, g, b] = if toned {
+                // Green carries most of the light, so the other two take
+                // the opposite threshold and the pattern shows less.
+                let t = DITHER[(y & 3) as usize][(x & 3) as usize];
+                [
+                    level(v[0], 31, 240 - t),
+                    level(v[1], 63, t),
+                    level(v[2], 31, 240 - t),
+                ]
+            } else {
+                let c = |v: u32, max: u32| (((v + 128) >> 8) * max + 127) / 255;
+                [c(v[0], 31), c(v[1], 63), c(v[2], 31)]
+            };
+            *p = (r << 11 | g << 5 | b) as u16;
         }
     }
+}
+
+/// The thresholds of a 4 x 4 ordered dither, in 256ths of a step.
+const DITHER: [[u32; 4]; 4] = [
+    [0, 128, 32, 160],
+    [192, 64, 224, 96],
+    [48, 176, 16, 144],
+    [240, 112, 208, 80],
+];
+
+/// `v`, in 256ths of 8 bits, with a fifth more contrast about its middle, as
+/// a level of `max` + 1: the level above it where `v` lies past `t` 256ths
+/// of the step.
+fn level(v: u32, max: u32, t: u32) -> u32 {
+    let v = (v * 6 / 5).saturating_sub(255 * 256 / 10).min(255 * 256);
+    ((v * max / 255 + t + 8) >> 8).min(max)
 }
 
 /// Work words as bytes.
@@ -1455,8 +1535,27 @@ pub fn decode<H: Host>(
     out: &mut [u16],
     max: u16,
 ) -> Result<(u16, u16), Error> {
+    scratch.decoder.start(max);
+    finish(host, scratch, out)
+}
+
+/// [`decode`] for the player's box ([`Decoder::start_shown`]).
+pub fn decode_shown<H: Host>(
+    host: &mut H,
+    scratch: &mut Scratch,
+    out: &mut [u16],
+    max: u16,
+) -> Result<(u16, u16), Error> {
+    scratch.decoder.start_shown(max);
+    finish(host, scratch, out)
+}
+
+fn finish<H: Host>(
+    host: &mut H,
+    scratch: &mut Scratch,
+    out: &mut [u16],
+) -> Result<(u16, u16), Error> {
     let Scratch { decoder, work } = scratch;
-    decoder.start(max);
     loop {
         if let Some(size) = decoder.step(host, work, out)? {
             return Ok(size);

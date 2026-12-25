@@ -175,3 +175,14 @@ fn another_box_is_another_layout() {
         assert!(lookup(&other, &id(1)).is_none(), "word at {at}");
     }
 }
+
+#[test]
+fn covers_made_the_old_way_are_made_again() {
+    let mut s = sector(&Directory::empty());
+    record(&mut s, 0, entry(1));
+    // The same directory as the firmware before wrote it.
+    s[..4].copy_from_slice(b"NCV2");
+    let crc = crc32(0, &s[..SECTOR - 4]);
+    s[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
+    assert!(lookup(&s, &id(1)).is_none());
+}

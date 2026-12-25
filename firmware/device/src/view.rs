@@ -2044,11 +2044,12 @@ impl View {
             Some(Job::Decoding(host)) => {
                 if host.until == 0 {
                     // SAFETY: DECODER's only borrow; zero bytes are idle.
-                    unsafe { &mut *(*DECODER.0.get()).as_mut_ptr() }.start(if grid {
-                        grid::SIDE as u16
+                    let decoder = unsafe { &mut *(*DECODER.0.get()).as_mut_ptr() };
+                    if grid {
+                        decoder.start(grid::SIDE as u16);
                     } else {
-                        COVER_SIDE
-                    });
+                        decoder.start_shown(neo_ui::screens::ART.w as u16);
+                    }
                 }
                 host.until = until.max(1);
                 // SAFETY: the only borrows of DECODER, WORK and COVER
@@ -2088,7 +2089,19 @@ impl View {
                     }
                     Some(Ok(Some((w, h)))) => {
                         COVERS[1].fetch_add(1, Ordering::Relaxed);
-                        self.decoded(w, h);
+                        let top = decoder.frame();
+                        if decoder.toned() {
+                            self.show(w, h, top, Some(neo_ui::screens::ART), true);
+                        } else {
+                            // Smaller than the player's box: fitted to it
+                            // first, so no frame at rest scales it.
+                            self.m.job = Some(Job::Fitting {
+                                width: w,
+                                height: h,
+                                top,
+                                row: 0,
+                            });
+                        }
                     }
                     // The no-art tile stays.
                     _ => self.m.job = None,
@@ -2134,21 +2147,6 @@ impl View {
             Some(Job::Tiling { .. }) | None => {}
         }
         true
-    }
-
-    /// A cover decoded to `w` x `h` in COVER: fitted to the player's box
-    /// first (`slice`), larger or smaller, so no frame at rest scales it.
-    fn decoded(&mut self, w: u16, h: u16) {
-        let n = usize::from(w) * usize::from(h);
-        // SAFETY: written by the decode; read here only.
-        let pixels: &[u16] = unsafe { &(&*(*COVER.0.get()).as_ptr())[..n] };
-        let top = Cover::new(w, h, pixels, 0).frame;
-        self.m.job = Some(Job::Fitting {
-            width: w,
-            height: h,
-            top,
-            row: 0,
-        });
     }
 
     /// Reads the cover being loaded from the cache into COVER, as many

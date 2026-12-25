@@ -245,25 +245,53 @@ fn tall_frame_with_an_empty_scan_is_corrupt() {
     assert!(start.elapsed().as_secs() < 2);
 }
 
-/// Decodes a hand-built file of gen.py at full size and at DC only, and
-/// compares with the pixels the decoder gave at commit 823c0ed.
+/// Decodes a hand-built file of gen.py at full size and compares with the
+/// pixels the decoder gave at commit 823c0ed.
 fn matches_old_decoder(name: &str) {
     let mut scratch = Box::new(Scratch::new());
     let jpeg = data(&format!("{name}.jpg"));
-    let mut reference = &data(&format!("{name}.old"))[..];
-    for max in [96, 5] {
-        let mut out = vec![0u16; 96 * 96];
-        let (w, h) = decode(&mut Bytes(&jpeg), &mut scratch, &mut out, max).unwrap();
-        let mut got = [w, h].to_vec();
-        got.extend_from_slice(&out[..usize::from(w) * usize::from(h)]);
-        let want: Vec<u16> = reference
-            .chunks_exact(2)
-            .take(got.len())
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
-            .collect();
-        assert_eq!(got, want, "{name} at {max}");
-        reference = &reference[2 * got.len()..];
+    let reference = data(&format!("{name}.old"));
+    let mut out = vec![0u16; 96 * 96];
+    let (w, h) = decode(&mut Bytes(&jpeg), &mut scratch, &mut out, 96).unwrap();
+    let mut got = [w, h].to_vec();
+    got.extend_from_slice(&out[..usize::from(w) * usize::from(h)]);
+    let want: Vec<u16> = reference
+        .chunks_exact(2)
+        .take(got.len())
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    assert_eq!(got, want, "{name}");
+}
+
+/// The player's cover keeps its light through RGB565: over every 4 x 4
+/// pixels the average is within a level of 8 bits of the picture's own
+/// with the interface's contrast, where plain rounding is off by up to 4.
+#[test]
+fn a_shown_cover_is_dithered() {
+    let mut scratch = Box::new(Scratch::new());
+    let jpeg = data("q420_restart.jpg");
+    let mut out = vec![0u16; 176 * 176];
+    let got = neo_cover::decode_shown(&mut Bytes(&jpeg), &mut scratch, &mut out, 176);
+    assert_eq!(got, Ok((176, 176)));
+    assert!(scratch.decoder.toned());
+    // The fixture's red goes from 0 to 255 across, its green down.
+    let mut worst = 0f64;
+    for y in (32..144).step_by(4) {
+        for x in (32..144).step_by(4) {
+            let mut sum = 0f64;
+            for (dy, dx) in (0..16).map(|i| (i / 4, i % 4)) {
+                sum += f64::from(out[(y + dy) * 176 + x + dx] >> 5 & 63) * 255.0 / 63.0;
+            }
+            let green = (y as f64 + 2.0) / 176.0 * 255.0;
+            worst = worst.max((sum / 16.0 - ((green - 127.5) * 1.2 + 127.5)).abs());
+        }
     }
+    assert!(worst < 2.5, "{worst}");
+    // A picture smaller than the box is left for the interface to fit.
+    let jpeg = data("q444_small.jpg");
+    let got = neo_cover::decode_shown(&mut Bytes(&jpeg), &mut scratch, &mut out, 176);
+    assert_eq!(got, Ok((64, 40)));
+    assert!(!scratch.decoder.toned());
 }
 
 #[test]

@@ -183,6 +183,24 @@ fn a_song_with_words_has_the_wheel_step_through_them() {
     }
 }
 
+#[test]
+fn an_album_plays_and_ends() {
+    // The first song of the first album, then as many skips as it has.
+    let mut at = run(&format!(
+        "mode once; {MUSIC}; wheel 1; press ok; press ok; press ok"
+    ));
+    let songs = at.sim.order.len();
+    assert!((2..at.sim.tracks.len()).contains(&songs), "{songs} songs");
+    assert_eq!(at.sim.state().queue.len as usize, songs - 1);
+    for _ in 1..songs {
+        assert!(at.sim.playing.is_some());
+        at.sim.apply(neo_ui::Command::Next);
+    }
+    assert_eq!(at.sim.playing, at.sim.order.last().copied());
+    at.sim.apply(neo_ui::Command::Next);
+    assert_eq!(at.sim.playing, None);
+}
+
 /// The mode table, row by row.
 #[test]
 fn the_readme_mode_table_holds() {

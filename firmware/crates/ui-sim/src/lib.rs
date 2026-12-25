@@ -546,6 +546,7 @@ impl<'f> Run<'f> {
                 if t >= s.tracks.len() {
                     return Err(format!("no track {t}"));
                 }
+                s.order = (0..s.tracks.len()).collect();
                 (s.playing, s.base) = (Some(t), t);
                 s.paused = words.next() == Some("paused");
                 // What is up next changed with it.

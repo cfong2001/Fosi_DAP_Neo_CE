@@ -268,7 +268,7 @@ def case1(raw, elf, sides, baseline=False):
 def entries(blocks):
     """The cache directory's used entries: (slot, seq, w, h, crc)."""
     d = directory(blocks)
-    assert d[:4] == b'NCV2', 'the directory sector'
+    assert d[:4] == b'NCV3', 'the directory sector'
     out = []
     for slot in range(SLOTS):
         e = d[32 + 32 * slot:64 + 32 * slot]
