@@ -5,7 +5,7 @@
 //! a look at one bit.
 
 use crate::plate::{DITHER, Eye, Shine, Tile};
-use crate::{COLS, FOCAL, HEIGHT, Rgb, WIDTH, cos, hash, mix, pack, sin};
+use crate::{COLS, FOCAL, HEIGHT, Rgb, WIDTH, Wide, cos, hash, sin};
 
 /// Straight up, and what the clouds are lit with.
 const BLUE: Rgb = [22, 74, 168];
@@ -57,6 +57,7 @@ const fn noise(x: u32, z: u32, shift: u32) -> u32 {
 const ROWS: usize = 96;
 
 #[derive(Clone, Copy)]
+#[repr(C)]
 struct Row {
     blue: [u16; 4],
     cloud: [u16; 4],
@@ -67,23 +68,33 @@ struct Row {
 }
 
 /// The sky of a frame, by its rows.
+#[repr(C)]
 pub(crate) struct Sky {
     rows: [Row; ROWS],
     /// How many of them have clouds.
     high: usize,
+    /// What the rest was made from.
+    key: [i32; 4],
     /// Under those the air, by the rows' and the columns' place in fours.
     air: [[u16; 4]; 4],
     /// The deep sea's colours.
     pub(crate) sea: [[u16; 4]; HEIGHT as usize],
 }
 
-/// A pattern hides the steps between the panel's shades.
-#[inline(always)]
-fn four(c: Rgb, y: usize) -> [u16; 4] {
-    core::array::from_fn(|x| {
-        let n = (DITHER[y & 3][x] >> 2) as u8;
-        pack(c.map(|v| v.saturating_add(n)))
-    })
+/// A colour for four columns: a pattern hides the steps between the panel's
+/// shades.
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
+fn four(c: Wide, y: usize, to: &mut [u16; 4]) {
+    for (to, step) in to.iter_mut().zip(&DITHER[y & 3]) {
+        let n = (*step >> 2) as u32;
+        // No part comes near its most: the brightest is the clouds' 250.
+        let c = Wide {
+            rb: c.rb + (n << 16 | n),
+            g: c.g + n,
+        };
+        *to = c.pack();
+    }
 }
 
 impl Sky {
@@ -95,42 +106,49 @@ impl Sky {
             way: [0; 2],
         }; ROWS],
         high: 0,
+        key: [0; 4],
         air: [[0; 4]; 4],
         sea: [[0; 4]; HEIGHT as usize],
     };
 
     /// Starts a frame. The land and the sea are lost in the air at `reach`,
     /// in rows' measure.
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub(crate) fn turn(&mut self, eye: &Eye, shine: &Shine, reach: i32) {
-        let (air, run) = (shine.air, shine.run);
+        let air = Wide::new(shine.air);
+        let [deep, white, sea] = [BLUE, WHITE, SEA].map(Wide::new);
         let (s, c) = (sin(eye.yaw) >> 4, cos(eye.yaw) >> 4);
         self.high = (eye.horizon - LOW).clamp(0, ROWS as i32) as usize;
         for (y, row) in self.rows[..self.high].iter_mut().enumerate() {
             let up = eye.horizon - y as i32;
-            let blue = mix(air, BLUE, (up * 2).min(256));
+            let blue = air.to(deep, (up * 2).min(256) as u32);
             // They come out of the haze, and one sees through them a little.
-            let cloud = mix(blue, WHITE, ((up - LOW) * 6).clamp(0, 200));
+            let cloud = blue.to(white, ((up - LOW) * 6).clamp(0, 200) as u32);
             let half = WIDTH as i32 / 2;
             let far = |d: i32| d * (HIGH * 16) / up;
-            *row = Row {
-                blue: four(blue, y),
-                cloud: four(cloud, y),
-                at: [
-                    far(FOCAL * s - half * c) + (eye.x << 3) + (run << 9) as i32,
-                    far(FOCAL * c + half * s) + (eye.z << 3),
-                ],
-                way: [far(c), far(-s)],
-            };
+            four(blue, y, &mut row.blue);
+            four(cloud, y, &mut row.cloud);
+            row.at = [
+                far(FOCAL * s - half * c) + (eye.x << 3) + (shine.run << 9) as i32,
+                far(FOCAL * c + half * s) + (eye.z << 3),
+            ];
+            row.way = [far(c), far(-s)];
         }
-        for (y, air) in self.air.iter_mut().enumerate() {
-            *air = four(mix(shine.air, BLUE, 2), y);
+        // The air and the sea stay as they are while the eye does.
+        let key = [eye.y, eye.horizon, reach, (air.rb << 8 ^ air.g) as i32];
+        if self.key == key {
+            return;
+        }
+        self.key = key;
+        for (y, to) in self.air.iter_mut().enumerate() {
+            four(air.to(deep, 2), y, to);
         }
         let all = (reach >> 8).max(1);
-        for (y, sea) in self.sea.iter_mut().enumerate() {
+        for (y, to) in self.sea.iter_mut().enumerate() {
             // How far off the sea is in this row, of 256.
             let far = eye.y * 256 / (y as i32 - eye.horizon).max(1);
             let far = (far / all).min(256);
-            *sea = four(mix(SEA, air, far * far >> 8), y);
+            four(sea.to(air, (far * far >> 8) as u32), y, to);
         }
     }
 

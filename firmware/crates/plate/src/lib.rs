@@ -3,7 +3,8 @@
 //! its lights ([`Shine`]) go in, and pixels come out ([`Plate`]).
 //!
 //! In its own crate, as it is built for speed and what makes the city
-//! (`neo_city`) for size. Whole numbers only.
+//! (`neo_city`) for size. What runs once a frame is for size here too: only
+//! the device's own compiler is new enough to be told. Whole numbers only.
 
 #![no_std]
 
@@ -56,6 +57,45 @@ pub fn mix(a: Rgb, b: Rgb, t: i32) -> Rgb {
 
 pub fn pack([r, g, b]: Rgb) -> u16 {
     u16::from(r >> 3) << 11 | u16::from(g >> 2) << 5 | u16::from(b >> 3)
+}
+
+/// A colour with 8 bits a part and room over each: red and blue, green.
+#[derive(Clone, Copy)]
+struct Wide {
+    rb: u32,
+    g: u32,
+}
+
+impl Wide {
+    const fn new([r, g, b]: Rgb) -> Wide {
+        Wide {
+            rb: (r as u32) << 16 | b as u32,
+            g: g as u32,
+        }
+    }
+
+    /// With `t` of 256 of the way to `b`.
+    #[inline(always)]
+    const fn to(self, b: Wide, t: u32) -> Wide {
+        Wide {
+            rb: (self.rb * (256 - t) + b.rb * t) >> 8 & 0x00FF_00FF,
+            g: (self.g * (256 - t) + b.g * t) >> 8,
+        }
+    }
+
+    /// `t` of 256 of its light.
+    #[inline(always)]
+    const fn dim(self, t: u32) -> Wide {
+        Wide {
+            rb: self.rb * t >> 8 & 0x00FF_00FF,
+            g: self.g * t >> 8,
+        }
+    }
+
+    #[inline(always)]
+    const fn pack(self) -> u16 {
+        (self.rb >> 8 & 0xF800 | self.g << 3 & 0x07E0 | self.rb >> 3 & 0x1F) as u16
+    }
 }
 
 /// A colour's parts with room between them: green at 21, red at 11, blue at 0.

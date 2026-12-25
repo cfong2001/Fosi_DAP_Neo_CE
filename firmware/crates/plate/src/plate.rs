@@ -12,7 +12,7 @@
 use crate::column::column;
 use crate::sky::Sky;
 use crate::{
-    Angle, COLS, FOCAL, HEIGHT, Rgb, WIDTH, add, add_two, cos, faint, mix, pack, sin, spread,
+    Angle, COLS, FOCAL, HEIGHT, Rgb, WIDTH, Wide, add, add_two, cos, faint, mix, pack, sin, spread,
 };
 
 /// A lot's side, in 1,024ths of a lot.
@@ -406,6 +406,7 @@ const POINTS: usize = 20;
 const GLOWS: usize = 40;
 
 #[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
 struct Glow {
     x: i16,
     y: i16,
@@ -414,6 +415,7 @@ struct Glow {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
 struct Beam {
     x: i16,
     /// Its foot's row, how high it goes, and its width.
@@ -430,6 +432,7 @@ pub(crate) const ALIGHT: usize = COATS - 1;
 
 /// The colours of a building in one shade of haze.
 #[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
 pub(crate) struct Coat {
     pub(crate) roof: u16,
     /// The walls along x and along z.
@@ -440,12 +443,17 @@ pub(crate) struct Coat {
 /// A part of the screen: [`COLS`] columns, all its rows.
 pub type Tile = [[u16; COLS]; HEIGHT as usize];
 
+/// What a frame is drawn with. Both cores read it, so its layout is C's.
+#[repr(C)]
 pub struct Plate {
     pub(crate) coats: [[[Coat; HAZE]; HUES]; COATS],
     /// Land, by its kinds.
     pub(crate) land: [[Coat; HAZE]; 32],
-    /// A glint on water, a road and its lights.
-    pub(crate) flats: [[u16; HAZE]; 4],
+    /// A glint on water, a road and its two lights, as a coat's four.
+    pub(crate) flats: [Coat; HAZE],
+    /// What the colours were made from.
+    key: u32,
+    light: [u8; HUES],
     /// The lit windows, by neighborhood.
     pub(crate) panes: [u16; HUES],
     /// How high the roofs are, by [`Lot::up`].
@@ -455,7 +463,7 @@ pub struct Plate {
     beaming: usize,
     glows: [Glow; GLOWS],
     glowing: usize,
-    line: [[(i16, i16); POINTS + 1]; HOPS],
+    line: [[[i16; 2]; POINTS + 1]; HOPS],
     hops: usize,
     /// One over how far the haze reaches.
     pub(crate) haze: u32,
@@ -471,6 +479,25 @@ impl Default for Plate {
     }
 }
 
+/// In a plate's key, once its colours are made.
+const MADE: u32 = 0x5A17_E000;
+
+/// Four colours in every shade of haze, which takes them toward the air: of
+/// `most` fifths the far half, and most of it at the end.
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
+fn shades(to: &mut [Coat; HAZE], of: [Wide; 4], air: Wide, most: u32) {
+    for (k, to) in to.iter_mut().enumerate() {
+        let far = (k * k * 256 / (HAZE * HAZE)) as u32 * most / 5;
+        let [roof, a, b, ground] = of.map(|c| c.to(air, far).pack());
+        *to = Coat {
+            roof,
+            walls: [a, b],
+            ground,
+        };
+    }
+}
+
 impl Plate {
     pub const EMPTY: Plate = Plate {
         coats: [[[Coat {
@@ -483,7 +510,13 @@ impl Plate {
             walls: [0; 2],
             ground: 0,
         }; HAZE]; 32],
-        flats: [[0; HAZE]; 4],
+        flats: [Coat {
+            roof: 0,
+            walls: [0; 2],
+            ground: 0,
+        }; HAZE],
+        key: 0,
+        light: [0; HUES],
         panes: [0; HUES],
         talls: [0; 64],
         sky: Sky::EMPTY,
@@ -502,7 +535,7 @@ impl Plate {
             color: 0,
         }; GLOWS],
         glowing: 0,
-        line: [[(0, 0); POINTS + 1]; HOPS],
+        line: [[[0; 2]; POINTS + 1]; HOPS],
         hops: 0,
         haze: 0,
         reach: 0,
@@ -511,66 +544,56 @@ impl Plate {
     };
 
     /// Starts a frame. The eye is [`Eye::scaled`] as the city is.
+    #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     pub fn start(&mut self, city: &City, eye: &Eye, shine: &Shine) {
         // From higher up one sees further.
         let reach = ((22 * LOT >> city.scale) + eye.y * 2).min(260 * LOT);
         self.reach = reach * 256 / FOCAL;
         self.haze = ((HAZE as u32) << 20) / self.reach.unsigned_abs();
-        for (h, &hue) in shine.hues.iter().enumerate() {
-            let light = i32::from(shine.light[h]);
-            for k in 0..HAZE {
-                // The haze takes the far half, most of it at the end.
-                let far = (k * k * 256 / (HAZE * HAZE)) as i32;
-                let coat = |v: i32| pack(mix(mix([0; 3], hue, v), shine.air, far));
-                for up in 0..ALIGHT {
-                    let v = (light * (3 + up as i32 * 2) / 3).min(256);
-                    self.coats[up][h][k] = Coat {
-                        roof: coat(v),
-                        walls: [coat(v * 5 / 8), coat(v * 3 / 8)],
-                        ground: coat(light / 9),
-                    };
-                }
-                // Alight it hardly fades, and the roof is nearly white.
-                let coat = |v: i32| {
-                    let c = mix([0; 3], mix(hue, [255; 3], v), shine.lamps);
-                    pack(mix(c, shine.air, far * 2 / 5))
-                };
-                let dim = pack(mix(
-                    mix([0; 3], hue, 170 * shine.lamps >> 8),
-                    shine.air,
-                    far * 2 / 5,
-                ));
-                self.coats[ALIGHT][h][k] = Coat {
-                    roof: coat(100),
-                    walls: [coat(24), dim],
-                    ground: self.coats[0][h][k].ground,
-                };
+        let air = Wide::new(shine.air);
+        let lamps = shine.lamps as u32;
+        // What the colours come from: those that stay as they were need no
+        // work. The light goes in steps too small to see.
+        let [r, g, b] = shine.air.map(u32::from);
+        let key = MADE ^ (r << 24 | g << 16 | b << 8) ^ lamps << 9 ^ shine.moon as u32;
+        let all = self.key != key;
+        self.key = key;
+        for (h, &rgb) in shine.hues.iter().enumerate() {
+            let light = shine.light[h] & !3;
+            if !all && self.light[h] == light {
+                continue;
             }
-        }
-        let flats = [
-            [120, 176, 214],
-            [40, 42, 50],
-            [150, 92, 40],
-            [255, 220, 160],
-        ];
-        for (to, c) in self.flats.iter_mut().zip(flats) {
-            for (k, to) in to.iter_mut().enumerate() {
-                let c = mix([4, 8, 16], c, shine.lamps);
-                *to = pack(mix(c, shine.air, (k * k * 256 / (HAZE * HAZE)) as i32));
+            self.light[h] = light;
+            let (hue, light) = (Wide::new(rgb), u32::from(light));
+            let ground = hue.dim(light / 9);
+            for up in 0..ALIGHT {
+                let v = (light * (3 + up as u32 * 2) / 3).min(256);
+                let walls = [v * 5 / 8, v * 3 / 8].map(|v| hue.dim(v));
+                let of = [hue.dim(v), walls[0], walls[1], ground];
+                shades(&mut self.coats[up][h], of, air, 5);
             }
+            // Alight it hardly fades, and the roof is nearly white.
+            let white = Wide::new([255; 3]);
+            let [roof, wall] = [100, 24].map(|v| hue.to(white, v).dim(lamps));
+            let of = [roof, wall, hue.dim(170 * lamps >> 8), ground];
+            shades(&mut self.coats[ALIGHT][h], of, air, 2);
+            self.panes[h] = hue.to(Wide::new([255, 220, 160]), 70).pack();
         }
-        for (kind, (to, c)) in self.land.iter_mut().zip(LAND).enumerate() {
-            let glows = kind == Lot::LAVA.into() || kind == Lot::CRYSTAL.into();
-            let moon = if glows { 256 } else { shine.moon };
-            for (k, to) in to.iter_mut().enumerate() {
-                let far = (k * k * 256 / (HAZE * HAZE)) as i32;
-                let coat = |v: i32| pack(mix(mix([0; 3], c, v * moon >> 8), shine.air, far));
-                *to = Coat {
-                    roof: coat(256),
-                    walls: [coat(170), coat(110)],
-                    ground: coat(110),
-                };
+        if all {
+            let of = [
+                [120, 176, 214],
+                [40, 42, 50],
+                [150, 92, 40],
+                [255, 220, 160],
+            ];
+            let of = of.map(|c| Wide::new([4, 8, 16]).to(Wide::new(c), lamps));
+            shades(&mut self.flats, of, air, 5);
+            for (kind, (to, c)) in self.land.iter_mut().zip(LAND).enumerate() {
+                let glows = kind == Lot::LAVA.into() || kind == Lot::CRYSTAL.into();
+                let moon = if glows { 256 } else { shine.moon as u32 };
+                let of = [256, 170, 110, 110].map(|v| Wide::new(c).dim(v * moon >> 8));
+                shades(to, of, air, 5);
             }
         }
         // Nothing before this comes up into the picture.
@@ -584,14 +607,12 @@ impl Plate {
         for (up, tall) in self.talls.iter_mut().enumerate() {
             *tall = up as i32 * FLOOR * city.rise >> 8 + city.scale;
         }
-        for (pane, &hue) in self.panes.iter_mut().zip(shine.hues) {
-            *pane = pack(mix(hue, [255, 220, 160], 70));
-        }
         self.sky.turn(eye, shine, self.reach);
         self.hang(city, eye, shine);
     }
 
     /// Places the glows and the line.
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn hang(&mut self, city: &City, eye: &Eye, shine: &Shine) {
         let see = |x: i32, y: i32, z: i32| {
             let at = eye.see([x, y, z].map(|v| v >> city.scale).into());
@@ -672,7 +693,7 @@ impl Plate {
                 let n = POINTS as i32;
                 let up = from + (to - from) / n * i + high * 4 * i / n * (n - i) / n;
                 *p = see(fx + dx / n * i, up, fz + dz / n * i)
-                    .map_or((i16::MIN, 0), |(x, y, _)| (x as i16, y as i16));
+                    .map_or([i16::MIN, 0], |(x, y, _)| [x as i16, y as i16]);
             }
             self.hops += 1;
         }
@@ -740,11 +761,11 @@ impl Plate {
 }
 
 /// A hop's line up to `shown` of 256 of it.
-fn trace(hop: &[(i16, i16)], shown: i32, c: u16, left: i32, out: &mut Tile) {
+fn trace(hop: &[[i16; 2]], shown: i32, c: u16, left: i32, out: &mut Tile) {
     let end = left + COLS as i32;
     let most = shown as usize * POINTS / 256;
     for two in hop[..=most.min(POINTS)].windows(2) {
-        let [(ax, ay), (bx, by)] = [two[0], two[1]].map(|(x, y)| (i32::from(x), i32::from(y)));
+        let [(ax, ay), (bx, by)] = [two[0], two[1]].map(|[x, y]| (i32::from(x), i32::from(y)));
         if ax == i32::from(i16::MIN)
             || bx == i32::from(i16::MIN)
             || ax.max(bx) < left

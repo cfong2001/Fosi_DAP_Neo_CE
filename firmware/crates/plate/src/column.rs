@@ -433,7 +433,7 @@ impl Run<'_, '_> {
             h = h.rotate_right(7).wrapping_mul(0x2C1B_3C6D);
         }
         while y >= from {
-            self.paint(y, y + 1, self.plate.flats[0][k]);
+            self.paint(y, y + 1, self.plate.flats[k].roof);
             y -= 1 + (h & 127) as i32;
             h = h.rotate_right(7).wrapping_mul(0x2C1B_3C6D);
         }
@@ -445,12 +445,13 @@ impl Run<'_, '_> {
     #[inline(never)]
     fn road(&mut self, lot: Lot, a: i32, (near, far): (i32, i32), k: usize) {
         let row = self.row;
-        self.fill(a, self.plate.flats[1][k]);
+        self.fill(a, self.plate.flats[k].walls[0]);
         if near < far && near > 200 {
             let eye = self.eye;
-            let which = match (self.shine.run >> 2).wrapping_sub(lot.hue() as u32) & 7 {
-                0 => 3,
-                1 | 2 => 2,
+            let coat = &self.plate.flats[k];
+            let light = match (self.shine.run >> 2).wrapping_sub(lot.hue() as u32) & 7 {
+                0 => coat.ground,
+                1 | 2 => coat.walls[1],
                 _ => return,
             };
             let to = eye.horizon + under(eye.y, near);
@@ -458,7 +459,7 @@ impl Run<'_, '_> {
             let from = (eye.horizon + under(eye.y, far)).min(to - 1);
             let (from, to) = (from.max(a).max(0), to.min(row));
             if from < to {
-                self.paint(from, to, self.plate.flats[which][k]);
+                self.paint(from, to, light);
             }
         }
     }
