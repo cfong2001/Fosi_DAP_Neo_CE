@@ -2,7 +2,8 @@
 //! theater colours and the retained model, through the public API.
 
 use neo_ui::input::{
-    Button, Gestures, Input, LONG_PRESS_MS, OK_PRESS_MS, POWER_OFF_MS, POWER_PRESS_MS, Raw,
+    Button, FAR_PRESS_MS, Gestures, Input, LONG_PRESS_MS, OK_PRESS_MS, POWER_OFF_MS,
+    POWER_PRESS_MS, Raw,
 };
 use neo_ui::scene::{Paint, Retained, Scene, render};
 use neo_ui::screens::{self, ART, ROW};
@@ -104,7 +105,7 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
             clock_24h: true,
             motion: false,
             visualizer: true,
-            taught: true,
+            taught: 2,
         },
         eq: EQ,
         playlists: &[],
@@ -1780,7 +1781,7 @@ fn the_last_song_row_taken_out_leaves_the_cursor_on_a_song() {
 fn power_is_taught_once() {
     let e = entries();
     let mut s = state(&e, 0, None);
-    s.settings.taught = false;
+    s.settings.taught = 0;
     let mut ui = at(Screen::NowPlaying, &s);
     let says = |ui: &Ui, s: &AppState, now: u32| {
         let mut scene = Scene::default();
@@ -1800,13 +1801,13 @@ fn power_is_taught_once() {
     assert_eq!(ui.raw(Raw::Down(Button::Power), 2_000, &s), None);
     assert_eq!(
         ui.raw(Raw::Up(Button::Power), 2_000, &s),
-        Some(Command::Taught)
+        Some(Command::Taught(1))
     );
-    s.settings.taught = true;
+    s.settings.taught = 2;
     press(&mut ui, Button::Ok, 2_100, &s);
     assert_eq!(says(&ui, &s, 10_000), None);
     // Home has no modes to tell of.
-    s.settings.taught = false;
+    s.settings.taught = 0;
     assert_eq!(says(&at(Screen::Home, &s), &s, 10_000), None);
     let list = at(Screen::Browse, &s);
     assert!(says(&list, &s, 10_000).is_some_and(|l| l.starts_with("Power: find")));
@@ -1851,4 +1852,27 @@ fn what_could_not_be_queued_is_not_called_added() {
     tap_power(&mut ui, 600, &s);
     tap_power(&mut ui, 700, &s);
     assert_eq!(press(&mut ui, Button::Ok, 800, &s), put);
+}
+
+#[test]
+fn a_hold_let_go_between_ticks_still_goes_back() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = at(Screen::NowPlaying, &s);
+    ui.raw(Raw::Down(Button::Ok), 5_000, &s);
+    ui.raw(Raw::Up(Button::Ok), 5_000 + OK_PRESS_MS + 10, &s);
+    assert_ne!(ui.screen(), Screen::NowPlaying);
+}
+
+#[test]
+fn a_turn_during_the_players_hold_keeps_the_player() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = at(Screen::NowPlaying, &s);
+    ui.raw(Raw::Down(Button::Ok), 5_000, &s);
+    ui.tick(5_000 + OK_PRESS_MS, &s);
+    ui.raw(Raw::Wheel(1), 5_600, &s);
+    ui.tick(5_000 + FAR_PRESS_MS, &s);
+    ui.raw(Raw::Up(Button::Ok), 6_100, &s);
+    assert_eq!(ui.screen(), Screen::NowPlaying);
 }

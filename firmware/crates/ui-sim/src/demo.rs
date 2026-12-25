@@ -555,7 +555,7 @@ impl Sim {
                 visualizer: true,
                 // The demo's listener has found Power; `taught off` for one
                 // who has not.
-                taught: true,
+                taught: 2,
             },
             tracks,
             covers: crate::covers::all()
@@ -661,13 +661,15 @@ impl Sim {
         self.tracks[track].cover
     }
 
-    /// Whether Add's destination has all of what is selected.
-    pub fn look(&mut self, ui: &neo_ui::Ui) {
+    /// Whether Add's destination has all of what is selected, once the
+    /// wheel rests on it: the firmware's `REST_MS`.
+    pub fn look(&mut self, ui: &neo_ui::Ui, now: u32) {
         let row = match ui.screen() {
             neo_ui::Screen::Browse => Some(usize::from(ui.level().cursor)),
             _ => None,
         };
-        self.has = ui.adding().and_then(|dest| {
+        let rests = ui.scroll_elapsed(now) >= 120;
+        self.has = ui.adding().filter(|_| rests).and_then(|dest| {
             let own = match dest.checked_sub(LISTS) {
                 Some(list) => &self.made[usize::from(list)],
                 None if dest == FAVOURITES => self.favourites.as_ref()?,
@@ -1109,7 +1111,7 @@ impl Sim {
             Command::SetFocus(on) => s.focus = on,
             Command::SetMotion(on) => s.motion = on,
             Command::SetVisualizer(on) => s.visualizer = on,
-            Command::Taught => s.taught = true,
+            Command::Taught(level) => s.taught = level,
             Command::SetGain(high) => s.gain_high = high,
             Command::SetBalance(b) => s.balance = b,
             Command::SetCrossfeed(c) => s.crossfeed = c,

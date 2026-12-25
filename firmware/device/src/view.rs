@@ -2512,7 +2512,7 @@ impl View {
             Command::SetFocus(on) => library::get_mut().settings.look.focus = on,
             Command::SetMotion(on) => library::get_mut().settings.look.motion = on,
             Command::SetVisualizer(on) => library::get_mut().settings.look.visualizer = on,
-            Command::Taught => library::get_mut().settings.look.taught = true,
+            Command::Taught(level) => library::get_mut().settings.look.taught = level,
             Command::SetSleep(minutes) => set_sleep(minutes, crate::board::now_ms()),
             Command::SetGain(high) => {
                 library::get_mut().settings.look.dac_gain_high = high;

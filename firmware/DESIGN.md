@@ -681,11 +681,15 @@ The row landed on goes to the top of the list, and a tile shows the initial, the
 
 ### One press, one change
 
-Once OK in Add has put a song or an album in Play next or Up next, the panel says "Added" and OK does nothing more until the wheel or a volume key moves. After it takes something out, the panel says "Taken out of" and OK does nothing for 1.5 s: in the list on screen the next song has slid under the same key (`Ui::done`).
+`Ui` keeps what OK in Add last did, added or taken, and when (`Ui::did`). It is set by what the card answers (`Ui::kept`, `Ui::marked`); what is queued has no answer but a full queue, so it is set as OK is pressed. It does not rest on whether the destination was known to hold the song: that lookup waits for the wheel to rest.
+
+While it lasts the panel says "Added" or "Taken out of", OK does nothing, and the destination does not move, even a made list its last song has just left. It ends with any key but OK, or with another track on Now Playing. It also ends after 1.5 s, except for a song added to Play next or Up next, where a second OK would queue a silent copy. A list emptied that way then gives its place to "New playlist".
 
 ### Teaching Power
 
-After 1.5 s without a key, a screen with modes says in one line what a tap of Power does there (`Ui::teaches`). The line stands where Find's would, is drawn once and moves nothing. On a list it takes the last row's place, the rows ending above it, and waits while the selection is in that row. The first tap into a mode sets `taught on` in `/NEOCE.CFG`, and the line never shows again. A file without it means not yet taught. On a song with words, the line and Find's own name them ("Power: words, add, about", "Find words: OK when done").
+After 1.5 s without a key, a screen with modes says in one line what a tap of Power does there (`Ui::teaches`). The line stands where Find's would, is drawn once and moves nothing. On a list it takes the last row's place, the rows ending above it, and waits while the selection is in that row. The first tap into a mode sets `taught on` in `/NEOCE.CFG`. A song with words is another lesson: until Find has been entered on Now Playing with one, its line names them ("Power: words, add, about" at first, then "Power: words"), and that tap sets `taught words`. A file without the setting means neither. Find's own line on such a song reads "Find words: OK when done".
+
+OK held on Now Playing past the point where a release goes back says "Keep holding: Home" in the same row. A turn of the wheel then ends the hold.
 
 ### Up next
 
@@ -778,7 +782,7 @@ If the last track has left its list by then, its folder plays on instead.
 
 ### Lyrics
 
-In Find, Now Playing shows a track's lyrics in place of its cover when the track has them. The time and the progress line stay under them, as in Find without lyrics. The wheel then steps a line. The words are read from the card when `Ui::wants_words` says so: in Find, and on Now Playing while the line that teaches Power may still show, which names them.
+In Find, Now Playing shows a track's lyrics in place of its cover when the track has them. The time and the progress line stay under them, as in Find without lyrics. The wheel then steps a line. The words are read from the card when `Ui::wants_words` says so: in Find, and on Now Playing until Find has shown a song's words, while the line that teaches them may still show.
 
 Where they come from, in order:
 

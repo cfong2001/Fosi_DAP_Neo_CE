@@ -104,7 +104,7 @@ fn state<'a>(
             clock_24h: true,
             motion: false,
             visualizer: true,
-            taught: true,
+            taught: 2,
         },
         eq: EqView::EMPTY,
         playlists: lists,

@@ -14,7 +14,7 @@ use crate::state::{
 };
 use crate::text::{Face, Fonts};
 use crate::ui::{
-    ADD_Y, BT_ROWS, BtRow, CLOCK_ROWS, ClockRow, EQ_ROWS, EqMode, EqRow, FAVOURITES, HOME,
+    ADD_Y, BT_ROWS, BtRow, CLOCK_ROWS, ClockRow, Did, EQ_ROWS, EqMode, EqRow, FAVOURITES, HOME,
     HOME_SOUND, HomeItem, LISTS, LYRIC_PITCH, Mode, PLAY_NEXT, PlaylistRow, SETTINGS, Screen,
     SettingsItem, Toast, UP_NEXT, Ui, addable, beside, first_cell, list_len, new_list, offers,
     scroll_offset,
@@ -1352,21 +1352,17 @@ fn add_panel<'a>(
     // Only what is queued is on the queue's screen, so it comes out.
     let out = state.has == Some(true) || ui.screen() == Screen::Queue;
     // What OK does, what to, and the word that leads on to the name.
+    let did = ui.did(now);
     let said = match what {
-        _ if ui.done(now, state) => {
-            if ui.removed() {
-                ("Taken out of", "", "")
-            } else {
-                ("Added", what.unwrap_or(""), "to")
-            }
-        }
+        _ if did == Some(Did::Taken) => ("Taken out of", "", ""),
+        _ if did.is_some() => ("Added", what.unwrap_or(""), "to"),
         None => ("Choose songs or albums to add to", "", ""),
         Some(what) if out => ("OK takes out", what, "from"),
         Some(what) if dest == PLAY_NEXT => ("OK queues", what, "to"),
         Some(what) => ("OK adds", what, "to"),
     };
-    // A list its last song has just left ("Taken out of") keeps its name.
-    let name = if dest >= LISTS && n == 0 && !said.0.starts_with('T') {
+    // A list its last song has just left keeps its name while that is said.
+    let name = if dest >= LISTS && n == 0 && did.is_none() {
         "New playlist"
     } else {
         called
@@ -1404,7 +1400,7 @@ fn add_panel<'a>(
         let shown = if queue {
             d == UP_NEXT
         } else {
-            Some(d) != new && offers(d, state)
+            Some(d) != new && (d == dest || offers(d, state))
         };
         if shown {
             all[count] = d;
@@ -2573,9 +2569,8 @@ fn player<'a>(
         }
         status_icons(scene, state, 8, ink, ground);
     }
-    let words = np
-        .lyrics
-        .filter(|l| l.len > 0 && ui.wants_words(state.settings.taught));
+    // Lent only when `Ui::wants_words` says so, or since it last did.
+    let words = np.lyrics.filter(|l| l.len > 0);
     // Find on a song with words: they stand where the cover did.
     if let Some(lyrics) = words.filter(|_| find) {
         lyric_lines(
@@ -2688,14 +2683,13 @@ fn player<'a>(
         }
         return;
     }
-    if let Some(line) = ui.teaches(now, state) {
-        // In the times' row, where Find's line goes. A song with words
-        // names them.
-        let line = if words.is_some() {
-            "Power: words, add, about"
-        } else {
-            line
-        };
+    let line = if ui.homing() {
+        Some("Keep holding: Home")
+    } else {
+        ui.teaches(now, state)
+    };
+    if let Some(line) = line {
+        // In the times' row, where Find's line goes.
         let small = Face::Small;
         let line = Label::Str(line);
         text(scene, FOOT, line, small, ink, Align::Center, Overflow::Clip);
