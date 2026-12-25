@@ -35,7 +35,8 @@ kbd{font:inherit;font-weight:600}
 <section><h1>Your library is a map</h1>
 <p>Turn the wheel to choose a place. Press OK to go in, and hold it to go back.</p>
 <ul><li><b>Three cities</b> each hold every song, by genre, by artist or by the date you added it.</li>
-<li><b>Playlists are villages.</b> Add a song and a house goes up.</li></ul>
+<li><b>Playlists are villages.</b> Add a song and a house goes up.</li>
+<li><b>Five landmarks</b> hold the rest of the player. The White House has the settings, the Concert hall has the sound, and each window is one feature. Go in, turn to a window and press OK to change it.</li></ul>
 <p>Every song is a building, and it gains a floor each time you play it. The houses move with the music: bass at the song playing, treble further to the sides.</p>
 <form id="world"><h2>Grow another world</h2>
 <label>World <input id="number" type="number" min="1" max="999999" value="2026" inputmode="numeric"></label>
@@ -47,7 +48,7 @@ kbd{font:inherit;font-weight:600}
 <div id="neo"><canvas id="lcd" width="240" height="320" role="img" aria-label="The player's screen: a city of songs under a blue sky"></canvas>
 <div id="row"><span class="keys"><button id="find">Map</button><button id="add">Add</button></span><div id="dial" role="slider" tabindex="0" aria-label="Wheel" aria-valuemin="0" aria-valuemax="99" aria-valuenow="0"><button id="ok" tabindex="-1">OK</button></div><span class="keys"><button id="back">Back</button><button id="mute" aria-pressed="false">Mute</button></span></div><div id="more"><button id="shuffle">Shuffle</button><button id="like">Favourite</button></div></div>
 <section><dl>
-<dt>One number</dt><dd>makes the coast, hills, rivers, roads and cities. Each memory card has its own number, so your world stays the same until you ask for another.</dd>
+<dt>One number</dt><dd>makes the coast, hills, rivers, roads and cities. Each memory card has its own number, so your world stays the same until you ask for another. This one is 1,024 plots across. The player makes it once and keeps it on the card.</dd>
 <dt>12 landscapes</dt><dd>are mixed from 14 small tiles by warmth, rain and height. The tiles are drawn in letters in the source, so a new one takes a few lines.</dd>
 <dt>8,684 songs</dt><dd>with their real names, tags and lengths, by 1,391 artists. They come from the <a href="https://github.com/mdeff/fma" target="_blank" rel="noopener">FMA dataset</a> (CC BY 4.0).</dd>
 </dl><p style="margin-top:18px">The map, the flight and the drawing are the firmware's own code. It has not run on a real player yet, and an emulated player draws it slower than this page does. The page makes its own sound, not the songs, and gives each one 16 seconds.</p>
