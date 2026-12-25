@@ -532,7 +532,9 @@ A frame can still be late when the next track opens in the middle of a page's sl
 
 **Frames in each format.** On the emulated player a frame of the city takes 12.6 to 13.8 ms with core 1 drawing, and 18.3 to 18.9 ms for the four formats that core 0 draws alone. A new song costs one longer frame, since its program is loaded and its sound buffered before the picture goes on: 14 to 50 ms, and 78 ms before a Vorbis song. `tests/test_city_formats.py` plays all ten and checks that none has an underrun.
 
-**Overlays.** `land` (13,964 bytes) makes the land and says where a song that was played has its buildings, `map` (13,716) writes the map, `town` (15,719) moves the eye and reads the tiles, `city` (17,443) draws a frame, and `hand` (10,964) holds core 1's code and puts it in place. Every frame loads `town` and `city`.
+**Overlays.** `land` (13,964 bytes) makes the land and says where a song that was played has its buildings, `map` (13,888) writes the map, `town` (16,239) moves the eye and reads the tiles, `city` (17,443) draws a frame, and `hand` (10,964) holds core 1's code and puts it in place. Every frame loads `town` and `city`.
+
+**Where one stood.** Another screen has the town's memory while it shows, so `City::within` keeps a `Place`: the level, the place on the map, the neighborhood and the song or the room. `Town::resume` goes back there, and `Town::follow` then finds the song playing. A list that no longer has that song gives way to the genres' city.
 
 **The landmarks.** `neo_city::marks` draws them and says where their rooms are. `neo_ui::rooms` says what each room is: a row of Settings, or a screen of the library. OK in a room runs the same code as OK on the row, and `crates/ui/tests/ui.rs` checks that for every row.
 

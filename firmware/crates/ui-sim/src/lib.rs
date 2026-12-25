@@ -349,6 +349,7 @@ impl<'f> Run<'f> {
                         duration_ms: ms as u32,
                         cover,
                         lyrics,
+                        genre: None,
                     },
                 );
             }

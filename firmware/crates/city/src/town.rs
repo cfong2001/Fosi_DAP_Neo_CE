@@ -123,6 +123,17 @@ pub enum At {
     Playing,
 }
 
+/// Where one stands, small enough to keep while others have the memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    at: At,
+    shuffled: bool,
+    area: u8,
+    /// The neighborhood, and the song or the room.
+    q: u16,
+    i: u16,
+}
+
 /// The songs heard that glow, and beams over songs.
 const HEARD: usize = 24;
 const BEAMS: usize = 40;
@@ -313,6 +324,59 @@ impl Town {
         self.at
     }
 
+    pub fn place(&self) -> Place {
+        Place {
+            at: self.at,
+            shuffled: self.shuffled,
+            area: self.area as u8,
+            q: self.q as u16,
+            i: self.i as u16,
+        }
+    }
+
+    /// Back to a place of [`Town::place`]. The song playing is followed
+    /// after this ([`Town::follow`]), and without one, one is on the map.
+    pub fn resume(&mut self, to: Place, plays: bool, world: &mut dyn World) {
+        (self.area, self.q, self.i) = (to.area.into(), to.q.into(), to.i.into());
+        self.shuffled = to.shuffled;
+        self.at = match to.at {
+            At::Playing if !plays => At::Map,
+            at => at,
+        };
+        match self.village() {
+            Some(_) if self.at == At::Song => self.read_list(world),
+            None if matches!(self.at, At::Artist | At::Song) => {
+                let quarter = self.read_quarter(self.area, self.q, world);
+                self.quarter = quarter.unwrap_or_default();
+                self.find_run(self.i, world);
+            }
+            _ => {}
+        }
+        if !self.there(self.area) {
+            (self.area, self.at) = (GENRE, At::Map);
+        }
+        self.show(world);
+    }
+
+    /// The song one is at: on show, or playing.
+    pub fn picked(&self) -> Option<u16> {
+        match self.at {
+            At::Song => Some(self.song),
+            _ => self.playing.map(|(song, _)| song),
+        }
+    }
+
+    /// Reads the village's list; without a song, one is on the map.
+    fn read_list(&mut self, world: &mut dyn World) {
+        let list = self.village().unwrap_or(0);
+        self.listed = world.list(list, &mut self.list).min(ROOM);
+        self.run = (0, self.listed);
+        self.i = self.i.min(self.listed.saturating_sub(1));
+        if self.listed == 0 {
+            self.at = At::Map;
+        }
+    }
+
     /// The place on the map: a city, then the villages and the towers.
     pub fn area(&self) -> usize {
         self.area
@@ -452,12 +516,11 @@ impl Town {
                 Some(LISTS..) => {
                     (self.at, self.i) = (At::Room, 0);
                 }
-                Some(list) => {
-                    self.listed = world.list(list, &mut self.list).min(ROOM);
+                Some(_) => {
+                    (self.at, self.i) = (At::Song, 0);
+                    self.read_list(world);
                     if self.listed == 0 {
                         self.said = Some(now);
-                    } else {
-                        (self.at, self.i, self.run) = (At::Song, 0, (0, self.listed));
                     }
                 }
             },
@@ -489,9 +552,7 @@ impl Town {
             At::Song if self.village().is_some() => At::Map,
             At::Song => At::Artist,
             At::Playing if self.shuffled => {
-                if self.i < usize::from(self.head.quarters[GENRE]) || self.playing.is_some() {
-                    self.q = self.quarter_of(self.i, world);
-                }
+                self.q = self.quarter_of(self.i, world);
                 At::Above
             }
             At::Playing => At::Song,
@@ -501,12 +562,39 @@ impl Town {
 
     /// To the song playing, wherever one is; whether there is one.
     pub fn find(&mut self, world: &mut dyn World) -> bool {
-        if self.playing.is_none() {
+        let Some((song, area)) = self.playing else {
             return false;
-        }
+        };
         self.at = At::Playing;
-        self.show(world);
+        self.go_to(song, area, world);
         true
+    }
+
+    /// Stands at the song playing in `area`, so that Back goes to it there:
+    /// a list that it has left has it no more.
+    fn go_to(&mut self, song: u16, area: usize, world: &mut dyn World) {
+        self.area = area;
+        if self.village().is_some() {
+            self.read_list(world);
+            self.at = At::Playing;
+            match self.list[..self.listed].iter().position(|&s| s == song) {
+                // The list may have it twice.
+                Some(_) if self.list[self.i] == song => {}
+                Some(i) => self.i = i,
+                None => self.area = GENRE,
+            }
+        }
+        if self.area < CITIES
+            && let Some(i) = self.rank(self.area, song, world)
+        {
+            self.i = i.into();
+            self.q = self.quarter_of(self.i, world);
+            self.quarter = self
+                .read_quarter(self.area, self.q, world)
+                .unwrap_or_default();
+            self.find_run(self.i, world);
+        }
+        self.show(world);
     }
 
     /// The neighborhood's places.
@@ -646,16 +734,7 @@ impl Town {
             }
         }
         if self.at == At::Playing {
-            self.area = area;
-            if area < CITIES
-                && let Some(i) = self.rank(area, song, world)
-            {
-                self.i = i.into();
-                self.q = self.quarter_of(self.i, world);
-                self.quarter = self.read_quarter(area, self.q, world).unwrap_or_default();
-                self.find_run(self.i, world);
-            }
-            self.show(world);
+            self.go_to(song, area, world);
         }
     }
 
@@ -1170,14 +1249,90 @@ mod tests {
         t.key(Key::Back, 0, &mut w);
         t.key(Key::Turn(1), 0, &mut w);
         assert_eq!(t.key(Key::Ok, 0, &mut w), Act::None);
-        assert_eq!(t.words[2].as_str(), "1 of 4");
+        assert_eq!(t.words[2].as_str(), "1 of 5");
         assert_eq!(t.key(Key::Ok, 0, &mut w), Act::Room(0, 0));
         t.key(Key::Turn(-1), 0, &mut w);
-        assert_eq!(t.key(Key::Ok, 0, &mut w), Act::Room(0, 3));
+        assert_eq!(t.key(Key::Ok, 0, &mut w), Act::Room(0, 4));
         t.key(Key::Back, 0, &mut w);
         t.key(Key::Turn(1), 0, &mut w);
         t.key(Key::Ok, 0, &mut w);
         assert_eq!(t.key(Key::Ok, 0, &mut w), Act::Room(1, 0));
+    }
+
+    /// Back from the song playing goes to it, wherever one was before, and
+    /// so it does after the memory was another's.
+    #[test]
+    fn back_from_the_song_playing_goes_to_it() {
+        let (mut t, mut w) = town(700);
+        t.key(Key::Mode, 0, &mut w);
+        t.follow(300, None, 0, &mut w);
+        t.key(Key::Back, 0, &mut w);
+        t.key(Key::Back, 0, &mut w);
+        let at = t.q;
+        for turns in 0..AREAS as i8 {
+            let mut t = again(&t, &mut w);
+            t.key(Key::Turn(turns), 0, &mut w);
+            assert!(t.find(&mut w));
+            for _ in 0..2 {
+                assert_eq!((t.at(), t.area(), t.q), (At::Playing, GENRE, at));
+                assert_eq!(t.here, Some(t.plan.spot(GENRE, t.i as i32)));
+                t = again(&t, &mut w);
+            }
+            t.key(Key::Back, 0, &mut w);
+            assert_eq!((t.at(), t.q), (At::Above, at));
+        }
+    }
+
+    /// The town made anew, as after a menu had its memory.
+    fn again(t: &Town, w: &mut Home) -> Town {
+        let mut new = Town::new(&t.plan, &t.head, 0);
+        new.enter(w);
+        new.resume(t.place(), t.playing.is_some(), w);
+        if let Some((song, _)) = t.playing {
+            new.follow(song, None, 0, w);
+        }
+        assert_eq!(new.place(), t.place());
+        assert_eq!(
+            new.words.map(|l| l.as_str().len()),
+            t.words.map(|l| l.as_str().len())
+        );
+        new
+    }
+
+    #[test]
+    fn every_place_is_come_back_to() {
+        let (mut t, mut w) = town(700);
+        for area in 0..AREAS {
+            if t.area == area {
+                for turns in [0, 1, 3, -2] {
+                    if let Act::Play(_) | Act::PlayList(..) = t.key(Key::Ok, 0, &mut w) {
+                        t.follow(t.song, None, 0, &mut w);
+                    }
+                    t.key(Key::Turn(turns), 0, &mut w);
+                    again(&t, &mut w);
+                }
+                while t.at() != At::Map {
+                    t.key(Key::Back, 0, &mut w);
+                }
+                t.key(Key::Turn(1), 0, &mut w);
+            }
+        }
+    }
+
+    /// A list goes on: Back is at its song that plays now.
+    #[test]
+    fn a_village_follows_its_list() {
+        let (mut t, mut w) = town(700);
+        t.key(Key::Turn(CITIES as i8 + 1), 0, &mut w);
+        t.key(Key::Ok, 0, &mut w);
+        assert_eq!(t.key(Key::Ok, 0, &mut w), Act::PlayList(1, 0));
+        let mut songs = [0; ROOM];
+        assert_eq!(w.list(1, &mut songs), 2);
+        t.follow(songs[0], None, 0, &mut w);
+        t.follow(songs[1], None, 0, &mut w);
+        t = again(&t, &mut w);
+        t.key(Key::Back, 0, &mut w);
+        assert_eq!((t.at(), t.words[2].as_str()), (At::Song, "2 of 2"));
     }
 
     #[test]

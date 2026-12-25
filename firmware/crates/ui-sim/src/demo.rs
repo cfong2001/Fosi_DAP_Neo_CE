@@ -155,6 +155,8 @@ pub struct Track {
     pub cover: Option<usize>,
     /// An index into [`Sim::lyrics`].
     pub lyrics: Option<usize>,
+    /// None: [`Sim::names`] gives it one.
+    pub genre: Option<&'static str>,
 }
 
 /// A track's lyrics as the device holds them: the table its parser makes
@@ -333,6 +335,7 @@ const fn track(
         duration_ms,
         cover,
         lyrics: None,
+        genre: None,
     }
 }
 
@@ -706,7 +709,7 @@ impl Sim {
     /// the demo's one named album is its Ambient one.
     fn names(&self, track: usize) -> [&'static str; 4] {
         let t = &self.tracks[track];
-        let genre = t.album.map_or("", |_| "Ambient");
+        let genre = t.genre.or(t.album.map(|_| "Ambient")).unwrap_or("");
         [
             t.artist.unwrap_or(""),
             t.album.unwrap_or(""),

@@ -10,8 +10,22 @@ This is the same firmware as `../neo.img` with Music as a map of a country. You 
 - **The wheel** moves to the next place, and **OK** goes closer: from the map to a city, to a neighborhood, to a song. OK on a song plays it. OK held goes back.
 - **A song's building** takes its shape from the song's own file, so it is always the same one. It grows as you play the song. Its windows follow the music.
 - **A tap of Power** shuffles your songs, one neighborhood after another. You fly to each song, and its building lights up as it plays. The wheel then skips a song, and another tap of Power opens Now Playing.
-- **Five landmarks** hold the settings: the White House, the Concert hall, the Radio mast, the Clock tower and the Library. OK goes in, the wheel moves from room to room, and each room is one setting. The Library also has your artists, albums and genres as lists.
+- **Five landmarks** hold the settings: the White House, the Concert hall, the Radio mast, the Clock tower and the Library. OK goes in, the wheel moves from room to room, and each room is a block of its own colour with one setting. The Library also has your songs, artists, albums and genres as lists.
 - **Each card has its own country.** New world in the White House makes another.
+
+| On the map | |
+| --- | --- |
+| Turn | The next place |
+| OK | Go in, or play the song |
+| Hold OK for half a second | Back. From the map it goes to Home, where Music returns to the map |
+| Tap Power | Shuffle. While a song plays, open Now Playing |
+| Vol+ and Vol- | Volume |
+
+**What you see.** In the first city the colours are genres, and in the others letters or months. The brightest building is the song that plays. While it plays, beams stand on the next song and on your favourites. As you choose, they stand on the songs of the artist.
+
+**To find a song by its name,** go into the Library and open Songs by name. A tap of Power there is Find, and the wheel jumps by letter.
+
+**To add a song to a list,** play it, tap Power for Now Playing, and tap Power twice more for Add. Among lists and on Now Playing every key does what it does in the standard image.
 
 ## Choosing a world
 

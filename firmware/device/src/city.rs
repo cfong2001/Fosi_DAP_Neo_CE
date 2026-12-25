@@ -86,8 +86,8 @@ pub struct City {
     stage: Stage,
     /// The place in the play order it follows, and the song there.
     song: Option<(usize, usize)>,
-    /// One was among its streets when it was last left.
-    within: bool,
+    /// Where one stood when it was last left.
+    within: Option<town::Place>,
     /// The song that was played, and the next city it grows in.
     grows: Option<(u16, u8)>,
     told: u32,
@@ -102,7 +102,7 @@ impl City {
     pub const OFF: City = City {
         stage: Stage::Off,
         song: None,
-        within: false,
+        within: None,
         grows: None,
         told: 0,
     };
@@ -112,7 +112,7 @@ impl City {
         if self.stage != Stage::Off {
             self.stage = Stage::Lists(0);
         }
-        self.within = false;
+        self.within = None;
     }
 }
 
@@ -439,7 +439,7 @@ struct TownTable {
     enter: fn(&mut City, u32),
     follow: fn(&City, u32),
     go: fn(u32, Option<&[u8; neo_city::plate::BANDS]>),
-    key: fn(Key, u32) -> Act,
+    key: fn(&mut City, Key, u32) -> Act,
     shuffle: fn(u32) -> Option<usize>,
 }
 
@@ -487,11 +487,11 @@ fn enter(city: &mut City, now: u32) {
     };
     town.enter(&mut lib);
     city.stage = Stage::Town;
+    if let Some(place) = city.within {
+        town.resume(place, city.song.is_some(), &mut lib);
+    }
     if city.song.is_some() {
         follow_song(city, town, &mut lib, now);
-        if city.within {
-            town.find(&mut lib);
-        }
     }
 }
 
@@ -534,14 +534,18 @@ fn go(now: u32, levels: Option<&[u8; neo_city::plate::BANDS]>) {
     }
 }
 
-fn key(key: Key, now: u32) -> Act {
+fn key(city: &mut City, key: Key, now: u32) -> Act {
     let (_, here) = parts();
     let Some(mut lib) = Lib::new(Some(&here.lists)) else {
         return Act::Home;
     };
     // SAFETY: `View::city_key` calls this in `Stage::Town` alone.
     match unsafe { here.what.assume_init_mut() } {
-        What::Town(town) => town.key(key, now, &mut lib),
+        What::Town(town) => {
+            let act = town.key(key, now, &mut lib);
+            city.within = Some(town.place());
+            act
+        }
         What::Build(_) => Act::Home,
     }
 }
@@ -878,11 +882,6 @@ impl View {
             LAND.call(|t| (t.touch)(city));
         }
         if !on {
-            if city.stage == Stage::Town {
-                // SAFETY: the stage says a town is there.
-                let what = unsafe { parts().1.what.assume_init_ref() };
-                city.within = matches!(what, What::Town(t) if t.at() != At::Map);
-            }
             (city.stage, city.song) = (Stage::Off, None);
             return false;
         }
@@ -938,19 +937,22 @@ impl View {
     /// A key of the city, and what it asks of the player.
     #[inline(never)]
     pub(super) fn city_key(&mut self, key: Key, now: u32) {
+        // No town yet: Back alone does something.
         let act = if self.m.city.stage == Stage::Town {
-            TOWN.call(|t| (t.key)(key, now)).unwrap_or(Act::Home)
-        } else if key == Key::Back {
-            Act::Home
+            TOWN.call(|t| (t.key)(&mut self.m.city, key, now))
         } else {
-            Act::None
-        };
+            (key != Key::Back).then_some(Act::None)
+        }
+        .unwrap_or(Act::Home);
         let seed = self.next_seed();
+        let goes = match act {
+            Act::Room(mark, n) => Goes::Room(mark, n),
+            Act::Player => Goes::Player,
+            _ => Goes::Out,
+        };
         match act {
             Act::None => {}
-            Act::Home => self.ui.from_city(Goes::Out),
-            Act::Room(mark, n) => self.ui.from_city(Goes::Room(mark, n)),
-            Act::Player => self.ui.from_city(Goes::Player),
+            Act::Home | Act::Room(..) | Act::Player => self.ui.from_city(goes),
             Act::Toggle => crate::with_player(|p| self.apply(Command::TogglePause, p)),
             Act::Skip(n) => {
                 let cmd = if n > 0 { Command::Next } else { Command::Prev };

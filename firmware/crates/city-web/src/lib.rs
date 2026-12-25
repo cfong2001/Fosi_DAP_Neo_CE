@@ -20,17 +20,11 @@ use neo_ui_sim::{Run, demo};
 use std::cell::RefCell;
 
 const EXCERPT: u32 = 16_000;
-const NAMES: [&str; LISTS] = [
-    "Favourites",
-    "My city",
-    "Late trains",
-    "Playlist 3",
-    "Playlist 4",
-    "Playlist 5",
-    "Playlist 6",
-    "Playlist 7",
-    "Playlist 8",
-];
+/// A list by the player's own name for it.
+fn list_name(list: usize) -> &'static str {
+    let made = |n: usize| neo_ui::state::MADE[n].0;
+    list.checked_sub(1).map_or("Favourites", made)
+}
 
 struct Track {
     artist: usize,
@@ -159,7 +153,7 @@ impl World for Card {
         Books(self).list(list, out)
     }
     fn name(&mut self, list: usize, out: &mut Line) {
-        out.put(NAMES[list])
+        out.put(list_name(list))
     }
     fn text(&mut self, song: u16, what: Text, out: &mut Line) {
         let t = &self.songs[usize::from(song)];
@@ -286,6 +280,7 @@ impl Page {
                     duration_ms: t.secs * 1_000,
                     cover: None,
                     lyrics: None,
+                    genre: Some(demo::leak(&self.card.genres[t.genre])),
                 },
             );
         }
@@ -361,9 +356,9 @@ impl Page {
         let plan = Plan::new(self.card.songs.len(), self.seed);
         let build = Build::new(plan, &Books(&self.card));
         self.card.sectors = vec![0; 512 * plan.sectors() as usize];
-        self.run(build, now);
+        self.run(build, None, now);
     }
-    fn run(&mut self, mut b: Build, now: u32) {
+    fn run(&mut self, mut b: Build, back: Option<town::Place>, now: u32) {
         let mut words = vec![0; 30_720];
         let mut disk = Card {
             sectors: std::mem::take(&mut self.card.sectors),
@@ -385,6 +380,9 @@ impl Page {
         let head = build::Head::read(&mut self.card).unwrap();
         let mut t = Town::new(&b.plan, &head, now);
         t.enter(&mut self.card);
+        if let Some(place) = back {
+            t.resume(place, self.playing, &mut self.card);
+        }
         self.town = Some(t);
         if self.playing {
             self.follow(now)
@@ -406,6 +404,15 @@ impl Page {
             }
         }
         self.follow(now);
+    }
+    /// Where one is: a menu, the map, the song playing, or elsewhere.
+    pub fn at(&self) -> i32 {
+        match &self.town {
+            _ if self.menu() => 0,
+            Some(t) if t.at() == At::Map => 1,
+            Some(t) if t.at() == At::Playing => 2,
+            _ => 3,
+        }
     }
     pub fn song(&self) -> i32 {
         if !self.playing {
@@ -504,6 +511,13 @@ impl Page {
             }
         }
     }
+    /// Power tapped, which in the menus is the next mode.
+    pub fn power(&mut self, now: u32) {
+        if self.menu() {
+            return self.step("press power", now);
+        }
+        self.shuffle(now);
+    }
     pub fn shuffle(&mut self, now: u32) {
         self.home(now);
         if self.town.as_ref().unwrap().at() == At::Playing {
@@ -513,11 +527,10 @@ impl Page {
     }
     /// To the map, and from there back to the song playing.
     pub fn find(&mut self, now: u32) {
-        if self.menu() {
-            return self.home(now);
-        }
+        let menu = self.menu();
+        self.home(now);
         let t = self.town.as_mut().unwrap();
-        if t.at() == At::Map {
+        if t.at() == At::Map && !menu {
             t.find(&mut self.card);
             return;
         }
@@ -525,28 +538,32 @@ impl Page {
             self.key(Key::Back, now)
         }
     }
-    /// Puts the song playing into a list, or takes it out: its village is drawn again.
+    /// Puts the song on show, or else the one playing, into a list, or takes
+    /// it out: its village is drawn again.
     pub fn put(&mut self, list: usize, now: u32) {
-        if !self.playing {
-            self.say("Play a song first", now);
+        let picked = match &self.town {
+            Some(t) if !self.menu() => t.picked(),
+            _ => self.playing.then(|| self.queue[self.at]),
+        };
+        let Some(song) = picked else {
+            self.say("Go to a song first", now);
             return;
-        }
-        let song = self.queue[self.at];
+        };
         let l = &mut self.card.lists[list];
         let words = if let Some(i) = l.iter().position(|&s| s == song) {
             l.remove(i);
-            format!("Out of {}", NAMES[list])
+            format!("Out of {}", list_name(list))
         } else if l.len() == ROOM {
-            format!("{} is full", NAMES[list])
+            format!("{} is full", list_name(list))
         } else {
             l.push(song);
-            format!("A house in {}", NAMES[list])
+            format!("Now in {}", list_name(list))
         };
         self.home(now);
         self.tell_lists();
         let t = self.town.take().unwrap();
-        self.run(Build::villages(t.plan, t.head), now);
-        self.town.as_mut().unwrap().find(&mut self.card);
+        let place = t.place();
+        self.run(Build::villages(t.plan, t.head), Some(place), now);
         self.said = Some((now, words));
     }
     pub fn world(&mut self, number: u32, warm: i32, rain: i32, now: u32) {
@@ -739,10 +756,12 @@ give! {
     back(now: u32) = |p| p.back(now);
     find(now: u32) = |p| p.find(now);
     shuffle(now: u32) = |p| p.shuffle(now);
+    power(now: u32) = |p| p.power(now);
     put(list: usize, now: u32) = |p| p.put(list, now);
     world(number: u32, warm: i32, rain: i32, now: u32) = |p| p.world(number, warm, rain, now);
     number() -> u32 = |p| p.seed.number;
     playing() -> i32 = |p| p.song();
+    at() -> i32 = |p| p.at();
     paused() -> i32 = |p| p.paused.into();
     frame(now: u32) -> *const u8 = |p| p.frame(now).as_ptr();
 }
