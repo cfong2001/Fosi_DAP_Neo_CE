@@ -67,6 +67,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "neo-city-web"
+version = "0.0.0"
+dependencies = [
+ "neo-city",
+ "neo-ui",
+ "neo-ui-assets",
+]
+
+[[package]]
 name = "neo-core"
 version = "0.0.0"
 
