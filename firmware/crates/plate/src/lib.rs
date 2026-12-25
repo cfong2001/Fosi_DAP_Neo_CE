@@ -1,4 +1,4 @@
-//! Draws a city at night from above its streets, a strip of the panel at a
+//! Draws a city from above its streets, a strip of the panel at a
 //! time: the windows on its map ([`City`]), the eye over it ([`Eye`]) and
 //! its lights ([`Shine`]) go in, and pixels come out ([`Plate`]).
 //!
@@ -8,6 +8,7 @@
 #![no_std]
 
 mod plate;
+mod sky;
 
 pub use plate::*;
 
@@ -34,7 +35,7 @@ pub fn cos(a: Angle) -> i32 {
     sin(a + 0x4000)
 }
 
-pub fn hash(mut x: u32) -> u32 {
+pub const fn hash(mut x: u32) -> u32 {
     x = (x ^ x >> 15).wrapping_mul(0x2C1B_3C6D);
     x = (x ^ x >> 12).wrapping_mul(0x297A_2D39);
     x ^ x >> 15

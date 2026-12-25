@@ -9,6 +9,7 @@
 //! held but each column's place, and strips are drawn from the last to the
 //! first.
 
+use crate::sky::Sky;
 use crate::{Angle, FOCAL, HEIGHT, Rgb, STRIP, WIDTH, add, cos, hash, lit, mix, pack, sin};
 
 /// A lot's side, in 1,024ths of a lot.
@@ -189,7 +190,7 @@ pub const LAND: [Rgb; 32] = {
     of[Lot::JUNGLE as usize] = [24, 110, 50];
     of[Lot::ASH as usize] = [64, 56, 62];
     of[Lot::LAVA as usize] = [255, 96, 24];
-    of[Lot::CRYSTAL as usize] = [90, 240, 255];
+    of[Lot::CRYSTAL as usize] = [142, 222, 242];
     of[Lot::FIELD as usize] = [150, 156, 74];
     of[Lot::WHEAT as usize] = [222, 186, 84];
     of
@@ -593,9 +594,9 @@ impl Plate {
             }
         }
         let flats = [
-            [6, 15, 30],
-            [70, 105, 140],
-            [17, 17, 23],
+            [20, 76, 134],
+            [120, 176, 214],
+            [40, 42, 50],
             [150, 92, 40],
             [255, 220, 160],
         ];
@@ -732,17 +733,7 @@ impl Plate {
     pub fn draw(&mut self, city: &City, eye: &Eye, shine: &Shine, top: i32, out: &mut [u16]) {
         let end = top + (out.len() / WIDTH) as i32;
         debug_assert!(end - top <= STRIP as i32);
-        // The air and the night over it, by rows; a pattern hides the steps
-        // between so few dark shades.
-        let mut sky = [[0; 4]; STRIP];
-        for (four, y) in sky.iter_mut().zip(top..end) {
-            let up = (eye.horizon - y).clamp(0, 52) * 5;
-            let c = mix(shine.air, [5, 5, 9], up.min(256));
-            *four = core::array::from_fn(|x| {
-                let n = (DITHER[(y & 3) as usize][x] >> 2) as u8;
-                pack(c.map(|v| v.saturating_add(n)))
-            });
-        }
+        let sky = Sky::new(eye, shine.air, shine.run, top, end);
         for x in (0..WIDTH).step_by(1 + usize::from(shine.coarse)) {
             let mut col = self.columns[x];
             let mut run = Run {
@@ -824,7 +815,7 @@ fn trace(hop: &[(i16, i16)], shown: i32, c: u16, top: i32, end: i32, out: &mut [
     }
 }
 
-const DITHER: [[i32; 4]; 4] = [
+pub(crate) const DITHER: [[i32; 4]; 4] = [
     [0, 16, 4, 20],
     [24, 8, 28, 12],
     [6, 22, 2, 18],
@@ -881,7 +872,7 @@ struct Run<'o, 'l> {
     shine: &'l Shine<'l>,
     plate: &'l Plate,
     ray: Ray,
-    sky: &'l [[u16; 4]; STRIP],
+    sky: &'l Sky,
 }
 
 impl Run<'_, '_> {
@@ -1333,12 +1324,8 @@ impl Run<'_, '_> {
                 if on[1] > 0 { nz } else { nz - 1 },
             )
         };
-        let k = ((col.at as u32 * self.plate.haze) >> 20).min(HAZE as u32 - 1) as i32;
-        let line = pack(mix([22, 34, 54], self.shine.air, k * k));
-        self.fill(end + 1, row, self.plate.flats[0][k as usize]);
-        if end < row {
-            self.fill(end, end + 1, line);
-        }
+        let k = ((col.at as u32 * self.plate.haze) >> 20).min(HAZE as u32 - 1) as usize;
+        self.fill(end, row, self.plate.flats[0][k]);
         if end < self.top {
             col.row = self.top as i16;
             return;
@@ -1348,11 +1335,11 @@ impl Run<'_, '_> {
         (col.x, col.z) = (to.0 as i16, to.1 as i16);
     }
 
-    /// Past what the haze lets through: the air, and the night over it.
+    /// Past what the haze lets through: the sky.
     fn beyond(&mut self, row: i32) {
         let (y, mut at, n) = self.part(0, row);
         for y in y..y + n {
-            self.out[at] = self.sky[(y - self.top) as usize][self.x & 3];
+            self.out[at] = self.sky.at((y - self.top) as usize, self.x);
             at += WIDTH;
         }
     }

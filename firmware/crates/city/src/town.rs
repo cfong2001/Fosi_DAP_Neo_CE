@@ -219,6 +219,9 @@ pub struct Town {
     signed: usize,
 }
 
+/// The colour of the air at the horizon.
+const AIR: Rgb = [120, 168, 214];
+
 /// [`tower`], this part's copy.
 #[inline(never)]
 fn stand(n: usize) -> (i32, i32) {
@@ -266,7 +269,7 @@ impl Town {
             fast: 0,
             since: now,
             last: now,
-            air: [12, 12, 18],
+            air: AIR,
             rise: 4,
             line: 256,
             levels: [0; BANDS],
@@ -907,8 +910,7 @@ impl Town {
         let low = (9 * LOT - self.eye.y).clamp(0, 8 * LOT) / 64;
         let own = if isle { [70, 70, 90] } else { COLOURS[hue] };
         self.air = core::array::from_fn(|i| {
-            (i32::from([12_u8, 12, 18][i]) * (256 - low) / 256 + i32::from(own[i]) * low / 760)
-                as u8
+            (i32::from(AIR[i]) * (256 - low / 4) / 256 + i32::from(own[i]) * low / 1_024) as u8
         });
         // The one that comes next beats.
         self.beams[0].1 = (70 + (sin(self.turns as i32 * 2_400) >> 8).abs() * 2) as u8;
@@ -974,7 +976,7 @@ impl Town {
             coarse: self.fast > 0,
             lamps: 256,
             // Brighter from high up, where it is the map.
-            moon: (self.eye.y / 500).clamp(76, 176),
+            moon: (self.eye.y / 500).clamp(200, 240),
             air: self.air,
             now: self.here,
             levels: &self.levels,
