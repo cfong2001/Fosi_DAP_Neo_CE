@@ -138,6 +138,16 @@ impl Lyrics {
         };
         lines.partition_point(|l| l.time <= key).checked_sub(1)
     }
+
+    /// When line `i` of `lines` starts, rounded up so that [`find`](Self::find)
+    /// gives it there.
+    pub fn start(&self, lines: &[Line], i: usize, duration_ms: u32) -> u32 {
+        let time = lines.get(i).map_or(0, |l| l.time);
+        if self.synced || self.total == 0 {
+            return time;
+        }
+        (u64::from(time) * u64::from(duration_ms)).div_ceil(u64::from(self.total)) as u32
+    }
 }
 
 /// Parses `size` bytes of a source, read [`CHUNK`] bytes at a time by

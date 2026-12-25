@@ -2,7 +2,6 @@
 //! from on the internal eMMC (crates/hal/src/package.rs).
 
 use neo_hal::card::{Drive, Internal};
-use neo_hal::mmc::Source;
 use neo_hal::package::{self, Device3, Image, Package, Programs};
 use neo_link::Codec;
 use neo_playback::Images;
@@ -43,9 +42,9 @@ fn running_code() -> &'static [u8] {
 impl Store {
     /// Not inlined, so the scan's temporaries leave the stack with it.
     #[inline(never)]
-    pub fn open(mut bus: Board, source: Source) -> Self {
+    pub fn open(mut bus: Board) -> Self {
         let found = (|| {
-            let emmc = Internal::open(&mut bus, source).map_err(|_| Missing::Emmc)?;
+            let emmc = Internal::open(&mut bus).map_err(|_| Missing::Emmc)?;
             let mut dev = Device3(Drive { bus, card: emmc.0 });
             let booted = package::find_booted(&mut dev, running_code()).map_err(|e| match e {
                 package::Error::NotFound => Missing::Package,

@@ -46,6 +46,17 @@ def region(stock):
     return off, off + length
 
 
+def free(stock, raw):
+    """The part of module 61's code bytes after the asset blob `raw` holds
+    there, for overlays (tools/overlays.py): (start, end), empty when it
+    holds no blob."""
+    start, end = region(stock)
+    if raw[start:start + 8] != MAGIC:
+        return end, end
+    length = struct.unpack_from('<I', raw, start + 12)[0]
+    return min(end, start + length + -length % 4), end
+
+
 def check_blob(blob):
     """The header fields, after the checks the device makes before using it."""
     if len(blob) < HEADER or blob[:8] != MAGIC:
@@ -72,9 +83,10 @@ def pack_into(out, stock, blob):
     return header
 
 
-def check_packed(stock, candidate):
+def check_packed(stock, candidate, far=()):
     """Module 61's code bytes as flash_gate.py accepts them: stock, or a
-    valid blob from the region's first byte and zeros after it."""
+    valid blob from the region's first byte and zeros after it, but for
+    the overlays at the file spans `far`."""
     start, end = region(stock)
     raw = candidate.raw[start:end]
     if raw == stock.raw[start:end]:
@@ -85,8 +97,11 @@ def check_packed(stock, candidate):
     if not HEADER <= length <= len(raw):
         raise Bad(f'asset blob length {length} leaves module 61 ({len(raw)} bytes)')
     report = check_blob(raw[:length])
-    if any(raw[length:]):
-        at = start + length + next(i for i, b in enumerate(raw[length:]) if b)
+    rest = bytearray(raw[length:])
+    for a, b in far:
+        rest[a - start - length:b - start - length] = bytes(b - a)
+    if any(rest):
+        at = start + length + next(i for i, b in enumerate(rest) if b)
         raise Bad(f'byte {at:#x} after the asset blob is not zero')
     return report
 

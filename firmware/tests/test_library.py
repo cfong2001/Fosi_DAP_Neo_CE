@@ -24,7 +24,7 @@ resumes the first track of /Big.
    - browse a folder: OK on /Big in the root list until its first rows
      are drawn;
    - jump by letter: /Big's names start A to Z, about 38 to a letter;
-     with OK held, each wheel detent of 25 forward and 25 back until the
+     in Find, each wheel detent of 25 forward and 25 back until the
      row it lands on and the letter are drawn (the binary search reads a
      few names from /NEOCE.IDX, not the folder's 1,000);
    - scroll a 1,000-entry list: every detent of 999 down /Big, each until
@@ -120,7 +120,7 @@ def tree(root):
                 (folder / lib_name(a, b, t)).write_bytes(minimal_flac(tags(title, album, artist, t + 1)))
     # The screen stays on: the timed rebuild outlasts the 30 s default.
     (root / 'NEOCE.CFG').write_bytes(
-        f'neo-settings 1\nlast /Big/{big_name(0)}\nfocus off\nmotion off\nscreen-off 0\n'.encode().ljust(2048, b'\n'))
+        f'neo-settings 1\ntaught on\nlast /Big/{big_name(0)}\nfocus off\nmotion off\nscreen-off 0\n'.encode().ljust(2048, b'\n'))
 
 
 def make_card(path):
@@ -282,12 +282,14 @@ def reuse(raw, card):
     # The root lists Big, then Library.
     browse = dev.until_drawn(dev.press(), BROWSE_MS)
     assert browse <= BROWSE_MS, f'/Big drew in {browse} ms'
-    # The jump: OK held, through the 26 letters and back to row 0, which
+    # The jump: Find, through the 26 letters and back to row 0, which
     # the scroll below then starts from.
-    board.pins[OK_KEY] = 0
+    board.pins[machine.POWER_KEY] = 1
+    dev.laps(60)
+    board.pins[machine.POWER_KEY] = 0
     dev.laps(20)
     jumps = [dev.until_drawn(dev.detent(sign), JUMP_MS, quiet=3) for sign in [1] * 25 + [-1] * 25]
-    board.pins[OK_KEY] = 1
+    dev.press()                         # OK ends Find
     dev.laps(40)
     jump = max(jumps)
     assert jump <= JUMP_MS, f'a jump by letter drew in {jump} ms'

@@ -49,6 +49,7 @@ use neo_ui::state::{
     Rows, SelfCheck, Settings, Tag,
 };
 use neo_ui::text::{Fonts, GlyphSource};
+use neo_ui::ui::{FAVOURITES, LISTS};
 use neo_ui::{Assets, Ui};
 
 use crate::assets::FontB;
@@ -1314,7 +1315,6 @@ impl Model {
                 menu: Ground::from_index(look.menu),
                 player: Ground::from_index(look.player),
                 focus: look.focus,
-                lyrics: look.lyrics,
                 gain_high: look.dac_gain_high,
                 balance: look.balance,
                 crossfeed: Crossfeed::ALL[s.crossfeed as usize],
@@ -1327,6 +1327,7 @@ impl Model {
                 clock_24h: look.clock_24h,
                 motion: look.motion,
                 visualizer: look.visualizer,
+                taught: look.taught,
             },
             eq: self.eq.view(s, &scratch.eq_rows[..eq_rows]),
             playlists: &scratch.lists[..lists],
@@ -1478,7 +1479,10 @@ impl View {
             self.open_tracks(album);
             return;
         }
-        if let Command::Enqueue { entry, next } = cmd
+        if let Command::Enqueue {
+            entry: Some(entry),
+            next,
+        } = cmd
             && browser.albums()
         {
             if let Some(album) = neo_rt::engine(|| browser.album_row(entry)) {
@@ -1488,6 +1492,15 @@ impl View {
                 }
                 crate::with_player(crate::sync_queue);
             }
+            return;
+        }
+        // The track playing is not known until the library is.
+        if let Command::Enqueue { entry: None, .. }
+        | Command::Keep { entry: None, .. }
+        | Command::Favourite(None) = cmd
+            && self.track(None).is_none()
+        {
+            self.ui.reading(now);
             return;
         }
         // The marks and their lists read more of the card than one hold of
@@ -1507,13 +1520,12 @@ impl View {
             Command::Keep { list, entry } => {
                 let has = self.keeps(list, entry, true);
                 self.ui.kept(now, has);
+                self.m.has = None;
                 // The list on show is the one that changed.
                 if self.m.browser.place == Place::List(Auto::Made(list)) {
                     library::open_list(Auto::Made(list));
                     self.m.changes = self.m.changes.wrapping_add(1);
                 }
-                let at = (self.m.changes, self.m.browser.place, entry as u16, list);
-                self.m.has = Some((at, has));
             }
             Command::Clear(list) => {
                 library::clear_list(list);
@@ -1537,24 +1549,13 @@ impl View {
                 self.m.changes = self.m.changes.wrapping_add(1);
             }
             Command::Favourite(entry) => {
-                let track = match entry {
-                    // A list of tracks: no read of the card.
-                    _ if self.m.browser.strings().is_some() && entry.is_some() => None,
-                    Some(i) => {
-                        match neo_rt::engine(|| self.m.browser.entry(library::get().index(), i)) {
-                            Some((_, Item::Track(p))) => Some(p),
-                            _ => None,
-                        }
-                    }
-                    None => self.m.window.playing(),
-                };
-                let marked = track
-                    .filter(|&p| p != library::RESUMED)
-                    .and_then(|p| library::change_mark(p, Change::Turn));
-                if marked.is_some() && self.m.window.playing() == track {
-                    self.m.window.favourite = marked.is_some_and(|m| m.favourite);
+                let has = self.keeps(library::FAVOURITES, entry, true);
+                self.ui.marked(now, has);
+                self.m.has = None;
+                if let Some(p) = self.track(None) {
+                    self.m.window.favourite =
+                        neo_rt::engine(|| library::get().mark_of(p).favourite);
                 }
-                self.ui.marked(now, marked.map(|m| m.favourite));
             }
             _ if input::applied(cmd, now) => {}
             _ => crate::with_player(|player| self.apply(cmd, player)),
@@ -1569,31 +1570,44 @@ impl View {
         }
     }
 
-    /// [`library::made_list`] for row `entry`: a track, or an album.
-    fn keeps(&mut self, list: u8, entry: usize, turn: bool) -> Option<bool> {
+    /// The track at row `entry`, or with `None` the one playing.
+    fn track(&self, entry: Option<usize>) -> Option<usize> {
+        let Some(entry) = entry else {
+            return self.m.window.playing().filter(|&p| p != library::RESUMED);
+        };
+        let row = neo_rt::engine(|| self.m.browser.entry(library::get().index(), entry));
+        match row {
+            Some((_, Item::Track(p))) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// [`library::made_list`] for row `entry`, a track or an album, or with
+    /// `None` for the track playing.
+    fn keeps(&mut self, list: u8, entry: Option<usize>, turn: bool) -> Option<bool> {
         let browser = &self.m.browser;
-        let track = if browser.albums() {
+        let track = if let Some(entry) = entry.filter(|_| browser.albums()) {
             library::open_album(neo_rt::engine(|| browser.album_row(entry))?.id);
             None
         } else {
-            let row = neo_rt::engine(|| browser.entry(library::get().index(), entry));
-            let Some((_, Item::Track(p))) = row else {
-                return None;
-            };
-            Some(p)
+            Some(self.track(entry)?)
         };
         library::made_list(list, track, turn)
     }
 
-    /// Whether the made list tracks are being added to has what is
-    /// selected, once the wheel rests on it.
+    /// Whether Add's destination has what is selected, once the wheel
+    /// rests on it.
     pub fn look(&mut self, now: u32) {
-        let Some(list) = self.ui.adding() else {
+        let Some(dest) = self.ui.adding() else {
             self.m.has = None;
             return;
         };
-        let row = self.ui.level().cursor;
-        let at = (self.m.changes, self.m.browser.place, row, list);
+        let row = match self.ui.screen() {
+            // The track, which goes by itself.
+            neo_ui::Screen::NowPlaying => self.m.window.playing().unwrap_or(0) as u16,
+            _ => self.ui.level().cursor,
+        };
+        let at = (self.m.changes, self.m.browser.place, row, dest);
         if self.m.has.is_some_and(|(of, _)| of == at) {
             return;
         }
@@ -1602,9 +1616,17 @@ impl View {
             return;
         }
         self.m.has = Some((at, None));
-        if self.ui.screen() == neo_ui::Screen::Browse {
-            self.m.has = Some((at, self.keeps(list, row.into(), false)));
-        }
+        let entry = match self.ui.screen() {
+            neo_ui::Screen::Browse => Some(usize::from(row)),
+            neo_ui::Screen::NowPlaying => None,
+            _ => return,
+        };
+        let has = match dest.checked_sub(LISTS) {
+            Some(list) => self.keeps(list, entry, false),
+            None if dest == FAVOURITES => self.keeps(library::FAVOURITES, entry, false),
+            None => None,
+        };
+        self.m.has = Some((at, has));
         self.urgent = true;
     }
 
@@ -1971,9 +1993,10 @@ impl View {
         } else {
             self.follow_cover(position);
         }
-        // The resumed track has no place in the index yet, nor lyrics.
+        // The resumed track has no place in the index yet, nor lyrics. Its
+        // words are read once Find asks for them.
         let position = position.filter(|&p| p != library::RESUMED);
-        let on = library.settings.look.lyrics;
+        let on = self.ui.seeking();
         if self.m.lyrics.follow(position, on, times(&snap)) {
             self.urgent = true;
         }
@@ -2440,6 +2463,20 @@ impl View {
             },
             Command::Next => player.next(),
             Command::Prev => player.previous(),
+            Command::SeekLine(steps) => {
+                if let Some((rate, frames)) = player.audible() {
+                    let per_s = u64::from(rate.max(1));
+                    let heard = player
+                        .position()
+                        .1
+                        .saturating_sub(player.sink().pending_frames());
+                    let ms = |f: u64| (f * 1000 / per_s) as u32;
+                    let at = (ms(heard), frames.map_or(0, |f| ms(u64::from(f))));
+                    if let Some(to) = self.m.lyrics.line_start(steps, at) {
+                        player.seek((u64::from(to) * per_s).div_ceil(1000) as u32);
+                    }
+                }
+            }
             Command::Seek(seconds) => {
                 if let Some((rate, _)) = player.audible() {
                     let at = player.position().1 as i64 + i64::from(seconds) * i64::from(rate);
@@ -2473,9 +2510,9 @@ impl View {
             Command::SetMenu(g) => library::get_mut().settings.look.menu = g as u8,
             Command::SetPlayer(g) => library::get_mut().settings.look.player = g as u8,
             Command::SetFocus(on) => library::get_mut().settings.look.focus = on,
-            Command::SetLyrics(on) => library::get_mut().settings.look.lyrics = on,
             Command::SetMotion(on) => library::get_mut().settings.look.motion = on,
             Command::SetVisualizer(on) => library::get_mut().settings.look.visualizer = on,
+            Command::Taught => library::get_mut().settings.look.taught = true,
             Command::SetSleep(minutes) => set_sleep(minutes, crate::board::now_ms()),
             Command::SetGain(high) => {
                 library::get_mut().settings.look.dac_gain_high = high;
@@ -2507,16 +2544,29 @@ impl View {
             | Command::SetClock(_)
             | Command::SelfCheck => {}
             Command::Enqueue { entry, next } => {
+                let playing = self.m.window.playing();
                 let library = library::get_mut();
-                let item = self.m.browser.entry(library.index(), entry);
-                if let Some((_, Item::Track(p))) = item {
+                let item = match entry {
+                    Some(entry) => self.m.browser.entry(library.index(), entry).map(|r| r.1),
+                    None => playing.map(Item::Track),
+                };
+                if let Some(Item::Track(p)) = item {
                     let position = p as u16;
                     library.edit_queue(Edit::Put { position, next });
                 }
                 crate::sync_queue(player);
             }
             Command::Unqueue(i) => {
-                library::get_mut().edit_queue(Edit::Remove(i as u8));
+                // A queued track may have begun since: then the rows are
+                // one up from the queue.
+                crate::sync_queue(player);
+                let library = library::get_mut();
+                if let Some(&position) = library.settings.queue.tracks().get(i) {
+                    library.edit_queue(Edit::Remove {
+                        i: i as u8,
+                        position,
+                    });
+                }
                 crate::sync_queue(player);
             }
             Command::PlayAhead(i) => {
@@ -2554,13 +2604,14 @@ impl View {
                     && library::get().ready()
                     && let Some(position) = self.m.now.map(|n| n.position)
                 {
-                    let (_, frame) = player.position();
-                    let playing = player.transport() == Transport::Playing;
                     let place = library::reorder(position, seed);
-                    player.jump(place);
-                    if playing {
-                        player.play();
-                        player.seek(u32::try_from(frame).unwrap_or(u32::MAX));
+                    // The track goes on without a break, or, in the middle
+                    // of a change, from where it is heard.
+                    if !player.requeue(place) {
+                        let (_, frame) = player.position();
+                        let heard = frame.saturating_sub(player.sink().pending_frames());
+                        player.jump(place);
+                        player.seek(heard as u32);
                     }
                 }
             }

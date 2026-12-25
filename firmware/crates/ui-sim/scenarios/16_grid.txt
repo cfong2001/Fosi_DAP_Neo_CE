@@ -32,10 +32,10 @@ wait 60
 shot grid_glides
 wait 400
 shot grid_end               # two albums in the last row
-down ok
+press power                 # Find
 wheel -9                    # back by letter
-up ok
 shot grid_letter
+press ok
 press ok                    # its tracks
 wait 500
 shot grid_album

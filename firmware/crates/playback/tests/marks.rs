@@ -158,3 +158,114 @@ fn a_made_list_fills_up_and_no_further() {
     assert!(set(&[9], true));
     assert_eq!(made(&mut &card, 0, 2, &[9]), (1, 1));
 }
+
+/// Power cut between any two writes of a change: every track the list had
+/// and keeps is in it once, and it is no longer than it says.
+#[test]
+fn a_cut_while_a_made_list_closes_its_gaps_loses_and_doubles_nothing() {
+    let full = PARTS * SONGS;
+    let card = Ram(vec![0; (SECTORS + PARTS) * 512].into());
+    let run = |idents: &[u32], put, mut writes: usize| {
+        let mut write = |at: u64, b: &[u8; 512]| {
+            if writes == 0 {
+                return false;
+            }
+            writes -= 1;
+            card.0.borrow_mut()[at as usize..][..512].copy_from_slice(b);
+            true
+        };
+        change(&mut &card, &mut write, 0, 0, &mut idents.to_vec(), put)
+    };
+    let all: Vec<u32> = (1..=full as u32).collect();
+    assert!(run(&all, true, usize::MAX));
+    // One gap in the first part, more in the third.
+    let out = [5, 2 * SONGS as u32 + 1, 2 * SONGS as u32 + 9];
+    assert!(run(&out, false, usize::MAX));
+    let was = card.0.borrow().clone();
+    let kept: Vec<u32> = all.iter().copied().filter(|i| !out.contains(i)).collect();
+    let mut cuts = 0;
+    while !run(&[9001, 9002, 9003], true, cuts) {
+        let (n, found) = made(&mut &card, 0, 0, &kept);
+        assert_eq!(found, kept.len(), "after {cuts} writes");
+        assert!(usize::from(n) <= kept.len() + 3, "after {cuts} writes: {n}");
+        // It can go on from there.
+        assert!(
+            run(&[9001, 9002, 9003], true, usize::MAX),
+            "after {cuts} writes"
+        );
+        assert_eq!(made(&mut &card, 0, 0, &kept), (full as u16, kept.len()));
+        card.0.borrow_mut().copy_from_slice(&was);
+        cuts += 1;
+    }
+    assert!(cuts > 4, "{cuts}");
+}
+
+/// Random changes, half of them cut after a few writes.
+#[test]
+fn random_changes_cut_short_lose_and_double_nothing() {
+    let mut s = 0x1234_5678_9abc_def1u64;
+    let mut r = move |n: u64| {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s % n
+    };
+    let card = Ram(vec![0; (SECTORS + PARTS) * 512].into());
+    let mut have = std::collections::BTreeSet::new();
+    let mut next = 1u32;
+    let mut cuts_done = 0;
+    for op in 0..4000 {
+        let put = r(2) == 0 || have.len() < 250;
+        let ids: Vec<u32> = if put {
+            let n = 1 + r(if have.len() < 300 { 130 } else { 32 }) as u32;
+            let n = n.min((PARTS * SONGS - have.len()) as u32);
+            if n == 0 {
+                continue;
+            }
+            let v = (next..next + n).collect();
+            next += n;
+            v
+        } else {
+            let v: Vec<u32> = have.iter().copied().collect();
+            let a = r(v.len() as u64) as usize;
+            let m = if r(4) == 0 { 200 } else { 12 };
+            let len = 1 + r(m) as usize;
+            v[a..(a + len).min(v.len())].to_vec()
+        };
+        let mut left = if r(2) == 0 { r(9) as usize } else { usize::MAX };
+        let mut write = |at: u64, b: &[u8; 512]| {
+            if left == 0 {
+                return false;
+            }
+            left -= 1;
+            card.0.borrow_mut()[at as usize..][..512].copy_from_slice(b);
+            true
+        };
+        let ok = change(&mut &card, &mut write, 0, 0, &mut ids.clone(), put);
+        cuts_done += usize::from(!ok);
+        let count = |i: u32| made(&mut &card, 0, 0, &[i]).1;
+        for &i in &have {
+            if !ids.contains(&i) {
+                assert_eq!(count(i), 1, "op {op} kept {i} put {put} ok {ok}");
+            }
+        }
+        for &i in &ids {
+            let c = count(i);
+            assert!(c <= 1, "op {op} doubled {i}");
+            if ok {
+                assert_eq!(c == 1, put, "op {op} {i} put {put}");
+            }
+            if c == 1 {
+                have.insert(i);
+            } else {
+                have.remove(&i);
+            }
+        }
+        assert_eq!(
+            usize::from(made(&mut &card, 0, 0, &[]).0),
+            have.len(),
+            "op {op}"
+        );
+    }
+    assert!(cuts_done > 100, "{cuts_done}");
+}

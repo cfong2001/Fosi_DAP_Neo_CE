@@ -27,9 +27,8 @@ for (const [artist, album, size, tracks] of albums) {
 }
 assert.equal(from, art.length, 'covers.bin has more than music.json names');
 
-const OK = 0, POWER = 3;
+const OK = 0, VOL_UP = 1, POWER = 3;
 const tap = k => { x.key(k, true); x.frame(50); x.key(k, false); x.frame(400); };
-const chord = k => { x.key(OK, true); x.frame(20); x.key(k, true); x.frame(20); x.key(k, false); x.key(OK, false); x.frame(400); };
 
 x.shelf(true);
 x.frame(900);
@@ -40,12 +39,14 @@ for (const n of [1, 1]) {      // Home, Music, Albums
 }
 assert.equal(x.place(), 1, 'the shelf did not open');
 assert(x.cover_of(albums.length - 2) >= 0, 'the shelf lacks albums');
-chord(POWER);
+tap(POWER);                    // Find
+tap(POWER);                    // Add
+for (let i = 0; i < 3; i++) tap(VOL_UP);   // up to a new list
 tap(OK);
 x.wheel(3);
 x.frame(400);
 tap(OK);
-chord(POWER);
+tap(POWER);                    // Play
 assert.equal(x.made(), 1, 'no playlist was made');
 say('play 0');
 x.frame(900);

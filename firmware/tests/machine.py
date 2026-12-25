@@ -157,13 +157,14 @@ REGISTERS = set(register_names())
 GPIO0_EXT_PORT = 0x40160050
 CRU_PLL_CON0, CRU_PLL_CON1, CRU_PLL_CON2 = 0x40180000, 0x40180004, 0x40180008
 CRU_MODE, CRU_CLKSEL0, CRU_CLKSEL1, CRU_CLKSEL3 = 0x40180010, 0x40180014, 0x40180018, 0x40180020
+CRU_CLKSEL7 = 0x40180030
 GRF_INTER_CON0 = 0x500100C4
 # What the clock words read before anything writes them: the TRM's reset
 # values (ref/analysis/rknanod_trm.md, "Clocks").
 CLOCK_RESET = {CRU_PLL_CON0: 0x4064, CRU_PLL_CON1: 0x1042, CRU_PLL_CON2: 0x1, CRU_MODE: 0,
-               CRU_CLKSEL0: 0x331, CRU_CLKSEL1: 0x100, CRU_CLKSEL3: 0x7, GRF_INTER_CON0: 0x1}
+               CRU_CLKSEL0: 0x331, CRU_CLKSEL1: 0x100, CRU_CLKSEL3: 0x7, GRF_INTER_CON0: 0x1, CRU_CLKSEL7: 0}
 # Those whose high half enables writes to the low half.
-CLOCK_MASKED = {CRU_PLL_CON0, CRU_PLL_CON1, CRU_MODE, CRU_CLKSEL0, CRU_CLKSEL1, CRU_CLKSEL3, GRF_INTER_CON0}
+CLOCK_MASKED = {CRU_PLL_CON0, CRU_PLL_CON1, CRU_MODE, CRU_CLKSEL0, CRU_CLKSEL1, CRU_CLKSEL3, CRU_CLKSEL7, GRF_INTER_CON0}
 # The SRAMs' extra response cycle (GRF.INTER_CON0, TRM 12.3.1), which stock
 # turns on before the system core reaches 180 MHz (the system SRAMs) or the
 # calculation core 300 MHz (HIGHRAM), 0x03051ce2.
@@ -224,6 +225,18 @@ A2B_INTEN, A2B_STATUS, A2B_CMD0, A2B_DAT0 = 0x00, 0x04, 0x08, 0x0C
 # Core 1's NVIC line for A2B channel 0 (core1/include/ce_core1_abi.h).
 CORE1_A2B_IRQ = 9
 B2A_STATUS, B2A_CMD0, B2A_DAT0 = 0x2C, 0x30, 0x34
+# The clock gates each block's registers need open, as stock numbers them:
+# CRU_CLKGATE register `line >> 4`, bit `line & 15`, set for off.
+CLKGATE0 = 0x40180080
+GATES = {I2S1: (0x82,), I2C0: (0x83,), UART1: (0x1D, 0x89), SARADC_DATA: (0x0A, 0x93),
+         WDT_CR: (0x8F,), 0x400F0000: (0x90,), MBOX: (0x92,), 0x40160000: (0x94,),
+         GPIO2_DR: (0x54,), 0x50010000: (0x53,), SDMMC: (0x6B,), EMMC: (0x6C,),
+         VOP: (0x7F,), DMAC: (0x7D,)}
+USB_GATES = (0x07, 0x6A)
+# What core 1 needs: its clock, HDRAM, HIRAM, its buses and the mailbox.
+CORE1_GATES = (0x02, *range(0x30, 0x39), *range(0x40, 0x44), 0x48, 0x49, 0x4A, 0x4C, 0x92)
+# What the I2S output needs to run: its source, its clocks and the codec PLL's.
+I2S_GATES = (0x0E, 0x10, 0x12, 0x13, 0x96)
 SOFTRST3, CORE1_HOLD, CORE1_RELEASE = 0x401800CC, 0x00040004, 0x00040000
 POWER_HOLD, POWER_KEY, OK_KEY, WHEEL_A, WHEEL_B = 6, 5, 14, 12, 13
 DAC_RESET = 1
@@ -977,10 +990,25 @@ class Board:
             self.faults.append(f'{kind} of {size} bytes at {address:#010x}, not a register')
         if self.first_register is None:
             self.first_register = (address, self.bss_is_cleared())
+        usb = usb_model.USB <= address < usb_model.END
+        self._need(USB_GATES if usb else GATES.get(address & ~0xFFF, ()), f'{kind} at {address:#010x}')
+
+    def _card_clock(self, page):
+        """A card's controller needs its clock's source running: the PLL,
+        or the crystal once CLKSEL7 selects it."""
+        if page in (SDMMC, EMMC) and self.word(CRU_PLL_CON1) & PLL_POWER_DOWN:
+            if not self.word(CRU_CLKSEL7) >> (7 if page == SDMMC else 15) & 1:
+                self.faults.append(f'a card at {page:#010x} is clocked from the PLL, which is off')
+
+    def _need(self, lines, what):
+        shut = [f'{n:#04x}' for n in lines if self.word(CLKGATE0 + (n >> 4) * 4) >> (n & 15) & 1]
+        if shut:
+            self.faults.append(f'{what} with clock gates {", ".join(shut)} off')
 
     def _read_register(self, uc, offset, size, page):
         address = page + offset
         self._register(address, size, 'read')
+        self._card_clock(page)
         if page == SDMMC:
             return self.sd.read(offset)
         if page == EMMC:
@@ -1038,6 +1066,7 @@ class Board:
     def _write_register(self, uc, offset, size, value, page):
         address = page + offset
         self._register(address, size, 'write')
+        self._card_clock(page)
         if page == SDMMC:
             self.sd.write(offset, value)
             return
@@ -1053,6 +1082,8 @@ class Board:
         self._on_register_write(address, value)
         if address == I2S_XFER and (value ^ self.word(I2S_XFER)) & 1:
             on = value & 1
+            if on:
+                self._need(I2S_GATES, 'the I2S output starts')
             self.audio_events.append((len(self.played), self.ms, 'tx on' if on else 'tx off',
                                       self.lrck() if on else None, self.words_per_frame() if on else None))
         if page == VOP:
@@ -1109,15 +1140,18 @@ class Board:
             return
         elif address == SYST_CVR:
             self.systick_count, self.countflag = 0, False
-        elif address in (CRU_CLKGATE8, CRU_SOFTRST1) and value >> 16 & WDT_LINE:
-            if address == CRU_CLKGATE8:
+        elif CLKGATE0 <= address < CLKGATE0 + 40:
+            mask = value >> 16
+            self.regs[address] = self.word(address) & ~mask | value & mask
+            if address == CRU_CLKGATE8 and mask & WDT_LINE:
                 self.wdt_gate = not value & WDT_LINE
-            else:
-                self.wdt_held = bool(value & WDT_LINE)
-                if self.wdt_held:
-                    self.wdt_left, self.wdt_stage = None, 0
-                    self.regs[WDT_CR] = self.regs[WDT_TORR] = 0
-                    self.pending &= ~(1 << WDT_IRQ)
+            return
+        elif address == CRU_SOFTRST1 and value >> 16 & WDT_LINE:
+            self.wdt_held = bool(value & WDT_LINE)
+            if self.wdt_held:
+                self.wdt_left, self.wdt_stage = None, 0
+                self.regs[WDT_CR] = self.regs[WDT_TORR] = 0
+                self.pending &= ~(1 << WDT_IRQ)
         elif address == WDT_CR and value & 1 and self.wdt_left is None and self.wdt_gate:
             self.wdt_left, self.wdt_stage = self._wdt_period(), 0
         elif address == WDT_CRR and value == WDT_RESTART and self.wdt_left is not None:
@@ -1213,6 +1247,7 @@ class Board:
                 self.core1.hold()
                 self.core1_events.append('hold')
             elif value == CORE1_RELEASE:
+                self._need(CORE1_GATES, 'core 1 starts')
                 self.core1.release()
                 self.core1_events.append(f'release {self.core1.program}')
 

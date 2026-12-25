@@ -7,10 +7,10 @@
 //! the [`Clocks`] that returns, as stock's take theirs from its clock
 //! record (0x030064e0).
 
-use neo_hal_regs::{Bus, cru, grf, masked_write, scb, syst};
+use neo_hal_regs::{Bus, Reg, cru, grf, masked_write, scb, syst};
 use neo_link::{Codec, Format};
 
-const CRYSTAL_HZ: u32 = 24_000_000;
+pub const CRYSTAL_HZ: u32 = 24_000_000;
 
 /// A CRU clock gate or reset line, numbered as stock numbers them: register
 /// `id / 16`, bit `id % 16`.
@@ -27,6 +27,34 @@ pub const I2C0_RESET: Line = Line(0x1A);
 pub const I2S1_GATES: [Line; 2] = [Line(0x0E), Line(0x96)];
 pub const I2S1_BUS_GATES: [Line; 4] = [Line(0x10), Line(0x12), Line(0x13), Line(0x82)];
 pub const I2S1_RESET: Line = Line(0x04);
+
+/// The clock gates at boot, one word a register (write enables in the high
+/// half, a set bit is off). Stock's own words (module 1, 0x0307d442): they
+/// stop the clocks of what the player does not use, and of what a driver
+/// opens when it starts. Stock also stops core 1's memories, its bus and
+/// the mailbox there and opens them before each decoder (0x0306ccdc);
+/// here those stay open, so their write enables are left out.
+const BOOT_GATES: [u32; 10] = [
+    0x7FFB_1FA0,
+    0xFFFF_CF9F,
+    0x0007_0007,
+    0x0200_0200,
+    0x08F0_08F0,
+    0x07EF_0606,
+    0xFFFF_EC00,
+    0xFFFF_4000,
+    0xFFFF_FCFE,
+    0x01FB_0000,
+];
+
+/// Stops every clock the player does not use, before any driver starts.
+pub fn stop_unused(bus: &mut impl Bus) {
+    let mut at = cru::CLKGATE[0].address();
+    for word in &BOOT_GATES {
+        bus.write(Reg::at(at), *word);
+        at += 4;
+    }
+}
 
 /// A wait shorter than a millisecond, which [`Bus`] cannot express.
 pub trait MicroDelay: Bus {
@@ -107,6 +135,14 @@ impl Pll {
             postdiv2,
         }
     }
+
+    /// Off: both cores run from the crystal.
+    const OFF: Self = Self {
+        refdiv: 1,
+        fbdiv: 1,
+        postdiv1: 1,
+        postdiv2: 1,
+    };
 
     #[inline(always)]
     pub const fn hz(self) -> u32 {
@@ -252,10 +288,15 @@ pub const AAC: Profile = Profile::new(Pll::new(6, 150, 1, 2), 2, 1, 1, 1, 1);
 /// core 100 MHz, pclk 50 MHz (`clock_ogg.txt`).
 pub const OGG: Profile = Profile::new(Pll::new(6, 100, 1, 1), 4, 1, 1, 1, 1);
 
-/// Every profile stock's solver gives that this image runs, from the
-/// least clock to the most (the two cores' clocks summed): each takes the
-/// first whose clocks meet what is asked of both cores.
-pub const PROFILES: [Profile; 5] = [FLOOR, MP3, AAC, OGG, LOSSLESS];
+/// The PLL off and everything on the 24 MHz crystal, for a player that is
+/// paused with its screen asleep. Stock has the code (0x03051bdc) and no
+/// caller of it was found.
+pub const REST: Profile = Profile::new(Pll::OFF, 1, 1, 0, 1, 1);
+
+/// [`REST`], then every profile stock's solver gives that this image runs,
+/// from the least clock to the most (the two cores' clocks summed): a
+/// stream takes the first whose clocks meet what is asked of both cores.
+pub const PROFILES: [Profile; 6] = [REST, FLOOR, MP3, AAC, OGG, LOSSLESS];
 
 /// Core 1's cost per channel-sample of a codec's hardest test stream, in
 /// instructions, as `core1/harness/emu.py` counts them (unit 4p measured
@@ -327,20 +368,18 @@ const CALC_HZ: [u32; PROFILES.len()] = {
     hz
 };
 
-/// The index in [`PROFILES`] of the first whose core 1 runs at `calc_hz`
-/// or more, and with `fast` whose system core runs as fast as
-/// [`LOSSLESS`]'s; the last when none does.
-pub fn pick(fast: bool, calc_hz: u32) -> usize {
-    let top = PROFILES.len() - 1;
-    if fast {
-        return top;
-    }
-    CALC_HZ.iter().position(|&hz| hz >= calc_hz).unwrap_or(top)
+/// The index in [`PROFILES`] of the first from `least` whose core 1 runs
+/// at `calc_hz` or more; the last when none does.
+pub fn pick(least: usize, calc_hz: u32) -> usize {
+    (least..PROFILES.len() - 1)
+        .find(|&i| CALC_HZ[i] >= calc_hz)
+        .unwrap_or(PROFILES.len() - 1)
 }
-
 /// PLL_CON2 while the PLL is reprogrammed, as stock writes it: one
 /// output power-down bit, FRAC 0.
 const CON2_PROGRAM: u32 = 1 << 27;
+/// What stock sets there to switch the PLL's outputs off (0x03051bdc).
+const CON2_OFF: u32 = 0x0D00_0000;
 /// GRF.INTER_CON0's extra SRAM response cycle (TRM 12.3.1): the system
 /// SRAMs' bits, which stock sets from a 180 MHz system core, and
 /// HIGHRAM's, from a 300 MHz core 1 (0x03051ce2).
@@ -373,6 +412,15 @@ pub fn apply(bus: &mut impl Bus, profile: Profile) -> Clocks {
     }
     let reset = cru::PLL_CON1_RESET_MODE.mask();
     let down = cru::PLL_CON1_POWER_DOWN.mask();
+    if clocks.pll_hz == CRYSTAL_HZ {
+        // Stock 0x03051bdc: the PLL's outputs and the PLL off, and no
+        // extra SRAM cycle.
+        bus.modify(cru::PLL_CON2, |con2| con2 | CON2_OFF);
+        bus.write(cru::PLL_CON1, masked_write(down, down));
+        bus.write(grf::INTER_CON0, masked_write(SYSTEM_RAM_CYCLE, 0));
+        bus.write(grf::INTER_CON0, masked_write(HIGHRAM_CYCLE, 0));
+        return clocks;
+    }
     bus.write(cru::PLL_CON1, masked_write(reset, reset));
     bus.write(cru::PLL_CON1, masked_write(down, down));
     bus.write(cru::PLL_CON2, CON2_PROGRAM);
@@ -544,37 +592,38 @@ mod tests {
         let flac = Codec::Flac.bit();
         // 400 x 2 x 44,100 x 2.5: 88.2 MHz.
         assert_eq!(calc_need_hz(mp3, format(44_100, 2, 16), 0), 88_200_000);
-        assert_eq!(PROFILES[pick(false, 88_200_000)], FLOOR);
+        assert_eq!(PROFILES[pick(1, 88_200_000)], FLOOR);
         assert_eq!(
-            PROFILES[pick(false, calc_need_hz(flac, format(44_100, 2, 16), 0))],
+            PROFILES[pick(1, calc_need_hz(flac, format(44_100, 2, 16), 0))],
             FLOOR
         );
         // 192 kHz FLAC: 134 MHz; with 31 bands at 96 kHz, 305 MHz.
         assert_eq!(
-            PROFILES[pick(false, calc_need_hz(flac, format(192_000, 2, 24), 0))],
+            PROFILES[pick(1, calc_need_hz(flac, format(192_000, 2, 24), 0))],
             MP3
         );
         assert_eq!(
-            PROFILES[pick(false, calc_need_hz(flac, format(96_000, 2, 24), 31))],
+            PROFILES[pick(1, calc_need_hz(flac, format(96_000, 2, 24), 31))],
             OGG
         );
         // 192 kHz FLAC with 31 bands: 610 MHz, past every profile.
         assert_eq!(
-            PROFILES[pick(false, calc_need_hz(flac, format(192_000, 2, 24), 31))],
+            PROFILES[pick(1, calc_need_hz(flac, format(192_000, 2, 24), 31))],
             LOSSLESS
         );
         // HE-AAC at 48 kHz: 221 MHz, stock's own AAC row.
         let mp4 = Codec::Aac.bit() | Codec::Alac.bit();
         assert_eq!(
-            PROFILES[pick(false, calc_need_hz(mp4, format(48_000, 2, 16), 0))],
+            PROFILES[pick(1, calc_need_hz(mp4, format(48_000, 2, 16), 0))],
             AAC
         );
         for top in [Codec::Ape, Codec::Dsd] {
             let need = calc_need_hz(top.bit(), format(44_100, 2, 16), 0);
-            assert_eq!(PROFILES[pick(false, need)], LOSSLESS);
+            assert_eq!(PROFILES[pick(1, need)], LOSSLESS);
         }
-        assert_eq!(PROFILES[pick(false, 0)], FLOOR);
-        assert_eq!(PROFILES[pick(true, 0)], LOSSLESS);
+        assert_eq!(PROFILES[pick(1, 0)], FLOOR);
+        assert_eq!(PROFILES[pick(PROFILES.len() - 1, 0)], LOSSLESS);
+        assert_eq!(PROFILES[pick(0, 0)], REST);
     }
 
     #[test]

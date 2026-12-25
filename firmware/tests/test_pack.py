@@ -93,6 +93,34 @@ class Refusals(unittest.TestCase):
         self.assertEqual(report['overlays'], {'x': 3})
         self.assertEqual(image[:start], pack.pack(TEMPLATE, module(code=code))[0][:start])
 
+    def test_overlays_past_module_39_go_after_the_assets(self):
+        size = pack.overlays.WINDOW_END - pack.overlays.WINDOW
+        extra = [(f'.overlay.o{k}', pack.SHT_PROGBITS, pack.overlays.WINDOW, bytes([k + 1] * size))
+                 for k in range(12)]
+        assets = pack.ui_assets.BLOB.read_bytes()
+        image, *_rest = pack.pack(TEMPLATE, module(extra=extra[:9]), assets=assets)
+        stock = pack.Image(TEMPLATE)
+        report = pack.overlays.check_packed(stock, pack.Image(image))
+        self.assertEqual(len(report['overlays']), 9)
+        # The seven that fit, and the two that do not, where the loader looks.
+        start, _ = pack.overlays.region(stock)
+        _, end = pack.ui_assets.region(stock)
+        self.assertEqual(len(report['far']), 2)
+        for (a, b), k in zip(report['far'], (7, 8)):
+            self.assertEqual(image[a:b], bytes([k + 1] * size))
+        reach = (FIRMWARE / 'device' / 'src' / 'overlay.rs').read_text()
+        self.assertIn(f'const REACH: u32 = {end:#X}'.replace('0XD', '0xD_')
+                      + f' - {start:#X}'.replace('0X5', '0x5_'), reach)
+        # A byte past them is refused, and so are more than fit.
+        spoilt = bytearray(image)
+        spoilt[report['far'][-1][1] + 4] = 1
+        with self.assertRaisesRegex(pack.ui_assets.Bad, 'not zero'):
+            pack.ui_assets.check_packed(stock, pack.Image(bytes(spoilt)), report['far'])
+        with self.assertRaisesRegex(pack.Refused, 'do not fit'):
+            pack.pack(TEMPLATE, module(extra=extra), assets=assets)
+        with self.assertRaisesRegex(pack.Refused, 'do not fit'):
+            pack.pack(TEMPLATE, module(extra=extra[:9]))
+
     def test_directory_is_version_2_and_holds_24(self):
         self.assertEqual(pack.overlays.VERSION, 2)
         self.assertEqual(pack.overlays.MAX, 24)

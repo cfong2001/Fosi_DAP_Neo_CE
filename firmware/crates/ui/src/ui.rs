@@ -1,5 +1,5 @@
-//! The interface's own state: the screen stack, list cursors, focus mode,
-//! the lock, the title scroll clock and the Bluetooth indicator. Inputs go
+//! The interface's own state: the screen stack, list cursors, the mode,
+//! focus mode, the lock and the title scroll clock. Inputs go
 //! in, [`Command`]s come out; nothing here touches the framebuffer.
 
 use crate::gfx::{HEIGHT, Rect, WIDTH};
@@ -20,6 +20,12 @@ pub const SCROLL_PX_PER_S: u32 = 30;
 /// a key just did; and the volume, after its last step.
 pub const TOAST_MS: u32 = 1_500;
 pub const DONE_MS: u32 = 1_000;
+/// A mode left alone this long goes back to Play.
+pub const MODE_MS: u32 = 25_000;
+/// The rest after which a new listener is told what Power does.
+pub const TEACH_MS: u32 = 1_500;
+/// Albums a detent moves the shelf in Find, where they have no letters.
+const SHELF_PAGE: u16 = 5;
 /// How long the question before a list is deleted stands.
 const SURE_MS: u32 = 3_000;
 pub const VOLUME_MS: u32 = 800;
@@ -27,10 +33,6 @@ pub const VOLUME_MS: u32 = 800;
 pub const COVER_MS: u32 = 180;
 /// Home's cover takes this long to grow into Now Playing's, and back.
 pub const GROW_MS: u32 = 200;
-/// The heart of a new favourite grows past its size, and settles in it.
-pub const HEART_MS: u32 = 240;
-/// Power held this long before the Bluetooth indicator shows.
-pub const HOLD_HINT_MS: u32 = 150;
 /// Lyrics: the distance between two lines, and how long the lines take
 /// to scroll one line on when the next starts.
 pub const LYRIC_PITCH: i16 = 24;
@@ -45,11 +47,12 @@ pub const AUDITION_REST_MS: u32 = 100;
 pub const EQ_STEP: i16 = 5;
 pub const EQ_FAST_STEP: i16 = 10;
 /// The equalizer editor's rows.
-pub const EQ_ROWS: [EqRow; 5] = [
+pub const EQ_ROWS: [EqRow; 6] = [
     EqRow::Tone,
     EqRow::Bands,
     EqRow::Preamp,
     EqRow::Flat,
+    EqRow::Compare,
     EqRow::Delete,
 ];
 
@@ -248,6 +251,8 @@ pub enum EqRow {
     Bands,
     Preamp,
     Flat,
+    /// Hear the EQ off, and on again.
+    Compare,
     /// Only for the listener's own presets.
     Delete,
 }
@@ -275,7 +280,7 @@ pub struct EqUi {
     pub grabbed: bool,
     /// Delete was pressed once and waits for a second press.
     pub armed: bool,
-    /// The EQ is off for now, to compare (OK held with Power).
+    /// The EQ is off for now, to compare (the editor's Compare row).
     pub compare: bool,
     /// When the wheel last moved the preset list's cursor, until the row
     /// under it plays.
@@ -315,13 +320,8 @@ impl Level {
 pub enum Toast {
     /// Bluetooth switched on (true) or off.
     Bluetooth(bool),
-    /// A track was queued or taken out, or the queue was full.
-    Queue(Queued),
-    /// Now Playing shows the lyrics (true) or the cover.
-    Lyrics(bool),
-    /// A track became a favourite (true) or stopped being one; `None` when
-    /// the card cannot keep it.
-    Favourite(Option<bool>),
+    /// The queue had no room, or not for all of an album.
+    QueueFull,
     /// The volume moved.
     Volume,
     /// Another track plays, by a key pressed away from the player.
@@ -331,15 +331,34 @@ pub enum Toast {
     Battery,
     /// The list had no room for a track, or the card cannot keep one.
     ListFull,
-    /// The adding ended with tracks in the list.
-    ListSaved,
-    /// The made list goes if the keys come again.
+    /// The card cannot keep the favourite.
+    Unkept,
+    /// The made list goes if OK comes again.
     Sure(u8),
     ListGone,
     /// OK on a track while the card's titles are still being sorted.
     Reading,
+    /// Power was tapped where there is no mode.
+    Hold,
 }
 
+/// What the wheel and OK do on a screen: the screen's shape shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Mode {
+    #[default]
+    Play,
+    /// The wheel finds: a letter in a list, the time on Now Playing.
+    Find,
+    /// OK puts what is selected where the panel says.
+    Add,
+}
+
+/// Where Add puts things: at the queue's head, at its tail, the
+/// favourites, then made list `dest - LISTS`.
+pub const PLAY_NEXT: u8 = 0;
+pub const UP_NEXT: u8 = 1;
+pub const FAVOURITES: u8 = 2;
+pub const LISTS: u8 = 3;
 /// The interface redraws at most this often without an input: 62.5 frames
 /// a second, at or above the panel's own 58 Hz refresh (`neo_hal::panel`,
 /// INIT), or 125 with the `panel-119hz` feature.
@@ -362,12 +381,9 @@ const SHELF_FAST: i32 = 3;
 const LOW: [u8; 2] = [15, 5];
 pub const MELT_MS: u32 = 450;
 pub const DROP_MS: u32 = 100;
-/// The seek of OK held with Vol+ or Vol- on Now Playing, seconds, and from
-/// the fourth and the ninth press within [`SEEK_RUN_MS`] of the last on.
+/// The seconds a detent of Find seeks on Now Playing, and of a fast turn.
 pub const SEEK_S: i16 = 10;
 pub const SEEK_FAST_S: i16 = 30;
-pub const SEEK_FAR_S: i16 = 60;
-const SEEK_RUN_MS: u32 = 1200;
 /// A cover that comes later than this after a skip came by itself.
 const SKIP_MS: u32 = 3_000;
 
@@ -418,18 +434,6 @@ struct Glide {
     since: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Queued {
-    /// "Play next": at the queue's head.
-    Next,
-    /// "Add to queue": at its tail.
-    Added,
-    /// No longer queued.
-    Removed,
-    /// The queue holds [`QUEUE`] tracks already.
-    Full,
-}
-
 const DEPTH: usize = 8;
 
 #[derive(Clone, Debug)]
@@ -452,11 +456,19 @@ pub struct Ui {
     record: bool,
     /// The list browsed is [`crate::state::Folder::mixed`].
     mixed: bool,
-    /// Tracks are being added to a made list, and which was last.
-    adding: bool,
-    target: u8,
-    /// When the adding started, and when something was last put in.
+    /// There is no made list yet: Playlists keeps its last row's place for
+    /// the line that says how to make one.
+    bare: bool,
+    mode: Mode,
+    /// Where Add puts things, as last chosen.
+    dest: u8,
+    /// When the panel came up, and when something was last put in.
     added: (u32, u32),
+    /// The last of them was a song taken out.
+    took: bool,
+    /// What Add last put in the queue, until a key moves on: the row, or
+    /// the track playing. All ones for nothing.
+    queued: u32,
     gestures: Gestures,
     last_input: u32,
     hidden: bool,
@@ -478,11 +490,9 @@ pub struct Ui {
     art: (Option<u32>, i8, u32),
     /// The last skip's side, and when.
     skip: (i8, u32),
-    /// Seeks in a row, and when the last came.
-    seeks: (u8, u32),
     /// `Settings::motion`, as of the last input or tick.
     motion: bool,
-    /// The initial the jump by letter landed on, shown while OK is held.
+    /// The initial the jump by letter landed on, shown in Find.
     letter: Option<Initial>,
     lyric: LyricClock,
     eq: EqUi,
@@ -494,7 +504,7 @@ pub struct Ui {
 }
 
 /// What takes the inputs of the lists (browsing, Settings, the queue and
-/// the pickers) and the jump by letter.
+/// the pickers), the jump by letter, and Power's and Add's on every screen.
 pub type ListsPart = fn(&mut Ui, Input, u32, &AppState) -> Option<Command>;
 
 /// Which lyric line Now Playing shows, and when it took over from the
@@ -572,9 +582,12 @@ impl Ui {
             shelf: false,
             record: false,
             mixed: false,
-            adding: false,
-            target: 0,
+            bare: false,
+            mode: Mode::Play,
+            dest: PLAY_NEXT,
             added: (now, now.wrapping_sub(FLASH_MS)),
+            took: false,
+            queued: !0,
             gestures: Gestures::default(),
             last_input: now,
             hidden: false,
@@ -589,7 +602,6 @@ impl Ui {
             plays: (false, now.wrapping_sub(MELT_MS)),
             art: (None, 1, now.wrapping_sub(COVER_MS + SETTLE_MS)),
             skip: (1, now),
-            seeks: (0, now),
             motion: false,
             letter: None,
             lyric: LyricClock::default(),
@@ -608,17 +620,226 @@ impl Ui {
         self.lists = lists;
     }
 
-    /// The input of a list, the jump by letter, which the lists take, or
-    /// the clock being set.
+    /// The input of a list, the clock being set, or what moves between
+    /// modes and puts things in Add.
     pub fn lists_input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
-        if let Ok(cmd) = self.add_input(input, now, state) {
-            return cmd;
-        }
         match input {
-            Input::Letter(steps) => self.jump(steps, state, now),
-            _ if self.clock.is_some() => self.clock_input(input),
-            _ => self.list_input(input, now, state),
+            Input::Press(Button::Power) => return self.cycle(now, state),
+            Input::Press(Button::VolUp) if self.mode == Mode::Add => self.choose(true, state),
+            Input::Press(Button::VolDown) if self.mode == Mode::Add => self.choose(false, state),
+            Input::Press(Button::Ok) if self.mode == Mode::Add => return self.put(now, state),
+            Input::Wheel(steps) if self.mode == Mode::Find => return self.jump(steps, state, now),
+            _ if self.clock.is_some() => return self.clock_input(input),
+            _ => return self.list_input(input, now, state),
         }
+        None
+    }
+
+    /// The one rule of which screen has which mode.
+    pub fn has_mode(&self, mode: Mode, state: &AppState) -> bool {
+        let cursor = usize::from(self.level().cursor);
+        let library = &state.library;
+        match (self.screen(), mode) {
+            (_, Mode::Play) => true,
+            (Screen::NowPlaying, _) => state.playing.is_some(),
+            (Screen::Playlists, Mode::Find) => true,
+            (Screen::Browse, Mode::Find) => library.len > 0,
+            // In, it stays as the wheel passes what cannot be added. So it
+            // is on a made list's last row, and on a folder among songs.
+            (Screen::Browse, Mode::Add) => {
+                library.len > 0
+                    && (self.mode == mode
+                        || state.opened.is_some()
+                        || library.split.is_some_and(|s| s > 0 && s < library.len)
+                        || library.entry(cursor).is_some_and(|e| addable(e.kind)))
+            }
+            (Screen::Queue, Mode::Find) => state.queue.len > 0,
+            // A queued track can be taken out.
+            (Screen::Queue, Mode::Add) => {
+                let queued = state.queued.min(state.queue.len);
+                cursor < queued || self.mode == mode && queued > 0
+            }
+            _ => false,
+        }
+    }
+
+    /// Power tapped: on to the next mode that means something here. Now
+    /// Playing has a fourth step, About: Track info over it, which the next
+    /// tap closes.
+    fn cycle(&mut self, now: u32, state: &AppState) -> Option<Command> {
+        if self.screen() == Screen::TrackInfo {
+            self.pop(now);
+            return None;
+        }
+        let mut next = self.mode;
+        loop {
+            next = match next {
+                Mode::Play => Mode::Find,
+                Mode::Find => Mode::Add,
+                Mode::Add => Mode::Play,
+            };
+            if next == Mode::Play || self.has_mode(next, state) {
+                break;
+            }
+        }
+        if next == self.mode {
+            self.show(Toast::Hold, now);
+            return None;
+        }
+        if next == Mode::Play && self.mode == Mode::Add && self.screen() == Screen::NowPlaying {
+            self.leave(now, state);
+            self.push(Screen::TrackInfo, now);
+            return None;
+        }
+        self.enter(next, now, state);
+        // Power has been found: the line that teaches it is done with.
+        (!state.settings.taught).then_some(Command::Taught)
+    }
+
+    /// The line that says what a tap of Power does here: after a rest, on a
+    /// screen with modes, until Power has been tapped into one.
+    #[inline(never)]
+    pub(crate) fn teaches(&self, now: u32, state: &AppState) -> Option<&'static str> {
+        let resting = self.mode == Mode::Play
+            && !state.settings.taught
+            && !self.locked
+            && !self.hidden
+            && self.toast(now).is_none()
+            && now.wrapping_sub(self.last_input) >= TEACH_MS
+            // A list's line takes its last row's place, so it waits
+            // while the selection is there.
+            && (self.grid && self.screen() == Screen::Browse
+                || self.level().cursor + 1 < self.level().top + self.shown_rows());
+        let add = resting && self.has_mode(Mode::Add, state);
+        if !add && !(resting && self.has_mode(Mode::Find, state)) {
+            return None;
+        }
+        Some(match self.screen() {
+            Screen::NowPlaying => "Power: find, add, about",
+            _ if add => "Power: find or add",
+            _ => "Power: find",
+        })
+    }
+
+    fn enter(&mut self, mode: Mode, now: u32, state: &AppState) {
+        self.mode = mode;
+        self.scroll_since = now;
+        self.hidden = false;
+        self.letter = None;
+        if mode == Mode::Add {
+            // From a playlist, that list; else the last one chosen.
+            if self.screen() == Screen::Browse {
+                if let Some(list) = state.opened {
+                    self.dest = LISTS + list;
+                } else if state.library.title == Auto::Favourites.name() {
+                    self.dest = FAVOURITES;
+                }
+            }
+            if !offers(self.dest, state) {
+                self.dest = PLAY_NEXT;
+            }
+            self.added = (now, now.wrapping_sub(FLASH_MS));
+        }
+        if mode == Mode::Find && self.screen() != Screen::NowPlaying {
+            self.jump(0, state, now);
+        }
+        self.fit(state, now);
+    }
+
+    /// Back to Play.
+    fn leave(&mut self, now: u32, state: &AppState) {
+        self.mode = Mode::Play;
+        self.scroll_since = now;
+        self.fit(state, now);
+    }
+
+    /// The panel takes rows and gives them back: the selected row on
+    /// screen in what is left of the list.
+    fn fit(&mut self, state: &AppState, now: u32) {
+        let len = list_len(self.screen(), state);
+        // A grid scrolls whole rows, however few cells the last one has.
+        let whole = if self.gridded() {
+            len.next_multiple_of(usize::from(GRID))
+        } else {
+            len
+        };
+        let last = whole.saturating_sub(usize::from(self.shown_rows())) as u16;
+        let level = &mut self.stack[self.depth - 1];
+        level.top = level.top.min(last);
+        let cursor = level.cursor;
+        self.set_cursor(cursor, len, now);
+    }
+
+    /// The next destination, or the one before: play next, up next, the
+    /// favourites, the made lists, then a new one.
+    fn choose(&mut self, up: bool, state: &AppState) {
+        if self.screen() == Screen::Queue {
+            return;
+        }
+        self.dest = beside(self.dest, up, state).unwrap_or(self.dest);
+    }
+
+    /// OK in Add: the selection goes where the panel says, or comes out.
+    fn put(&mut self, now: u32, state: &AppState) -> Option<Command> {
+        let cursor = usize::from(self.level().cursor);
+        let entry = match self.screen() {
+            Screen::Queue => {
+                if cursor >= state.queued.min(state.queue.len) {
+                    return None;
+                }
+                self.set_cursor(cursor as u16, state.queue.len - 1, now);
+                (self.added.1, self.took) = (now, true);
+                return Some(Command::Unqueue(cursor));
+            }
+            Screen::Browse => {
+                state.library.entry(cursor).filter(|e| addable(e.kind))?;
+                // The last song row is about to go from the made list open:
+                // the cursor goes to the song before, not to Delete.
+                let own = state.opened == self.dest.checked_sub(LISTS);
+                let len = state.library.len;
+                if own && state.opened.is_some() && state.has == Some(true) && cursor + 1 == len {
+                    self.set_cursor(cursor.saturating_sub(1) as u16, len, now);
+                }
+                Some(cursor)
+            }
+            // The track playing.
+            _ => None,
+        };
+        match self.dest {
+            PLAY_NEXT | UP_NEXT => {
+                // A second OK would queue a copy without a word.
+                if self.done(state) {
+                    return None;
+                }
+                if state.queued >= QUEUE {
+                    self.show(Toast::QueueFull, now);
+                    return None;
+                }
+                (self.added.1, self.took) = (now, false);
+                self.queued = self.at_hand(state);
+                let next = self.dest == PLAY_NEXT;
+                Some(Command::Enqueue { entry, next })
+            }
+            FAVOURITES => Some(Command::Favourite(entry)),
+            dest => Some(Command::Keep {
+                list: dest - LISTS,
+                entry,
+            }),
+        }
+    }
+
+    /// What OK in Add would take: the row, or on Now Playing the track.
+    fn at_hand(&self, state: &AppState) -> u32 {
+        if self.screen() == Screen::NowPlaying {
+            state.playing.map_or(0, |p| p.track)
+        } else {
+            self.level().cursor.into()
+        }
+    }
+
+    /// Add has just queued what is at hand.
+    pub(crate) fn done(&self, state: &AppState) -> bool {
+        matches!(self.dest, PLAY_NEXT | UP_NEXT) && self.queued == self.at_hand(state)
     }
 
     /// The EQ screens' state.
@@ -643,8 +864,8 @@ impl Ui {
         self.screen() != Screen::NowPlaying
     }
 
-    /// The library's lists, Settings, the queue and Track info, whose code
-    /// is in the device's "browse" overlay.
+    /// The library's lists, Settings and the queue, whose code is in the
+    /// device's "browse" overlay.
     pub fn browse(&self) -> bool {
         matches!(
             self.screen(),
@@ -654,16 +875,20 @@ impl Ui {
                 | Screen::Playlists
                 | Screen::Settings
                 | Screen::Queue
-                | Screen::TrackInfo
         )
     }
 
-    /// The Bluetooth and Clock screens, whose code is in the device's
-    /// "setup" overlay.
+    /// The Bluetooth, Clock and Self-check screens and About, whose code is
+    /// in the device's "setup" overlay. About is here because "browse" is
+    /// full.
     pub fn setup(&self) -> bool {
         matches!(
             self.screen(),
-            Screen::Bluetooth | Screen::BtScan | Screen::Clock | Screen::SelfCheck
+            Screen::Bluetooth
+                | Screen::BtScan
+                | Screen::Clock
+                | Screen::SelfCheck
+                | Screen::TrackInfo
         )
     }
 
@@ -730,28 +955,43 @@ impl Ui {
     /// Closes the player (its screen went dark) or opens it, with no move.
     pub fn close(&mut self, closed: bool) {
         self.locked = closed;
+        if closed {
+            self.mode = Mode::Play;
+        }
     }
 
-    /// What the keys act on now.
-    /// What the keys act on; `None` while the volume keys choose a made
-    /// list, which only the interface knows of.
+    /// What the keys act on; `None` while the volume keys choose where to
+    /// add, which only the interface knows of.
     pub fn on(&self) -> Option<On> {
         match self.screen() {
             _ if self.locked => Some(On::Closed),
-            _ if self.adding => None,
-            Screen::NowPlaying => Some(On::Player),
+            _ if self.mode == Mode::Add => None,
+            // In Find the wheel and OK are the interface's own.
+            Screen::NowPlaying if self.mode == Mode::Play => Some(On::Player),
             _ => Some(On::List),
         }
     }
 
-    /// The made list tracks are being added to.
-    pub fn adding(&self) -> Option<u8> {
-        self.adding.then_some(self.target)
+    pub fn mode(&self) -> Mode {
+        self.mode
     }
 
-    /// How far its panel still is from standing, and how bright it is from
-    /// the last addition, of 256.
-    pub(crate) fn added(&self, now: u32) -> (i32, i32) {
+    /// Where the panel of Add would put things, while it stands.
+    pub fn adding(&self) -> Option<u8> {
+        // What is queued can only come out of the queue.
+        let queue = self.screen() == Screen::Queue;
+        (self.mode == Mode::Add).then_some(if queue { UP_NEXT } else { self.dest })
+    }
+
+    /// Now Playing's wheel finds a place in the track.
+    pub fn seeking(&self) -> bool {
+        self.mode == Mode::Find && self.screen() == Screen::NowPlaying
+    }
+
+    /// How far its panel still is from standing, how bright it is from the
+    /// last addition and how far that song still is from where it goes, of
+    /// 256, and whether it was taken out.
+    pub(crate) fn added(&self, now: u32) -> (i32, i32, i32, bool) {
         let left = |since: u32, ms: u32| {
             let gone = now.wrapping_sub(since).min(ms);
             if self.motion {
@@ -760,107 +1000,21 @@ impl Ui {
                 0
             }
         };
-        (left(self.added.0, SLIDE_MS), left(self.added.1, FLASH_MS))
+        (
+            left(self.added.0, SLIDE_MS),
+            left(self.added.1, FLASH_MS),
+            left(self.added.1, SONG_MS),
+            self.took,
+        )
     }
 
     /// What became of [`Command::Keep`]: whether the list has it now, or
     /// `None` when it had no room or the card cannot keep it.
     pub fn kept(&mut self, now: u32, has: Option<bool>) {
-        // The panel says first what became of it.
-        self.scroll_since = now;
         match has {
-            Some(true) => self.added.1 = now,
-            Some(false) => {}
+            Some(has) => (self.added.1, self.took) = (now, !has),
             None => self.show(Toast::ListFull, now),
         }
-    }
-
-    /// Starts or ends the adding, the selected row on screen in what is
-    /// left of the list.
-    fn add(&mut self, on: bool, state: &AppState, now: u32) {
-        self.adding = on;
-        self.scroll_since = now;
-        self.added.0 = now;
-        let len = list_len(self.screen(), state);
-        let last = len.saturating_sub(usize::from(self.shown_rows())) as u16;
-        let level = &mut self.stack[self.depth - 1];
-        level.top = level.top.min(last);
-        let cursor = level.cursor;
-        self.set_cursor(cursor, len, now);
-    }
-
-    /// Opens Music to put tracks in made list `list`.
-    fn fill(&mut self, list: u8, now: u32) {
-        self.push(Screen::Music, now);
-        (self.adding, self.target, self.added.0) = (true, list, now);
-    }
-
-    /// The inputs of the adding: OK puts in what is selected or takes it
-    /// out, the volume keys go to another list. `Err` for any other.
-    fn add_input(
-        &mut self,
-        input: Input,
-        now: u32,
-        state: &AppState,
-    ) -> Result<Option<Command>, ()> {
-        let browsing = self.screen() == Screen::Browse;
-        match input {
-            Input::WithOk(Button::Power) if self.adding => {
-                self.add(false, state, now);
-                if state.made[usize::from(self.target)] > 0 {
-                    self.show(Toast::ListSaved, now);
-                }
-            }
-            Input::WithOk(Button::Power) if browsing && state.favourites.is_some() => {
-                // In a made list, that one.
-                self.target = state.opened.unwrap_or(self.target);
-                self.add(true, state, now);
-            }
-            Input::WithOk(Button::Power) if self.screen() == Screen::Playlists => {
-                let row = playlist_row(state, self.level().cursor.into());
-                let (PlaylistRow::New(list) | PlaylistRow::Auto(Auto::Made(list))) = row else {
-                    return Err(());
-                };
-                self.fill(list, now);
-            }
-            Input::WithOk(Button::VolDown) if self.screen() == Screen::Playlists => {
-                let row = playlist_row(state, self.level().cursor.into());
-                let PlaylistRow::Auto(Auto::Made(list)) = row else {
-                    return Err(());
-                };
-                if self.toast(now) != Some(Toast::Sure(list)) {
-                    self.show(Toast::Sure(list), now);
-                    return Ok(None);
-                }
-                self.show(Toast::ListGone, now);
-                return Ok(Some(Command::Clear(list)));
-            }
-            _ if !self.adding => return Err(()),
-            Input::Press(key @ (Button::VolUp | Button::VolDown)) => {
-                let last = MADE.len() as u8 - 1;
-                self.target = match key {
-                    Button::VolUp => (self.target + 1).min(last),
-                    _ => self.target.saturating_sub(1),
-                };
-                self.scroll_since = now;
-            }
-            // Into the album, for one of its tracks.
-            Input::WithOk(Button::VolUp) if browsing && self.grid => {
-                return Ok(self.activate(state, now));
-            }
-            Input::WithOk(Button::VolUp | Button::VolDown) => {}
-            Input::Press(Button::Ok) if browsing => {
-                let entry = usize::from(self.level().cursor);
-                let kind = state.library.entry(entry).ok_or(())?.kind;
-                if !matches!(kind, EntryKind::Track | EntryKind::Album) {
-                    return Err(());
-                }
-                let list = self.target;
-                return Ok(Some(Command::Keep { list, entry }));
-            }
-            _ => return Err(()),
-        }
-        Ok(None)
     }
 
     /// Milliseconds since the scrolling text last restarted.
@@ -898,12 +1052,16 @@ impl Ui {
     /// What became of [`Command::Favourite`]: the track is one now, is one
     /// no more, or the card cannot keep it.
     pub fn marked(&mut self, now: u32, favourite: Option<bool>) {
-        self.show(Toast::Favourite(favourite), now);
+        match favourite {
+            Some(is) => (self.added.1, self.took) = (now, !is),
+            None => self.show(Toast::Unkept, now),
+        }
     }
 
     /// The queue took only some of an album, or none.
     pub fn full(&mut self, now: u32) {
-        self.show(Toast::Queue(Queued::Full), now);
+        self.queued = !0;
+        self.show(Toast::QueueFull, now);
     }
 
     /// Says once at each of [`LOW`] that the battery is at it.
@@ -925,6 +1083,7 @@ impl Ui {
             self.pop(now);
             self.slide = None;
         }
+        self.queued = !0;
         self.show(Toast::Reading, now);
     }
 
@@ -940,23 +1099,6 @@ impl Ui {
                 (left(moved(now, since), DROP_MS) * i32::from(height) / 256) as i16
             }
             _ => 0,
-        }
-    }
-
-    /// The size of a new favourite's heart, 256 once it has settled: it
-    /// grows a sixth past that first.
-    pub fn heart(&self, now: u32) -> i32 {
-        const PEAK: i32 = 300;
-        let since = self.toast.map_or(now, |(_, _, since)| since);
-        let t = moved(now, since);
-        if !self.motion || t >= HEART_MS {
-            return 256;
-        }
-        let half = HEART_MS / 2;
-        if t < half {
-            PEAK - left(t, half) * PEAK / 256
-        } else {
-            256 + left(t - half, half) * (PEAK - 256) / 256
         }
     }
 
@@ -1077,36 +1219,12 @@ impl Ui {
             && (self.locked || self.hidden && self.screen() == Screen::NowPlaying)
     }
 
-    /// How far Power has been held toward its long press (0..=1000), once
-    /// it has been held long enough to mean it.
-    pub fn power_hold(&self, now: u32) -> Option<u16> {
-        match self.gestures.holding(now) {
-            Some((Button::Power, held)) if held >= HOLD_HINT_MS && !self.locked => Some(
-                (held.min(crate::input::POWER_PRESS_MS) * 1000 / crate::input::POWER_PRESS_MS)
-                    as u16,
-            ),
-            _ => None,
-        }
-    }
-
-    /// How far Power has been held under OK toward marking a favourite
-    /// (0..=1000), where there is a track to mark.
-    pub fn favourite_hold(&self, now: u32, state: &AppState) -> Option<u16> {
-        let held = self.gestures.power_with_ok(now)?;
-        (held >= HOLD_HINT_MS && !self.locked && self.favourite(state).is_some()).then(|| {
-            (held.min(crate::input::LONG_PRESS_MS) * 1000 / crate::input::LONG_PRESS_MS) as u16
-        })
-    }
-
-    /// The initial the jump by letter landed on, while OK is still held.
+    /// The initial Find stands on, in a list.
     pub fn letter(&self) -> Option<Initial> {
-        self.letter.filter(|_| self.gestures.chord())
+        self.letter.filter(|_| self.mode == Mode::Find)
     }
 
     pub fn raw(&mut self, raw: Raw, now: u32, state: &AppState) -> Option<Command> {
-        if raw == Raw::Up(Button::Ok) {
-            self.letter = None;
-        }
         self.motion = state.settings.motion;
         self.grid = state.library.grid.is_some();
         self.shelf = state.shelved();
@@ -1116,13 +1234,31 @@ impl Ui {
         self.input(input, now, state)
     }
 
-    /// Call every frame: long presses, focus mode's idle hide, the scroll
-    /// clock's restart on a new track.
+    /// Call every frame: long presses, a mode's and focus mode's idle
+    /// ends, the scroll clock's restart on a new track.
     pub fn tick(&mut self, now: u32, state: &AppState) -> Option<Command> {
-        let len = state.library.len;
-        if self.screen() == Screen::Browse && len > 0 && usize::from(self.level().cursor) >= len {
-            // The card changed since the list was left.
-            self.set_cursor(u16::MAX, len, now);
+        if matches!(self.screen(), Screen::Browse | Screen::Playlists) {
+            let len = list_len(self.screen(), state);
+            if len > 0 && usize::from(self.level().cursor) >= len {
+                // The card changed since the list was left, or a made list
+                // went.
+                self.set_cursor(u16::MAX, len, now);
+            }
+        }
+        if self.mode != Mode::Play {
+            // Words to follow are not left alone while they play.
+            let follows = self.seeking()
+                && state
+                    .playing
+                    .is_some_and(|p| p.playing && p.lyrics.is_some());
+            let idle = !follows && now.wrapping_sub(self.last_input) >= MODE_MS;
+            if idle || !self.has_mode(self.mode, state) {
+                self.leave(now, state);
+            }
+            // The list was emptied, or is another card's.
+            if self.mode == Mode::Add && !offers(self.dest, state) {
+                self.dest = new_list(state).map_or(PLAY_NEXT, |list| LISTS + list);
+            }
         }
         self.motion = state.settings.motion;
         self.follow_lyrics(now, state);
@@ -1144,6 +1280,7 @@ impl Ui {
         }
         if self.screen() == Screen::NowPlaying
             && state.settings.focus
+            && self.mode == Mode::Play
             && !self.hidden
             && !self.locked
             && now.wrapping_sub(self.last_input) >= FOCUS_HIDE_MS
@@ -1236,14 +1373,13 @@ impl Ui {
 
     pub fn input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
         match input {
-            // Closed, a hold only opens it, as a pocket may press it.
-            Input::Long(Button::Power) if !self.locked => {
-                self.show(Toast::Bluetooth(!state.bluetooth), now);
-                return Some(Command::ToggleBluetooth);
-            }
-            Input::Press(Button::Power) | Input::Long(Button::Power) => {
-                self.locked = !self.locked;
-                let side = if self.locked { Side::Top } else { Side::Bottom };
+            // Held and let go: locks. A tap opens too.
+            Input::Long(Button::Power) | Input::Press(Button::Power)
+                if self.locked || input == Input::Long(Button::Power) =>
+            {
+                let closed = !self.locked;
+                self.close(closed);
+                let side = if closed { Side::Top } else { Side::Bottom };
                 self.slide = Some((side, now));
                 self.last_input = now;
                 return None;
@@ -1253,22 +1389,22 @@ impl Ui {
         }
         self.last_input = now;
         self.low_battery(now, state);
-        let adds = match input {
-            Input::WithOk(Button::Power) => {
-                self.adding || matches!(self.screen(), Screen::Browse | Screen::Playlists)
-            }
-            Input::Press(Button::VolUp | Button::VolDown)
-            | Input::WithOk(Button::VolUp | Button::VolDown) => {
-                self.adding
-                    || matches!(input, Input::WithOk(_)) && self.screen() == Screen::Playlists
-            }
+        // Any other key moves on from what OK queued.
+        if !matches!(input, Input::Press(Button::Ok)) {
+            self.queued = !0;
+        }
+        let lists = match input {
+            Input::Press(Button::Power) => true,
+            Input::Press(Button::VolUp | Button::VolDown | Button::Ok) => self.mode == Mode::Add,
             _ => false,
         };
-        if adds && !self.locked {
+        if lists && !self.locked {
             return (self.lists)(self, input, now, state);
         }
         let volume = matches!(input, Input::Press(Button::VolUp | Button::VolDown))
-            || matches!(input, Input::Wheel(_)) && self.screen() == Screen::NowPlaying;
+            || matches!(input, Input::Wheel(_))
+                && self.screen() == Screen::NowPlaying
+                && !self.seeking();
         let side = match input {
             Input::Long(Button::VolUp) | Input::Press(Button::Next) => 1,
             Input::Long(Button::VolDown) | Input::Press(Button::Prev) => -1,
@@ -1307,48 +1443,34 @@ impl Ui {
             Input::Long(Button::VolDown) => return Some(Command::Prev),
             Input::Press(Button::VolUp) => return Some(Command::Volume(1)),
             Input::Press(Button::VolDown) => return Some(Command::Volume(-1)),
-            // OK held and Power in the editor: hear the EQ off, to compare.
-            Input::WithOk(Button::Power) if self.screen() == Screen::EqEdit => {
-                self.eq.compare = !self.eq.compare;
-                return Some(Command::CompareEq(self.eq.compare));
-            }
-            // OK held and Power on Now Playing: the lyrics or the cover.
-            Input::WithOk(Button::Power) => {
-                if self.screen() != Screen::NowPlaying {
-                    return None;
-                }
-                let on = !state.settings.lyrics;
-                self.show(Toast::Lyrics(on), now);
-                return Some(Command::SetLyrics(on));
-            }
-            Input::HoldWithOk => return self.favourite(state),
-            Input::WithOk(button) if self.screen() == Screen::NowPlaying => {
-                return Some(Command::Seek(self.seek(button == Button::VolUp, now)));
-            }
-            Input::WithOk(button) => return self.enqueue(button == Button::VolUp, state, now),
-            // OK held on Now Playing: right for what plays next, left for
-            // the album the track is on.
-            Input::Letter(steps) if self.screen() == Screen::NowPlaying => {
-                let album = state.playing.and_then(|p| p.album);
-                if steps < 0 && album.is_some_and(|a| !a.is_empty()) {
-                    // The list it was chosen from gives its place to the
-                    // album: under the player is Home.
-                    self.depth = 1;
-                    self.push(Screen::NowPlaying, now);
-                    self.push(Screen::Browse, now);
-                    self.mixed = false;
-                    return Some(Command::OpenPlaying);
-                }
-                self.push(Screen::Queue, now);
+            // OK leaves a mode before anything else, and a hold goes no
+            // further than that.
+            Input::Long(Button::Ok) | Input::Press(Button::Back) if self.mode != Mode::Play => {
+                self.gestures.stay();
+                self.leave(now, state);
                 return None;
             }
-            Input::Letter(_) => return (self.lists)(self, input, now, state),
+            Input::Press(Button::Ok) if self.mode == Mode::Find => {
+                self.leave(now, state);
+                return None;
+            }
             Input::Far => return self.far(now, state),
             Input::Long(Button::Ok) => self.from_player = self.screen() == Screen::NowPlaying,
             _ => {}
         }
         match self.screen() {
             Screen::NowPlaying => match input {
+                Input::Wheel(steps) if self.mode == Mode::Find => {
+                    // Its words step by line, else the time.
+                    if state.playing.is_some_and(|p| p.lyrics.is_some()) {
+                        return Some(Command::SeekLine(steps));
+                    }
+                    let s = match self.gestures.wheel_speed() {
+                        Speed::Fast => SEEK_FAST_S,
+                        _ => SEEK_S,
+                    };
+                    Some(Command::Seek(i16::from(steps) * s))
+                }
                 Input::Wheel(steps) => Some(Command::Volume(steps)),
                 Input::Press(Button::Ok) => Some(Command::TogglePause),
                 Input::Press(Button::Back) | Input::Long(Button::Ok) => {
@@ -1362,15 +1484,6 @@ impl Ui {
             },
             Screen::EqEdit if self.eq.mode != EqMode::Rows || self.eq.grabbed => {
                 self.eq_input(input, state)
-            }
-            Screen::TrackInfo => {
-                if matches!(
-                    input,
-                    Input::Press(Button::Ok | Button::Back) | Input::Long(Button::Ok)
-                ) {
-                    self.pop(now);
-                }
-                None
             }
             _ => (self.lists)(self, input, now, state),
         }
@@ -1552,16 +1665,6 @@ impl Ui {
                 None
             }
             Input::Press(Button::Ok) => self.activate(state, now),
-            // On Home's Now Playing row, holding OK opens the track's info.
-            Input::Long(Button::Ok)
-                if screen == Screen::Home
-                    && HOME[usize::from(self.level().cursor)] == HomeItem::NowPlaying =>
-            {
-                if state.playing.is_some() {
-                    self.push(Screen::TrackInfo, now);
-                }
-                None
-            }
             // The Neo has no Back key: holding OK goes back.
             Input::Long(Button::Ok) => self.list_input(Input::Press(Button::Back), now, state),
             _ => None,
@@ -1627,6 +1730,17 @@ impl Ui {
                     None => Command::BrowseRoot,
                 })
             }
+            Screen::Browse if state.opened.is_some() && cursor == state.library.len => {
+                // Its last row: the list goes on the second press.
+                let list = state.opened?;
+                if self.toast(now) != Some(Toast::Sure(list)) {
+                    self.show(Toast::Sure(list), now);
+                    return None;
+                }
+                self.show(Toast::ListGone, now);
+                self.pop(now);
+                Some(Command::Clear(list))
+            }
             Screen::Browse => {
                 let entry = state.library.entry(cursor)?;
                 if entry.kind == EntryKind::Track {
@@ -1641,16 +1755,10 @@ impl Ui {
                 Some(Command::OpenEntry(cursor))
             }
             Screen::Playlists => {
-                let row = playlist_row(state, cursor);
-                if let PlaylistRow::New(list) = row {
-                    self.fill(list, now);
-                    return None;
-                }
                 self.push(Screen::Browse, now);
-                Some(match row {
+                Some(match playlist_row(state, cursor) {
                     PlaylistRow::Card(i) => Command::OpenPlaylist(i),
                     PlaylistRow::Auto(list) => Command::OpenAuto(list),
-                    PlaylistRow::New(_) => return None,
                 })
             }
             Screen::Settings => match SETTINGS[cursor] {
@@ -1716,10 +1824,8 @@ impl Ui {
                 };
                 Some(Command::RestoreEq)
             }
-            Screen::Eq => {
-                self.pop(now);
-                Some(Command::SetEq(cursor))
-            }
+            // The list stays, to compare with the next one.
+            Screen::Eq => Some(Command::SetEq(cursor)),
             Screen::EqEdit => match EQ_ROWS[cursor.min(EQ_ROWS.len() - 1)] {
                 EqRow::Tone => {
                     self.eq.mode = EqMode::Tone;
@@ -1734,6 +1840,10 @@ impl Ui {
                     None
                 }
                 EqRow::Flat => Some(Command::EditEq(EqEdit::Flat)),
+                EqRow::Compare => {
+                    self.eq.compare = !self.eq.compare;
+                    Some(Command::CompareEq(self.eq.compare))
+                }
                 EqRow::Delete if !self.eq.armed => {
                     self.eq.armed = true;
                     None
@@ -1803,90 +1913,59 @@ impl Ui {
                 self.open_player(now);
                 Some(Command::PlayAhead(cursor))
             }
-            Screen::NowPlaying | Screen::TrackInfo | Screen::Shortcuts => None,
+            // About's two rows that lead on: Up next, then the album.
+            Screen::TrackInfo if cursor == 0 => {
+                self.push(Screen::Queue, now);
+                None
+            }
+            Screen::TrackInfo => {
+                state.playing?.album.filter(|a| !a.is_empty())?;
+                // The list the track was chosen from gives its place to
+                // the album: under the player is Home.
+                self.depth = 1;
+                self.push(Screen::NowPlaying, now);
+                self.push(Screen::Browse, now);
+                self.mixed = false;
+                Some(Command::OpenPlaying)
+            }
+            Screen::NowPlaying | Screen::Shortcuts => None,
         }
     }
 
-    /// A step through the track, forward or back: longer once several come
-    /// in a row.
-    fn seek(&mut self, forward: bool, now: u32) -> i16 {
-        let (run, at) = self.seeks;
-        let run = if now.wrapping_sub(at) < SEEK_RUN_MS {
-            run.saturating_add(1)
-        } else {
-            0
-        };
-        self.seeks = (run, now);
-        let s = match run {
-            0..3 => SEEK_S,
-            3..8 => SEEK_FAST_S,
-            _ => SEEK_FAR_S,
-        };
-        if forward { s } else { -s }
-    }
-
-    /// "Play next" (`next`) or "Add to queue": the track row at the
-    /// cursor. In the list of what is up next, `next` off takes a queued
-    /// track out.
-    fn enqueue(&mut self, next: bool, state: &AppState, now: u32) -> Option<Command> {
-        let entry = match self.screen() {
-            Screen::Queue => {
-                let cursor = usize::from(self.level().cursor);
-                if next || cursor >= state.queued.min(state.queue.len) {
-                    return None;
-                }
-                self.set_cursor(cursor as u16, state.queue.len - 1, now);
-                self.show(Toast::Queue(Queued::Removed), now);
-                return Some(Command::Unqueue(cursor));
-            }
-            Screen::Browse => {
-                let cursor = usize::from(self.level().cursor);
-                let kind = state.library.entry(cursor)?.kind;
-                matches!(kind, EntryKind::Track | EntryKind::Album).then_some(cursor)?
-            }
-            _ => return None,
-        };
-        let shown = match (state.queued >= QUEUE, next) {
-            (true, _) => Queued::Full,
-            (false, true) => Queued::Next,
-            (false, false) => Queued::Added,
-        };
-        self.show(Toast::Queue(shown), now);
-        (shown != Queued::Full).then_some(Command::Enqueue { entry, next })
-    }
-
-    /// OK and Power held: the track at the cursor, or the one playing.
-    fn favourite(&self, state: &AppState) -> Option<Command> {
-        match self.screen() {
-            Screen::NowPlaying => state.playing.map(|_| Command::Favourite(None)),
-            Screen::Browse => {
-                let cursor = usize::from(self.level().cursor);
-                let e = state.library.entry(cursor)?;
-                (e.kind == EntryKind::Track).then_some(Command::Favourite(Some(cursor)))
-            }
-            _ => None,
-        }
-    }
-
-    /// The jump by letter, `steps` initials on from the cursor: the row it
-    /// lands on goes to the top of the list.
+    /// Find's wheel, `steps` initials on from the cursor, or screenfuls in a
+    /// list with none: the row it lands on goes to the top of the list.
     fn jump(&mut self, steps: i8, state: &AppState, now: u32) -> Option<Command> {
         let screen = self.screen();
         let len = list_len(screen, state);
         let cursor = usize::from(self.level().cursor);
+        if len == 0 {
+            return None;
+        }
         let (row, initial) = match screen {
-            _ if len == 0 => return None,
-            Screen::Browse => {
+            Screen::Browse if state.library.split.is_some() => {
                 let library = &state.library;
                 let split = library.split?;
-                crate::jump::sorted(len, split, cursor, steps, &mut |i| library.initial(i))
+                let (row, initial) =
+                    crate::jump::sorted(len, split, cursor, steps, &mut |i| library.initial(i));
+                (row, Some(initial))
             }
-            Screen::Playlists => crate::jump::any(len, cursor, steps, &mut |i| {
-                Initial::of_utf8(playlist_name(state, i))
-            }),
-            _ => return None,
+            // A list in an order of its own has no letters: a screenful a
+            // detent. The shelf shows one album large and a few beside it.
+            _ => {
+                let page = if self.shelved() {
+                    SHELF_PAGE
+                } else {
+                    self.shown_rows()
+                };
+                let by = isize::from(steps) * page as isize;
+                (cursor.saturating_add_signed(by).min(len - 1), None)
+            }
         };
-        self.letter = Some(initial);
+        self.letter = initial;
+        if steps == 0 {
+            // Find has just begun: the list stays where it is.
+            return None;
+        }
         let rows = self.shown_rows();
         self.set_cursor(row as u16, len, now);
         let grid = self.gridded();
@@ -1931,17 +2010,17 @@ impl Ui {
     /// Between Home and Now Playing the cover moves instead of the page,
     /// when both show it.
     fn grow(&mut self, state: &AppState, now: u32) {
-        let shown = |p: crate::state::NowPlaying| {
-            p.cover.is_some() && !(state.settings.lyrics && p.lyrics.is_some_and(|l| l.len > 0))
-        };
-        if state.playing.is_some_and(shown) {
+        if state.playing.is_some_and(|p| p.cover.is_some()) {
             self.slide = Some((Side::Grow, now));
         }
     }
 
     fn turn_page(&mut self, side: Side, now: u32) {
-        // The adding is for the lists of the card and what leads to them.
-        self.adding &= matches!(self.screen(), Screen::Browse | Screen::Music);
+        // A mode is its screen's, and so is a question.
+        self.mode = Mode::Play;
+        if matches!(self.toast, Some((Toast::Sure(_), ..))) {
+            self.toast = None;
+        }
         self.slide = Some((side, now));
         self.glide = Glide::default();
     }
@@ -2003,6 +2082,7 @@ impl Ui {
 
     /// Taller rows are fewer: the selected one stays on screen.
     fn follow_rows(&mut self, state: &AppState, now: u32) {
+        self.bare = unmade(state);
         if self.mixed != state.library.mixed {
             self.mixed = state.library.mixed;
             self.set_cursor(self.level().cursor, usize::from(u16::MAX), now);
@@ -2023,17 +2103,22 @@ impl Ui {
         if self.shelved() {
             1
         } else if self.record && self.screen() == Screen::Browse {
-            if self.adding {
+            if self.mode == Mode::Add {
                 2
             } else {
                 crate::shelf::TRACK_ROWS
             }
         } else if self.gridded() {
-            GRID * if self.adding { GRID - 1 } else { GRID }
+            GRID * if self.mode == Mode::Add {
+                GRID - 1
+            } else {
+                GRID
+            }
         } else {
             match self.screen() {
                 Screen::Eq | Screen::EqEdit => 4,
-                _ if self.adding => ((ADD_Y - HEADER) / self.row()) as u16,
+                Screen::Playlists if self.bare => ((HEIGHT - HEADER) / TALL) as u16 - 1,
+                _ if self.mode == Mode::Add => ((ADD_Y - HEADER) / self.row()) as u16,
                 _ => ((HEIGHT - HEADER) / self.row()) as u16,
             }
         }
@@ -2056,7 +2141,7 @@ impl Ui {
         }
         if grid {
             level.top = first_cell(level.top, cursor);
-            if self.adding {
+            if self.mode == Mode::Add {
                 // Its row is one of the two over the panel.
                 level.top = level.top.max((cursor / GRID).saturating_sub(1) * GRID);
             }
@@ -2077,11 +2162,10 @@ pub fn first_cell(top: u16, cursor: u16) -> u16 {
 }
 
 /// A row of Playlists: the lists that fill themselves, those made on the
-/// player with a track in them, a new one, then the card's.
+/// player with a track in them, then the card's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaylistRow {
     Auto(Auto),
-    New(u8),
     Card(usize),
 }
 
@@ -2090,6 +2174,49 @@ pub enum PlaylistRow {
 pub(crate) fn new_list(state: &AppState) -> Option<u8> {
     let list = state.made.iter().position(|&n| n == 0)?;
     state.favourites.map(|_| list as u8)
+}
+
+/// The destination Vol+ (`up`) or Vol- goes to from `dest`, if it is not at
+/// that end. Inlined, so module 0 does not hold it for two overlays.
+#[inline(always)]
+pub(crate) fn beside(dest: u8, up: bool, state: &AppState) -> Option<u8> {
+    let new = new_list(state).map(|list| LISTS + list);
+    let place = |d: u8| if Some(d) == new { u8::MAX } else { d };
+    let here = place(dest);
+    let mut best: Option<u8> = None;
+    for d in 0..LISTS + MADE.len() as u8 {
+        let at = place(d);
+        let past = if up { at > here } else { at < here };
+        let closer = best.is_none_or(|b| if up { at < place(b) } else { at > place(b) });
+        if past && closer && offers(d, state) {
+            best = Some(d);
+        }
+    }
+    best
+}
+
+/// Whether Add has destination `dest` on this card: the favourites and the
+/// made lists need one that keeps them.
+pub(crate) fn offers(dest: u8, state: &AppState) -> bool {
+    match dest {
+        PLAY_NEXT | UP_NEXT => true,
+        FAVOURITES => state.favourites.is_some(),
+        _ => {
+            let list = dest - LISTS;
+            state.favourites.is_some()
+                && (state.made[usize::from(list)] > 0 || new_list(state) == Some(list))
+        }
+    }
+}
+
+/// A song or an album.
+pub(crate) fn addable(kind: EntryKind) -> bool {
+    matches!(kind, EntryKind::Track | EntryKind::Album)
+}
+
+/// The card can keep a list, and has none made here yet.
+pub(crate) fn unmade(state: &AppState) -> bool {
+    state.favourites.is_some() && state.made.iter().all(|&n| n == 0)
 }
 
 pub fn playlist_row(state: &AppState, row: usize) -> PlaylistRow {
@@ -2101,25 +2228,21 @@ pub fn playlist_row(state: &AppState, row: usize) -> PlaylistRow {
     if let Some((list, _)) = own.nth(row) {
         return PlaylistRow::Auto(Auto::Made(list));
     }
-    let row = row - n;
-    let new = new_list(state);
-    match (row, new) {
-        (0, Some(list)) => PlaylistRow::New(list),
-        _ => PlaylistRow::Card(row - usize::from(new.is_some())),
-    }
+    PlaylistRow::Card(row - n)
 }
 
-/// Where the panel of the adding starts.
+/// Where Add's panel starts.
 pub(crate) const ADD_Y: i16 = 214;
 
 /// How long it stays bright from an addition.
 const FLASH_MS: u32 = 320;
+/// A song drops into the panel's row, or leaves it, in this long.
+const SONG_MS: u32 = 130;
 
 /// The name of row `row` of Playlists.
 pub(crate) fn playlist_name<'a>(state: &AppState<'a>, row: usize) -> &'a str {
     match playlist_row(state, row) {
         PlaylistRow::Auto(list) => list.name(),
-        PlaylistRow::New(_) => "New playlist",
         PlaylistRow::Card(i) => state.playlists.get(i).map_or("", |p| p.name),
     }
 }
@@ -2128,10 +2251,14 @@ pub fn list_len(screen: Screen, state: &AppState) -> usize {
     match screen {
         Screen::Home => HOME.len(),
         Screen::Music => MUSIC_ROWS,
-        Screen::Browse => state.library.len,
+        // An opened made list ends with the row that deletes it.
+        Screen::Browse => {
+            let len = state.library.len;
+            len + usize::from(state.opened.is_some() && len > 0)
+        }
         Screen::Playlists => {
             let made = state.made.iter().filter(|&&n| n > 0).count();
-            Auto::ALL.len() + made + usize::from(new_list(state).is_some()) + state.playlists.len()
+            Auto::ALL.len() + made + state.playlists.len()
         }
         Screen::Settings => SETTINGS.len(),
         Screen::Eq => state.eq.edit_row() + 1,
@@ -2146,6 +2273,8 @@ pub fn list_len(screen: Screen, state: &AppState) -> usize {
         // The code, then a line a check.
         Screen::Shortcuts => crate::screens::SHORTCUTS.len(),
         Screen::SelfCheck => 1 + CHECKS.len() + usize::from(state.check.usb_audio.is_some()),
-        Screen::NowPlaying | Screen::TrackInfo => 0,
+        Screen::NowPlaying => 0,
+        // Album and Up next.
+        Screen::TrackInfo => 2,
     }
 }

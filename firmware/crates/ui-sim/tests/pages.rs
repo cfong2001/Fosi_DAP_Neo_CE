@@ -17,11 +17,11 @@ const PAGES: [(&str, &str); 7] = [
     ("player", "focus off\nplay 0\npress ok"),
     (
         "lyrics",
-        "focus off\nlrc 0 ember.lrc\nlyrics on\nplay 0\npress ok",
+        "focus off\nlrc 0 ember.lrc\nplay 0\npress ok\npress power",
     ),
     (
         "lock",
-        "play 1\nspectrum 255 200 150 100 50 25 12 0\npress power",
+        "play 1\nspectrum 255 200 150 100 50 25 12 0\nhold power 800",
     ),
 ];
 

@@ -10,11 +10,14 @@ hold ok 800
 hold ok 800
 wheel -2
 press ok                    # Now Playing
-down ok
-hold power 800
-up ok
-shot lists_marked           # the toast, and the heart
-wait 2000
+press power
+press power                 # Add
+press volup
+press volup                 # Favourites
+shot lists_adding
+press ok
+shot lists_marked           # the panel flashes
+hold ok 500                 # Play
 shot lists_heart
 hold ok 800
 wheel 2
@@ -22,21 +25,27 @@ press ok
 wheel 1
 press ok                    # Recently added
 wheel 1
-down ok
-hold power 800
-up ok
+press power                 # Find, a screenful a detent here
+press power                 # Add
+press ok                    # Favourites, as last chosen
 shot lists_recent
-wait 2000
+hold ok 500
 hold ok 800
 shot lists_count
 wheel -1
 press ok
 shot lists_favourites
-down ok                     # and off again
-hold power 800
-up ok
+press power
+press power
+press ok                    # and off again: Favourites opened is the destination
+wait 500
 shot lists_unmarked
 marks off
-wait 2000
+hold ok 500
 hold ok 800
-shot lists_no_room
+hold ok 800
+wheel -2
+press ok                    # Now Playing
+press power
+press power
+shot lists_no_room          # a card that keeps none: only the queue's two

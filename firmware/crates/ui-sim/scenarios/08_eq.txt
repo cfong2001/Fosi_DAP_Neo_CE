@@ -13,7 +13,8 @@ wait 150                    # the wheel rests: Bass boost plays
 wheel 16                    # past the built-ins, the card's own curve
 shot eq_list_card
 wheel -12                   # Vocal
-press ok                    # plays it and goes back
+press ok                    # plays it; the list stays
+press back
 shot eq_settings_vocal
 press ok                    # the list opens on what plays
 wheel 20                    # the last row
@@ -40,10 +41,8 @@ press ok
 wheel -2                    # fixed, 1 dB under Auto
 shot eq_preamp_fixed
 press ok
-down ok                     # OK with Power: flat, to compare
-down power
-up power
-up ok
+wheel 2                     # Compare with EQ off
+press ok
 shot eq_compare
 press back                  # the list: the edit made "Vocal edit"
 shot eq_list_custom

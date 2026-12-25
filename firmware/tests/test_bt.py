@@ -62,7 +62,7 @@ DEVICES = [
     (bytes.fromhex('112233aabb02'), b'Living room speaker'),
     (bytes.fromhex('112233aabb03'), b'Earbuds'),
 ]
-CFG = (b'neo-settings 1\nfocus off\nrepeat all\nlast /Horizons/01 Ember.flac\n'
+CFG = (b'neo-settings 1\ntaught on\nfocus off\nrepeat all\nlast /Horizons/01 Ember.flac\n'
        b'bluetooth on\nbt-device 11:22:33:AA:BB:01 Headphones\n').ljust(1024, b'\n')
 # ui-sim's settings for the card: test_ui's, with the clock, Bluetooth
 # starting with the saved device, and the queue repeating.

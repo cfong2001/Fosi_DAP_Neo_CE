@@ -8,7 +8,7 @@ This workspace builds the Rust firmware for the Fosi Audio DAP Neo and packs it 
 
 The workspace replaces module 0 of the stock V137 package, the system core's resident code, and keeps every other stock byte except the decoders, the overlays and the asset blob. It holds 21 host-testable crates, the `device` binary for core 0, ten decoder programs for core 1, and the Python tools that pack and gate the image. The design is in [DESIGN.md](DESIGN.md).
 
-Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `710b24e7dbaf9af64009779094c33f7f7b5c9bf8592f59b1a9111c5c9c00df14`, pinned in [PINS.txt](PINS.txt). `build.sh` writes it to `out/neo.img`, and a clean build gives the same bytes.
+Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `3c4530dcc7b5ea64ab5614793bfbe5b6b93bcac888d945467cf9e5bf7571ef13`, pinned in [PINS.txt](PINS.txt). `build.sh` writes it to `out/neo.img`, and a clean build gives the same bytes.
 
 > **Not a release.** This image has run only in emulation, never on a player. The older patch build that ran on one was different code. Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release. Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM.
 
@@ -30,16 +30,16 @@ Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `
 | Interface | Home, Music, Playlists, Settings and Now Playing in the Soft focus look, drawn in strips and sent to the panel as the rectangles that changed. Home opens with what plays, and its cover grows into Now Playing. Pages slide, the selection glides, a skip brings its cover in from the side skipped to, and Now Playing's ground melts from one cover's colours to the next at 60 frames a second. Settings, Animations stops the motion. The goldens in [`crates/ui-sim`](crates/ui-sim/goldens) show every screen. |
 | Visualizer | Focus mode and the lock screen show the spectrum of the sound in 24 bars, worked out from the samples on their way to the DAC. Settings, Visualizer switches it off. |
 | Covers | The cover is read from the tags and decoded once per track, in slices while the frames go on. A cover that took 300 ms or more to decode is kept in `/NEOCE.IDX`, up to 12 of them, and shows in about 22 ms the next time. Baseline and progressive JPEG show, from the tags of every format, Ogg Vorbis and Opus included; PNG covers show the no-art tile. |
-| Lyrics | A `.lrc` file beside the track, else the tags (ID3v2 `USLT` or `SYLT`, FLAC `LYRICS` or `UNSYNCEDLYRICS`, MP4 `©lyr`), replace the cover when lyrics are on. The line playing sits in the middle and each new line scrolls in over 300 ms. Limits: 64 KiB of text, 512 lines, 255 bytes a line. |
+| Lyrics | A `.lrc` file beside the track, else the tags (ID3v2 `USLT` or `SYLT`, FLAC `LYRICS` or `UNSYNCEDLYRICS`, MP4 `©lyr`), replace the cover in Find on Now Playing. The line playing sits in the middle and each new line scrolls in over 300 ms. Limits: 64 KiB of text, 512 lines, 255 bytes a line. |
 | Artists, albums, songs, genres | Songs of one album name in one folder are one album, whoever sings them. Music opens on Artists, Albums, Songs, Genres, Folders and Shuffle all. Songs is every track by its title. Songs, playlists and Up next name the artist under each title. Albums show as a grid of their covers, three to a row, with the name and artist of the one selected. A cover is made the first time its album is on screen and kept in `/NEOCE.IDX`. An album is a name and an album artist; without that tag, tracks by several artists show as an album for each. |
 | Library | Natural order, so `Disc 2` comes before `Disc 10`. RAM keeps 2 bytes a track. A changed card rebuilds its index in slices while the interface runs. |
-| Automatic lists | Playlists opens with Favourites, Recently added and Most played. OK and Power held 0.7 s mark or unmark a track, on Now Playing or on a list, and a heart grows over the cover. A track counts as played at half its length or 4 minutes. The marks are kept by path in `/NEOCE.IDX`, so a rescan keeps them and a renamed file or folder loses them. |
-| Playlists made on the player | Playlists, New playlist starts a list, and so does OK held with a tap of Power on a list of songs or albums. The same keys on its name in Playlists add to it again, and they end the adding. The list stands under what you browse. OK puts in the song or the whole album selected, or takes it out. Vol+ and Vol- go to another of the eight lists, each known by its colour, and OK held with Vol+ opens an album. A list holds 504 songs in the order you put them in, in `/NEOCE.IDX`, and a rescan keeps it. OK held with Vol- pressed twice on its name deletes it, and so does taking out its last song. |
-| Settings file | `/NEOCE.CFG` holds the headphones' volume and the Bluetooth volume, EQ gains and presets, ReplayGain, scope, shuffle, repeat, `jack-pause`, the last track and frame, a queue of up to 32 tracks, backgrounds, lyrics, animations, visualizer, DAC filter, brightness and the screen-off, power-off and Bluetooth auto-off times. The format is in [`crates/playback/src/settings.rs`](crates/playback/src/settings.rs). The image writes it 3 s after a change and before it switches off. |
+| Automatic lists | Playlists opens with Favourites, Recently added and Most played. Add, turned to Favourites, marks or unmarks a track. A track counts as played at half its length or 4 minutes. The marks are kept by path in `/NEOCE.IDX`, so a rescan keeps them and a renamed file or folder loses them. |
+| Playlists made on the player | Add, turned to New playlist, starts a list. The list is one of eight, each known by its colour. Add stands under what you browse: OK puts in the song or the whole album selected, or takes it out. Opening a list and tapping Power twice for Add takes songs out of it. A list holds 504 songs in the order you put them in, in `/NEOCE.IDX`, and a rescan keeps it. Its last row, pressed twice, deletes it, and so does taking out its last song. The keys are in [How you use it](../README.md#how-you-use-it). |
+| Settings file | `/NEOCE.CFG` holds the headphones' volume and the Bluetooth volume, EQ gains and presets, ReplayGain, scope, shuffle, repeat, `jack-pause`, the last track and frame, a queue of up to 32 tracks, backgrounds, animations, visualizer, whether Power has been found, DAC filter, brightness and the screen-off, power-off and Bluetooth auto-off times. The format is in [`crates/playback/src/settings.rs`](crates/playback/src/settings.rs). The image writes it 3 s after a change and before it switches off. |
 | Equalizer | Settings, Equalizer lists Off, 16 built-in curves, your presets, "Card EQ" and "Edit current" under a graph of the realised curve. The row plays once the wheel has rested 100 ms, crossfaded in. The editor offers Tone (5 bands) or all 31 Bands, moves 0.5 dB a detent, and sets the preamp. |
 | Crossfeed | Settings, Crossfeed: Off, Light, Medium or Strong. Each ear hears the other channel's low frequencies 9.5, 6 or 4.5 dB under its own. Mono and the middle of the mix do not change. |
 | Output | The limiter and the dither sit after the EQ on core 1. With the EQ, crossfeed, ReplayGain and preamp off, the output is the decoded PCM bit for bit. A pause fades out and a resume fades in over 40 ms; a skip fades out over 20 ms. |
-| Keys | The wheel moves lists and sets the volume. OK opens, pauses and resumes. Vol+ and Vol- step the volume, and held for 0.35 s they skip. OK held for 0.45 s goes back, and held on for a second it goes to Now Playing, or from Now Playing to Home. Power takes longer, since a slip there costs more: a tap closes the player or opens it, held for 0.7 s and let go it switches Bluetooth while the player is open, and held for 2 s it switches the player off and leaves Bluetooth as it was. The first key after the battery falls to 15% and to 5% shows "Battery low". The player also closes when the screen goes dark. Closed, OK still pauses and Vol+ and Vol- set the volume and skip, from a pocket and without a look, while the wheel and every other key do nothing. Bluetooth headphones have a volume of their own. OK held is a shift. On a list, the wheel jumps by initial, Vol+ plays the track or the album next and Vol- queues it. On Now Playing, Vol+ and Vol- seek 10 s, 30 s from the fourth press in a row and 60 s from the ninth, the wheel turned right opens Up next and turned left the album the track is on, and Power flips lyrics and cover. OK and Power held 0.7 s mark a favourite. Settings, Shortcuts lists the keys on the player itself. [`crates/ui/src/input.rs`](crates/ui/src/input.rs) holds the map. |
+| Keys | The modes and keys are in [How you use it](../README.md#how-you-use-it). A key held counts after 0.35 s for Vol+ and Vol-, which then skip, and after 0.45 s for OK, which then goes back. Held on for a second, OK goes to Now Playing, or from Now Playing to Home. Power takes longer, since a slip there costs more: held for 0.7 s and let go it locks, and held for 2 s it switches the player off. The first key after the battery falls to 15% and to 5% shows "Battery low". The player also locks when the screen goes dark. Locked, OK still pauses and Vol+ and Vol- set the volume and skip, while the wheel does nothing. Bluetooth headphones have a volume of their own. Its switch is under Settings, Bluetooth. [`crates/ui/src/input.rs`](crates/ui/src/input.rs) holds the map. |
 | Power | The screen darkens after the Power Profile's idle time. A 2 s hold of Power mutes, powers the DAC down, holds core 1 in reset and switches off on release. At 3.35 V or less for 10 s off USB it saves its place and switches off. Settings, Sleep timer does the same after 15 to 90 minutes. |
 | Bluetooth | Settings, Bluetooth scans, pairs and connects. The player reconnects to the saved headphones, their keys pause and skip, and the wired output is silent while they are linked. It switches off after 5 minutes without a link. |
 | Clock | The clock chip sets the status bar's time at boot. Settings, Clock sets the date, the time and 12 or 24-hour time. |
@@ -132,10 +132,10 @@ Limits: the controller runs at full speed in DAC mode. The high-speed descriptor
    - Does a 2-second hold of the power key stop the sound, darken the screen, and turn the player off on release?
    - Does the screen match the simulator's goldens in `crates/ui-sim/goldens/`: the rounded cards, Home's tiles, the cover shadow, the wave line? Are the edges smooth, with no stray pixels or tearing?
    - Do pages slide and the selection glide without tearing or stutter, and does the ground change smoothly at a new cover? Is any banding visible in Now Playing's gradient? Do the bars in focus mode and on the lock screen move with the music?
-   - With the screen dark, does Vol+ or Vol- change the volume and light the screen? Does OK held with Vol+ seek on Now Playing? Does the sleep timer switch the player off?
+   - With the screen dark, does Vol+ or Vol- change the volume and light the screen? Does Find on Now Playing seek with the wheel? Does the sleep timer switch the player off?
    - Under Settings, Equalizer: does the graph follow the wheel, and does each preset sound as its name says? With the EQ on, at 96 kHz, is there any dropout?
    - Under Settings, Crossfeed: does an old stereo mix with instruments hard left and right sit closer to the middle on headphones at Strong? Do pause and resume fade without a click?
-   - Do a `.lrc` file's lyrics scroll in time on Now Playing (OK held with Power)? Does OK held with the wheel turned left on Now Playing open the album of the track? Does Up next (OK held with the wheel turned right) show the queued tracks and then the rest, play the one you press OK on, and take a queued one out with OK held and Vol-?
+   - Do a `.lrc` file's lyrics scroll in time in Find on Now Playing? Does About open the album of the track? Does Up next show the queued tracks and then the rest, play the one you press OK on, and take a queued one out in Add?
    - Switch off and on: does it resume the same track at the same place, with the same volume, EQ and queue? Is `/NEOCE.CFG` on the card readable afterwards, and does a PC's disk check find no errors?
    - Does a progressive JPEG cover show? Do the covers of your Ogg Vorbis and Opus files, on Now Playing and in the album grid?
    - Under Music, are your artists, albums and genres right? How long does a screen of nine covers take the first time, and is it at once the second time? Does the grid scroll without stutter while a track plays?
@@ -182,6 +182,8 @@ A connected Bluetooth link holds the DAC in reset, so the DAC line shows "Held f
 | `PINS.txt` | The image hashes a build must reproduce |
 
 The fixture generators in `crates/eq/tools`, `crates/playlist/tools` and `crates/theater/tools` read the earlier binary-patch tree, which is no longer in the repository. It is at commit `a790264` on `dev`. The committed fixtures stay valid without it.
+| [fuzz](fuzz/fuzz_targets) | 6 targets: covers, file systems, lyrics, paths, probe and tags | `cargo fuzz run` |
+| [stock fixtures](crates/hal/tests/stock) | The Rust drivers replay the recorded stock routines register access for register access | `cargo test` |
 
 ## Build and test
 
@@ -215,12 +217,54 @@ cargo run -p neo-ui-sim -- --check
 
 `build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree. `./build.sh --shelf` builds the image of `release/shelf` into `out/shelf.img`, and `./build.sh --test-119hz` the one of `release/test-119hz` into `out/test-119hz.img`. Their pins move with them the same way.
 
+## How it works
+
+CE is written in Rust from the register level up. The player's chip has two processor cores: core 0 is the system core, which runs CE itself, and core 1 decodes the music. A module is one numbered part of the update file.
+
+The firmware replaces module 0 of the stock V137 update package, the code that runs on the Neo's system core. It reuses the stock boot chain, the stock installer and stock's contract for the decoder core. Every byte outside modules 0, 39, 61 and 71 to 80 equals the stock image, and a gate checks that on every build.
+
+Ten decoder programs in C run on core 1. Core 0 runs the library, the interface, the EQ, Bluetooth, the clock, the USB disk mode and the power logic, in Rust. Core 0 runs at 205.7 MHz and core 1 at 480 MHz while a lossless file plays, and both fall to 96 MHz under light load. 42 routines of stock V137 are recorded under emulation, and the Rust drivers replay each one register access for register access.
+
+## The Rust port
+
+CE began as a set of byte patches on the stock V137 image. That build is retired. The Rust port replaces stock's system-core code with new code written from the register level up, so every feature is source you can read, test and change. The old patch build stays in commit [a790264](https://github.com/cfong2001/Fosi_DAP_Neo_CE/commit/a790264).
+
+Rust gives the port bounds-checked memory and no heap. The device binary is `no_std` and uses no crates from crates.io. All 21 crates build and test on a PC, so most of the firmware runs under `cargo test` before it reaches the emulator.
+
+## Parts
+
+| Part | What it holds | Where |
+| --- | --- | --- |
+| Module 0 | The system core's firmware: drivers, library, interface, player | [`firmware/device`](device), [`firmware/crates`](crates) |
+| Decoder programs | 10 programs for core 1, in modules 71 to 80, with the shared EQ, gain and limiter | [`firmware/core1`](core1) |
+| Overlays | 15 overlays run from RAM: player, update, EQ, lyrics, cover, USB, power, setup, browse, library, order, finish, save, boot and the USB chooser | [overlays](DESIGN.md#overlays) |
+| Interface assets | Fonts, icons and masks in an asset blob in module 61 | [`firmware/crates/ui-assets`](crates/ui-assets) |
+| Packer and gates | `pack.py`, `flash_gate.py`, `ram_map.py`, `overlay_link.py` | [`firmware/tools`](tools) |
+| Build inputs | The stock V137 image and the reverse-engineering notes the code cites | [`firmware/ref`](ref) |
+
+## Libraries
+
+Core 1's decoders vendor these libraries. Each is pinned to a commit, with its licence, in `firmware/core1/codecs/<name>/UPSTREAM`.
+
+| Library | Decodes | Licence |
+| --- | --- | --- |
+| [FAAD2](https://github.com/knik0/faad2) | AAC and HE-AAC | GPL-2.0-or-later |
+| [libmad](https://codeberg.org/tenacityteam/libmad) 0.16.5 | MP3 | GPL-2.0-or-later |
+| [Tremor](https://gitlab.xiph.org/xiph/tremor) | Ogg Vorbis | BSD-3-Clause |
+| [libopus](https://github.com/xiph/opus) | Opus | BSD-3-Clause |
+| [Apple ALAC](https://github.com/macosforge/alac) | ALAC | Apache-2.0 |
+| libdemac, from [Rockbox](https://github.com/Rockbox/rockbox) | APE | GPL-2.0-or-later |
+| libwma, from [Rockbox](https://github.com/Rockbox/rockbox) | WMA | LGPL-2.0-or-later and others, by each file's header |
+
+The project wrote its own FLAC, DSD and WAV decoders and its own MP4 and Ogg readers. The interface uses the [Barlow](https://github.com/jpt/barlow) typeface under the SIL Open Font License. On the PC, the interface simulator uses [`miniz_oxide`](https://crates.io/crates/miniz_oxide) to write PNGs, the core 1 host tests use the `unicorn-engine` crate 2.1.3, and the emulation suites use [Unicorn](https://www.unicorn-engine.org) 2.1.4, [Capstone](https://www.capstone-engine.org) 5.0.7 and pytest.
+
 ## Documentation
 
 | To | Read |
 | --- | --- |
 | Understand the boot contract, clocks, power and RAM | [DESIGN.md](DESIGN.md) |
 | Add a decoder | [core1/PORTING.md](core1/PORTING.md), [core1/ABI.md](core1/ABI.md) |
+| See the earlier binary-patch build | Commit [a790264](https://github.com/cfong2001/Fosi_DAP_Neo_CE/commit/a790264) on `dev`, before the cleanup |
 | Check a hardware fact the code cites | [ref/analysis](ref/analysis) |
 | Recover a unit with Rockusb | [ref/FLASH_REVIEW.md](ref/FLASH_REVIEW.md) |
 | Read the pinned toolchain and image hash | [rust-toolchain.toml](rust-toolchain.toml), [PINS.txt](PINS.txt) |

@@ -19,7 +19,7 @@ use neo_hal_regs::Bus;
 use crate::board::CARD_DETECT;
 use crate::clock::MicroDelay;
 use crate::gpio::{self, Level};
-use crate::mmc::{self, Error, Slot, Source};
+use crate::mmc::{self, Error, Slot};
 
 pub const BLOCK: usize = 512;
 
@@ -154,13 +154,13 @@ impl SdCard {
     /// registration (0x03054274) and probe (0x030542e0). Unlike stock, an
     /// empty slot is refused before the card is powered, rather than after
     /// stock's whole command sequence times out.
-    pub fn open(bus: &mut impl MicroDelay, source: Source) -> Result<Self, Error> {
+    pub fn open(bus: &mut impl MicroDelay) -> Result<Self, Error> {
         mmc::init(bus, Slot::Card)?;
         if !present(bus) {
             mmc::park(bus, Slot::Card)?;
             return Err(Error::NoCard);
         }
-        identify(bus, Slot::Card, source).map(Self)
+        identify(bus, Slot::Card).map(Self)
     }
 
     /// Powers the card off, as stock's removal (0x030542a2) does.
@@ -213,27 +213,27 @@ impl Internal {
     /// Brings up drive 1 with its 8-bit bus and identifies the eMMC: the
     /// registration and card init in stock's device 3 init (0x0305ebe4),
     /// without its ID block scan.
-    pub fn open(bus: &mut impl MicroDelay, source: Source) -> Result<Self, Error> {
+    pub fn open(bus: &mut impl MicroDelay) -> Result<Self, Error> {
         mmc::init(bus, Slot::Internal)?;
-        identify(bus, Slot::Internal, source).map(Self)
+        identify(bus, Slot::Internal).map(Self)
     }
 }
 
 /// Stock's card init (0x0305e9fa): power, 1-bit bus at 400 kHz, CMD0, and
 /// the CMD8, CMD5 and CMD55 probes that pick the SD or MMC path. A failure
 /// powers the card off again.
-fn identify(bus: &mut impl MicroDelay, slot: Slot, source: Source) -> Result<Card, Error> {
+fn identify(bus: &mut impl MicroDelay, slot: Slot) -> Result<Card, Error> {
     mmc::power(bus, slot, true);
-    let card = start(bus, slot, source);
+    let card = start(bus, slot);
     if card.is_err() {
         mmc::power(bus, slot, false);
     }
     card
 }
 
-fn start(bus: &mut impl MicroDelay, slot: Slot, source: Source) -> Result<Card, Error> {
+fn start(bus: &mut impl MicroDelay, slot: Slot) -> Result<Card, Error> {
     mmc::set_width(bus, slot, 1);
-    mmc::set_clock(bus, slot, source, 400)?;
+    mmc::set_clock(bus, slot, 400)?;
     bus.delay_us(100);
     mmc::command(bus, slot, mmc::GO_IDLE, 0)?;
     bus.delay_us(100);
@@ -250,11 +250,11 @@ fn start(bus: &mut impl MicroDelay, slot: Slot, source: Source) -> Result<Card, 
         Err(error) => return Err(error),
     }
     if version2 {
-        return sd(bus, slot, source, true);
+        return sd(bus, slot, true);
     }
     match mmc::command(bus, slot, mmc::APP_CMD, 0) {
-        Ok(_) => sd(bus, slot, source, false),
-        Err(Error::Timeout) => mmc_device(bus, slot, source),
+        Ok(_) => sd(bus, slot, false),
+        Err(Error::Timeout) => mmc_device(bus, slot),
         Err(error) => Err(error),
     }
 }
@@ -294,12 +294,7 @@ fn tran_speed_khz(csd: &[u32; 4]) -> u32 {
 }
 
 /// SD identification (stock 0x0305f200).
-fn sd(
-    bus: &mut impl MicroDelay,
-    slot: Slot,
-    source: Source,
-    version2: bool,
-) -> Result<Card, Error> {
+fn sd(bus: &mut impl MicroDelay, slot: Slot, version2: bool) -> Result<Card, Error> {
     let argument = if version2 { SD_OCR_V2 } else { SD_OCR_V1 };
     let mut ready = None;
     for _ in 0..SD_OCR_TRIES {
@@ -325,7 +320,7 @@ fn sd(
         blocks: csd_blocks(&csd),
         block_addressed: version2 && ocr & OCR_CAPACITY != 0,
         width: 1,
-        khz: mmc::set_clock(bus, slot, source, khz)?,
+        khz: mmc::set_clock(bus, slot, khz)?,
         high_speed: false,
     };
     mmc::command(bus, slot, mmc::SELECT, card.rca_argument())?;
@@ -336,13 +331,13 @@ fn sd(
     if status & STATUS_LOCKED != 0 {
         return Err(Error::Locked);
     }
-    sd_bus(bus, &mut card, source);
+    sd_bus(bus, &mut card);
     Ok(card)
 }
 
 /// The 4-bit bus and high speed (stock 0x0305f566). Each step that fails
 /// leaves the card as it was: a narrower or slower card still reads.
-fn sd_bus(bus: &mut impl Bus, card: &mut Card, source: Source) {
+fn sd_bus(bus: &mut impl Bus, card: &mut Card) {
     let slot = card.slot;
     let app = |bus: &mut _| mmc::command(bus, slot, mmc::APP_CMD, card.rca_argument()).is_ok();
     let mut scr = [0u8; 8];
@@ -368,7 +363,7 @@ fn sd_bus(bus: &mut impl Bus, card: &mut Card, source: Source) {
     }
     if sd_switch(bus, slot, false)
         && sd_switch(bus, slot, true)
-        && let Ok(khz) = mmc::set_clock(bus, slot, source, SD_HIGH_SPEED_KHZ)
+        && let Ok(khz) = mmc::set_clock(bus, slot, SD_HIGH_SPEED_KHZ)
     {
         card.khz = khz;
         card.high_speed = true;
@@ -407,7 +402,7 @@ fn sd_switch(bus: &mut impl Bus, slot: Slot, set: bool) -> bool {
 }
 
 /// MMC identification (stock 0x0305ed20).
-fn mmc_device(bus: &mut impl MicroDelay, slot: Slot, source: Source) -> Result<Card, Error> {
+fn mmc_device(bus: &mut impl MicroDelay, slot: Slot) -> Result<Card, Error> {
     let mut ready = None;
     for _ in 0..MMC_OCR_TRIES {
         let [ocr, ..] = mmc::command(bus, slot, mmc::MMC_SEND_OP_COND, MMC_OCR)?;
@@ -430,7 +425,7 @@ fn mmc_device(bus: &mut impl MicroDelay, slot: Slot, source: Source) -> Result<C
         blocks: csd_blocks(&csd),
         block_addressed: ocr & OCR_CAPACITY != 0,
         width: 1,
-        khz: mmc::set_clock(bus, slot, source, tran_speed_khz(&csd))?,
+        khz: mmc::set_clock(bus, slot, tran_speed_khz(&csd))?,
         high_speed: false,
     };
     mmc::command(bus, slot, mmc::SELECT, rca)?;
@@ -455,7 +450,7 @@ fn mmc_device(bus: &mut impl MicroDelay, slot: Slot, source: Source) -> Result<C
     if card_type & 3 != 0 && mmc_switch(bus, slot, 185, 1) {
         // Stock asks 48 MHz of a 26 MHz-only device; this keeps to 26.
         let khz = MMC_HIGH_SPEED_KHZ[usize::from(card_type & 2 != 0)];
-        if let Ok(khz) = mmc::set_clock(bus, slot, source, khz) {
+        if let Ok(khz) = mmc::set_clock(bus, slot, khz) {
             card.khz = khz;
             card.high_speed = true;
         }

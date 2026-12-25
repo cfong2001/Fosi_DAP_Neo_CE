@@ -90,10 +90,12 @@ def tool(name):
     return found
 
 
-def link(work, source, overlays_ld, name):
-    obj = work / 'a.o'
-    (work / 'a.s').write_text(source)
-    subprocess.run([tool('as'), '-mcpu=cortex-m3', str(work / 'a.s'), '-o', str(obj)], check=True)
+def link(work, source, overlays_ld, name, library=''):
+    objects = []
+    for file, text in (('a', source), ('compiler_builtins', '.syntax unified\n.thumb\n' + library)):
+        (work / f'{file}.s').write_text(text)
+        objects.append(str(work / f'{file}.o'))
+        subprocess.run([tool('as'), '-mcpu=cortex-m3', str(work / f'{file}.s'), '-o', objects[-1]], check=True)
     ldir = work / name
     ldir.mkdir(exist_ok=True)
     (ldir / 'overlays.ld').write_text(overlays_ld)
@@ -101,7 +103,7 @@ def link(work, source, overlays_ld, name):
     elf, mapfile = ldir / 'a.elf', ldir / 'a.map'
     subprocess.run([tool('lld'), '-flavor', 'gnu', '-L', str(ldir), '-L', str(work), '-T', 'mini.ld',
                     '--emit-relocs', f'-Map={mapfile}', '--gc-sections', '--no-check-sections',
-                    '-e', 'reset', str(obj), '-o', str(elf)], check=True)
+                    '-e', 'reset', *objects, '-o', str(elf)], check=True)
     return ol.Graph(elf.read_bytes(), mapfile.read_text())
 
 
@@ -118,6 +120,34 @@ def test_overlay_takes_what_only_its_table_reaches(tmp_path):
     assert 0 < sizes['a'] < 64
     names = [n.name for n in final.sections['.code']]
     assert '.text.helper' in names and '.text.a_inner' not in names
+
+
+def test_a_name_the_compilers_library_has_too_still_moves(tmp_path):
+    # Both number their outlined functions from 0. The overlay's goes with
+    # its table and its constant; the library's, which module 0 runs, stays.
+    source = COMMON.replace('a_inner', 'OUTLINED_FUNCTION_0').replace('    b reset\n', '    bl divide\n    b reset\n', 1)
+    library = '''
+.section .text.divide,"ax"
+.global divide
+.thumb_func
+divide:
+    bl outlined
+    bx lr
+.section .text.OUTLINED_FUNCTION_0,"ax"
+.thumb_func
+outlined:
+    bx lr
+'''
+    graph = link(tmp_path, source, GRAPH, 'graph', library)
+    planned = ol.plan(graph)
+    assert planned == {'a': ['.overlay.a', '.text.a_entry', '.text.OUTLINED_FUNCTION_0', '.rodata.a_data']}
+    script = ol.linker_script(planned, ol.twice(graph))
+    final = link(tmp_path, source, script, 'final', library)
+    (tmp_path / 'plan.ld').write_text(script)
+    assert ol.read_plan(tmp_path / 'plan.ld') == planned
+    ol.check(final, planned)
+    [stays] = [n for n in final.sections['.code'] if n.name == '.text.OUTLINED_FUNCTION_0']
+    assert ol.built_in(stays)
 
 
 def test_code_two_overlays_share_stays_in_module_0(tmp_path):

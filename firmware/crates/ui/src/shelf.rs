@@ -16,7 +16,7 @@ use crate::screens::{
 };
 use crate::state::{AppState, Grid, Record, Sleeve, Small, Spot};
 use crate::text::{Face, Fonts};
-use crate::ui::{Screen, Ui};
+use crate::ui::{Mode, Screen, Ui};
 
 /// The cover's side, a spine's width and height, and the gap between.
 const COVER: i32 = 144;
@@ -115,9 +115,15 @@ pub fn draw<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, covers: Gr
     let running = ((behind.abs() - 256) / 4).clamp(0, 256);
     // Coming back from an album: its neighbours close in, its cover opens.
     let shut = ui.shutting(now);
+    // Find closes it to spines, so more albums stand under the wheel.
+    let find = ui.mode() == Mode::Find;
     let line = Line {
         at,
-        cover: COVER + (RUNNING - COVER) * running / 256,
+        cover: if find {
+            SPINE
+        } else {
+            COVER + (RUNNING - COVER) * running / 256
+        },
     };
     let sleeve = |i: i32| covers.0.sleeve(i as usize);
     let spot = |i: i32| covers.0.spot(i as usize);
@@ -178,6 +184,11 @@ pub fn draw<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, covers: Gr
                 Overflow::Clip,
             );
         }
+        if find && starts(i).is_some() {
+            // A divider card stands where the letter changes.
+            let card = Rect::new(left as i16 - 5, MIDDLE - 78, 2, 134);
+            scene.push(card, Paint::Fill(p.dim));
+        }
     };
     // The point between the two albums in the middle that is `part` of the
     // way from one's middle to the next's stands at the screen's.
@@ -213,6 +224,24 @@ pub fn draw<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, covers: Gr
         label(scene, 236, Label::Str(entry.label()), Face::Body, p.fg);
         let artist = entry.sub.unwrap_or("");
         label(scene, 260, Label::Str(artist), Face::Body, p.dim);
+    }
+    let line = if find {
+        Some(crate::screens::FINDING)
+    } else {
+        ui.teaches(now, state)
+    };
+    if let Some(line) = line {
+        let small = Face::Small;
+        let l = Label::Str(line);
+        text(
+            scene,
+            Rect::new(PAD, 281, WIDTH - 2 * PAD, 15),
+            l,
+            small,
+            p.dim,
+            Align::Left,
+            Overflow::Clip,
+        );
     }
     // How far along the shelf this is.
     let track = Rect::new(PAD, 299, WIDTH - 2 * PAD, 2);
@@ -288,7 +317,7 @@ fn album<'a>(
 const RECORD: Rect = Rect::new(PAD, 36, 80, 80);
 /// The same in the grid's image, whose covers are 72 px, under the header.
 const TILE: Rect = Rect::new(PAD - 2, 48, 72, 72);
-const TRACKS: i16 = 128;
+pub(crate) const TRACKS: i16 = 128;
 pub const TRACK_ROWS: u16 = 5;
 
 pub fn record<'a>(
@@ -316,10 +345,18 @@ pub fn record<'a>(
         p
     };
     scene.push(Rect::new(0, 0, WIDTH, HEIGHT), Paint::Fill(p.bg));
+    let find = ui.mode() == Mode::Find;
     if shelf {
         status_icons(scene, state, 8, p.fg, p.bg);
+        // No header here: Find's name stands in the corner.
+        if find {
+            let at = Rect::new(PAD, 8, 64, 20);
+            let (l, face, over) = (Label::Str(crate::screens::FIND), Face::Body, Overflow::Clip);
+            text(scene, at, l, face, p.fg, Align::Left, over);
+        }
     } else {
-        header(scene, state, "Album", p);
+        let title = if find { crate::screens::FIND } else { "Album" };
+        header(scene, state, title, p);
     }
     let plays = state
         .playing
@@ -330,7 +367,7 @@ pub fn record<'a>(
     let ctx = ListCtx {
         // The tracks come up from below as the cover makes room.
         top_y: TRACKS + (opening * 192 / 256) as i16,
-        rows: TRACK_ROWS,
+        rows: TRACK_ROWS - u16::from(ui.teaches(now, state).is_some()),
         len: library.len,
         first: level.top,
         cursor: level.cursor,

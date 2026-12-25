@@ -149,11 +149,9 @@ def pack(template, elf, programs=None, assets=None):
             ui_assets.pack_into(out, stock, assets)
         except ui_assets.Bad as err:
             raise Refused(str(err)) from None
-    overlay_blob = None
     if linked:
         try:
-            overlay_blob = overlays.build(linked, code)
-            overlays.pack_into(out, stock, overlay_blob, code)
+            overlays.pack_into(out, stock, linked, code)
         except overlays.Bad as err:
             raise Refused(str(err)) from None
     mirror = stock.u32(MIRROR_POINTER)
@@ -167,7 +165,7 @@ def pack(template, elf, programs=None, assets=None):
         allowed += [core1_programs.stock_region(stock), core1_programs.RECORDS]
     if assets is not None:
         allowed.append(ui_assets.region(stock))
-    if overlay_blob is not None:
+    if linked:
         allowed.append(overlays.region(stock))
     masked = bytearray(out)
     for start, end in allowed:
@@ -180,10 +178,11 @@ def pack(template, elf, programs=None, assets=None):
         raise AssertionError('rknano_image rejects the packed image')
     if programs is not None:
         core1_programs.check_packed(stock, Image(image))
+    far = ()
+    if linked:
+        far = overlays.check_packed(stock, Image(image))['far']
     if assets is not None:
-        ui_assets.check_packed(stock, Image(image))
-    if overlay_blob is not None:
-        overlays.check_packed(stock, Image(image))
+        ui_assets.check_packed(stock, Image(image), far)
     return image, len(code), bss_addr, bss_len, placed, linked
 
 

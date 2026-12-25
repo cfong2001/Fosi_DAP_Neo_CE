@@ -2,31 +2,20 @@
 //!
 //! The Neo has OK, Power, Vol+ and Vol− and the wheel; `Back`, `Play`,
 //! `Prev` and `Next` are for the simulator and any later device. So every
-//! screen works with the Neo's keys alone (`crate::ui`): holding OK goes
-//! back (and on Home's Now Playing row opens the track info), OK on Now
-//! Playing pauses and resumes, holding Vol+ or Vol− skips, a tap steps the
-//! volume, and Power closes the player and opens it (held and let go, it
-//! switches Bluetooth; held on, it switches off).
+//! screen works with the Neo's keys alone (`crate::ui`): the wheel moves,
+//! OK acts, holding OK goes back, a tap of Vol+ or Vol− steps the volume
+//! and holding one skips. Power tapped steps to the screen's next mode;
+//! held and let go it locks; held on it switches off. No two keys together
+//! mean anything.
 //!
-//! A button reports a short press when it is released before
-//! [`LONG_PRESS_MS`], or a long press the moment it has been held that
-//! long (its release is then silent). Power alone reports its long press
-//! when it is let go, and nothing once it has switched off
-//! ([`POWER_OFF_MS`]), so switching off does only that. With Power in it the hold is
-//! [`POWER_PRESS_MS`], since what it does costs more to undo: Power alone,
-//! Power with OK, and a key pressed while Power is down. Wheel steps pass
-//! straight through.
-//!
-//! OK held is also a shift, until its long press fires: the wheel turned
-//! then gives [`Input::Letter`] (the jump by letter), and Vol+ or Vol-
-//! pressed then gives [`Input::WithOk`] (play next, add to queue), and so
-//! does Power let go of again (on Now Playing, the lyrics or the cover).
-//! Power held down with OK gives [`Input::HoldWithOk`] (a favourite). Each
-//! makes OK's release silent and keeps its long press from firing, so OK
-//! alone, the wheel alone and the volume keys alone mean what they did.
+//! A button reports a short press when it is released before its long
+//! press, or a long press the moment it has been held that long (its
+//! release is then silent). Power alone reports its long press when it is
+//! let go, and nothing once it has switched off ([`POWER_OFF_MS`]), so
+//! switching off does only that. Wheel steps pass straight through.
 //!
 //! [`Gestures::wheel_speed`] tells how fast the wheel turned for the last
-//! [`Input::Wheel`] or [`Input::Letter`], from the time between detents,
+//! [`Input::Wheel`], from the time between detents,
 //! so a screen can step further when it spins. [`Input`] itself is as it
 //! was, so screens that ignore the speed stay exact. A list steps a page a
 //! detent with [`list_steps`] (only lists of over [`LONG_LIST`] rows, so a
@@ -56,12 +45,11 @@
 
 /// Hold time that makes a press long.
 pub const LONG_PRESS_MS: u32 = 350;
-/// OK's, which is also the time a wheel turn or a second key has to come
-/// in while it is held.
+/// OK's, longer, as a click of the wheel's centre should not go back.
 pub const OK_PRESS_MS: u32 = 450;
 /// OK held this long goes on, from back to the player ([`Input::Far`]).
 pub const FAR_PRESS_MS: u32 = 1000;
-/// The same for Power, and for a press that has Power in it.
+/// Power's, longer, as what it does costs more to undo.
 pub const POWER_PRESS_MS: u32 = 700;
 /// Power held this long switches the player off (`neo_hal::keys`).
 pub const POWER_OFF_MS: u32 = 2000;
@@ -130,12 +118,6 @@ pub enum Input {
     Long(Button),
     /// OK stayed down after its long press.
     Far,
-    /// The wheel turned while OK was held.
-    Letter(i8),
-    /// Vol+ or Vol- went down while OK was held, or Power was pressed.
-    WithOk(Button),
-    /// Power was held for a long press while OK was.
-    HoldWithOk,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -147,18 +129,6 @@ struct Held {
     fired: bool,
     /// OK's [`Input::Far`] may still come.
     far: bool,
-    /// OK held as a shift: the wheel or a volume key came with it.
-    chord: bool,
-    /// When Power went down under the shift, until it means something.
-    power: Option<u32>,
-}
-
-impl Held {
-    /// Power has been down under the shift for a long press.
-    fn power_held(&self, now: u32) -> bool {
-        self.power
-            .is_some_and(|since| now.wrapping_sub(since) >= POWER_PRESS_MS)
-    }
 }
 
 /// Tracks the one button being held.
@@ -178,55 +148,22 @@ impl Gestures {
             // It went back and turns now: not a hold any more.
             self.held.far = false;
         }
-        let held = &mut self.held;
-        let shift = held.button == Some(Button::Ok) && (!held.fired || held.chord);
         match raw {
-            Raw::Wheel(steps) if shift => {
-                (held.fired, held.chord) = (true, true);
-                Some(Input::Letter(steps))
-            }
             Raw::Wheel(steps) => Some(Input::Wheel(steps)),
-            Raw::Down(Button::Power) if shift => {
-                (held.fired, held.chord, held.power) = (true, true, Some(now));
-                None
-            }
-            Raw::Down(button @ (Button::VolUp | Button::VolDown)) if shift => {
-                (held.fired, held.chord) = (true, true);
-                Some(Input::WithOk(button))
-            }
             Raw::Down(button) => {
-                // The two fingers of OK and Power, Power first.
-                let power = [Some(button), held.button].contains(&Some(Button::Power));
                 self.held = Held {
                     button: Some(button),
                     since: now,
                     long: match button {
-                        _ if power => POWER_PRESS_MS,
+                        Button::Power => POWER_PRESS_MS,
                         Button::Ok => OK_PRESS_MS,
                         _ => LONG_PRESS_MS,
                     },
                     fired: false,
                     far: false,
-                    chord: false,
-                    power: None,
                 };
                 None
             }
-            // Power let go of under the shift, or OK before it.
-            Raw::Up(button @ (Button::Power | Button::Ok)) if held.power.is_some() => {
-                let long = held.power_held(now);
-                held.power = None;
-                if button == Button::Ok {
-                    self.held = Held::default();
-                }
-                Some(if long {
-                    Input::HoldWithOk
-                } else {
-                    Input::WithOk(Button::Power)
-                })
-            }
-            // A volume key let go of under the shift.
-            Raw::Up(button) if held.chord && held.button != Some(button) => None,
             Raw::Up(button) => {
                 let held = core::mem::take(&mut self.held);
                 // The times decide, not when `tick` last ran: the keys'
@@ -245,13 +182,14 @@ impl Gestures {
         }
     }
 
+    /// OK's hold was used up: it goes no further.
+    pub fn stay(&mut self) {
+        self.held.far = false;
+    }
+
     /// Call on every frame: fires the long press of a button held long enough.
     pub fn tick(&mut self, now: u32) -> Option<Input> {
         let held = &mut self.held;
-        if held.power_held(now) {
-            held.power = None;
-            return Some(Input::HoldWithOk);
-        }
         let button = held.button?;
         if held.far && now.wrapping_sub(held.since) >= FAR_PRESS_MS {
             held.far = false;
@@ -282,22 +220,5 @@ impl Gestures {
             Speed::Medium
         };
         (self.wheel_at, self.wheel_dir) = (now, dir);
-    }
-
-    /// OK is down and has been used as a shift.
-    pub fn chord(&self) -> bool {
-        self.held.chord
-    }
-
-    /// How long Power has been held under OK, until that fires.
-    pub fn power_with_ok(&self, now: u32) -> Option<u32> {
-        self.held.power.map(|since| now.wrapping_sub(since))
-    }
-
-    /// The button held and for how long, until its long press fires.
-    pub fn holding(&self, now: u32) -> Option<(Button, u32)> {
-        let held = &self.held;
-        let button = held.button?;
-        (!held.fired).then(|| (button, now.wrapping_sub(held.since)))
     }
 }
