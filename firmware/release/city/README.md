@@ -33,7 +33,7 @@ Albums, Find, Add and the player screen are as in [How you use it](../../../READ
 
 The decoder's processor helps to draw the city when it has time. It may use more battery while the city shows. No one has measured how much.
 
-`./build.sh --city` in `firmware/` builds it (`out/city.img`). Its SHA-256 is in `neo.img.sha256` and in [PINS.txt](../../PINS.txt), as `city/neo.img`. [`tests/test_city.py`](../../tests/test_city.py) runs it on the emulated player. [The city](../../DESIGN.md#the-city) in DESIGN.md says how it works and how to add to it.
+`./build.sh --city` in `firmware/` builds it (`out/city.img`). Its SHA-256 is in `neo.img.sha256` and in [PINS.txt](../../PINS.txt), as `city/neo.img`. [`tests/test_city.py`](../../tests/test_city.py) runs it on the emulated player, and [`tests/test_city_formats.py`](../../tests/test_city_formats.py) plays every format in it. [The city](../../DESIGN.md#the-city) in DESIGN.md says how it works and how to add to it.
 
 ## Going back
 
