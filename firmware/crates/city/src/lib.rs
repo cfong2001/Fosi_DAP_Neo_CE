@@ -11,7 +11,9 @@
 
 #![no_std]
 
+pub mod fly;
 pub mod land;
+pub mod plate;
 mod ride;
 
 pub use ride::{Door, FLOOR_ROWS, Ride, Scene, floors_for, height_of, row_of_floor};
@@ -434,7 +436,11 @@ impl View {
                 let z = cam.z + (at - cam.z).rem_euclid(ring) - ring / 2;
                 // Tail lights of those that go our way.
                 let ahead = (z - cam.z) * way > 0;
-                let color = if ahead { [255, 30, 24] } else { [255, 240, 200] };
+                let color = if ahead {
+                    [255, 30, 24]
+                } else {
+                    [255, 240, 200]
+                };
                 for wing in [-90, 90] {
                     put(middle + lane + wing, 170, z, 84, color, false);
                 }
@@ -453,7 +459,14 @@ impl View {
     }
 
     /// Draws the strip of rows from `top` on: the lowest strip first.
-    pub fn draw(&mut self, plan: &impl Plan, cam: &Camera, light: &Light, top: i32, out: &mut [u16]) {
+    pub fn draw(
+        &mut self,
+        plan: &impl Plan,
+        cam: &Camera,
+        light: &Light,
+        top: i32,
+        out: &mut [u16],
+    ) {
         let rows = out.len() / WIDTH;
         debug_assert!(rows <= STRIP);
         let mut run = Run {
@@ -486,7 +499,11 @@ impl View {
                 let some = y < light.words + 8;
                 for p in row {
                     let half = *p >> 1 & 0x7BEF;
-                    *p = if some { half + (half >> 1 & 0x7BEF) } else { half };
+                    *p = if some {
+                        half + (half >> 1 & 0x7BEF)
+                    } else {
+                        half
+                    };
                 }
             }
         }
@@ -513,9 +530,7 @@ impl Sky {
         let t = t * t >> 8;
         let line = D[(y & 3) as usize];
         core::array::from_fn(|x| {
-            let part = |i: usize| {
-                u32::from(self.high[i]) * (256 - t) + u32::from(self.low[i]) * t
-            };
+            let part = |i: usize| u32::from(self.high[i]) * (256 - t) + u32::from(self.low[i]) * t;
             let (r, g, b) = (part(0), part(1), part(2));
             let up = |v: u32, d: u32, bits: u32| {
                 let v = v + ((d << 8) >> (bits - 4));
@@ -674,7 +689,13 @@ impl Face<'_> {
         };
         let four = neo_core::tile::colours_of(b);
         let shift = 2 * (tx % 4);
-        core::array::from_fn(|i| lit(four[usize::from(b[4 + i]) >> shift & 3], keep, self.coat.haze))
+        core::array::from_fn(|i| {
+            lit(
+                four[usize::from(b[4 + i]) >> shift & 3],
+                keep,
+                self.coat.haze,
+            )
+        })
     }
 
     /// The colour at height `up`, for the road, which shows it broken.
@@ -695,7 +716,14 @@ impl Face<'_> {
             }
             let around = (COVER_IN - FRAME..COVER_IN + COVER + FRAME).contains(&u);
             let lit = around && up > COVER_UP - FRAME;
-            (if lit { self.coat.bright } else { self.coat.wall }, false)
+            (
+                if lit {
+                    self.coat.bright
+                } else {
+                    self.coat.wall
+                },
+                false,
+            )
         } else if (up & 255) > 200 || !(48..208).contains(&(u & 255)) {
             (self.coat.wall, false)
         } else {
@@ -855,17 +883,38 @@ impl Run<'_, '_> {
             let i = usize::from(across);
             let along = (ray.at(i, step) + eye[i] - low[i]).clamp(0, WIDE - 1);
             // Left to right as the eye has it.
-            let u = if (ray.d[1 - i] < 0) == across { along } else { WIDE - 1 - along };
-            let front = across && (stands == Stands::Left) == (ray.d[0] < 0) && stands != Stands::Among;
+            let u = if (ray.d[1 - i] < 0) == across {
+                along
+            } else {
+                WIDE - 1 - along
+            };
+            let front =
+                across && (stands == Stands::Left) == (ray.d[0] < 0) && stands != Stands::Among;
             // From above, the walls to the eye carry the covers too.
-            let tall = if a.tall < floors(9) { a.tall } else { roof(a.seed, a.tall, WIDE, along) };
+            let tall = if a.tall < floors(9) {
+                a.tall
+            } else {
+                roof(a.seed, a.tall, WIDE, along)
+            };
             let top = cam.horizon - rows(tall - cam.y, step);
-            let back = if tall < cam.y { cam.horizon - rows(tall - cam.y, leaves) } else { top };
+            let back = if tall < cam.y {
+                cam.horizon - rows(tall - cam.y, leaves)
+            } else {
+                top
+            };
             if top.min(back) >= i32::from(col.row) {
                 continue;
             }
             let kerb = if front {
-                ray.to(0, if ray.d[0] < 0 { FRONT - KERB } else { KERB - FRONT }).abs()
+                ray.to(
+                    0,
+                    if ray.d[0] < 0 {
+                        FRONT - KERB
+                    } else {
+                        KERB - FRONT
+                    },
+                )
+                .abs()
             } else {
                 0
             };
@@ -877,7 +926,11 @@ impl Run<'_, '_> {
                 back: back as i16,
                 top: top as i16,
                 foot: foot(step),
-                kerb: if front { foot((step - kerb).max(1)) } else { foot(step) },
+                kerb: if front {
+                    foot((step - kerb).max(1))
+                } else {
+                    foot(step)
+                },
             };
             return true;
         }
@@ -913,7 +966,8 @@ impl Run<'_, '_> {
         let Some((y, at, n)) = self.part(a, b) else {
             return;
         };
-        let Lot::Building(album, stands) = plan.lot(i32::from(w.spot.0), i32::from(w.spot.1)) else {
+        let Lot::Building(album, stands) = plan.lot(i32::from(w.spot.0), i32::from(w.spot.1))
+        else {
             return;
         };
         let cam = self.cam;
@@ -937,7 +991,10 @@ impl Run<'_, '_> {
             *p = f.coat.trim;
             if (0..COVER).contains(&u) && (0..COVER).contains(&v) {
                 let side = across as i32 * 4;
-                let (tx, ty) = ((u * side / COVER) as usize, (side - 1 - v * side / COVER) as usize);
+                let (tx, ty) = (
+                    (u * side / COVER) as usize,
+                    (side - 1 - v * side / COVER) as usize,
+                );
                 let b = &tile[(ty / 4 * across + tx / 4) * 8..][..8];
                 let four = neo_core::tile::colours_of(b);
                 let c = four[usize::from(b[4 + ty % 4]) >> (2 * (tx % 4)) & 3];
@@ -959,9 +1016,18 @@ impl Run<'_, '_> {
         };
         let to = self.out[at..].iter_mut().step_by(WIDTH);
         for ((p, two), k) in to.zip(&self.road[k..k + n]).zip(k..) {
-            *p = if light == 0 { two[0] } else { add(two[0], light) };
+            *p = if light == 0 {
+                two[0]
+            } else {
+                add(two[0], light)
+            };
             if w.what == What::Pool
-                && hash((self.x as u32 >> 1) ^ (k as u32 + self.top as u32) << 9 ^ self.light.now >> 8 << 20) & 63 == 0
+                && hash(
+                    (self.x as u32 >> 1)
+                        ^ (k as u32 + self.top as u32) << 9
+                        ^ self.light.now >> 8 << 20,
+                ) & 63
+                    == 0
             {
                 *p = add(*p, pack([70, 80, 110]));
             }
@@ -1026,21 +1092,24 @@ impl Run<'_, '_> {
         };
         // 32 steps of haze.
         let of = (w.what, w.spot, (w.step * 32 / self.cam.reach).min(32) * 8);
-        let last = (w.spot.0 as usize * 2 + w.spot.1 as usize * 6 + usize::from(w.what == What::Side))
-            % COATS;
+        let last =
+            (w.spot.0 as usize * 2 + w.spot.1 as usize * 6 + usize::from(w.what == What::Side))
+                % COATS;
         let last = &mut self.coats[last];
         if last.of != of {
             *last = Coat::mix(of, &self.light.sky, album.seed, album.glow);
         }
         let front = w.what == What::Front;
         let bars = self.light.levels;
-        let lit_to = if front && [Some(w.spot), Some(ALL)].contains(&self.light.playing) && !bars.is_empty() {
-            let i = ((w.u >> 8) as usize * bars.len() / 10).min(bars.len() - 1);
-            let tall = album.height() / 256;
-            FIRST + i32::from(bars[i]) * (tall - FIRST) / 256
-        } else {
-            0
-        };
+        let lit_to =
+            if front && [Some(w.spot), Some(ALL)].contains(&self.light.playing) && !bars.is_empty()
+            {
+                let i = ((w.u >> 8) as usize * bars.len() / 10).min(bars.len() - 1);
+                let tall = album.height() / 256;
+                FIRST + i32::from(bars[i]) * (tall - FIRST) / 256
+            } else {
+                0
+            };
         Face {
             coat: *last,
             seed: album.seed,
@@ -1067,7 +1136,11 @@ impl Run<'_, '_> {
         }
         // The row where height `up` is.
         let row = |up: Len| (foot - (up * 256 + step / 2) / step).max(top);
-        let sign = if f.front { row(COVER_UP + COVER + FRAME) } else { to };
+        let sign = if f.front {
+            row(COVER_UP + COVER + FRAME)
+        } else {
+            to
+        };
         if f.front && !(28..WIDE - 28).contains(&f.u) {
             self.fill(top, sign, f.coat.trim);
         } else {
@@ -1167,7 +1240,11 @@ impl Run<'_, '_> {
             let rows = (2 - (y & 1)).min(end - y);
             for _ in 0..rows {
                 let k = (y - self.top) as usize;
-                self.out[at] = if c == 0 { self.road[k][0] } else { add(self.road[k][0], c) };
+                self.out[at] = if c == 0 {
+                    self.road[k][0]
+                } else {
+                    add(self.road[k][0], c)
+                };
                 at += WIDTH;
                 y += 1;
             }
@@ -1214,7 +1291,16 @@ impl Glow {
                     let a = near * 32 / (r * r);
                     let a = (a * a >> 5) >> dim;
                     let core = d * 14 < r * r && dim == 0;
-                    dot(x, y, if core { 0xFFFF } else { lit(self.color, a as u32, 0) }, false);
+                    dot(
+                        x,
+                        y,
+                        if core {
+                            0xFFFF
+                        } else {
+                            lit(self.color, a as u32, 0)
+                        },
+                        false,
+                    );
                 }
             }
         }

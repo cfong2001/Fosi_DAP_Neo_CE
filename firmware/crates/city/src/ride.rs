@@ -148,7 +148,15 @@ impl Ride {
         // The slow sway of someone who stands and looks.
         let sway = crate::sin(now as i32 * 7) >> 5;
         let street = |d: Door, x: Len, y: Len, z: Len, yaw: i32| {
-            (d.avenue, centre(d.avenue) - d.side() * x, y, z, yaw, HORIZON, NEAR)
+            (
+                d.avenue,
+                centre(d.avenue) - d.side() * x,
+                y,
+                z,
+                yaw,
+                HORIZON,
+                NEAR,
+            )
         };
         let (avenue, x, y, to, yaw, horizon, reach) = match scene {
             Scene::Above(a) => (
@@ -194,8 +202,28 @@ impl Ride {
         let cam = Camera {
             x: self.x.step(x, ms, if far { 480 } else { 380 }),
             y: self.y.step(y, ms, if far { 560 } else { 260 }),
-            z: self.z.step(to, ms, if cruise { 1_500 } else if far { 620 } else { 300 }),
-            yaw: self.yaw.step(yaw, ms, if cruise { 1_400 } else if far { 700 } else { 320 }),
+            z: self.z.step(
+                to,
+                ms,
+                if cruise {
+                    1_500
+                } else if far {
+                    620
+                } else {
+                    300
+                },
+            ),
+            yaw: self.yaw.step(
+                yaw,
+                ms,
+                if cruise {
+                    1_400
+                } else if far {
+                    700
+                } else {
+                    320
+                },
+            ),
             horizon: self.horizon.step(horizon, ms, slow),
             reach: self.reach.step(reach, ms, slow),
             avenue,

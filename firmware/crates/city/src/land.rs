@@ -374,7 +374,11 @@ impl Land {
                     {
                         let (crest, color) = self.crest[x + aside];
                         let up = up + 2 * tilt;
-                        *p = if up > i32::from(crest) { color } else { four[x & 3] };
+                        *p = if up > i32::from(crest) {
+                            color
+                        } else {
+                            four[x & 3]
+                        };
                         // The sun's road over the water.
                         if off < road {
                             let y = (top + k as i32) as u32;
