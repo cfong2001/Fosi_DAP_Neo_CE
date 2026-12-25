@@ -2450,6 +2450,10 @@ impl View {
             // [`View::run`] has these.
             #[cfg(feature = "city")]
             Command::City(_) => {}
+            #[cfg(feature = "city")]
+            Command::NewWorld => {
+                library::get_mut().settings.look.world.0 = crate::board::now_ms() | 1;
+            }
             Command::ParentFolder => {
                 let index = library::get().index();
                 match self.m.browser.place {

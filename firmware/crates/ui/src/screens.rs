@@ -1666,6 +1666,8 @@ fn list_screen<'a>(
                 ),
                 SettingsItem::Balance => ("Balance", balance_name(s.balance)),
                 SettingsItem::Crossfeed => ("Crossfeed", Label::Str(s.crossfeed.name())),
+                #[cfg(feature = "city")]
+                SettingsItem::World => ("New world", Label::Str("")),
                 SettingsItem::SelfCheck => ("Self-check", Label::Str("")),
                 SettingsItem::Shortcuts => ("Shortcuts", Label::Str("")),
             };

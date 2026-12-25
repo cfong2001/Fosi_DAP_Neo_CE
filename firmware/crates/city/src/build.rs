@@ -11,8 +11,9 @@
 //! that is made again.
 
 use crate::Disk;
+use crate::land;
 use crate::plan::{
-    ADDED, ARTIST, CITIES, COAST, EQ, FAMILIES, GENRE, LEVELS, LISTS, LOOK, PLACE, Plan, QUARTER,
+    ADDED, ARTIST, CITIES, EQ, FAMILIES, GENRE, LEVELS, LISTS, LOOK, PLACE, Plan, QUARTER,
     QUARTER_SECTORS, QUARTERS, ROOM, SLOT, SLOTS, Stands, TEXT, TILE, hue, landmark, village,
 };
 use crate::plate::{Lot, Spot, shrink};
@@ -94,6 +95,7 @@ pub fn list_stamp(songs: &[u16]) -> u32 {
 }
 
 impl Head {
+    #[inline(always)]
     pub fn read(disk: &mut dyn Disk) -> Option<Head> {
         let mut b = [0; 512];
         if !disk.read(0, &mut b) || word(&b, 0) != MAGIC || word(&b, 4) != sum(&b) {
@@ -251,6 +253,9 @@ const fn least(albums: usize) -> usize {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
     #[default]
+    /// The land's cells, then its lots.
+    Land,
+    Paint,
     Albums,
     Marks,
     Looks,
@@ -261,7 +266,10 @@ enum Phase {
     Ranks,
     Places,
     Quarters,
+    /// The cities on the land.
     Tiles,
+    /// The land where the next village was, when it is drawn again.
+    Under,
     Village,
     Levels,
     Done,
@@ -277,7 +285,7 @@ pub enum Step {
     Failed,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Build {
     pub plan: Plan,
     pub head: Head,
@@ -353,39 +361,93 @@ impl Reader {
 }
 
 impl Build {
-    pub fn new(source: &dyn Source) -> Build {
-        let songs = source.songs();
-        Build {
-            plan: Plan::new(songs),
-            head: Head {
-                stamp: source.stamp(),
-                songs: songs as u32,
-                ..Head::default()
-            },
-            ..Build::default()
-        }
+    pub fn new(plan: Plan, source: &dyn Source) -> Build {
+        let head = Head {
+            stamp: source.stamp(),
+            songs: plan.songs as u32,
+            ..Head::default()
+        };
+        Build::from(plan, head, Phase::Land)
     }
 
     /// Draws the villages again whose lists have changed.
     pub fn villages(plan: Plan, head: Head) -> Build {
+        Build::from(plan, head, Phase::Village)
+    }
+
+    fn from(plan: Plan, head: Head, phase: Phase) -> Build {
         Build {
             plan,
             head,
-            phase: Phase::Village,
-            only: true,
-            ..Build::default()
+            phase,
+            i: 0,
+            order: 0,
+            from: 0,
+            level: 0,
+            slot: 0,
+            only: phase == Phase::Village,
+            done: 0,
         }
     }
 
     /// How much of 256 is done, about.
     pub fn part(&self) -> i32 {
         let n = self.plan.songs as u32;
-        let all = 2 * n + CITIES as u32 * 3 * n + 16 * self.plan.sectors();
+        let all = 2 * n + CITIES as u32 * 3 * n + 32 * self.plan.sectors();
         (self.done.min(all) as u64 * 256 / u64::from(all.max(1))) as i32
     }
 
     fn next(&mut self, phase: Phase) {
         (self.phase, self.i) = (phase, 0);
+    }
+
+    /// Whether [`Build::earth`] has the next step, which has its own code.
+    pub fn on_land(&self) -> bool {
+        matches!(self.phase, Phase::Land | Phase::Paint | Phase::Under)
+    }
+
+    /// Goes on with the land for a few milliseconds: as [`Build::step`].
+    pub fn earth(&mut self, disk: &mut dyn Disk, words: &mut [u16]) -> Step {
+        let ok = match self.phase {
+            Phase::Land => land::step(&self.plan, disk, words, self.i).map(|()| {
+                self.i += 1;
+                if self.i == land::steps(&self.plan) {
+                    self.next(Phase::Paint);
+                }
+            }),
+            _ => self.paint(disk, words),
+        };
+        ok.map_or(Step::Failed, |()| Step::Working)
+    }
+
+    /// The next tile of land, of all or of a slot.
+    fn paint(&mut self, disk: &mut dyn Disk, words: &mut [u16]) -> Option<()> {
+        if self.i == 0 {
+            land::load(&self.plan, disk, words)?;
+        }
+        let ((x, z), (w, h)) = if self.only {
+            let (x, z) = self.plan.slot(self.slot);
+            ((x / TILE, z / TILE), (SLOT / TILE, SLOT / TILE))
+        } else {
+            ((0, 0), self.plan.tiles(0))
+        };
+        let (tx, tz) = (x + self.i as i32 % w, z + self.i as i32 / w);
+        let mut lots = [Lot::WATER; 256];
+        land::paint(&self.plan, words, (tx, tz), &mut lots);
+        if !put_tile(disk, self.plan.tile(0, tx, tz)?, &lots) {
+            return None;
+        }
+        self.i += 1;
+        if self.i as i32 == w * h {
+            if self.only {
+                // More than 0: this land is done.
+                self.phase = Phase::Village;
+            } else {
+                self.next(Phase::Albums);
+            }
+        }
+        self.done += 16;
+        Some(())
     }
 
     /// Goes on for a few milliseconds. `words` must be the same from step to
@@ -402,6 +464,7 @@ impl Build {
         let ok = match self.phase {
             Phase::Tiles => self.tiles(disk, words),
             Phase::Village => self.village(source, disk),
+            Phase::Land | Phase::Paint | Phase::Under => None,
             Phase::Levels => self.levels(disk),
             _ => match room(words, source.albums()) {
                 Some(room) => self.tables(source, disk, room),
@@ -788,12 +851,24 @@ impl Build {
         }
         let (w, h) = self.plan.tiles(0);
         let (tx, tz) = (self.i as i32 % w, self.i as i32 / w);
-        let mut lots = [Lot::GROUND; 256];
-        for (i, lot) in lots.iter_mut().enumerate() {
+        let mut b = [0; 512];
+        let to = self.plan.tile(0, tx, tz)?;
+        // Most have nothing of a city.
+        let any = (0..CITIES).any(|order| {
+            let (x, z) = self.plan.corner(order);
+            let over = |v: i32, t: i32| t * TILE < v + self.plan.city && t * TILE + TILE > v;
+            over(x, tx) && over(z, tz)
+        });
+        if any && !disk.read(to, &mut b) {
+            return None;
+        }
+        let mut lots = tile(&b);
+        for (i, lot) in lots.iter_mut().enumerate().filter(|_| any) {
             let (x, z) = (tx * TILE + (i as i32 & 15), tz * TILE + (i as i32 >> 4));
             *lot = match self.plan.at(x, z) {
-                Stands::Lot(lot) => lot,
-                Stands::Song(order, rank) => {
+                None => *lot,
+                Some(Stands::Lot(lot)) => lot,
+                Some(Stands::Song(order, rank)) => {
                     let sector = self.plan.places_at(order) + rank as u32 / PLACES as u32;
                     let key = [sector as u16, (sector >> 16) as u16];
                     let slot = (0..HELD).find(|&s| heads[2 * s..][..2] == key);
@@ -832,7 +907,7 @@ impl Build {
                 }
             };
         }
-        if !put_tile(disk, self.plan.tile(0, tx, tz)?, &lots) {
+        if any && !put_tile(disk, to, &lots) {
             return None;
         }
         self.done += 16;
@@ -848,7 +923,8 @@ impl Build {
         let slot = self.slot;
         let mut looks = [Lot::GROUND; ROOM];
         let mut n = 0;
-        let mut draw = !self.only;
+        // Its own land was laid out anew first.
+        let mut draw = !self.only || self.i > 0;
         if slot < LISTS {
             let mut songs = [0; ROOM];
             n = source.list(slot, &mut songs).min(ROOM);
@@ -857,6 +933,10 @@ impl Build {
             if draw {
                 for (to, &song) in looks.iter_mut().zip(&songs[..n]) {
                     *to = look(disk, &self.plan, song.into()).unwrap_or(Lot::GROUND);
+                }
+                if self.only && self.i == 0 {
+                    self.phase = Phase::Under;
+                    return Some(());
                 }
                 if self.only {
                     // Until it is drawn at every scale it is not whole.
@@ -873,9 +953,14 @@ impl Build {
             // A list without songs has no village; the favourites' plot is
             // always there.
             let shown = slot == 0 || n > 0;
-            for k in 0..(SLOT / TILE) * (COAST / TILE) {
+            for k in 0..(SLOT / TILE) * (SLOT / TILE) {
                 let (tx, tz) = (k % (SLOT / TILE), k / (SLOT / TILE));
-                let mut lots = [Lot::WATER; 256];
+                let to = self.plan.tile(0, x0 / TILE + tx, z0 / TILE + tz)?;
+                let mut b = [0; 512];
+                if !disk.read(to, &mut b) {
+                    return None;
+                }
+                let mut lots = tile(&b);
                 for (i, lot) in lots.iter_mut().enumerate() {
                     let at = (tx * TILE + (i as i32 & 15), tz * TILE + (i as i32 >> 4));
                     let own = match slot {
@@ -883,12 +968,8 @@ impl Build {
                         _ if shown => village(at, &looks[..n]),
                         _ => None,
                     };
-                    *lot = own.unwrap_or(match self.plan.at(x0 + at.0, z0 + at.1) {
-                        Stands::Lot(lot) => lot,
-                        Stands::Song(..) => Lot::WATER,
-                    });
+                    *lot = own.unwrap_or(*lot);
                 }
-                let to = self.plan.tile(0, x0 / TILE + tx, z0 / TILE + tz)?;
                 if !put_tile(disk, to, &lots) {
                     return None;
                 }
@@ -896,9 +977,9 @@ impl Build {
             if self.only {
                 for level in 1..LEVELS {
                     let shift = level as i32;
-                    let (from, to) = (x0 / TILE >> shift, (x0 + SLOT - 1) / TILE >> shift);
-                    for tz in 0..=(COAST / TILE - 1) >> shift {
-                        for tx in from..=to {
+                    let over = |v: i32| v / TILE >> shift..=(v + SLOT - 1) / TILE >> shift;
+                    for tz in over(z0) {
+                        for tx in over(x0) {
                             self.widen(disk, level, tx, tz)?;
                         }
                     }
@@ -906,6 +987,7 @@ impl Build {
             }
         }
         self.slot += 1;
+        self.i = 0;
         if self.slot == SLOTS {
             if self.only {
                 self.end(disk)?;
@@ -936,7 +1018,7 @@ impl Build {
             }
             let fine = tile(&b);
             let mut small = [Lot::WATER; 64];
-            shrink(&fine, TILE, &mut small);
+            shrink(&fine, TILE, level == 1, &mut small);
             for (z, row) in small.chunks_exact(8).enumerate() {
                 let at = (dz * 8) as usize * 16 + 16 * z + (dx * 8) as usize;
                 lots[at..at + 8].copy_from_slice(row);
@@ -1049,7 +1131,7 @@ pub fn touch(
         let i = (z % TILE & !1) * TILE + (x % TILE & !1);
         let four = [i, i + 1, i + TILE, i + TILE + 1].map(|i| lots[i as usize]);
         let mut one = [lot];
-        shrink(&four, 2, &mut one);
+        shrink(&four, 2, level == 0, &mut one);
         [lot] = one;
         (x, z) = (x >> 1, z >> 1);
     }
@@ -1066,7 +1148,7 @@ pub(crate) mod tests {
     extern crate std;
     use super::*;
     use crate::maps::{LOTS, Maps};
-    use crate::plan::{ADDED, tower};
+    use crate::plan::{ADDED, Seed, tower};
     use crate::plate::{Eye, LOT};
     use std::vec;
     use std::vec::Vec;
@@ -1169,12 +1251,27 @@ pub(crate) mod tests {
     pub const LENT: usize = 30_700;
 
     pub fn build(made: &mut Made) -> (Build, Mem) {
-        let mut b = Build::new(made);
+        let seed = std::env::var("CITY_SEED").map_or(9, |n| n.parse().unwrap());
+        let mut b = Build::new(
+            Plan::new(
+                made.songs(),
+                Seed {
+                    number: seed,
+                    ..Seed::default()
+                },
+            ),
+            made,
+        );
         let mut disk = Mem(vec![0xEE; 512 * b.plan.sectors() as usize], 0);
         let mut words = vec![0x5A5A; LENT];
         let mut last = 0;
         loop {
-            match b.step(made, &mut disk, &mut words) {
+            let step = if b.on_land() {
+                b.earth(&mut disk, &mut words)
+            } else {
+                b.step(made, &mut disk, &mut words)
+            };
+            match step {
                 Step::Working => {}
                 Step::Done => break,
                 Step::Failed => panic!("{b:?}"),
@@ -1220,8 +1317,10 @@ pub(crate) mod tests {
                     let q = Quarter::read(&mut disk, &plan, order, i).unwrap();
                     assert_eq!(usize::from(q.first), at);
                     let (x, z) = q.middle;
-                    assert!(matches!(plan.at(x.into(), z.into()), Stands::Song(o, r)
-                        if o == order && r >= at as i32 && r < at as i32 + i32::from(q.count)));
+                    assert!(
+                        matches!(plan.at(x.into(), z.into()), Some(Stands::Song(o, r))
+                        if o == order && r >= at as i32 && r < at as i32 + i32::from(q.count))
+                    );
                     at += usize::from(q.count);
                 }
                 assert_eq!(at, songs);
@@ -1267,11 +1366,21 @@ pub(crate) mod tests {
         let before = disk.0.clone();
         made.lists[1].push(77);
         let mut again = Build::villages(b.plan, b.head);
-        while again.step(&mut made, &mut disk, &mut []) == Step::Working {}
+        let mut words = vec![0; LENT];
+        loop {
+            let step = if again.on_land() {
+                again.earth(&mut disk, &mut words)
+            } else {
+                again.step(&mut made, &mut disk, &mut words)
+            };
+            if step != Step::Working {
+                break;
+            }
+        }
         let head = Head::read(&mut disk).unwrap();
         assert_eq!(head.towers[..3], [30, 3, 0]);
         let (x, z) = b.plan.slot(1);
-        let (dx, dz) = tower(3, 2);
+        let (dx, dz) = tower(2);
         assert!(lot_at(&mut disk, &b.plan, 0, (x + dx, z + dz)).floors() > 0);
         let changed = before
             .chunks(512)

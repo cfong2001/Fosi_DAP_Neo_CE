@@ -155,10 +155,13 @@ pub enum SettingsItem {
     Gain,
     Balance,
     Crossfeed,
+    /// Another world for the city.
+    #[cfg(feature = "city")]
+    World,
     SelfCheck,
 }
 
-pub const SETTINGS: [SettingsItem; 17] = [
+pub const SETTINGS: [SettingsItem; 17 + cfg!(feature = "city") as usize] = [
     SettingsItem::Eq,
     SettingsItem::PlayMode,
     SettingsItem::Shortcuts,
@@ -175,6 +178,8 @@ pub const SETTINGS: [SettingsItem; 17] = [
     SettingsItem::Gain,
     SettingsItem::Balance,
     SettingsItem::Crossfeed,
+    #[cfg(feature = "city")]
+    SettingsItem::World,
     SettingsItem::SelfCheck,
 ];
 
@@ -1944,6 +1949,11 @@ impl Ui {
                     None
                 }
                 SettingsItem::Crossfeed => Some(Command::SetCrossfeed(s.crossfeed.next())),
+                #[cfg(feature = "city")]
+                SettingsItem::World => {
+                    self.push(Screen::City, now);
+                    Some(Command::NewWorld)
+                }
                 SettingsItem::SelfCheck => {
                     self.push(Screen::SelfCheck, now);
                     Some(Command::SelfCheck)

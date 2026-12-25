@@ -235,7 +235,7 @@ const MAPPED: u32 = u32::from_le_bytes(*b"MAP1");
 /// Bytes of the map (`neo_city::plan`): room for that of the most tracks an
 /// index holds, about 5 MB.
 #[cfg(feature = "map")]
-pub const MAP_BYTES: u64 = 512 * 9_300;
+pub const MAP_BYTES: u64 = 512 * 12_900;
 
 impl Head {
     fn lists_at(&self) -> usize {

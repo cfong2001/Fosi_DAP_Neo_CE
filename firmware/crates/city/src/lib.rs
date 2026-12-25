@@ -5,6 +5,7 @@
 //! - [`curve`]: a way through every lot, so that songs next to each other in
 //!   an order stand next to each other in its city;
 //! - [`plan`]: where everything stands, and where it is in the map's file;
+//! - [`land`]: hills, rivers and roads, and [`biomes`]: what grows there;
 //! - [`build`]: writes that file, a slice at a time, and changes it;
 //! - [`maps`]: the parts of it near the eye, read as it moves;
 //! - [`fly`]: moves the eye, and [`plate`] draws what it sees;
@@ -14,9 +15,11 @@
 
 #![no_std]
 
+pub mod biomes;
 pub mod build;
 pub mod curve;
 pub mod fly;
+pub mod land;
 pub mod maps;
 pub mod plan;
 pub mod town;

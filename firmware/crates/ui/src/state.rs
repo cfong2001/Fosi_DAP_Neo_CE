@@ -961,6 +961,9 @@ impl Tag {
 /// What the interface asks the firmware to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// Another world for the city.
+    #[cfg(feature = "city")]
+    NewWorld,
     /// A key pressed in the city.
     #[cfg(feature = "city")]
     City(neo_city::town::Key),

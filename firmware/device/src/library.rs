@@ -2084,6 +2084,12 @@ impl Library {
         self.index.map().filter(|_| idx().store == Store::File)
     }
 
+    /// The number the card was formatted with.
+    #[cfg(feature = "city")]
+    pub fn card(&self) -> u32 {
+        neo_rt::engine(|| volume().map_or(0, |v| v.serial()))
+    }
+
     /// Says which files the card had when it was indexed.
     #[cfg(feature = "city")]
     pub fn fingerprint(&self) -> u32 {

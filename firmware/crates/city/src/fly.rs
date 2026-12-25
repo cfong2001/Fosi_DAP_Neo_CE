@@ -72,7 +72,7 @@ impl View {
 
     /// From high up, over a map `across` lots wide.
     pub const fn map(middle: Spot, across: i32) -> View {
-        View::at(middle, across * 25 / 8, across * 3, -40)
+        View::at(middle, across * 3, across * 4, -112)
     }
 }
 

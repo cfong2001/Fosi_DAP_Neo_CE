@@ -12,8 +12,8 @@ use crate::build::{Head, PLACES, Place as Row, Quarter, Reader, place, rank};
 use crate::fly::{Flight, View};
 use crate::maps::Maps;
 use crate::plan::{
-    ADDED, AREAS, ARTIST, CITIES, EQ, FAMILIES, GENRE, LISTS, Plan, ROOM, TEXT, TOWER, across,
-    floors, grown, tower,
+    ADDED, AREAS, ARTIST, CITIES, EQ, FAMILIES, GENRE, LISTS, Plan, ROOM, TEXT, TOWER, floors,
+    grown, tower,
 };
 use crate::plate::{BANDS, Eye, HUES, LOT, Lot, Shine, Spot, middle};
 use crate::{Disk, Rgb, sin};
@@ -219,6 +219,12 @@ pub struct Town {
     signed: usize,
 }
 
+/// [`tower`], this part's copy.
+#[inline(never)]
+fn stand(n: usize) -> (i32, i32) {
+    tower(n)
+}
+
 impl Town {
     pub fn new(plan: Plan, head: Head, now: u32) -> Town {
         let mut t = Town {
@@ -323,7 +329,7 @@ impl Town {
     }
 
     fn middle(&self, area: usize) -> Spot {
-        middle_of(&self.plan, &self.head, area)
+        middle_of(&self.plan, area)
     }
 
     fn towers(&self, list: usize) -> usize {
@@ -333,9 +339,9 @@ impl Town {
     fn map(&self) -> View {
         let wide = if self.area < CITIES {
             // The city, and a side of the next one.
-            self.plan.city.0 * 7 / 4 + 24
+            self.plan.city * 5 / 2 + 60
         } else {
-            46
+            110
         };
         View::map(self.middle(self.area), wide)
     }
@@ -574,7 +580,7 @@ impl Town {
 
     fn tower(&self, list: usize, n: usize, song: u16, world: &mut dyn World) -> (Spot, i32) {
         let count = self.towers(list);
-        let ((x, z), (dx, dz)) = (self.plan.slot(list), tower(count, n));
+        let ((x, z), (dx, dz)) = (self.plan.slot(list), stand(n));
         let look = crate::build::look(world, &self.plan, song.into()).unwrap_or(Lot::GROUND);
         (((x + dx) as i16, (z + dz) as i16), floors(look, count))
     }
@@ -868,8 +874,7 @@ impl Town {
             }
             At::Song => match self.village() {
                 Some(list) => {
-                    let count = self.towers(list);
-                    let ((x, z), (dx, dz)) = (self.plan.slot(list), tower(count, self.i));
+                    let ((x, z), (dx, dz)) = (self.plan.slot(list), stand(self.i));
                     one(((x + dx) as i16, (z + dz) as i16), 14)
                 }
                 None => one(lot_of(&self.plan, self.area, self.i as i32), 5),
@@ -930,10 +935,10 @@ impl Town {
                     if (k > 0 && a == here) || !there(&self.head, a) {
                         continue;
                     }
-                    let spot = middle_of(&self.plan, &self.head, a);
+                    let spot = middle_of(&self.plan, a);
                     beam(spot, if k == 0 { 230 } else { 70 });
                     let (x, z) = middle(spot);
-                    let deep = if a < CITIES { self.plan.city.1 / 2 } else { 12 };
+                    let deep = if a < CITIES { self.plan.city / 2 } else { 12 };
                     if let Some((x, y, _)) = self.eye.see((x, 0, z + deep * LOT))
                         && (0..240).contains(&x)
                         && (14..240).contains(&y)
@@ -968,6 +973,8 @@ impl Town {
             light: &self.glow,
             coarse: self.fast > 0,
             lamps: 256,
+            // Brighter from high up, where it is the map.
+            moon: (self.eye.y / 500).clamp(76, 176),
             air: self.air,
             now: self.here,
             levels: &self.levels,
@@ -1005,17 +1012,11 @@ fn there(head: &Head, area: usize) -> bool {
 }
 
 /// The middle of a city, or of what stands on a slot of the coast.
-fn middle_of(plan: &Plan, head: &Head, area: usize) -> Spot {
+fn middle_of(plan: &Plan, area: usize) -> Spot {
     let ((x, z), (dx, dz)) = if area < CITIES {
-        let (w, h) = plan.city;
-        (plan.corner(area), (w / 2, h / 2))
+        (plan.corner(area), (plan.city / 2, plan.city / 2))
     } else {
-        let slot = area - CITIES;
-        let within = match slot {
-            TEXT | EQ => TOWER,
-            _ => across(head.towers[slot].into()).1,
-        };
-        (plan.slot(slot), within)
+        (plan.slot(area - CITIES), TOWER)
     };
     ((x + dx) as i16, (z + dz) as i16)
 }
@@ -1153,6 +1154,27 @@ mod tests {
         let mut plate = Box::new(Plate::EMPTY);
         let mut px = vec![0_u16; WIDTH * HEIGHT as usize];
         let shots = std::env::var("CITY_SHOTS").ok();
+        if let Some(dir) = &shots {
+            let mut out = std::format!("P6 {} {} 255\n", t.plan.wide, t.plan.long).into_bytes();
+            for z in 0..t.plan.long {
+                for x in 0..t.plan.wide {
+                    let (tw, _) = t.plan.tiles(0);
+                    let sector = t.plan.level_at(0) as i32 + z / 16 * tw + x / 16;
+                    let at = 512 * sector as usize + ((z % 16 * 16 + x % 16) * 2) as usize;
+                    let l = Lot::from_bits(u16::from_le_bytes([w.1.0[at], w.1.0[at + 1]]));
+                    let c = match (l.floors(), l.kind()) {
+                        (0, 1) => [8, 24, 60],
+                        (0, 0) => [30, 30, 36],
+                        (0, 8..=15) => [255, 255, 255],
+                        (0, k) => crate::plate::LAND[k]
+                            .map(|v| (i32::from(v) * (200 + 4 * l.up()) / 256).min(255) as u8),
+                        _ => COLOURS[l.hue()],
+                    };
+                    out.extend(c);
+                }
+            }
+            std::fs::write(std::format!("{dir}/map.ppm"), out).unwrap();
+        }
         let mut now = 0;
         let keys = [
             None,

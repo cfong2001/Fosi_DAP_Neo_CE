@@ -22,7 +22,7 @@ use core::mem::MaybeUninit;
 
 use neo_city::build::{self, Album, Build, Head, Song, Source, Step, list_stamp};
 use neo_city::maps::LOTS;
-use neo_city::plan::{self, CITIES, LISTS, Plan, ROOM};
+use neo_city::plan::{self, CITIES, LISTS, Plan, ROOM, Seed};
 use neo_city::plate::{Lot, Plate};
 use neo_city::town::{self, Act, At, Key, Line, Now, Text, Town, World};
 use neo_city::{Disk, HEIGHT, WIDTH};
@@ -63,6 +63,8 @@ enum Stage {
     Lists(u8),
     /// The map is to be opened.
     Map,
+    /// The land is being made, then what stands on it.
+    Land,
     Build,
     /// It is whole.
     Enter,
@@ -176,7 +178,12 @@ impl Source for Lib<'_> {
     }
 
     fn stamp(&self) -> u32 {
+        // Another world is another map.
+        let (number, warm, rain) = self.library.settings.look.world;
         self.library.fingerprint()
+            ^ number
+                .wrapping_add(warm as u32 * 512 + rain as u32)
+                .wrapping_mul(0x9E37_79B1)
     }
 
     fn song(&mut self, at: usize) -> Option<Song> {
@@ -270,14 +277,23 @@ fn auto(list: u8) -> Auto {
 }
 
 crate::overlay! {
-    /// The city's map: whether the card's is this library's, and its build.
-    static MAP: MapTable = "map", MapTable { open, build, touch };
+    /// The land the cities stand on, as it is made.
+    static LAND: LandTable = "land", LandTable { open, build: earth, touch };
 }
 
-struct MapTable {
+struct LandTable {
     open: fn(u32) -> Stage,
     build: fn(u32) -> Stage,
     touch: fn(usize, bool),
+}
+
+crate::overlay! {
+    /// The city's map: whether the card's is this library's, and its build.
+    static MAP: MapTable = "map", MapTable { build };
+}
+
+struct MapTable {
+    build: fn(u32) -> Stage,
 }
 
 /// Looks at the card's map: whole, or what there is to build.
@@ -291,14 +307,54 @@ fn open(_: u32) -> Stage {
             here.head.write(head);
             let lists = &here.lists;
             let same = |l: usize| head.lists[l] == list_stamp(&lists.songs[l][..lists.n[l].into()]);
+            let build = Build::villages(plan_of(&lib), head);
             if (0..LISTS).all(same) {
+                here.what.write(What::Build(build));
                 return Stage::Enter;
             }
-            Build::villages(Plan::new(Source::songs(&lib)), head)
+            build
         }
-        None => Build::new(&lib),
+        None => Build::new(plan_of(&lib), &lib),
     };
     here.what.write(What::Build(build));
+    Stage::Build
+}
+
+/// The build and the memory it works in.
+#[inline(always)]
+fn building<'a>(
+    before: &'a mut [u8],
+    what: &'a mut MaybeUninit<What>,
+) -> Option<(&'a mut Build, &'a mut [u16])> {
+    // SAFETY: `open` wrote it, and COVER before `Here` is whole words of any
+    // value.
+    let (what, words) = unsafe {
+        (
+            what.assume_init_mut(),
+            core::slice::from_raw_parts_mut(before.as_mut_ptr().cast(), HERE_AT / 2),
+        )
+    };
+    match what {
+        What::Build(build) => Some((build, words)),
+        What::Town(_) => None,
+    }
+}
+
+/// [`build`] while it is at the land.
+fn earth(now: u32) -> Stage {
+    let (before, here) = parts();
+    let (Some(mut disk), Some((build, words))) = (Lib::new(None), building(before, &mut here.what))
+    else {
+        return Stage::Off;
+    };
+    while build.on_land() {
+        if build.earth(&mut disk, words) == Step::Failed {
+            return Stage::Off;
+        }
+        if now_ms().wrapping_sub(now) >= SLICE_MS {
+            return Stage::Land;
+        }
+    }
     Stage::Build
 }
 
@@ -310,18 +366,10 @@ fn build(now: u32) -> Stage {
     else {
         return Stage::Off;
     };
-    // SAFETY: `open` wrote it, and COVER before `Here` is whole words of any
-    // value.
-    let (what, words) = unsafe {
-        (
-            here.what.assume_init_mut(),
-            core::slice::from_raw_parts_mut(before.as_mut_ptr().cast(), HERE_AT / 2),
-        )
-    };
-    let What::Build(build) = what else {
+    let Some((build, words)) = building(before, &mut here.what) else {
         return Stage::Off;
     };
-    loop {
+    while !build.on_land() {
         match build.step(&mut source, &mut disk, words) {
             Step::Working if now_ms().wrapping_sub(now) < SLICE_MS => {}
             Step::Working => return Stage::Build,
@@ -337,6 +385,23 @@ fn build(now: u32) -> Stage {
             Step::Failed => return Stage::Off,
         }
     }
+    Stage::Land
+}
+
+#[inline(always)]
+fn plan_of(lib: &Lib) -> Plan {
+    let (number, warm, rain) = lib.library.settings.look.world;
+    let number = if number == 0 {
+        lib.library.card()
+    } else {
+        number
+    };
+    let seed = Seed {
+        number,
+        warm: warm.into(),
+        rain: rain.into(),
+    };
+    Plan::new(Source::songs(lib), seed)
 }
 
 /// The head of the card's map, if it is this library's.
@@ -375,7 +440,11 @@ fn enter(city: &mut City, now: u32) {
     };
     // SAFETY: `Stage::Enter` comes after it was written.
     let head = unsafe { here.head.assume_init() };
-    let plan = Plan::new(Source::songs(&lib));
+    // SAFETY: as above. It is still the build, which has the plan.
+    let plan = match unsafe { here.what.assume_init_ref() } {
+        What::Build(build) => build.plan,
+        What::Town(town) => town.plan,
+    };
     let What::Town(town) = here.what.write(What::Town(Town::new(plan, head, now))) else {
         return;
     };
@@ -451,7 +520,7 @@ fn touch(song: usize, shown: bool) {
     if read_head(&mut lib).is_none() {
         return;
     }
-    let plan = Plan::new(Source::songs(&lib));
+    let plan = plan_of(&lib);
     for order in 0..CITIES {
         let lot = build::touch(&mut lib, &plan, order, song, true);
         if let Some((spot, _)) = lot.filter(|_| shown) {
@@ -731,8 +800,9 @@ impl View {
             Stage::Town if new => TOWN.call(|t| (t.follow)(city, now)),
             Stage::Town => Some(()),
             Stage::Enter => TOWN.call(|t| (t.enter)(city, now)),
+            Stage::Land => LAND.call(|t| city.stage = (t.build)(now)),
             Stage::Build => MAP.call(|t| city.stage = (t.build)(now)),
-            _ => MAP.call(|t| city.stage = (t.open)(now)),
+            _ => LAND.call(|t| city.stage = (t.open)(now)),
         };
         if done.is_none() {
             city.stage = Stage::Off;
@@ -794,7 +864,7 @@ impl View {
     /// `song` was played to where it counts.
     pub(super) fn city_played(&mut self, song: usize) {
         let shown = self.m.city.stage == Stage::Town;
-        MAP.call(|t| (t.touch)(song, shown));
+        LAND.call(|t| (t.touch)(song, shown));
     }
 }
 
@@ -812,7 +882,10 @@ pub fn paint<'a>(
     out: (&mut Board, &neo_hal::panel::Panel),
 ) -> bool {
     let heard = state.playing.as_ref().is_some_and(|p| p.playing);
-    let ready = matches!(city.stage, Stage::Build | Stage::Enter | Stage::Town);
+    let ready = matches!(
+        city.stage,
+        Stage::Land | Stage::Build | Stage::Enter | Stage::Town
+    );
     if city.stage == Stage::Town {
         TOWN.call(|t| (t.go)(now, heard.then_some(levels)));
     }

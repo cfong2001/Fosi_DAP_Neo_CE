@@ -45,7 +45,7 @@ KINDS = ['Ambient', 'Techno', 'Jazz', 'Hip Hop', 'Metal', 'Classical', 'Folk', '
 FRAME_MS = 45
 SPARE = 1_024
 IDX, CFG = 'NEOCE   IDX', 'NEOCE   CFG'
-MAP_BYTES = 512 * 9_300             # crates/playback library.rs
+MAP_BYTES = 512 * 12_900             # crates/playback library.rs
 STRIPS = 16                         # of a frame, each a DMA run
 CONFIG = (b'neo-settings 1\ntaught on\npower-off 0\nscreen-off 0\nrepeat all\nlast /M00/S000.FLA\n')
 

@@ -27,7 +27,8 @@ pub const HUES: usize = 16;
 
 /// What stands on a lot: a building with its floors, its neighborhood's
 /// colour, whether it is alight, and its shape from the seed of its sound.
-/// Without floors it is ground, water or a road.
+/// Without floors it is ground, water, a road, or land with its height in
+/// place of the seed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct Lot(u16);
@@ -36,8 +37,33 @@ impl Lot {
     pub const GROUND: Lot = Lot(0);
     pub const WATER: Lot = Lot(1 << 5);
     const ALIGHT: u16 = 1 << 9;
-    /// The most floors.
+    /// The most floors, and the highest land.
     pub const MOST: i32 = 31;
+    pub const PEAK: i32 = 27;
+    /// What lies between the cities.
+    pub const SHALLOW: u8 = 2;
+    pub const SAND: u8 = 3;
+    pub const GRASS: u8 = 4;
+    pub const WOOD: u8 = 5;
+    pub const ROCK: u8 = 6;
+    pub const SNOW: u8 = 7;
+    pub const SAVANNA: u8 = 16;
+    pub const AUTUMN: u8 = 17;
+    pub const BLOSSOM: u8 = 18;
+    pub const CLAY: u8 = 19;
+    pub const DUNE: u8 = 20;
+    pub const CACTUS: u8 = 21;
+    pub const ICE: u8 = 22;
+    pub const PINE: u8 = 23;
+    pub const MOSS: u8 = 24;
+    pub const FLOWER: u8 = 25;
+    pub const JUNGLE: u8 = 26;
+    pub const ASH: u8 = 27;
+    /// These two glow.
+    pub const LAVA: u8 = 28;
+    pub const CRYSTAL: u8 = 29;
+    pub const FIELD: u8 = 30;
+    pub const WHEAT: u8 = 31;
     /// With more it is a tower, and fills its lot.
     const LOW: i32 = 8;
 
@@ -71,6 +97,37 @@ impl Lot {
         Lot((along_x as u16) << 10 | (8 | phase as u16 & 7) << 5)
     }
 
+    /// Land of a kind, `up` floors high.
+    pub const fn land(kind: u8, up: i32) -> Lot {
+        let bits = (kind as u16 & 15) << 5 | (kind as u16 >> 4) << 9;
+        Lot((up as u16) << 10 | bits)
+    }
+
+    #[inline(always)]
+    const fn is_land(self) -> bool {
+        self.0 & 31 == 0 && matches!(self.kind(), 2..=7 | 16..)
+    }
+
+    pub const fn is_road(self) -> bool {
+        self.0 & 31 == 0 && matches!(self.kind(), 8..=15)
+    }
+
+    /// Which kind of land.
+    #[inline(always)]
+    pub const fn kind(self) -> usize {
+        (self.0 >> 5 & 31) as usize
+    }
+
+    /// How high it is, in floors.
+    #[inline(always)]
+    pub const fn up(self) -> i32 {
+        if self.is_land() {
+            (self.0 >> 10) as i32
+        } else {
+            self.floors()
+        }
+    }
+
     #[must_use]
     pub const fn alight(self, on: bool) -> Lot {
         Lot(if on && self.0 & 31 != 0 {
@@ -82,7 +139,7 @@ impl Lot {
 
     #[inline(always)]
     const fn is_alight(self) -> bool {
-        self.0 & Self::ALIGHT != 0
+        self.0 & Self::ALIGHT != 0 && self.0 & 31 != 0
     }
 
     #[inline(always)]
@@ -102,13 +159,41 @@ impl Lot {
     /// Which of the shapes it has along x and along z.
     #[inline(always)]
     const fn shape(self) -> [usize; 2] {
-        if self.floors() > Self::LOW {
+        if self.floors() > Self::LOW || self.floors() == 0 {
             [4, 4]
         } else {
             [(self.0 >> 10 & 3) as usize, (self.0 >> 12 & 3) as usize]
         }
     }
 }
+
+/// The land under the moon, by its kinds.
+pub const LAND: [Rgb; 32] = {
+    let mut of = [[0; 3]; 32];
+    of[Lot::SHALLOW as usize] = [28, 108, 140];
+    of[Lot::SAND as usize] = [206, 186, 128];
+    of[Lot::GRASS as usize] = [78, 138, 74];
+    of[Lot::WOOD as usize] = [34, 92, 54];
+    of[Lot::ROCK as usize] = [126, 120, 134];
+    of[Lot::SNOW as usize] = [226, 234, 250];
+    of[Lot::SAVANNA as usize] = [172, 164, 78];
+    of[Lot::AUTUMN as usize] = [208, 104, 40];
+    of[Lot::BLOSSOM as usize] = [244, 156, 196];
+    of[Lot::CLAY as usize] = [180, 84, 54];
+    of[Lot::DUNE as usize] = [230, 200, 130];
+    of[Lot::CACTUS as usize] = [70, 130, 70];
+    of[Lot::ICE as usize] = [160, 206, 236];
+    of[Lot::PINE as usize] = [32, 78, 74];
+    of[Lot::MOSS as usize] = [66, 112, 58];
+    of[Lot::FLOWER as usize] = [236, 210, 90];
+    of[Lot::JUNGLE as usize] = [24, 110, 50];
+    of[Lot::ASH as usize] = [64, 56, 62];
+    of[Lot::LAVA as usize] = [255, 96, 24];
+    of[Lot::CRYSTAL as usize] = [90, 240, 255];
+    of[Lot::FIELD as usize] = [150, 156, 74];
+    of[Lot::WHEAT as usize] = [222, 186, 84];
+    of
+};
 
 /// The buildings' walls on their lots along x, from the lower corner: long
 /// blocks, and houses with a yard to one side.
@@ -158,26 +243,32 @@ pub struct City<'a> {
 }
 
 /// Blocks of 2 by 2 lots, each as the lot that shows most: one alight, a
-/// road along the block, or the tallest. The city has even sides.
-pub fn shrink(lots: &[Lot], wide: i32, out: &mut [Lot]) {
+/// road along the block, or the tallest. The city has even sides. Where the
+/// blocks are lots, `fine`, a road wins over houses; from further off a
+/// city would be nothing but streets.
+#[inline(always)]
+pub fn shrink(lots: &[Lot], wide: i32, fine: bool, out: &mut [Lot]) {
     let wide = wide as usize;
     debug_assert!(wide % 2 == 0 && lots.len() % (2 * wide) == 0);
-    for (two, out) in lots
-        .chunks_exact(2 * wide)
-        .zip(out.chunks_exact_mut(wide / 2))
-    {
-        let (a, b) = two.split_at(wide);
-        for ((a, b), out) in a.chunks_exact(2).zip(b.chunks_exact(2)).zip(out) {
-            let four = [a[0], a[1], b[0], b[1]];
-            let road = |l: &&Lot| l.floors() == 0 && l.hue() >= 8;
-            let tall = |l: &Lot| (l.is_alight(), l.floors(), l.0);
-            let most = four.into_iter().max_by_key(tall).unwrap_or(a[0]);
-            let roads = four.iter().filter(road).count();
-            *out = match four.iter().find(road) {
-                Some(&l) if roads > 1 && !most.is_alight() => l,
-                _ => most,
-            };
+    // A block's worth as a number: alight, then floors, then height.
+    let worth = |l: Lot| i32::from(l.is_alight()) << 16 | l.floors() << 8 | l.up();
+    let mut at = 0;
+    for (i, out) in out.iter_mut().enumerate().take(lots.len() / 4) {
+        if i != 0 && i % (wide / 2) == 0 {
+            at += wide;
         }
+        let (mut most, mut road, mut roads) = (lots[at], lots[at], 0);
+        for l in [lots[at], lots[at + 1], lots[at + wide], lots[at + wide + 1]] {
+            if worth(l) > worth(most) {
+                most = l;
+            }
+            if l.is_road() {
+                (road, roads) = (l, roads + 1);
+            }
+        }
+        at += 2;
+        let over = roads > 1 && !most.is_alight() && (fine || most.floors() == 0);
+        *out = if over { road } else { most };
     }
 }
 
@@ -218,7 +309,7 @@ impl City<'_> {
     /// The height of the roof at `spot`; 0 off the world.
     #[inline(always)]
     pub fn roof(&self, spot: Spot) -> i32 {
-        self.at(spot).floors() * FLOOR
+        self.at(spot).up() * FLOOR
     }
 }
 
@@ -277,6 +368,8 @@ pub struct Shine<'a> {
     pub coarse: bool,
     /// How much of 256 the ones alight have, and the roads.
     pub lamps: i32,
+    /// How much of 256 the land has by the moon.
+    pub moon: i32,
     /// The colour of the air far off.
     pub air: Rgb,
     /// The song playing, and the music's levels.
@@ -355,6 +448,8 @@ struct Coat {
 pub struct Plate {
     columns: [Column; WIDTH],
     coats: [[[Coat; HAZE]; HUES]; COATS],
+    /// Land, by its kinds.
+    land: [[Coat; HAZE]; 32],
     /// Water and a glint on it, a road and its lights.
     flats: [[u16; HAZE]; 5],
     beams: [Beam; BEAMS],
@@ -432,6 +527,11 @@ impl Plate {
             walls: [0; 2],
             ground: 0,
         }; HAZE]; HUES]; COATS],
+        land: [[Coat {
+            roof: 0,
+            walls: [0; 2],
+            ground: 0,
+        }; HAZE]; 32],
         flats: [[0; HAZE]; 5],
         beams: [Beam {
             x: 0,
@@ -503,6 +603,19 @@ impl Plate {
             for (k, to) in to.iter_mut().enumerate() {
                 let c = mix([4, 8, 16], c, shine.lamps);
                 *to = pack(mix(c, shine.air, (k * k * 256 / (HAZE * HAZE)) as i32));
+            }
+        }
+        for (kind, (to, c)) in self.land.iter_mut().zip(LAND).enumerate() {
+            let glows = kind == Lot::LAVA.into() || kind == Lot::CRYSTAL.into();
+            let moon = if glows { 256 } else { shine.moon };
+            for (k, to) in to.iter_mut().enumerate() {
+                let far = (k * k * 256 / (HAZE * HAZE)) as i32;
+                let coat = |v: i32| pack(mix(mix([0; 3], c, v * moon >> 8), shine.air, far));
+                *to = Coat {
+                    roof: coat(256),
+                    walls: [coat(170), coat(110)],
+                    ground: coat(110),
+                };
             }
         }
         // Nothing before this comes up into the picture.
@@ -859,8 +972,8 @@ impl Run<'_, '_> {
                 let out = ex.min(ez).max(at + 1);
                 let lot = lots[i as usize];
                 let mut coat = if lot.is_alight() { ALIGHT } else { 0 };
-                let mut tall = lot.floors() * FLOOR * city.rise >> 8 + city.scale;
-                if waves && tall > 0 {
+                let mut tall = lot.up() * FLOOR * city.rise >> 8 + city.scale;
+                if waves && lot.floors() > 0 {
                     let (band, ago) =
                         ((x - from.0).abs() << lots_in, (z - from.1).abs() << lots_in);
                     if (band as usize) < BANDS && (ago as usize) < self.shine.wave.len() {
@@ -890,7 +1003,12 @@ impl Run<'_, '_> {
                     let end = eye.horizon + under(eye.y, out);
                     let built = step >= 200 && step < leaves;
                     let k = (at as u32 * self.plate.haze >> 20).min(HAZE as u32 - 1) as usize;
-                    let coat = self.plate.coats[coat][lot.hue()][k];
+                    let land = lot.is_land();
+                    let coat = if land {
+                        self.plate.land[lot.kind()][k]
+                    } else {
+                        self.plate.coats[coat][lot.hue()][k]
+                    };
                     let reached = if built {
                         // The one playing stands out.
                         let tall = if playing { tall * 3 / 2 } else { tall };
@@ -908,7 +1026,11 @@ impl Run<'_, '_> {
                         if lot.floors() > 0 || lot == Lot::GROUND {
                             self.fill(end, row, coat.ground);
                         } else if lot == Lot::WATER {
-                            self.water(end, row, k);
+                            self.water(end, row, k, self.plate.flats[0][k]);
+                        } else if lot == Lot::land(Lot::SHALLOW, 0) {
+                            self.water(end, row, k, coat.roof);
+                        } else if land {
+                            self.fill(end, row, coat.roof);
                         } else {
                             // How far into the lot the ray meets its lights.
                             let (inx, inz) = (ex - lx, ez - lz);
@@ -989,8 +1111,8 @@ impl Run<'_, '_> {
     }
 
     /// Water, and what glints on it.
-    fn water(&mut self, a: i32, b: i32, k: usize) {
-        let [dark, glint] = [self.plate.flats[0][k], self.plate.flats[1][k]];
+    fn water(&mut self, a: i32, b: i32, k: usize, dark: u16) {
+        let glint = self.plate.flats[1][k];
         let (y, mut at, n) = self.part(a, b);
         let of = self.x as u32 >> 2 ^ (self.shine.run >> 3) << 17;
         for y in y..y + n {
@@ -1048,7 +1170,7 @@ impl Run<'_, '_> {
             brow
         };
         self.fill(foot, row, coat.ground);
-        let near = step < if now { 26_000 } else { 15_000 };
+        let near = step < if now { 26_000 } else { 15_000 } && lot.floors() > 0;
         let low = [x * LOT - eye.x, z * LOT - eye.z];
         if brow < foot.min(self.end) {
             let c = if now {
