@@ -1310,7 +1310,24 @@ impl Sim {
             .map_err(|e| format!("cover: {e:?}"))?;
         self.sleeves.push(Record::of(&pixels, w, h));
         let serial = self.covers.len() as u32;
-        self.covers.push(fitted(w, h, pixels, serial));
+        let art = neo_ui::screens::ART;
+        let (w, h) =
+            neo_cover::decode_shown(&mut Bytes(jpeg), &mut scratch, &mut pixels, art.w as u16)
+                .map_err(|e| format!("cover: {e:?}"))?;
+        let frame = scratch.decoder.frame();
+        self.covers.push(if scratch.decoder.toned() {
+            pixels.truncate(usize::from(w) * usize::from(h));
+            Cover {
+                width: w,
+                height: h,
+                pixels: pixels.leak(),
+                frame,
+                serial,
+                fitted: Some(art),
+            }
+        } else {
+            fitted(w, h, pixels, serial)
+        });
         Ok(self.covers.len() - 1)
     }
 }
