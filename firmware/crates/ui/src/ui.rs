@@ -733,11 +733,8 @@ impl Ui {
             return None;
         }
         self.enter(next, now, state);
-        // Power has been found, and with Find on a song with words, those:
-        // the lines that teach them are done with.
-        let words = next == Mode::Find && self.has_words(state);
-        let level = POWER_LEARNT + u8::from(words);
-        (state.settings.taught < level).then_some(Command::Taught(level))
+        // Power has been found: the line that teaches it is done with.
+        (state.settings.taught < POWER_LEARNT).then_some(Command::Taught(POWER_LEARNT))
     }
 
     /// The line that says what a tap of Power does here: after a rest, on a
@@ -1388,6 +1385,11 @@ impl Ui {
         }
         if let Some(cmd) = self.audition(now) {
             return Some(cmd);
+        }
+        // Find shows a song's words, so the line that teaches them is done
+        // with. The card may give them well after Power.
+        if self.mode == Mode::Find && state.settings.taught < FOUND_WORDS && self.has_words(state) {
+            return Some(Command::Taught(FOUND_WORDS));
         }
         self.grid = state.library.grid.is_some();
         self.shelf = state.shelved();
