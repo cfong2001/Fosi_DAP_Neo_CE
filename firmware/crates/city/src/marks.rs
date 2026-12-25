@@ -1,7 +1,8 @@
 //! The landmarks: a building for each group of the player's features, with a
-//! room for each feature.
+//! room for each feature. The settings have a whole city, the capital
+//! ([`crate::capital`]), of which there is only the lawn here.
 //!
-//! To add one, draw it in [`shape`], name it in [`NAMES`], and give its rooms
+//! To add one, draw it in [`SHAPES`], name it in [`NAMES`], and give its rooms
 //! a place each in [`ROOMS`]; `neo_ui::rooms` says what is in them. The land
 //! round a landmark is the world's: only what is drawn stands on it.
 //!
@@ -11,44 +12,25 @@
 //!   T  a spire               -  a low wall
 //! ```
 
-use crate::plan::{LISTS, SLOT};
+use crate::capital::{self, SITES};
+use crate::plan::{CITIES, LISTS, SLOT};
 use crate::plate::Lot;
 
-pub const LANDMARKS: usize = 5;
-/// Their slots come after the lists' ones.
-pub const LIBRARY: usize = LISTS;
-pub const HOUSE: usize = LISTS + 4;
+/// Those that are drawn here.
+const DRAWN: usize = 1;
+/// And the capital, the last one.
+pub const LANDMARKS: usize = DRAWN + 1;
+/// Its place among all there are.
+pub const CAPITAL: usize = CITIES + LISTS + DRAWN;
 
-pub const NAMES: [&str; LANDMARKS] = [
-    "Library",
-    "Concert hall",
-    "Radio mast",
-    "Clock tower",
-    "White House",
-];
+pub const NAMES: [&str; LANDMARKS] = ["Library", "Capital"];
 
 /// Where the rooms are, in lots from the drawing's corner. The eye looks
 /// from the first row's side.
-const ROOMS: [&[(u8, u8)]; LANDMARKS] = [
-    &[(2, 1), (4, 2), (6, 1), (8, 2), (10, 1)],
-    &[(1, 2), (3, 2), (5, 2), (7, 2), (9, 2), (11, 2)],
-    &[(4, 3)],
-    &[(4, 3), (4, 1)],
-    &[
-        (1, 3),
-        (3, 3),
-        (5, 3),
-        (7, 2),
-        (7, 5),
-        (9, 3),
-        (11, 3),
-        (13, 3),
-        (12, 4),
-    ],
-];
+const ROOMS: [&[(u8, u8)]; DRAWN] = [&[(2, 1), (4, 2), (6, 1), (8, 2), (10, 1)]];
 
 /// The colour of each one's rooms, so that they stand out of its walls.
-const DOORS_HUE: [u8; LANDMARKS] = [4, 4, 1, 13, 6];
+const DOORS_HUE: [u8; DRAWN] = [4];
 
 struct Shape {
     wide: i32,
@@ -56,73 +38,22 @@ struct Shape {
     rows: &'static [u8],
 }
 
-#[inline(always)]
-const fn shape(mark: usize) -> Shape {
-    match mark {
-        // Steps up to a reading room.
-        0 => Shape {
-            wide: 13,
-            hues: [1, 6],
-            rows: b"_____________\
-                    _111-_a_-111_\
-                    _13333a33331_\
-                    _13555555531_\
-                    _135c999c531_\
-                    _13555555531_\
-                    _13333333331_\
-                    _____________",
-        },
-        // Pipes, as on an organ, behind the stage.
-        1 => Shape {
-            wide: 13,
-            hues: [13, 1],
-            rows: b"_____________\
-                    ,,_________,,\
-                    a2b3c4d4c3b2a\
-                    2468999998642\
-                    2468888888642\
-                    2444444444442\
-                    ,,,,,,,,,,,,,",
-        },
-        // A mast on a hill's hut.
-        2 => Shape {
-            wide: 9,
-            hues: [15, 13],
-            rows: b",,,,,,,,,\
-                    ,,,___,,,\
-                    ,,1-_-1,,\
-                    ,,_iTi_,,\
-                    ,,1-c-1,,\
-                    ,,,111,,,\
-                    ,,,,,,,,,",
-        },
-        3 => Shape {
-            wide: 9,
-            hues: [11, 1],
-            rows: b"_________\
-                    _;__2__;_\
-                    __28882__\
-                    __58T85__\
-                    __28882__\
-                    _;__2__;_\
-                    _________",
-        },
-        // Two wings, a portico and a dome.
-        _ => Shape {
-            wide: 15,
-            hues: [15, 15],
-            rows: b",,;,,,,_,,,,;,,\
-                    ,,,,,,,_,,,,,,,\
-                    ,,,,,,444,,,,,,\
-                    ,4333366633334,\
-                    ,3333379733333,\
-                    ,333339T933333,\
-                    ,3333379733333,\
-                    ,4333366633334,\
-                    ,;,,,,,,,,,,,;,",
-        },
-    }
-}
+/// The buildings drawn, by their numbers.
+const SHAPES: [Shape; DRAWN] = [
+    // Steps up to a reading room.
+    Shape {
+        wide: 13,
+        hues: [1, 6],
+        rows: b"_____________\
+                _111-_a_-111_\
+                _13333a33331_\
+                _13555555531_\
+                _135c999c531_\
+                _13555555531_\
+                _13333333331_\
+                _____________",
+    },
+];
 
 /// Where the drawing's corner is in its slot.
 const fn corner(shape: &Shape) -> (i32, i32) {
@@ -136,8 +67,16 @@ const fn wall(hue: u8, floors: i32) -> Option<Lot> {
 
 /// What a landmark has at `x` and `z` of its slot.
 pub const fn lot(mark: usize, (x, z): (i32, i32)) -> Option<Lot> {
-    let shape = shape(mark);
-    let (cx, cz) = corner(&shape);
+    if mark == DRAWN {
+        let (x, z) = (x - SLOT / 2, z - SLOT / 2);
+        return if x * x + z * z < capital::FAR * capital::FAR {
+            Some(Lot::land(Lot::GRASS, 0))
+        } else {
+            None
+        };
+    }
+    let shape = &SHAPES[mark];
+    let (cx, cz) = corner(shape);
     let (x, z) = (x - cx, z - cz);
     if x < 0 || z < 0 || x >= shape.wide {
         return None;
@@ -168,16 +107,16 @@ pub const fn lot(mark: usize, (x, z): (i32, i32)) -> Option<Lot> {
     }
 }
 
-/// The most rooms a landmark has.
-const MOST: usize = 9;
+/// The most rooms one of these has.
+const MOST: usize = 5;
 
 /// Each room's place in its slot and its floors, worked out as this builds:
 /// who walks there has no use for the drawings.
-static DOORS: [[(u8, u8, u8); MOST]; LANDMARKS] = {
-    let mut of = [[(0, 0, 0); MOST]; LANDMARKS];
+static DOORS: [[(u8, u8, u8); MOST]; DRAWN] = {
+    let mut of = [[(0, 0, 0); MOST]; DRAWN];
     let mut mark = 0;
-    while mark < LANDMARKS {
-        let (cx, cz) = corner(&shape(mark));
+    while mark < DRAWN {
+        let (cx, cz) = corner(&SHAPES[mark]);
         let mut n = 0;
         while n < ROOMS[mark].len() {
             let (x, z) = (cx + ROOMS[mark][n].0 as i32, cz + ROOMS[mark][n].1 as i32);
@@ -196,20 +135,17 @@ static DOORS: [[(u8, u8, u8); MOST]; LANDMARKS] = {
 /// Where a room is in the slot, and how high it stands.
 #[inline(always)]
 pub fn room(mark: usize, n: usize) -> ((i32, i32), i32) {
-    let (x, z, floors) = DOORS[mark][n];
-    ((x.into(), z.into()), floors.into())
+    if let Some(of) = DOORS.get(mark) {
+        let (x, z, floors) = of[n];
+        ((x.into(), z.into()), floors.into())
+    } else {
+        let (x, z) = SITES[n];
+        ((SLOT / 2 + i32::from(x), SLOT / 2 + i32::from(z)), 0)
+    }
 }
 
 /// How many rooms a landmark has.
-pub const COUNT: [u8; LANDMARKS] = {
-    let mut of = [0; LANDMARKS];
-    let mut mark = 0;
-    while mark < LANDMARKS {
-        of[mark] = ROOMS[mark].len() as u8;
-        mark += 1;
-    }
-    of
-};
+pub const COUNT: [u8; LANDMARKS] = [ROOMS[0].len() as u8, SITES.len() as u8];
 
 #[cfg(test)]
 mod tests {
@@ -217,8 +153,8 @@ mod tests {
 
     #[test]
     fn every_drawing_is_whole() {
-        for (mark, name) in NAMES.iter().enumerate() {
-            let s = shape(mark);
+        for (mark, name) in NAMES[..DRAWN].iter().enumerate() {
+            let s = &SHAPES[mark];
             assert_eq!(s.rows.len() as i32 % s.wide, 0, "{name}");
             assert!(!s.rows.contains(&b' '), "{name}");
         }

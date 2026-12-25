@@ -14,10 +14,11 @@
 //!
 //! A build has all before `Here` for its tables.
 //!
-//! Five overlays share the work. "land" opens the map, and builds it with
+//! Six overlays share the work. "land" opens the map, and builds it with
 //! "streets" and "map". "town"
 //! has the keys, the next song and the eye's way over the map, and "city"
-//! draws what the eye sees: a frame takes these two in turn.
+//! draws what the eye sees: a frame takes these two in turn. "capital" puts
+//! up the buildings that show the settings, where one sees them.
 
 use core::mem::MaybeUninit;
 
@@ -476,7 +477,14 @@ fn read_head(lib: &mut Lib) -> Option<Head> {
 }
 
 /// Now, the music's levels while it is heard, and what goes over the city.
-type Go = for<'a> fn(u32, Option<&[u8; neo_city::plate::BANDS]>, &mut Scene<'a>, &AppState<'a>);
+/// Says what to do next.
+type Go =
+    for<'a> fn(u32, Option<&[u8; neo_city::plate::BANDS]>, &mut Scene<'a>, &AppState<'a>) -> u8;
+
+/// The capital has something to put up.
+const RISES: u8 = 1;
+/// A room needs its words, which show in the next frame.
+const ASKS: u8 = 2;
 
 struct TownTable {
     enter: fn(&mut City, u32),
@@ -558,28 +566,34 @@ fn follow_song(city: &City, town: &mut Town, lib: &mut Lib, now: u32) {
 }
 
 /// Moves the eye and the lights on to `now`, reads what it comes to see, and
-/// has the words there.
+/// has the words there. What to do next.
 fn go<'a>(
     now: u32,
     levels: Option<&[u8; neo_city::plate::BANDS]>,
     scene: &mut Scene<'a>,
     state: &AppState<'a>,
-) {
+) -> u8 {
     let (before, here) = parts();
-    // SAFETY: called in `Stage::Town` alone; LOTS lots of any value, and
-    // WORK as bytes: no cover decodes while the city has COVER, and the last
-    // frame's strips have gone.
-    let (what, lots, buffer) = unsafe {
+    let (lots, plate) = before.split_at_mut(PLATE_AT);
+    // SAFETY: called in `Stage::Town` alone; LOTS lots and a `Plate` of any
+    // value, and WORK as bytes: no cover decodes while the city has COVER, and
+    // the last frame's strips have gone.
+    let (what, lots, plate, buffer) = unsafe {
         (
             here.what.assume_init_mut(),
-            core::slice::from_raw_parts_mut(before.as_mut_ptr().cast::<Lot>(), LOTS),
+            core::slice::from_raw_parts_mut(lots.as_mut_ptr().cast::<Lot>(), LOTS),
+            &mut *plate.as_mut_ptr().cast::<Plate>(),
             core::slice::from_raw_parts_mut((*WORK.0.get()).as_mut_ptr().cast::<u8>(), 512 * READS),
         )
     };
     if let (What::Town(town), Some(mut lib)) = (what, Lib::new(Some(&here.lists))) {
         town.frame(&Now { now, levels }, &mut lib, lots, buffer);
         words(scene, town, state);
+        town.trail(plate);
+        let asks = town.at() == At::Room && (town.words[0].is_empty() || now & 0x1FF < 40);
+        return if town.rises() { RISES } else { 0 } | if asks { ASKS } else { 0 };
     }
+    0
 }
 
 fn key(city: &mut City, key: Key, now: u32) -> Act {
@@ -1033,10 +1047,40 @@ impl View {
     }
 }
 
-pub type Tell = fn(&AppState, &mut Town);
+pub type Tell = fn(&AppState);
+
+crate::overlay! {
+    /// The capital's buildings, by the settings.
+    static CAPITAL: CapitalTable = "capital", CapitalTable { raise: build_capital };
+}
+
+struct CapitalTable {
+    raise: Tell,
+}
+
+fn build_capital(state: &AppState) {
+    let (before, here) = parts();
+    let (lots, plate) = before.split_at_mut(PLATE_AT);
+    // SAFETY: called in `Stage::Town` alone; LOTS lots and a `Plate` of any
+    // value.
+    let (lots, plate, what) = unsafe {
+        (
+            core::slice::from_raw_parts_mut(lots.as_mut_ptr().cast::<Lot>(), LOTS),
+            &mut *plate.as_mut_ptr().cast::<Plate>(),
+            here.what.assume_init_mut(),
+        )
+    };
+    if let What::Town(town) = what {
+        town.raise(&neo_ui::rooms::dials(state), lots, plate);
+    }
+}
 
 /// The words over the room one is before. In the "browse" overlay.
-pub fn tell(state: &AppState, town: &mut Town) {
+pub fn tell(state: &AppState) {
+    // SAFETY: called in `Stage::Town` alone.
+    let What::Town(town) = (unsafe { parts().1.what.assume_init_mut() }) else {
+        return;
+    };
     let (name, value) = neo_ui::rooms::room(state, (town.mark(), town.room()));
     town.words[0].put(name);
     town.words[1].put(value.as_str());
@@ -1061,14 +1105,14 @@ pub fn paint<'a>(
         Stage::Land | Stage::Streets | Stage::Build | Stage::Enter | Stage::Town
     );
     if city.stage == Stage::Town {
-        // SAFETY: the stage says a town is there.
-        if let What::Town(town) = unsafe { parts().1.what.assume_init_mut() }
-            && town.at() == At::Room
-            && (town.words[0].is_empty() || now & 0x1FF < 40)
-        {
-            super::BROWSE.call(|t| (t.room)(state, town));
+        let next = TOWN.call(|t| (t.go)(now, heard.then_some(levels), scene, state));
+        let next = next.unwrap_or(0);
+        if next & RISES != 0 {
+            CAPITAL.call(|t| (t.raise)(state));
         }
-        TOWN.call(|t| (t.go)(now, heard.then_some(levels), scene, state));
+        if next & ASKS != 0 {
+            super::BROWSE.call(|t| (t.room)(state));
+        }
     }
     let drawn = CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready));
     #[cfg(neo_hand)]

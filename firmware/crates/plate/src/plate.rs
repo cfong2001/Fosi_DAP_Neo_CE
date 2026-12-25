@@ -18,7 +18,7 @@ use crate::{
 /// A lot's side, in 1,024ths of a lot.
 pub const LOT: i32 = 1_024;
 /// A floor's height, and a window's width with its wall.
-pub(crate) const FLOOR: i32 = 150;
+pub const FLOOR: i32 = 150;
 pub(crate) const PANE: i32 = 146;
 /// How high the loudest sound lifts a house.
 pub(crate) const BAR: i32 = 5 * LOT / 2;
@@ -143,6 +143,22 @@ impl Lot {
 
     pub const fn is_road(self) -> bool {
         self.0 & 31 == 0 && matches!(self.kind(), 8..=15)
+    }
+
+    /// A hall of a kind of land's stone, which fills its lot, so that some side
+    /// by side are one building. Of rock or lava it is a mast on grass.
+    pub const fn hall(kind: u8, floors: i32) -> Lot {
+        Lot::land(kind, 32 | floors & 31)
+    }
+
+    #[inline(always)]
+    pub const fn is_hall(self) -> bool {
+        self.is_land() && self.0 >> 15 != 0
+    }
+
+    #[inline(always)]
+    pub const fn is_mast(self) -> bool {
+        self.is_hall() && matches!(self.kind(), 6 | 28)
     }
 
     /// Its worth on the map as a number: alight, then floors, then height.
@@ -307,6 +323,9 @@ pub fn shrink(four: [Lot; 4], fine: bool) -> Lot {
     if most.floors() > 0 || most.is_alight() {
         return most;
     }
+    if most.is_hall() {
+        return most;
+    }
     // Of land what there is twice, or a hill's few rocks would be all one sees
     // of it from afar.
     let [a, b, c, d] = [a.kind(), b.kind(), c.kind(), d.kind()];
@@ -354,10 +373,11 @@ impl City<'_> {
             .unwrap_or(Lot::WATER)
     }
 
-    /// The height of the roof at `spot`; 0 off the world.
+    /// The height of the roof at `spot`; 0 off the world, and under a mast.
     #[inline(always)]
     pub fn roof(&self, spot: Spot) -> i32 {
-        self.at(spot).up() * FLOOR
+        let up = self.at(spot).up();
+        if up > 31 { 0 } else { up * FLOOR }
     }
 }
 
@@ -390,14 +410,15 @@ impl Eye {
         let (s, c) = (sin(self.yaw) >> 4, cos(self.yaw) >> 4);
         let (x, z) = (x - self.x, z - self.z);
         let depth = ((z >> 2) * c + (x >> 2) * s) >> 8;
-        (depth > 300).then(|| {
-            let across = ((x >> 2) * c - (z >> 2) * s) >> 8;
-            (
-                (WIDTH as i32 / 2 + across * FOCAL / depth).clamp(-2_000, 2_000),
-                (self.horizon + (self.y - y) * FOCAL / depth).clamp(-2_000, 2_000),
-                LOT * FOCAL / depth,
-            )
-        })
+        if depth <= 300 {
+            return None;
+        }
+        let across = ((x >> 2) * c - (z >> 2) * s) >> 8;
+        Some((
+            (WIDTH as i32 / 2 + across * FOCAL / depth).clamp(-2_000, 2_000),
+            (self.horizon + (self.y - y) * FOCAL / depth).clamp(-2_000, 2_000),
+            LOT * FOCAL / depth,
+        ))
     }
 }
 
@@ -444,9 +465,11 @@ pub struct Shine<'a> {
 /// The bands of the music.
 pub const BANDS: usize = 24;
 /// Songs back that the line goes through, and its points for each.
-const HOPS: usize = 7;
-const POINTS: usize = 20;
+pub const HOPS: usize = 7;
+pub const POINTS: usize = 20;
 const GLOWS: usize = 40;
+/// Columns and rows; from or to a column of `i16::MIN` goes no line.
+pub type Points = [[i16; 2]; POINTS + 1];
 
 #[derive(Clone, Copy, Debug, Default)]
 #[repr(C)]
@@ -506,8 +529,10 @@ pub struct Plate {
     beaming: usize,
     glows: [Glow; GLOWS],
     glowing: usize,
-    line: [[[i16; 2]; POINTS + 1]; HOPS],
-    hops: usize,
+    /// Lines on the screen, from [`Plate::trail`] or something else, and
+    /// how many.
+    pub line: [Points; HOPS],
+    pub hops: usize,
     /// One over how far the haze reaches.
     pub(crate) haze: u32,
     pub(crate) reach: i32,
@@ -657,13 +682,14 @@ impl Plate {
         self.from = from.max(200);
         self.turn = [sin(eye.yaw) >> 4, cos(eye.yaw) >> 4];
         for (up, tall) in self.talls.iter_mut().enumerate() {
-            *tall = (up as i32 * FLOOR * city.rise) >> (8 + city.scale);
+            // From 32 on it is a mast's.
+            *tall = ((up & 31) as i32 * FLOOR * city.rise) >> (8 + city.scale);
         }
         self.sky.turn(eye, shine, self.reach);
         self.hang(city, eye, shine);
     }
 
-    /// Places the glows and the line.
+    /// Places the beams and the glows.
     #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     fn hang(&mut self, city: &City, eye: &Eye, shine: &Shine) {
         let see = |x: i32, y: i32, z: i32| {
@@ -733,18 +759,26 @@ impl Plate {
             n += 1;
         }
         self.glowing = n;
-        // The line leaps from roof to roof.
+    }
+
+    /// Draws a line through the songs `heard`, for the next frame. The eye is
+    /// scaled as the city is, by `scale`.
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
+    #[inline(never)]
+    pub fn trail(&mut self, scale: u32, eye: &Eye, heard: &[Spot]) {
         self.hops = 0;
-        for two in shine.heard.windows(2).take(HOPS) {
+        // It leaps from house to house.
+        for (two, line) in heard.windows(2).zip(&mut self.line) {
             let ((tx, tz), (fx, fz)) = (middle(two[0]), middle(two[1]));
             let (dx, dz) = (tx - fx, tz - fz);
-            let (to, from) = (city.roof(two[0]), city.roof(two[1]));
             let high = (dx.abs().max(dz.abs()) / 5).min(9 * LOT);
-            for (i, p) in self.line[self.hops].iter_mut().enumerate() {
+            for (i, p) in line.iter_mut().enumerate() {
                 let i = i as i32;
                 let n = POINTS as i32;
-                let up = from + (to - from) / n * i + high * 4 * i / n * (n - i) / n;
-                *p = see(fx + dx / n * i, up, fz + dz / n * i)
+                let up = 6 * FLOOR + high * 4 * i / n * (n - i) / n;
+                let at = [fx + dx / n * i, up, fz + dz / n * i].map(|v| v >> scale);
+                *p = eye
+                    .see(at.into())
                     .map_or([i16::MIN, 0], |(x, y, _)| [x as i16, y as i16]);
             }
             self.hops += 1;

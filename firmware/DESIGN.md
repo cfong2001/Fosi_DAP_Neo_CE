@@ -514,9 +514,9 @@ A frame can still be late when the next track opens in the middle of a page's sl
 
 ## The city
 
-`build.sh --city` builds the interface whose Music is a map (`neo_city`, `device/src/city.rs`). Three cities hold every song each, by genre, by artist and by the month it came. The favourites and the made lists are villages with a house a song. Five landmarks hold the settings. The artists, albums and genres stay as text in the Library.
+`build.sh --city` builds the interface whose Music is a map (`neo_city`, `device/src/city.rs`). Three cities hold every song each, by genre, by artist and by the month it came. The favourites and the made lists are villages with a house a song. The settings are the departments of a capital. The artists, albums and genres stay as text in the Library.
 
-**One number.** The world comes from the number its card was formatted with (`Volume::serial`), so each card has its own and keeps it. `/NEOCE.CFG` can name another: `world 2026`, with `warmth` and `rain` from -100 to 100. `world 0` is the card's own. "New world" in the White House writes a new number. A song's building comes from its file, so it looks the same in every world.
+**One number.** The world comes from the number its card was formatted with (`Volume::serial`), so each card has its own and keeps it. `/NEOCE.CFG` can name another: `world 2026`, with `warmth` and `rain` from -100 to 100. `world 0` is the card's own. "New world" in the White House, in the middle of the capital, writes a new number. A song's building comes from its file, so it looks the same in every world.
 
 **The build.** `neo_city::build` writes the map once, in slices while music plays, into the last 13,465,600 bytes of the album grid's region in `/NEOCE.IDX`. It takes COVER's memory from the interface until it ends. The world is a square of 512 plots a side for up to 2,300 songs, 1,024 for up to 16,500 and 2,048 for more. The steps, in order:
 
@@ -542,7 +542,7 @@ The layout needs no library, so it is done while the land is, and stays when son
 
 **Frames in each format.** On the emulated player a frame of the city takes 12.6 to 13.8 ms with core 1 drawing, and 18.3 to 18.9 ms for the four formats that core 0 draws alone. A new song costs one longer frame, since its program is loaded and its sound buffered before the picture goes on: 14 to 50 ms, and 78 ms before a Vorbis song. `tests/test_city_formats.py` plays all ten and checks that none has an underrun.
 
-**Overlays.** `land` (12,712 bytes) makes the land and says where a song that was played has its buildings, `streets` (7,920) lays out the cities, `map` (11,188) writes the map, `town` (16,635) moves the eye, reads the tiles and has the words, `city` (17,480) draws a frame, and `hand` (11,932) holds core 1's code and puts it in place. Every frame loads `town` and `city`.
+**Overlays.** `land` (12,692 bytes) makes the land and says where a song that was played has its buildings, `streets` (7,912) lays out the cities, `map` (10,768) writes the map, `town` (17,007) moves the eye, reads the tiles and has the words, `capital` (6,924) puts up the settings' buildings, `city` (17,356) draws a frame, and `hand` (12,236) holds core 1's code and puts it in place. Every frame loads `town` and `city`, and one in the capital `capital` too.
 
 **Where one stood.** Another screen has the town's memory while it shows, so `City::within` keeps a `Place`: the level, the place on the map, the neighborhood and the song or the room. `Town::resume` goes back there, and `Town::follow` then finds the song playing. A list that no longer has that song gives way to the genres' city.
 
@@ -550,11 +550,14 @@ The layout needs no library, so it is done while the land is, and stays when son
 
 **The landmarks.** `neo_city::marks` draws them and says where their rooms are. `neo_ui::rooms` says what each room is: a row of Settings, or a screen of the library. OK in a room runs the same code as OK on the row, and `crates/ui/tests/ui.rs` checks that for every row.
 
+**The capital.** Each setting has a building that shows how it is set: the equalizer is the pipes of a concert hall, the brighter the screen the more turbines the wind farm has, and the menu's background is the stone of the Capitol's dome. The card holds only the capital's lawn. `neo_ui::rooms::dials` puts the settings into a number each, and `Town::raise` (`crates/city/src/capital.rs`) works the buildings out from them and writes them over the windows in memory, so no setting causes a write of the map. It does so when a window was read again, when a number changed, and every 40 ms while a building still grows, a floor at a time. In the capital it also works out the turbines' blades each frame, as lines on the screen. A hall (`Lot::hall`) fills its lot, so that halls side by side are one building with columns; of rock or lava it is a mast.
+
 ### Adding to the world
 
 - **A tile** is 8 rows of 8 letters in `TILES` (`crates/city/src/biomes.rs`), whose comment lists the letters.
 - **A landscape** is a row of `BIOMES` in the same file: the warmth and rain it likes, its five materials, the height of its trees and the tiles it takes. The nearest one to a place's climate wins.
-- **A landmark** is a drawing in `shape`, a name in `NAMES` and the plots of its rooms in `ROOMS` (`crates/city/src/marks.rs`), and what is in them in `INSIDE` (`crates/ui/src/rooms.rs`). The build stops if the two disagree on the number of rooms.
+- **A setting's building** is a plan of 7 by 7 lots in `PLANS`, and what the setting changes of it in `site` (`crates/city/src/capital.rs`). Its place is in `SITES`, and its number comes from `dials` (`crates/ui/src/rooms.rs`). A test checks that every value of every setting looks different.
+- **A landmark** is a drawing in `SHAPES`, a name in `NAMES` and the plots of its rooms in `ROOMS` (`crates/city/src/marks.rs`), and what is in them in `INSIDE` (`crates/ui/src/rooms.rs`). The build stops if the two disagree on the number of rooms.
 
 After any of these, or a change to the land, raise the number in `MAGIC` (`crates/city/src/build.rs`). Players then make their maps again.
 

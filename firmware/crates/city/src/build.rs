@@ -72,7 +72,7 @@ pub struct Head {
     pub towers: [u8; LISTS],
 }
 
-const MAGIC: u32 = u32::from_le_bytes(*b"NCM5");
+const MAGIC: u32 = u32::from_le_bytes(*b"NCM6");
 const SEED: u32 = 0x811C_9DC5;
 
 const fn mix(h: u32, v: u32) -> u32 {

@@ -39,7 +39,7 @@ In Find the screen says Find. In Add a panel says what OK will do, and where. Ab
 
 Settings, Shortcuts shows these on the player.
 
-There are three versions, and you choose one when you install. The standard one, [`neo.img`](firmware/release/neo.img), shows albums as a grid of covers. The [album shelf](firmware/release/shelf/README.md) shows them as a row of spines that you turn through. [The city](firmware/release/city/README.md) makes Music a map, where each song is a building that grows as you play it, and the settings are rooms in its landmarks. All else is the same.
+There are three versions, and you choose one when you install. The standard one, [`neo.img`](firmware/release/neo.img), shows albums as a grid of covers. The [album shelf](firmware/release/shelf/README.md) shows them as a row of spines that you turn through. [The city](firmware/release/city/README.md) makes Music a map, where each song is a building that grows as you play it, and the settings are the buildings of its capital. All else is the same.
 
 ## What it gives you over stock
 

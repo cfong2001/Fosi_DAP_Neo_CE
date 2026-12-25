@@ -600,6 +600,14 @@ impl Page {
             &mut self.lots,
             &mut self.buffer,
         );
+        t.trail(&mut self.plate);
+        if t.rises() {
+            t.raise(
+                &neo_ui::rooms::dials(&self.menus.sim.state()),
+                &mut self.lots,
+                &mut self.plate,
+            );
+        }
         let (city, eye, shine) = t.scene(&self.lots);
         self.plate.start(&city, &eye, &shine);
         self.plate.picture(&city, &eye, &shine, &mut self.px);

@@ -312,7 +312,7 @@ def test_the_city_carries_its_overlays_too(images):
     if not city.exists():
         pytest.skip('run build.sh --city first to make out/city.img')
     report = fg.gate(city.read_bytes(), images[1])
-    assert set(report['overlays']['overlays']) == OVERLAYS | {'city', 'hand', 'land', 'streets', 'map', 'town'}
+    assert set(report['overlays']['overlays']) == OVERLAYS | {'capital', 'city', 'hand', 'land', 'streets', 'map', 'town'}
 
 
 def test_stock_module_39_still_passes(images):
