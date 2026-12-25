@@ -888,6 +888,52 @@ fn home<'a>(
     }
 }
 
+/// A setting's name and what it is at. In the parts of the code that show
+/// it, not in what is always loaded.
+#[inline(always)]
+pub(crate) fn setting<'a>(item: SettingsItem, state: &AppState<'a>) -> (&'static str, Label<'a>) {
+    let s = &state.settings;
+    match item {
+        SettingsItem::Eq => (
+            "Equalizer",
+            Label::Str(state.eq.row_name(state.eq.committed)),
+        ),
+        SettingsItem::DacFilter => ("DAC filter", Label::Str(s.dac_filter.name())),
+        SettingsItem::Power => (
+            "Power Profile",
+            Label::Str(PowerProfile::matching(s.power).map_or("Custom", |p| p.name())),
+        ),
+        SettingsItem::Sleep => (
+            "Sleep timer",
+            match state.sleep_min {
+                Some(m) => Label::Buf(Buf::format(format_args!("{m} min"))),
+                None => Label::Str("Off"),
+            },
+        ),
+        SettingsItem::Bluetooth => ("Bluetooth", bt_summary(state)),
+        SettingsItem::Clock => (
+            "Clock",
+            clock(state).map_or(Label::Str("Not set"), Label::Buf),
+        ),
+        SettingsItem::Menu => ("Menu background", Label::Str(s.menu.name())),
+        SettingsItem::Player => ("Player background", Label::Str(s.player.name())),
+        SettingsItem::Focus => ("Focus mode", on_off(s.focus)),
+        SettingsItem::Visualizer => ("Visualizer", on_off(s.visualizer)),
+        SettingsItem::Motion => ("Animations", on_off(s.motion)),
+        SettingsItem::PlayMode => ("Play order", Label::Str(mode_name(s.play_mode))),
+        SettingsItem::Gain => (
+            "Output gain",
+            Label::Str(if s.gain_high { "High" } else { "Low" }),
+        ),
+        SettingsItem::Balance => ("Balance", balance_name(s.balance)),
+        SettingsItem::Crossfeed => ("Crossfeed", Label::Str(s.crossfeed.name())),
+        #[cfg(feature = "city")]
+        SettingsItem::World => ("New world", Label::Str("")),
+        SettingsItem::SelfCheck => ("Self-check", Label::Str("")),
+        SettingsItem::Shortcuts => ("Shortcuts", Label::Str("")),
+    }
+}
+
 fn on_off(v: bool) -> Label<'static> {
     Label::Str(if v { "On" } else { "Off" })
 }
@@ -1534,7 +1580,6 @@ fn list_screen<'a>(
         row,
         card: !matches!(screen, Screen::Browse),
     };
-    let s = state.settings;
     match screen {
         Screen::Home => home(scene, (ui, now), state, &ctx, p),
         Screen::Music => list(scene, &ctx, p, &|i| music_row(state, p, i)),
@@ -1632,45 +1677,7 @@ fn list_screen<'a>(
         }
         Screen::Settings => list(scene, &ctx, p, &|i| {
             let item = SETTINGS[i];
-            let (label, value) = match item {
-                SettingsItem::Eq => (
-                    "Equalizer",
-                    Label::Str(state.eq.row_name(state.eq.committed)),
-                ),
-                SettingsItem::DacFilter => ("DAC filter", Label::Str(s.dac_filter.name())),
-                SettingsItem::Power => (
-                    "Power Profile",
-                    Label::Str(PowerProfile::matching(s.power).map_or("Custom", |p| p.name())),
-                ),
-                SettingsItem::Sleep => (
-                    "Sleep timer",
-                    match state.sleep_min {
-                        Some(m) => Label::Buf(Buf::format(format_args!("{m} min"))),
-                        None => Label::Str("Off"),
-                    },
-                ),
-                SettingsItem::Bluetooth => ("Bluetooth", bt_summary(state)),
-                SettingsItem::Clock => (
-                    "Clock",
-                    clock(state).map_or(Label::Str("Not set"), Label::Buf),
-                ),
-                SettingsItem::Menu => ("Menu background", Label::Str(s.menu.name())),
-                SettingsItem::Player => ("Player background", Label::Str(s.player.name())),
-                SettingsItem::Focus => ("Focus mode", on_off(s.focus)),
-                SettingsItem::Visualizer => ("Visualizer", on_off(s.visualizer)),
-                SettingsItem::Motion => ("Animations", on_off(s.motion)),
-                SettingsItem::PlayMode => ("Play order", Label::Str(mode_name(s.play_mode))),
-                SettingsItem::Gain => (
-                    "Output gain",
-                    Label::Str(if s.gain_high { "High" } else { "Low" }),
-                ),
-                SettingsItem::Balance => ("Balance", balance_name(s.balance)),
-                SettingsItem::Crossfeed => ("Crossfeed", Label::Str(s.crossfeed.name())),
-                #[cfg(feature = "city")]
-                SettingsItem::World => ("New world", Label::Str("")),
-                SettingsItem::SelfCheck => ("Self-check", Label::Str("")),
-                SettingsItem::Shortcuts => ("Shortcuts", Label::Str("")),
-            };
+            let (label, value) = setting(item, state);
             let mut r = Row::new(Label::Str(label));
             r.value = Some(value);
             r.chevron = matches!(

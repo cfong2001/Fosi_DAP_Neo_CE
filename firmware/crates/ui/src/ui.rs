@@ -459,11 +459,23 @@ struct Glide {
 
 const DEPTH: usize = 8;
 
+/// Where a key pressed in the city goes.
+#[cfg(feature = "city")]
+#[derive(Clone, Copy, Debug)]
+pub enum Goes {
+    /// Back to Home.
+    Out,
+    /// To Now playing.
+    Player,
+    /// Into a room of a landmark (`rooms`).
+    Room(u8, u8),
+}
+
 #[derive(Clone, Debug)]
 pub struct Ui {
     /// Where a key pressed in the city goes.
     #[cfg(feature = "city")]
-    goes: Option<Option<Screen>>,
+    goes: Option<Goes>,
     stack: [Level; DEPTH],
     depth: usize,
     /// Browse cursors of the folders above the one shown.
@@ -647,6 +659,11 @@ impl Ui {
     /// The input of a list, the clock being set, or what moves between
     /// modes and puts things in Add.
     pub fn lists_input(&mut self, input: Input, now: u32, state: &AppState) -> Option<Command> {
+        #[cfg(feature = "city")]
+        if let Some(to) = self.goes.take() {
+            // No input: the way out of the city, which has Settings' code.
+            return self.go(to, state, now);
+        }
         match input {
             Input::Press(Button::Power) => return self.cycle(now, state),
             Input::Press(Button::VolUp) if self.mode == Mode::Add => self.choose(true, state),
@@ -1306,8 +1323,11 @@ impl Ui {
     /// ends, the scroll clock's restart on a new track.
     pub fn tick(&mut self, now: u32, state: &AppState) -> Option<Command> {
         #[cfg(feature = "city")]
-        if let Some(to) = self.goes.take() {
-            self.go(to, state, now);
+        if self.goes.is_some() {
+            // Any input will do.
+            let command = (self.lists)(self, Input::Press(Button::Ok), now, state);
+            self.goes = None;
+            return command;
         }
         if matches!(self.screen(), Screen::Browse | Screen::Playlists) {
             let len = list_len(self.screen(), state);
@@ -1784,9 +1804,9 @@ impl Ui {
         self.set_cursor(self.way, MUSIC_ROWS, now);
     }
 
-    /// Goes from the city to `to`, or out of it, at the next [`Ui::tick`].
+    /// Goes from the city to `to`, at the next [`Ui::tick`].
     #[cfg(feature = "city")]
-    pub fn from_city(&mut self, to: Option<Screen>) {
+    pub fn from_city(&mut self, to: Goes) {
         self.goes = Some(to);
     }
 
@@ -1798,13 +1818,20 @@ impl Ui {
     }
 
     #[cfg(feature = "city")]
-    fn go(&mut self, to: Option<Screen>, state: &AppState, now: u32) {
+    #[inline(always)]
+    fn go(&mut self, to: Goes, state: &AppState, now: u32) -> Option<Command> {
+        use crate::rooms::{INSIDE, Room};
         match to {
-            None => self.pop(now),
-            Some(Screen::Music) => self.open_music(now),
-            Some(Screen::Eq) => self.open_eq(state, now),
-            Some(screen) => self.push(screen, now),
+            Goes::Out => self.pop(now),
+            Goes::Player => self.push(Screen::NowPlaying, now),
+            Goes::Room(mark, n) => match INSIDE[usize::from(mark)][usize::from(n)] {
+                Room::Set(item) => return self.set(item, state, now),
+                Room::Go(Screen::Music) => self.open_music(now),
+                Room::Go(Screen::NowPlaying) if state.playing.is_none() => {}
+                Room::Go(screen) => self.push(screen, now),
+            },
         }
+        None
     }
 
     /// The EQ's preset list, on the row that plays.
@@ -1814,6 +1841,71 @@ impl Ui {
         self.set_cursor(row as u16, list_len(Screen::Eq, state), now);
         self.eq.heard = row as u16;
         self.eq.rest = None;
+    }
+
+    /// OK on a setting: changes it, or opens its screen.
+    fn set(&mut self, item: SettingsItem, state: &AppState, now: u32) -> Option<Command> {
+        let s = &state.settings;
+        match item {
+            SettingsItem::Eq => {
+                self.open_eq(state, now);
+                None
+            }
+            SettingsItem::DacFilter => {
+                self.push(Screen::DacFilter, now);
+                let i = DacFilter::ALL
+                    .iter()
+                    .position(|&f| f == s.dac_filter)
+                    .unwrap_or(0);
+                self.set_cursor(i as u16, DacFilter::ALL.len(), now);
+                None
+            }
+            SettingsItem::Power => {
+                self.push(Screen::Power, now);
+                let i = PowerProfile::matching(s.power)
+                    .and_then(|p| PowerProfile::ALL.iter().position(|&q| q == p))
+                    .unwrap_or(0);
+                self.set_cursor(i as u16, PowerProfile::ALL.len(), now);
+                None
+            }
+            SettingsItem::Sleep => Some(Command::SetSleep(next_sleep(state.sleep_min))),
+            SettingsItem::Visualizer => Some(Command::SetVisualizer(!s.visualizer)),
+            SettingsItem::Motion => Some(Command::SetMotion(!s.motion)),
+            SettingsItem::Bluetooth => {
+                self.push(Screen::Bluetooth, now);
+                None
+            }
+            SettingsItem::Clock => {
+                self.push(Screen::Clock, now);
+                None
+            }
+            SettingsItem::Menu => Some(Command::SetMenu(s.menu.next())),
+            SettingsItem::Player => Some(Command::SetPlayer(s.player.next())),
+            SettingsItem::Focus => Some(Command::SetFocus(!s.focus)),
+            SettingsItem::PlayMode => Some(Command::SetPlayMode(next_mode(s.play_mode))),
+            SettingsItem::Gain => Some(Command::SetGain(!s.gain_high)),
+            SettingsItem::Balance => {
+                self.push(Screen::Balance, now);
+                self.set_cursor((s.balance + 12) as u16, BALANCE_STEPS, now);
+                None
+            }
+            SettingsItem::Crossfeed => Some(Command::SetCrossfeed(s.crossfeed.next())),
+            #[cfg(feature = "city")]
+            SettingsItem::World => {
+                if self.screen() != Screen::City {
+                    self.push(Screen::City, now);
+                }
+                Some(Command::NewWorld)
+            }
+            SettingsItem::SelfCheck => {
+                self.push(Screen::SelfCheck, now);
+                Some(Command::SelfCheck)
+            }
+            SettingsItem::Shortcuts => {
+                self.push(Screen::Shortcuts, now);
+                None
+            }
+        }
     }
 
     fn activate(&mut self, state: &AppState, now: u32) -> Option<Command> {
@@ -1905,64 +1997,7 @@ impl Ui {
                     PlaylistRow::Auto(list) => Command::OpenAuto(list),
                 })
             }
-            Screen::Settings => match SETTINGS[cursor] {
-                SettingsItem::Eq => {
-                    self.open_eq(state, now);
-                    None
-                }
-                SettingsItem::DacFilter => {
-                    self.push(Screen::DacFilter, now);
-                    let i = DacFilter::ALL
-                        .iter()
-                        .position(|&f| f == s.dac_filter)
-                        .unwrap_or(0);
-                    self.set_cursor(i as u16, DacFilter::ALL.len(), now);
-                    None
-                }
-                SettingsItem::Power => {
-                    self.push(Screen::Power, now);
-                    let i = PowerProfile::matching(s.power)
-                        .and_then(|p| PowerProfile::ALL.iter().position(|&q| q == p))
-                        .unwrap_or(0);
-                    self.set_cursor(i as u16, PowerProfile::ALL.len(), now);
-                    None
-                }
-                SettingsItem::Sleep => Some(Command::SetSleep(next_sleep(state.sleep_min))),
-                SettingsItem::Visualizer => Some(Command::SetVisualizer(!s.visualizer)),
-                SettingsItem::Motion => Some(Command::SetMotion(!s.motion)),
-                SettingsItem::Bluetooth => {
-                    self.push(Screen::Bluetooth, now);
-                    None
-                }
-                SettingsItem::Clock => {
-                    self.push(Screen::Clock, now);
-                    None
-                }
-                SettingsItem::Menu => Some(Command::SetMenu(s.menu.next())),
-                SettingsItem::Player => Some(Command::SetPlayer(s.player.next())),
-                SettingsItem::Focus => Some(Command::SetFocus(!s.focus)),
-                SettingsItem::PlayMode => Some(Command::SetPlayMode(next_mode(s.play_mode))),
-                SettingsItem::Gain => Some(Command::SetGain(!s.gain_high)),
-                SettingsItem::Balance => {
-                    self.push(Screen::Balance, now);
-                    self.set_cursor((s.balance + 12) as u16, BALANCE_STEPS, now);
-                    None
-                }
-                SettingsItem::Crossfeed => Some(Command::SetCrossfeed(s.crossfeed.next())),
-                #[cfg(feature = "city")]
-                SettingsItem::World => {
-                    self.push(Screen::City, now);
-                    Some(Command::NewWorld)
-                }
-                SettingsItem::SelfCheck => {
-                    self.push(Screen::SelfCheck, now);
-                    Some(Command::SelfCheck)
-                }
-                SettingsItem::Shortcuts => {
-                    self.push(Screen::Shortcuts, now);
-                    None
-                }
-            },
+            Screen::Settings => self.set(SETTINGS[cursor], state, now),
             Screen::SelfCheck => Some(Command::SelfCheck),
             Screen::Eq if cursor == state.eq.edit_row() => {
                 self.push(Screen::EqEdit, now);

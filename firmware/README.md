@@ -215,7 +215,7 @@ python3 tests/test_eq.py
 cargo run -p neo-ui-sim -- --check
 ```
 
-`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree. `./build.sh --shelf` builds the image of `release/shelf` into `out/shelf.img`, and `./build.sh --test-119hz` the one of `release/test-119hz` into `out/test-119hz.img`. Their pins move with them the same way.
+`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree. `./build.sh --city` builds the interface whose Music is a map into `out/city.img` ([The city](DESIGN.md#the-city)). `./build.sh --shelf` builds the image of `release/shelf` into `out/shelf.img`, and `./build.sh --test-119hz` the one of `release/test-119hz` into `out/test-119hz.img`. Their pins move with them the same way.
 
 ## How it works
 

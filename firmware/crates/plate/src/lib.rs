@@ -52,7 +52,7 @@ pub type Rgb = [u8; 3];
 pub fn mix(a: Rgb, b: Rgb, t: i32) -> Rgb {
     core::array::from_fn(|i| {
         let (a, b) = (i32::from(a[i]), i32::from(b[i]));
-        (a + ((b - a) * t >> 8)) as u8
+        (a + (((b - a) * t) >> 8)) as u8
     })
 }
 
@@ -88,8 +88,8 @@ impl Wide {
     #[inline(always)]
     const fn dim(self, t: u32) -> Wide {
         Wide {
-            rb: self.rb * t >> 8 & 0x00FF_00FF,
-            g: self.g * t >> 8,
+            rb: (self.rb * t) >> 8 & 0x00FF_00FF,
+            g: (self.g * t) >> 8,
         }
     }
 
@@ -127,7 +127,7 @@ const fn add_two(a: u16, s: u32) -> u16 {
     let v = spread(a) + s;
     // What each part carried over becomes its five highest bits.
     let over = v & 0x0801_0020;
-    let v = (v | over - (over >> 5)) & SPREAD;
+    let v = (v | (over - (over >> 5))) & SPREAD;
     (v | v >> 16) as u16
 }
 

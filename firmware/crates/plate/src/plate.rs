@@ -248,34 +248,29 @@ pub struct City<'a> {
     pub most: i32,
 }
 
-/// Blocks of 2 by 2 lots, each as the lot that shows most: one alight, a
-/// road along the block, or the tallest. The city has even sides. Where the
-/// blocks are lots, `fine`, a road wins over houses; from further off a
-/// city would be nothing but streets.
+/// A block of 2 by 2 lots as the lot that shows most: one alight, a road
+/// along the block, or the tallest. Where the blocks are of lots, `fine`, a
+/// road wins over houses; from further off a city would be nothing but
+/// streets.
 #[inline(always)]
-pub fn shrink(lots: &[Lot], wide: i32, fine: bool, out: &mut [Lot]) {
-    let wide = wide as usize;
-    debug_assert!(wide % 2 == 0 && lots.len() % (2 * wide) == 0);
-    // A block's worth as a number: alight, then floors, then height.
-    let worth = |l: Lot| i32::from(l.is_alight()) << 16 | l.floors() << 8 | l.up();
-    let mut at = 0;
-    for (i, out) in out.iter_mut().enumerate().take(lots.len() / 4) {
-        if i != 0 && i % (wide / 2) == 0 {
-            at += wide;
-        }
-        let (mut most, mut road, mut roads) = (lots[at], lots[at], 0);
-        for l in [lots[at], lots[at + 1], lots[at + wide], lots[at + wide + 1]] {
-            if worth(l) > worth(most) {
-                most = l;
-            }
-            if l.is_road() {
-                (road, roads) = (l, roads + 1);
-            }
-        }
-        at += 2;
-        let over = roads > 1 && !most.is_alight() && (fine || most.floors() == 0);
-        *out = if over { road } else { most };
+pub fn shrink(four: [Lot; 4], fine: bool) -> Lot {
+    if four == [four[0]; 4] {
+        // Sea and plains, mostly.
+        return four[0];
     }
+    // A lot's worth as a number: alight, then floors, then height.
+    let worth = |l: Lot| i32::from(l.is_alight()) << 16 | l.floors() << 8 | l.up();
+    let (mut most, mut road, mut roads) = (four[0], four[0], 0);
+    for l in four {
+        if worth(l) > worth(most) {
+            most = l;
+        }
+        if l.is_road() {
+            (road, roads) = (l, roads + 1);
+        }
+    }
+    let over = roads > 1 && !most.is_alight() && (fine || most.floors() == 0);
+    if over { road } else { most }
 }
 
 impl Grid<'_> {
@@ -286,6 +281,8 @@ impl Grid<'_> {
         x >= 0 && x < self.span && z >= 0 && z * self.span < self.lots.len() as i32
     }
 
+    // Two overlays have it, once each: a shared one would be module 0's.
+    #[inline(always)]
     fn at(&self, x: i32, z: i32) -> Option<Lot> {
         let i = (z - i32::from(self.from.1)) * self.span + x - i32::from(self.from.0);
         self.has(x, z).then(|| self.lots[i as usize])
@@ -347,9 +344,9 @@ impl Eye {
     pub fn see(&self, (x, y, z): (i32, i32, i32)) -> Option<(i32, i32, i32)> {
         let (s, c) = (sin(self.yaw) >> 4, cos(self.yaw) >> 4);
         let (x, z) = (x - self.x, z - self.z);
-        let depth = (z >> 2) * c + (x >> 2) * s >> 8;
+        let depth = ((z >> 2) * c + (x >> 2) * s) >> 8;
         (depth > 300).then(|| {
-            let across = (x >> 2) * c - (z >> 2) * s >> 8;
+            let across = ((x >> 2) * c - (z >> 2) * s) >> 8;
             (
                 (WIDTH as i32 / 2 + across * FOCAL / depth).clamp(-2_000, 2_000),
                 (self.horizon + (self.y - y) * FOCAL / depth).clamp(-2_000, 2_000),
@@ -548,7 +545,7 @@ impl Plate {
     #[inline(never)]
     pub fn start(&mut self, city: &City, eye: &Eye, shine: &Shine) {
         // From higher up one sees further.
-        let reach = ((22 * LOT >> city.scale) + eye.y * 2).min(260 * LOT);
+        let reach = (((22 * LOT) >> city.scale) + eye.y * 2).min(260 * LOT);
         self.reach = reach * 256 / FOCAL;
         self.haze = ((HAZE as u32) << 20) / self.reach.unsigned_abs();
         let air = Wide::new(shine.air);
@@ -576,7 +573,7 @@ impl Plate {
             // Alight it hardly fades, and the roof is nearly white.
             let white = Wide::new([255; 3]);
             let [roof, wall] = [100, 24].map(|v| hue.to(white, v).dim(lamps));
-            let of = [roof, wall, hue.dim(170 * lamps >> 8), ground];
+            let of = [roof, wall, hue.dim((170 * lamps) >> 8), ground];
             shades(&mut self.coats[ALIGHT][h], of, air, 2);
             self.panes[h] = hue.to(Wide::new([255, 220, 160]), 70).pack();
         }
@@ -592,20 +589,20 @@ impl Plate {
             for (kind, (to, c)) in self.land.iter_mut().zip(LAND).enumerate() {
                 let glows = kind == Lot::LAVA.into() || kind == Lot::CRYSTAL.into();
                 let moon = if glows { 256 } else { shine.moon as u32 };
-                let of = [256, 170, 110, 110].map(|v| Wide::new(c).dim(v * moon >> 8));
+                let of = [256, 170, 110, 110].map(|v| Wide::new(c).dim((v * moon) >> 8));
                 shades(to, of, air, 5);
             }
         }
         // Nothing before this comes up into the picture.
         let from =
-            (eye.y - (city.most * FLOOR * city.rise >> 7 + city.scale) - (2_100 >> city.scale))
+            (eye.y - ((city.most * FLOOR * city.rise) >> (7 + city.scale)) - (2_100 >> city.scale))
                 .max(0)
                 * 256
                 / (HEIGHT - eye.horizon).max(1);
         self.from = from.max(200);
         self.turn = [sin(eye.yaw) >> 4, cos(eye.yaw) >> 4];
         for (up, tall) in self.talls.iter_mut().enumerate() {
-            *tall = up as i32 * FLOOR * city.rise >> 8 + city.scale;
+            *tall = (up as i32 * FLOOR * city.rise) >> (8 + city.scale);
         }
         self.sky.turn(eye, shine, self.reach);
         self.hang(city, eye, shine);
@@ -624,7 +621,7 @@ impl Plate {
         let mut n = 0;
         for &(spot, strong) in shine.beams {
             let (x, z) = middle(spot);
-            let Some((x, y, size)) = see(x, city.roof(spot) * city.rise >> 8, z) else {
+            let Some((x, y, size)) = see(x, (city.roof(spot) * city.rise) >> 8, z) else {
                 continue;
             };
             if n == BEAMS || !(-20..WIDTH as i32 + 20).contains(&x) || y < 0 {
@@ -639,7 +636,7 @@ impl Plate {
                 color: pack(mix(
                     [0; 3],
                     mix(hue, [255; 3], 60),
-                    i32::from(strong) * left(size) >> 8,
+                    (i32::from(strong) * left(size)) >> 8,
                 )),
             };
             n += 1;
@@ -649,12 +646,12 @@ impl Plate {
         for &spot in shine.heard {
             let now = shine.now == Some(spot);
             let (x, z) = middle(spot);
-            let Some((x, y, size)) = see(x, city.roof(spot) * 3 / 4 * city.rise >> 8, z) else {
+            let Some((x, y, size)) = see(x, (city.roof(spot) * 3 / 4 * city.rise) >> 8, z) else {
                 continue;
             };
             let beat = i32::from(shine.levels.get(2).copied().unwrap_or(0));
             let r = if now {
-                (size * 2 + 9) * (200 + beat / 2) >> 8
+                ((size * 2 + 9) * (200 + beat / 2)) >> 8
             } else {
                 size + 2
             };
@@ -670,7 +667,7 @@ impl Plate {
             let color = if now {
                 mix(hue, [255; 3], 100)
             } else {
-                mix([0; 3], hue, 190 * left(size) >> 8)
+                mix([0; 3], hue, (190 * left(size)) >> 8)
             };
             self.glows[n] = Glow {
                 x: x as i16,
@@ -721,7 +718,7 @@ impl Plate {
             let c = pack(mix(
                 [0; 3],
                 [150, 130, 120],
-                (256 - 34 * k as i32) * shine.lamps >> 8,
+                ((256 - 34 * k as i32) * shine.lamps) >> 8,
             ));
             trace(hop, shown, c, left as i32, out);
         }
@@ -781,7 +778,7 @@ fn trace(hop: &[[i16; 2]], shown: i32, c: u16, left: i32, out: &mut Tile) {
         }
         let (dx, dy) = ((bx - ax) * 65_536 / n, (by - ay) * 65_536 / n);
         for i in 0..n {
-            let (x, y) = (ax + (dx * i >> 16) - left, ay + (dy * i >> 16));
+            let (x, y) = (ax + ((dx * i) >> 16) - left, ay + ((dy * i) >> 16));
             if let Some(p) = out.get_mut(y as usize).and_then(|r| r.get_mut(x as usize)) {
                 *p = add(*p, c);
             }
@@ -816,7 +813,7 @@ impl Beam {
         for (y, row) in rows.clone().zip(&mut out[rows]) {
             let steps = &DITHER[y & 3];
             for x in from as usize..to as usize {
-                let c = spread(faint(s, ((up >> 8) + steps[x & 3] >> 5) as u32));
+                let c = spread(faint(s, (((up >> 8) + steps[x & 3]) >> 5) as u32));
                 row[x] = add_two(row[x], c);
             }
             up += less;
@@ -853,10 +850,10 @@ impl Glow {
             for (x, p) in (from..to).zip(&mut row[from as usize..to as usize]) {
                 if near > 0 {
                     // Bright in the middle, falling off as its square.
-                    let a = near * all >> 12;
+                    let a = (near * all) >> 12;
                     // Of 512; the pattern hides the steps between.
-                    let a = a * a >> 7;
-                    let c = spread(faint(s, (a + steps[x as usize & 3] >> 5) as u32));
+                    let a = (a * a) >> 7;
+                    let c = spread(faint(s, ((a + steps[x as usize & 3]) >> 5) as u32));
                     *p = add_two(*p, c);
                 }
                 near -= less;

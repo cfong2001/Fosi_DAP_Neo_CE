@@ -148,7 +148,7 @@ impl Sky {
             // How far off the sea is in this row, of 256.
             let far = eye.y * 256 / (y as i32 - eye.horizon).max(1);
             let far = (far / all).min(256);
-            four(sea.to(air, (far * far >> 8) as u32), y, to);
+            four(sea.to(air, ((far * far) >> 8) as u32), y, to);
         }
     }
 

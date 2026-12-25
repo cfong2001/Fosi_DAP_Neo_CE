@@ -36,7 +36,7 @@ const fn shape(rows: [u32; 4]) -> u32 {
     let mut of = 0;
     let mut i = 0;
     while i < 16 {
-        of |= (rows[i / 4] >> 3 * (i % 4) & 3) << 2 * i;
+        of |= (rows[i / 4] >> (3 * (i % 4)) & 3) << (2 * i);
         i += 1;
     }
     of
@@ -68,12 +68,12 @@ impl Ray {
         if far <= 0 {
             return 0;
         }
-        (u64::from(far as u32) * self.lot[i] as u64 >> 10).min(1 << 25) as i32
+        ((u64::from(far as u32) * self.lot[i] as u64) >> 10).min(1 << 25) as i32
     }
 
     #[inline(always)]
     fn at(&self, i: usize, step: i32) -> i32 {
-        (i64::from(step) * i64::from(self.d[i]) >> 18) as i32
+        ((i64::from(step) * i64::from(self.d[i])) >> 18) as i32
     }
 }
 
@@ -142,8 +142,8 @@ pub(crate) fn column(
         on: ray.d.map(|d| if d < 0 { -1 } else { 1 }),
     };
     let mut place = Place {
-        x: eye.x + ray.at(0, plate.from) >> 10,
-        z: eye.z + ray.at(1, plate.from) >> 10,
+        x: (eye.x + ray.at(0, plate.from)) >> 10,
+        z: (eye.z + ray.at(1, plate.from)) >> 10,
         level: 0,
         at: plate.from,
     };
@@ -161,7 +161,7 @@ pub(crate) fn column(
             (least..3).find(has).unwrap_or(2) as u32
         };
         if fit > level {
-            (place.x, place.z) = (place.x >> fit - level, place.z >> fit - level);
+            (place.x, place.z) = (place.x >> (fit - level), place.z >> (fit - level));
         } else if fit < level {
             let (x, z) = run.near(&place);
             (place.x, place.z) = (x >> fit, z >> fit);
@@ -215,7 +215,7 @@ impl Run<'_, '_> {
         };
         // Where the ray leaves the lot, along each.
         let far = |i: usize, v: i32, eye: i32| {
-            ray.to(i, ((v + i32::from(on[i] > 0)) * LOT << half) - eye)
+            ray.to(i, (((v + i32::from(on[i] > 0)) * LOT) << half) - eye)
         };
         let (mut x, mut z) = (place.x, place.z);
         let (mut ex, mut ez) = (far(0, x, eye.x), far(1, z, eye.z));
@@ -238,8 +238,8 @@ impl Run<'_, '_> {
                 if (band as usize) < BANDS && (ago as usize) < shine.wave.len() {
                     let v = i32::from(shine.wave[ago as usize][band as usize]);
                     // Its own height counts less here than the sound.
-                    tall = (tall >> 1) + (v * BAR >> 8 + city.scale);
-                    up = (v as usize + 40 >> 6).min(ALIGHT);
+                    tall = (tall >> 1) + ((v * BAR) >> (8 + city.scale));
+                    up = ((v as usize + 40) >> 6).min(ALIGHT);
                     playing = lot.is_alight() && band | ago == 0;
                 }
             }
@@ -249,7 +249,7 @@ impl Run<'_, '_> {
             // Far off, both are too much for 32 bits: an eighth will do.
             let hidden = over > 0 && over << 5 >= (self.row - horizon) * (out >> 3);
             if !hidden || playing {
-                let k = (at as u32 * plate.haze >> 20).min(HAZE as u32 - 1) as usize;
+                let k = ((at as u32 * plate.haze) >> 20).min(HAZE as u32 - 1) as usize;
                 let (inx, inz) = (ex - lx, ez - lz);
                 if lot.is_land() {
                     let coat = &plate.land[lot.kind()][k];
@@ -281,8 +281,8 @@ impl Run<'_, '_> {
                         let (ax, bx) = ACROSS[usize::from(on[0] < 0)][shape[0]];
                         let (az, bz) = DEEP[usize::from(on[1] < 0)][shape[1]];
                         let (qx, qz) = (lx >> 2, lz >> 2);
-                        let leaves = (inx + (qx * bx >> 8)).min(inz + (qz * bz >> 8));
-                        let (ax, az) = (inx + (qx * ax >> 8), inz + (qz * az >> 8));
+                        let leaves = (inx + ((qx * bx) >> 8)).min(inz + ((qz * bz) >> 8));
+                        let (ax, az) = (inx + ((qx * ax) >> 8), inz + ((qz * az) >> 8));
                         let side = usize::from(ax > az);
                         let step = ax.max(az);
                         if step >= 200 && step < leaves {
@@ -327,9 +327,9 @@ impl Run<'_, '_> {
                             };
                             let (qx, qz) = (lx >> 2, lz >> 2);
                             let near =
-                                (inx + (qx * lane[0].0 >> 8)).max(inz + (qz * lane[1].0 >> 8));
+                                (inx + ((qx * lane[0].0) >> 8)).max(inz + ((qz * lane[1].0) >> 8));
                             let far =
-                                (inx + (qx * lane[0].1 >> 8)).min(inz + (qz * lane[1].1 >> 8));
+                                (inx + ((qx * lane[0].1) >> 8)).min(inz + ((qz * lane[1].1) >> 8));
                             self.road(lot, end, (near, far), k);
                         }
                     }
@@ -339,18 +339,17 @@ impl Run<'_, '_> {
                 }
             }
             at = out;
-            let off;
-            if ex < ez {
+            let off = if ex < ez {
                 x += on[0];
                 i += on[0];
                 ex += lx;
-                off = (x - ox) as u32 >= wide as u32;
+                (x - ox) as u32 >= wide as u32
             } else {
                 z += on[1];
                 i += next;
                 ez += lz;
-                off = (z - oz) as u32 >= long as u32;
-            }
+                (z - oz) as u32 >= long as u32
+            };
             if off || at >= limit {
                 break;
             }
@@ -377,8 +376,8 @@ impl Run<'_, '_> {
             DEEP[usize::from(self.on[1] < 0)][sides[1]],
         ];
         // Where it comes to the building, along each, and leaves it.
-        let from = [0, 1].map(|i| lot_at[i] + ((lots[i] >> 2) * sides[i].0 >> 8));
-        let to = [0, 1].map(|i| lot_at[i] + ((lots[i] >> 2) * sides[i].1 >> 8));
+        let from = [0, 1].map(|i| lot_at[i] + (((lots[i] >> 2) * sides[i].0) >> 8));
+        let to = [0, 1].map(|i| lot_at[i] + (((lots[i] >> 2) * sides[i].1) >> 8));
         let mut side = usize::from(from[0] > from[1]);
         let mut at = from[0].max(from[1]);
         let end = to[0].min(to[1]);
@@ -389,8 +388,8 @@ impl Run<'_, '_> {
         let tower = lot.floors() > Lot::LOW;
         let shape = SHAPES[(seed & 7) as usize | usize::from(tower) << 3];
         // Seen from the other side, or built the other way round.
-        let turn = [0, 1].map(|i| if self.on[i] < 0 { 3 } else { 0 } ^ (seed >> 3 + i & 1) * 3);
-        let part = [0, 1].map(|i| (to[i] - from[i] >> 2).max(1));
+        let turn = [0, 1].map(|i| if self.on[i] < 0 { 3 } else { 0 } ^ ((seed >> (3 + i) & 1) * 3));
+        let part = [0, 1].map(|i| ((to[i] - from[i]) >> 2).max(1));
         // Which part along each, and where the ray leaves it.
         let mut n = [0; 2];
         let mut next = [from[0] + part[0], from[1] + part[1]];
@@ -405,7 +404,7 @@ impl Run<'_, '_> {
             let (x, z) = (n[0] ^ turn[0], n[1] ^ turn[1]);
             let high = (shape >> (z * 8 + x * 2) & 3) as i32;
             if high > 0 {
-                let tall = tall * (high + 1) >> 2;
+                let tall = (tall * (high + 1)) >> 2;
                 let over = eye.y - tall;
                 let foot = horizon + under(eye.y, at);
                 if foot < self.row {
@@ -495,7 +494,7 @@ impl Run<'_, '_> {
             } else if v >= high {
                 high
             } else {
-                let at = self.ray.at(i, place.at) + eye >> 10;
+                let at = (self.ray.at(i, place.at) + eye) >> 10;
                 at.clamp(v, v + (1 << place.level) - 1)
             }
         };
@@ -585,7 +584,7 @@ impl Run<'_, '_> {
         let (c, bright, dark, up, some) = if now {
             // It shows the music: a column of windows a level.
             let level = self.shine.levels.get((pane as usize * 3 + 1) % 24);
-            let up = i32::from(level.copied().unwrap_or(0)) * (floors + 1) >> 8;
+            let up = (i32::from(level.copied().unwrap_or(0)) * (floors + 1)) >> 8;
             let hue = self.shine.hues[hue];
             let of = |v: i32| pack(mix([0; 3], hue, v));
             (of(150), 0xFFFF, of(70), up, 0)
@@ -660,12 +659,12 @@ impl Run<'_, '_> {
         let from = a.max(0);
         let x = self.x % COLS;
         let rows = from as usize..self.row as usize;
-        let over = over * 128;
+        let over = over * 32;
         for (y, r) in (from - self.eye.horizon..).zip(self.out.get_mut(rows).unwrap_or_default()) {
             // Near enough that 32 bits do.
             let half = over / y.max(1);
-            let u = ((half * d[0] >> 17) - low[0]) as u32 >> 7 & 7;
-            let v = ((half * d[1] >> 17) - low[1]) as u32 >> 7 & 7;
+            let u = (((half * d[0]) >> 15) - low[0]) as u32 >> 7 & 7;
+            let v = (((half * d[1]) >> 15) - low[1]) as u32 >> 7 & 7;
             let tile = u << 5 | v;
             if tile != last {
                 last = tile;
@@ -704,7 +703,7 @@ impl Run<'_, '_> {
         let out = cross[0].0.max(cross[1].0).max(place.at + 1).min(reach);
         // The one it crossed first it has gone on along since.
         let to = [0, 1].map(|i| {
-            let v = ray.at(i, out) + o[i] >> 10;
+            let v = (ray.at(i, out) + o[i]) >> 10;
             match cross[i] {
                 (at, Some(lot)) if at < out => {
                     if on[i] > 0 {

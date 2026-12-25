@@ -12,9 +12,10 @@
 
 use crate::Disk;
 use crate::land;
+use crate::marks;
 use crate::plan::{
-    ADDED, ARTIST, CITIES, EQ, FAMILIES, GENRE, LEVELS, LISTS, LOOK, PLACE, Plan, QUARTER,
-    QUARTER_SECTORS, QUARTERS, ROOM, SLOT, SLOTS, Stands, TEXT, TILE, hue, landmark, village,
+    ADDED, ARTIST, CITIES, FAMILIES, GENRE, LEVELS, LISTS, LOOK, Lately, PLACE, Plan, QUARTER,
+    QUARTER_SECTORS, QUARTERS, ROOM, SLOT, SLOTS, Stands, TILE, hue, turn, village,
 };
 use crate::plate::{Lot, Spot, shrink};
 
@@ -70,10 +71,10 @@ pub struct Head {
     pub towers: [u8; LISTS],
 }
 
-const MAGIC: u32 = u32::from_le_bytes(*b"NCM1");
+const MAGIC: u32 = u32::from_le_bytes(*b"NCM2");
 const SEED: u32 = 0x811C_9DC5;
 
-const fn turn(h: u32, v: u32) -> u32 {
+const fn mix(h: u32, v: u32) -> u32 {
     (h ^ v).wrapping_mul(0x0100_0193)
 }
 
@@ -87,12 +88,12 @@ fn half(b: &[u8], at: usize) -> u16 {
 }
 
 fn sum(b: &[u8; 512]) -> u32 {
-    b[8..].iter().fold(SEED, |h, &b| turn(h, b.into()))
+    b[8..].iter().fold(SEED, |h, &b| mix(h, b.into()))
 }
 
 /// What a list holds, in one number: never 0, which none has yet.
 pub fn list_stamp(songs: &[u16]) -> u32 {
-    songs.iter().fold(SEED, |h, &s| turn(h, s.into())) | 1
+    songs.iter().fold(SEED, |h, &s| mix(h, s.into())) | 1
 }
 
 impl Head {
@@ -244,6 +245,26 @@ fn floors(size: u32, plays: u16) -> i32 {
     1 + big + i32::from(plays.min(24))
 }
 
+/// Sectors that go to the card in one go, where there is room for them.
+const GO: usize = 8;
+
+/// Of the sectors `words` is for, a table's from `at` on: sector `k` of the
+/// table is there. The rest of its room waits, and goes with the last.
+fn wait(words: &mut [u16], k: usize) -> &mut [u16] {
+    let go = (words.len() / 256).min(GO);
+    let to = &mut words[256 * (k % go)..][..256];
+    to.fill(0);
+    to
+}
+
+/// Sector `k` is whole: with it go those waiting, if there is no more room or
+/// it is the `last`.
+fn go(disk: &mut dyn Disk, words: &[u16], at: u32, k: usize, last: bool) -> bool {
+    let i = k % (words.len() / 256).min(GO);
+    let full = last || 256 * (i + 2) > words.len() || i + 1 == GO;
+    !full || disk.put(at + (k - i) as u32, &words[..256 * (i + 1)])
+}
+
 /// Words the build keeps for each album: its row, artist, kind, place and
 /// where its artist's songs begin.
 const WORDS: usize = 5;
@@ -253,17 +274,19 @@ const MARK: usize = 3;
 /// Months a date of 16 bits can be of, and the words kept for each and for
 /// each neighborhood of months: its place, last artist and where that began.
 const MONTHS: usize = 128 * 16;
+/// What the ranks and places take but for the places themselves: those, and
+/// the sectors that wait.
+const TABLES: usize = MONTHS + 3 * QUARTERS + 256 * GO;
 /// The words of the smallest memory a build of `albums` runs in.
 const fn least(albums: usize) -> usize {
-    WORDS * (albums + 1) + MARK * MARKS
+    WORDS * (albums + 1) + MARK * MARKS + 256
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
     #[default]
-    /// The land's cells, then its lots.
+    /// The land's cells.
     Land,
-    Paint,
     Albums,
     Marks,
     Looks,
@@ -274,12 +297,14 @@ enum Phase {
     Ranks,
     Places,
     Quarters,
-    /// The cities on the land.
+    /// The lots of the land, [`RUN`] tiles, then what stands on those and
+    /// how they look from afar, by turns.
+    Paint,
     Tiles,
-    /// The land where the next village was, when it is drawn again.
+    /// A village whose list has changed: the land where it was, and its
+    /// houses, by turns.
     Under,
     Village,
-    Levels,
     Done,
 }
 
@@ -302,9 +327,9 @@ pub struct Build {
     order: usize,
     /// The first place this pass writes.
     from: usize,
-    level: usize,
-    /// The village being drawn, and whether it is all there is to do.
+    /// The village being drawn.
     slot: usize,
+    /// Only the villages are drawn, of all there is.
     only: bool,
     done: u32,
 }
@@ -391,7 +416,6 @@ impl Build {
             i: 0,
             order: 0,
             from: 0,
-            level: 0,
             slot: 0,
             only: phase == Phase::Village,
             done: 0,
@@ -401,7 +425,8 @@ impl Build {
     /// How much of 256 is done, about.
     pub fn part(&self) -> i32 {
         let n = self.plan.songs as u32;
-        let all = 2 * n + CITIES as u32 * 3 * n + 32 * self.plan.sectors();
+        let tiles = self.plan.tiles(0) * self.plan.tiles(0);
+        let all = 2 * n + CITIES as u32 * 3 * n + 32 * tiles as u32 + 48 * land::STEPS as u32;
         (self.done.min(all) as u64 * 256 / u64::from(all.max(1))) as i32
     }
 
@@ -419,8 +444,9 @@ impl Build {
         let ok = match self.phase {
             Phase::Land => land::step(&self.plan, disk, words, self.i).map(|()| {
                 self.i += 1;
-                if self.i == land::steps(&self.plan) {
-                    self.next(Phase::Paint);
+                self.done += 48;
+                if self.i == land::STEPS {
+                    self.next(Phase::Albums);
                 }
             }),
             _ => self.paint(disk, words),
@@ -428,34 +454,39 @@ impl Build {
         ok.map_or(Step::Failed, |()| Step::Working)
     }
 
-    /// The next tile of land, of all or of a slot.
+    /// The land of the next tile, of the world's or of a village's.
     fn paint(&mut self, disk: &mut dyn Disk, words: &mut [u16]) -> Option<()> {
         if self.i == 0 {
             land::load(&self.plan, disk, words)?;
         }
-        let ((x, z), (w, h)) = if self.only {
-            let (x, z) = self.plan.slot(self.slot);
-            ((x / TILE, z / TILE), (SLOT / TILE, SLOT / TILE))
-        } else {
-            ((0, 0), self.plan.tiles(0))
-        };
-        let (tx, tz) = (x + self.i as i32 % w, z + self.i as i32 / w);
-        let mut lots = [Lot::WATER; 256];
-        land::paint(&self.plan, words, (tx, tz), &mut lots);
-        if !put_tile(disk, self.plan.tile(0, tx, tz)?, &lots) {
-            return None;
-        }
+        let i = self.i;
         self.i += 1;
-        if self.i as i32 == w * h {
-            if self.only {
-                // More than 0: this land is done.
+        let (at, to) = if self.only {
+            if self.i == VILLAGE {
                 self.phase = Phase::Village;
-            } else {
-                self.next(Phase::Albums);
             }
+            (self.under(i), i)
+        } else {
+            if self.i.is_multiple_of(RUN) {
+                self.phase = Phase::Tiles;
+            }
+            self.done += 16;
+            (turn(i as u32), i % RUN)
+        };
+        let mut lots = [Lot::WATER; 256];
+        let (cells, rest) = words.split_at_mut(TILES_AT);
+        land::paint(&self.plan, cells, at, &mut lots);
+        for (to, lot) in rest[256 * to..].iter_mut().zip(lots) {
+            *to = lot.bits();
         }
-        self.done += 16;
         Some(())
+    }
+
+    /// Tile `i` of the village's.
+    fn under(&self, i: usize) -> (i32, i32) {
+        let (x, z) = self.plan.slot(self.slot);
+        let side = SLOT / TILE;
+        (x / TILE + i as i32 % side, z / TILE + i as i32 / side)
     }
 
     /// Goes on for a few milliseconds. `words` must be the same from step to
@@ -470,10 +501,9 @@ impl Build {
             return Step::Done;
         }
         let ok = match self.phase {
-            Phase::Tiles => self.tiles(disk, words),
-            Phase::Village => self.village(source, disk),
+            Phase::Tiles => self.tiles(source, disk, words),
+            Phase::Village => self.village(source, disk, words),
             Phase::Land | Phase::Paint | Phase::Under => None,
-            Phase::Levels => self.levels(disk),
             _ => match room(words, source.albums()) {
                 Some(room) => self.tables(source, disk, room),
                 None => None,
@@ -547,9 +577,10 @@ impl Build {
                 }
             }
             Phase::Looks => {
-                let table = &room.rest[..MARK * MARKS];
+                let (table, waiting) = room.rest.split_at_mut(MARK * MARKS);
                 let per = 512 / LOOK;
-                let mut b = [0; 512];
+                let k = self.i / per;
+                let b = wait(waiting, k);
                 let to = songs.min(self.i + per);
                 for p in self.i..to {
                     let song = source.song(p)?;
@@ -570,11 +601,10 @@ impl Build {
                     let seed = crate::hash(song.size) as u8 & 63;
                     let tall = floors(song.size, mark.unwrap_or(0));
                     let look = Lot::new(hue(family), tall, seed).alight(mark.is_some());
-                    let at = LOOK * (p - self.i);
-                    b[at..at + 2].copy_from_slice(&look.bits().to_le_bytes());
-                    b[at + 2..at + 4].copy_from_slice(&(song.day >> 5).to_le_bytes());
+                    let at = LOOK / 2 * (p - self.i);
+                    (b[at], b[at + 1]) = (look.bits(), song.day >> 5);
                 }
-                if to > self.i && !disk.write(plan.looks_at() + (self.i / per) as u32, &b) {
+                if to > self.i && !go(disk, waiting, plan.looks_at(), k, to == songs) {
                     return None;
                 }
                 self.done += 2 * (to - self.i) as u32;
@@ -609,12 +639,13 @@ impl Build {
             Phase::Offsets => self.offsets(source, disk, room, home)?,
             Phase::Ranks => {
                 let looks = 512 / LOOK;
-                let (table, places) = room.rest.split_at_mut(MONTHS + 3 * QUARTERS);
-                let (months, quarters) = table.split_at_mut(MONTHS);
+                let (table, places) = room.rest.split_at_mut(TABLES);
+                let (months, table) = table.split_at_mut(MONTHS);
+                let (quarters, waiting) = table.split_at_mut(3 * QUARTERS);
                 let most = places.len() / 3;
                 let mut read = Reader::new();
-                let mut b = [0; 512];
                 let from = self.i;
+                let b = wait(waiting, from / 256);
                 let to = songs.min(from + 256);
                 for p in from..to {
                     let look = read.get(disk, plan.looks_at() + (p / looks) as u32)?;
@@ -634,7 +665,7 @@ impl Build {
                         room.places[id] += 1;
                         (room.places[id] - 1, room.runs[id])
                     };
-                    b[2 * (p - from)..][..2].copy_from_slice(&rank.to_le_bytes());
+                    b[p - from] = rank;
                     let k = usize::from(rank).wrapping_sub(self.from);
                     if k < most {
                         places[3 * k..][..3].copy_from_slice(&[p as u16, run, lot.bits()]);
@@ -643,7 +674,13 @@ impl Build {
                 // The first pass says where every song is.
                 if self.from == 0
                     && to > from
-                    && !disk.write(plan.ranks_at(self.order) + (from / 256) as u32, &b)
+                    && !go(
+                        disk,
+                        waiting,
+                        plan.ranks_at(self.order),
+                        from / 256,
+                        to == songs,
+                    )
                 {
                     return None;
                 }
@@ -654,29 +691,26 @@ impl Build {
                 }
             }
             Phase::Places => {
-                let places = &room.rest[MONTHS + 3 * QUARTERS..];
+                let (table, places) = room.rest.split_at_mut(TABLES);
+                let waiting = &mut table[MONTHS + 3 * QUARTERS..];
                 // Whole sectors a pass.
                 let most = places.len() / 3 / PLACES * PLACES;
                 let n = most.min(songs - self.from);
-                for _ in 0..4 {
-                    if self.i >= n {
-                        break;
-                    }
-                    let mut b = [0; 512];
-                    let to = n.min(self.i + PLACES);
-                    for k in self.i..to {
-                        let to = &mut b[PLACE * (k - self.i)..][..6];
-                        for (to, w) in to.chunks_exact_mut(2).zip(&places[3 * k..][..3]) {
-                            to.copy_from_slice(&w.to_le_bytes());
-                        }
-                    }
-                    let at = plan.places_at(self.order) + ((self.from + self.i) / PLACES) as u32;
-                    if !disk.write(at, &b) {
-                        return None;
-                    }
-                    self.done += 2 * (to - self.i) as u32;
-                    self.i = to;
+                let to = n.min(self.i + GO * PLACES);
+                waiting.fill(0);
+                for (to, place) in waiting
+                    .chunks_exact_mut(PLACE / 2)
+                    .zip(places[3 * self.i..3 * to].chunks_exact(3))
+                {
+                    to[..3].copy_from_slice(place);
                 }
+                let sectors = (to - self.i).div_ceil(PLACES);
+                let at = plan.places_at(self.order) + ((self.from + self.i) / PLACES) as u32;
+                if !disk.put(at, &waiting[..256 * sectors]) {
+                    return None;
+                }
+                self.done += 2 * (to - self.i) as u32;
+                self.i = to;
                 if self.i >= n {
                     self.from += n;
                     if self.from < songs {
@@ -696,7 +730,7 @@ impl Build {
                 if self.order < CITIES {
                     self.next(self.first_of(self.order));
                 } else {
-                    self.next(Phase::Tiles);
+                    self.next(Phase::Paint);
                 }
             }
             _ => return None,
@@ -799,7 +833,6 @@ impl Build {
     /// Finds each neighborhood's middle, now that its songs have places.
     // The city's code comes to memory in parts, of which two use the readers
     // above: each part has its own copy of them.
-
     #[inline(never)]
     fn spot(&self, rank: i32) -> Spot {
         self.plan.spot(self.order, rank)
@@ -840,68 +873,278 @@ impl Build {
         Some(())
     }
 
-    /// The next tile of the world lot by lot. The places it asks for are in
-    /// a few sectors, since the curve stays in a tile for a while.
-    fn tiles(&mut self, disk: &mut dyn Disk, words: &mut [u16]) -> Option<()> {
-        const HELD: usize = 12;
-        let (heads, held) = words.split_at_mut(2 * HELD);
-        // The neighborhoods' colours: their first places, by city.
-        let (colours, held) = held.split_at_mut(CITIES * QUARTERS * 2);
-        if self.i == 0 {
-            heads.fill(NONE);
-            for order in 0..CITIES {
-                for k in 0..usize::from(self.head.quarters[order]) {
-                    let q = self.quarter(disk, order, k)?;
-                    let to = &mut colours[2 * (order * QUARTERS + k)..][..2];
-                    to.copy_from_slice(&[q.first, q.hue.into()]);
+    /// What stands on the tiles just painted, and those made of them: the
+    /// run goes to the card in one go.
+    fn tiles(
+        &mut self,
+        source: &mut dyn Source,
+        disk: &mut dyn Disk,
+        words: &mut [u16],
+    ) -> Option<()> {
+        let (tiles, rest) = words[TILES_AT..].split_at_mut(256 * WAITING);
+        let (listed, rest) = rest.split_at_mut(LISTS * ROOM);
+        let first = self.i - RUN;
+        let mut houses = Houses::new(rest);
+        if first == 0 {
+            houses.begin(self, disk)?;
+            for slot in 0..LISTS {
+                self.looks(source, disk, slot, &mut listed[slot * ROOM..][..ROOM]);
+            }
+        }
+        for i in 0..RUN {
+            let tile = &mut tiles[256 * i..][..256];
+            let at = turn((first + i) as u32);
+            houses.stand(self, disk, at, tile)?;
+            self.landmarks(at, listed, tile);
+            self.pass(disk, tiles, first + i)?;
+        }
+        self.done += 16 * RUN as u32;
+        if self.i as u32 == self.plan.level_at(1) - self.plan.level_at(0) {
+            self.end(disk)?;
+        } else {
+            self.phase = Phase::Paint;
+        }
+        Some(())
+    }
+
+    /// Tile `i` of the finest scale is whole: it becomes a quarter of one of
+    /// the next, which may be whole then too. Those that wait go to the card
+    /// when their room is full.
+    fn pass(&self, disk: &mut dyn Disk, tiles: &mut [u16], mut i: usize) -> Option<()> {
+        let mut at = 0;
+        for (level, &wait) in WAIT.iter().enumerate() {
+            let (these, next) = tiles[256 * at..].split_at_mut(256 * wait);
+            if let Some(wider) = WAIT.get(level + 1) {
+                let from = &these[256 * (i % wait)..][..256];
+                quarter(from, &mut next[256 * (i / 4 % wider)..], i % 4, level == 0);
+            }
+            if (i + 1).is_multiple_of(wait) {
+                let sector = self.plan.level_at(level) + (i + 1 - wait) as u32;
+                if !disk.put(sector, these) {
+                    return None;
+                }
+            }
+            if i % 4 < 3 {
+                break;
+            }
+            (at, i) = (at + wait, i / 4);
+        }
+        Some(())
+    }
+
+    /// The houses of a list, into the head how many and which.
+    fn looks(&mut self, source: &mut dyn Source, disk: &mut dyn Disk, slot: usize, to: &mut [u16]) {
+        let mut songs = [0; ROOM];
+        let n = source.list(slot, &mut songs).min(ROOM);
+        for (to, &song) in to.iter_mut().zip(&songs[..n]) {
+            *to = look(disk, &self.plan, song.into())
+                .unwrap_or(Lot::GROUND)
+                .bits();
+        }
+        self.head.lists[slot] = list_stamp(&songs[..n]);
+        self.head.towers[slot] = n as u8;
+    }
+
+    /// The villages and landmarks on a tile.
+    fn landmarks(&self, (tx, tz): (i32, i32), listed: &[u16], tile: &mut [u16]) {
+        for slot in 0..SLOTS {
+            let (x, z) = self.plan.slot(slot);
+            let (x, z) = (tx * TILE - x, tz * TILE - z);
+            if !(0..SLOT).contains(&x) || !(0..SLOT).contains(&z) {
+                continue;
+            }
+            let n = self.head.towers.get(slot).map_or(0, |&n| usize::from(n));
+            // A list without songs has no village; the favourites' plot is
+            // always there.
+            if slot > 0 && slot < LISTS && n == 0 {
+                continue;
+            }
+            for (i, lot) in tile.iter_mut().enumerate() {
+                let at = (x + (i as i32 & 15), z + (i as i32 >> 4));
+                let own = match slot {
+                    LISTS.. => marks::lot(slot - LISTS, at),
+                    _ => village(at, &listed[slot * ROOM..][..n]),
+                };
+                if let Some(own) = own {
+                    *lot = own.bits();
                 }
             }
         }
-        let (w, h) = self.plan.tiles(0);
-        let (tx, tz) = (self.i as i32 % w, self.i as i32 / w);
-        let mut b = [0; 512];
-        let to = self.plan.tile(0, tx, tz)?;
-        // Most have nothing of a city.
-        let any = (0..CITIES).any(|order| {
-            let (x, z) = self.plan.corner(order);
-            let over = |v: i32, t: i32| t * TILE < v + self.plan.city && t * TILE + TILE > v;
-            over(x, tx) && over(z, tz)
-        });
-        if any && !disk.read(to, &mut b) {
-            return None;
+    }
+
+    /// Draws the next slot's village if its list has changed.
+    fn village(
+        &mut self,
+        source: &mut dyn Source,
+        disk: &mut dyn Disk,
+        words: &mut [u16],
+    ) -> Option<()> {
+        let (tiles, listed) = words[TILES_AT..].split_at_mut(256 * WAITING);
+        if self.i == 0 {
+            let mut songs = [0; ROOM];
+            let n = source.list(self.slot, &mut songs).min(ROOM);
+            if list_stamp(&songs[..n]) != self.head.lists[self.slot] {
+                self.phase = Phase::Under;
+                return Some(());
+            }
+        } else {
+            // Until it is drawn at every scale it is not whole.
+            self.head.lists[self.slot] = 0;
+            if !self.head.write(disk) {
+                return None;
+            }
+            self.looks(
+                source,
+                disk,
+                self.slot,
+                &mut listed[self.slot * ROOM..][..ROOM],
+            );
+            for i in 0..VILLAGE {
+                let (tile, at) = (&mut tiles[256 * i..][..256], self.under(i));
+                self.landmarks(at, listed, tile);
+                if !disk.put(self.plan.tile(0, at.0, at.1)?, tile) {
+                    return None;
+                }
+            }
+            let (x0, z0) = self.plan.slot(self.slot);
+            for level in 1..LEVELS {
+                let over = |v: i32| (v / TILE) >> level..=((v + SLOT - 1) / TILE) >> level;
+                for tz in over(z0) {
+                    for tx in over(x0) {
+                        self.widen(disk, tiles, level, tx, tz)?;
+                    }
+                }
+            }
         }
-        let mut lots = tile(&b);
-        for (i, lot) in lots.iter_mut().enumerate().filter(|_| any) {
+        self.slot += 1;
+        self.i = 0;
+        if self.slot == LISTS {
+            self.end(disk)?;
+        }
+        Some(())
+    }
+
+    /// Makes a tile of `level` again of the four under it.
+    fn widen(
+        &self,
+        disk: &mut dyn Disk,
+        room: &mut [u16],
+        level: usize,
+        tx: i32,
+        tz: i32,
+    ) -> Option<()> {
+        let mut b = [0; 512];
+        for k in 0..4 {
+            let from = self
+                .plan
+                .tile(level - 1, 2 * tx + (k & 1), 2 * tz + (k >> 1))?;
+            if !disk.read(from, &mut b) {
+                return None;
+            }
+            for (to, w) in room.iter_mut().zip(b.chunks_exact(2)) {
+                *to = half(w, 0);
+            }
+            let (from, to) = room.split_at_mut(256);
+            quarter(from, to, k as usize, level == 1);
+        }
+        let to = self.plan.tile(level, tx, tz)?;
+        disk.put(to, &room[256..512]).then_some(())
+    }
+
+    fn end(&mut self, disk: &mut dyn Disk) -> Option<()> {
+        self.next(Phase::Done);
+        self.head.write(disk).then_some(())
+    }
+}
+
+/// The tiles of each scale that wait to go to the card in one go; of the
+/// first, as many are made in a run.
+const WAIT: [usize; LEVELS] = [RUN, 8, 8, 4, 1, 1];
+const WAITING: usize = RUN + 8 + 8 + 4 + 1 + 1;
+const RUN: usize = 32;
+/// Where they are in the memory lent, after the land's cells.
+const TILES_AT: usize = land::CELLS;
+/// Tiles of a village.
+const VILLAGE: usize = ((SLOT / TILE) * (SLOT / TILE)) as usize;
+
+/// Tile `from`, half as large, as quarter `k` of tile `to`.
+fn quarter(from: &[u16], to: &mut [u16], k: usize, first: bool) {
+    let to = &mut to[(k >> 1) * 128 + (k & 1) * 8..];
+    for (z, rows) in from[..256].chunks_exact(32).enumerate() {
+        let (above, below) = rows.split_at(16);
+        let pairs = above.chunks_exact(2).zip(below.chunks_exact(2));
+        for (to, (a, b)) in to[16 * z..].iter_mut().zip(pairs) {
+            let four = [a[0], a[1], b[0], b[1]];
+            *to = shrink(four.map(Lot::from_bits), first).bits();
+        }
+    }
+}
+
+/// The cities' houses for the tiles: the songs of the places asked for last,
+/// by sectors, and the neighborhoods' colours by their first places. The
+/// curve stays in a tile for a while, so that a few sectors do.
+struct Houses<'a> {
+    heads: &'a mut [u16],
+    colours: &'a mut [u16],
+    held: &'a mut [u16],
+}
+
+impl Houses<'_> {
+    const HELD: usize = 24;
+
+    fn new(words: &mut [u16]) -> Houses<'_> {
+        let (heads, rest) = words.split_at_mut(2 * Self::HELD);
+        let (colours, rest) = rest.split_at_mut(CITIES * QUARTERS * 2);
+        Houses {
+            heads,
+            colours,
+            held: &mut rest[..256 * Self::HELD],
+        }
+    }
+
+    fn begin(&mut self, build: &Build, disk: &mut dyn Disk) -> Option<()> {
+        self.heads.fill(NONE);
+        for order in 0..CITIES {
+            for k in 0..usize::from(build.head.quarters[order]) {
+                let q = build.quarter(disk, order, k)?;
+                let to = &mut self.colours[2 * (order * QUARTERS + k)..][..2];
+                to.copy_from_slice(&[q.first, q.hue.into()]);
+            }
+        }
+        Some(())
+    }
+
+    /// Puts what a tile has of the cities on its land.
+    fn stand(
+        &mut self,
+        build: &Build,
+        disk: &mut dyn Disk,
+        (tx, tz): (i32, i32),
+        tile: &mut [u16],
+    ) -> Option<()> {
+        let plan = &build.plan;
+        let over = |v: i32, t: i32| t * TILE < v + plan.city && t * TILE + TILE > v;
+        // Most have nothing of a city.
+        let Some(order) = (0..CITIES).find(|&order| {
+            let (x, z) = plan.corner(order);
+            over(x, tx) && over(z, tz)
+        }) else {
+            return Some(());
+        };
+        let mut lately = Lately::new();
+        for (i, lot) in tile.iter_mut().enumerate() {
             let (x, z) = (tx * TILE + (i as i32 & 15), tz * TILE + (i as i32 >> 4));
-            *lot = match self.plan.at(x, z) {
-                None => *lot,
-                Some(Stands::Lot(lot)) => lot,
+            match plan.in_city(order, x, z, &mut lately) {
+                None => {}
+                Some(Stands::Lot(own)) => *lot = own.bits(),
                 Some(Stands::Song(order, rank)) => {
-                    let sector = self.plan.places_at(order) + rank as u32 / PLACES as u32;
-                    let key = [sector as u16, (sector >> 16) as u16];
-                    let slot = (0..HELD).find(|&s| heads[2 * s..][..2] == key);
-                    let slot = match slot {
-                        Some(s) => s,
-                        None => {
-                            // The one read first goes.
-                            heads.copy_within(..2 * (HELD - 1), 2);
-                            held.copy_within(..256 * (HELD - 1), 256);
-                            heads[..2].copy_from_slice(&key);
-                            let mut b = [0; 512];
-                            if !disk.read(sector, &mut b) {
-                                return None;
-                            }
-                            for (to, w) in held.iter_mut().zip(b.chunks_exact(2)) {
-                                *to = half(w, 0);
-                            }
-                            0
-                        }
-                    };
-                    let look = held[256 * slot + PLACE / 2 * (rank as usize % PLACES) + 2];
+                    let sector = plan.places_at(order) + rank as u32 / PLACES as u32;
+                    let slot = self.place(disk, sector)?;
+                    let look = self.held[256 * slot + PLACE / 2 * (rank as usize % PLACES) + 2];
                     let look = Lot::from_bits(look);
                     // The last neighborhood that begins at or before it.
-                    let n = usize::from(self.head.quarters[order]);
-                    let of = &colours[2 * order * QUARTERS..][..2 * n];
+                    let n = usize::from(build.head.quarters[order]);
+                    let of = &self.colours[2 * order * QUARTERS..][..2 * n];
                     let (mut lo, mut hi) = (0, n);
                     while hi - lo > 1 {
                         let mid = (lo + hi) / 2;
@@ -911,143 +1154,31 @@ impl Build {
                             hi = mid;
                         }
                     }
-                    look.with(of[2 * lo + 1].into(), look.floors())
+                    *lot = look.with(of[2 * lo + 1].into(), look.floors()).bits();
                 }
-            };
+            }
         }
-        if any && !put_tile(disk, to, &lots) {
+        Some(())
+    }
+
+    /// Where that sector of an order is held.
+    fn place(&mut self, disk: &mut dyn Disk, sector: u32) -> Option<usize> {
+        let key = [sector as u16, (sector >> 16) as u16];
+        if let Some(slot) = (0..Self::HELD).find(|&s| self.heads[2 * s..][..2] == key) {
+            return Some(slot);
+        }
+        // The one read first goes.
+        self.heads.copy_within(..2 * (Self::HELD - 1), 2);
+        self.held.copy_within(..256 * (Self::HELD - 1), 256);
+        self.heads[..2].copy_from_slice(&key);
+        let mut b = [0; 512];
+        if !disk.read(sector, &mut b) {
             return None;
         }
-        self.done += 16;
-        self.i += 1;
-        if self.i as i32 == w * h {
-            self.next(Phase::Village);
+        for (to, w) in self.held.iter_mut().zip(b.chunks_exact(2)) {
+            *to = half(w, 0);
         }
-        Some(())
-    }
-
-    /// Draws the next slot's village if its list has changed.
-    fn village(&mut self, source: &mut dyn Source, disk: &mut dyn Disk) -> Option<()> {
-        let slot = self.slot;
-        let mut looks = [Lot::GROUND; ROOM];
-        let mut n = 0;
-        // Its own land was laid out anew first.
-        let mut draw = !self.only || self.i > 0;
-        if slot < LISTS {
-            let mut songs = [0; ROOM];
-            n = source.list(slot, &mut songs).min(ROOM);
-            let stamp = list_stamp(&songs[..n]);
-            draw |= stamp != self.head.lists[slot];
-            if draw {
-                for (to, &song) in looks.iter_mut().zip(&songs[..n]) {
-                    *to = look(disk, &self.plan, song.into()).unwrap_or(Lot::GROUND);
-                }
-                if self.only && self.i == 0 {
-                    self.phase = Phase::Under;
-                    return Some(());
-                }
-                if self.only {
-                    // Until it is drawn at every scale it is not whole.
-                    self.head.lists[slot] = 0;
-                    if !self.head.write(disk) {
-                        return None;
-                    }
-                }
-                (self.head.lists[slot], self.head.towers[slot]) = (stamp, n as u8);
-            }
-        }
-        if draw {
-            let (x0, z0) = self.plan.slot(slot);
-            // A list without songs has no village; the favourites' plot is
-            // always there.
-            let shown = slot == 0 || n > 0;
-            for k in 0..(SLOT / TILE) * (SLOT / TILE) {
-                let (tx, tz) = (k % (SLOT / TILE), k / (SLOT / TILE));
-                let to = self.plan.tile(0, x0 / TILE + tx, z0 / TILE + tz)?;
-                let mut b = [0; 512];
-                if !disk.read(to, &mut b) {
-                    return None;
-                }
-                let mut lots = tile(&b);
-                for (i, lot) in lots.iter_mut().enumerate() {
-                    let at = (tx * TILE + (i as i32 & 15), tz * TILE + (i as i32 >> 4));
-                    let own = match slot {
-                        TEXT | EQ => landmark(slot, at),
-                        _ if shown => village(at, &looks[..n]),
-                        _ => None,
-                    };
-                    *lot = own.unwrap_or(*lot);
-                }
-                if !put_tile(disk, to, &lots) {
-                    return None;
-                }
-            }
-            if self.only {
-                for level in 1..LEVELS {
-                    let shift = level as i32;
-                    let over = |v: i32| v / TILE >> shift..=(v + SLOT - 1) / TILE >> shift;
-                    for tz in over(z0) {
-                        for tx in over(x0) {
-                            self.widen(disk, level, tx, tz)?;
-                        }
-                    }
-                }
-            }
-        }
-        self.slot += 1;
-        self.i = 0;
-        if self.slot == SLOTS {
-            if self.only {
-                self.end(disk)?;
-            } else {
-                self.level = 1;
-                self.next(Phase::Levels);
-            }
-        }
-        Some(())
-    }
-
-    fn end(&mut self, disk: &mut dyn Disk) -> Option<()> {
-        self.next(Phase::Done);
-        self.head.write(disk).then_some(())
-    }
-
-    /// Makes a tile of `level` of the four under it.
-    fn widen(&self, disk: &mut dyn Disk, level: usize, tx: i32, tz: i32) -> Option<()> {
-        let to = self.plan.tile(level, tx, tz)?;
-        let mut lots = [Lot::WATER; 256];
-        let mut b = [0; 512];
-        for (dz, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-            let Some(from) = self.plan.tile(level - 1, 2 * tx + dx, 2 * tz + dz) else {
-                continue;
-            };
-            if !disk.read(from, &mut b) {
-                return None;
-            }
-            let fine = tile(&b);
-            let mut small = [Lot::WATER; 64];
-            shrink(&fine, TILE, level == 1, &mut small);
-            for (z, row) in small.chunks_exact(8).enumerate() {
-                let at = (dz * 8) as usize * 16 + 16 * z + (dx * 8) as usize;
-                lots[at..at + 8].copy_from_slice(row);
-            }
-        }
-        put_tile(disk, to, &lots).then_some(())
-    }
-
-    fn levels(&mut self, disk: &mut dyn Disk) -> Option<()> {
-        let (w, h) = self.plan.tiles(self.level);
-        self.widen(disk, self.level, self.i as i32 % w, self.i as i32 / w)?;
-        self.done += 16;
-        self.i += 1;
-        if self.i as i32 == w * h {
-            self.level += 1;
-            self.i = 0;
-            if self.level == LEVELS {
-                self.end(disk)?;
-            }
-        }
-        Some(())
+        Some(0)
     }
 }
 
@@ -1136,11 +1267,9 @@ pub fn touch(
             return None;
         }
         // The block it is in, of the next scale.
-        let i = (z % TILE & !1) * TILE + (x % TILE & !1);
+        let i = ((z % TILE) & !1) * TILE + ((x % TILE) & !1);
         let four = [i, i + 1, i + TILE, i + TILE + 1].map(|i| lots[i as usize]);
-        let mut one = [lot];
-        shrink(&four, 2, level == 0, &mut one);
-        [lot] = one;
+        lot = shrink(four, level == 0);
         (x, z) = (x >> 1, z >> 1);
     }
     now
@@ -1234,7 +1363,7 @@ pub(crate) mod tests {
             })
         }
         fn album_of(&self, at: usize) -> Option<u16> {
-            (at % 50 != 0).then(|| self.of[at])
+            (!at.is_multiple_of(50)).then(|| self.of[at])
         }
         fn album(&mut self, row: usize) -> Option<Album> {
             Some(self.albums[row])
@@ -1289,6 +1418,42 @@ pub(crate) mod tests {
         }
         assert!(last > 200, "{last}");
         (b, disk)
+    }
+
+    /// Where the time goes: `CITY_SONGS=9000 cargo test --release phases -- --nocapture`.
+    #[test]
+    fn phases() {
+        let songs = std::env::var("CITY_SONGS").map_or(600, |n| n.parse().unwrap());
+        let mut made = Made::new(songs);
+        let plan = Plan::new(
+            songs,
+            Seed {
+                number: 9,
+                ..Seed::default()
+            },
+        );
+        let mut b = Build::new(plan, &made);
+        let mut disk = Mem(vec![0xEE; 512 * plan.sectors() as usize], 0);
+        let mut words = vec![0; LENT];
+        let mut of: Vec<(Phase, u32, usize, u128)> = Vec::new();
+        while b.phase != Phase::Done {
+            let (phase, reads, at) = (b.phase, disk.1, std::time::Instant::now());
+            if b.on_land() {
+                b.earth(&mut disk, &mut words);
+            } else {
+                b.step(&mut made, &mut disk, &mut words);
+            }
+            if of.last().is_none_or(|l| l.0 != phase) {
+                of.push((phase, 0, 0, 0));
+            }
+            let l = of.last_mut().unwrap();
+            (l.1, l.2, l.3) = (l.1 + 1, l.2 + disk.1 - reads, l.3 + at.elapsed().as_nanos());
+        }
+        let tiles: Vec<_> = (0..LEVELS).map(|l| plan.tiles(l)).collect();
+        std::println!("{songs} songs, {tiles:?}, {} sectors", plan.sectors());
+        for (phase, steps, reads, ns) in of {
+            std::println!("{phase:?}: {steps} steps, {reads} reads, {} us", ns / 1000);
+        }
     }
 
     #[test]

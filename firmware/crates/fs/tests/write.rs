@@ -263,6 +263,17 @@ fn rewrites_in_place() {
     let mut want = content(4, 9);
     want[1024..1536].fill(0xAB);
     assert_eq!(got, want);
+
+    // Many at once, over clusters.
+    let mut vol = Volume::mount(dev).unwrap();
+    let mut file = vol.open_file(&entry).unwrap();
+    let sectors = want.len() / 512;
+    file.seek(512);
+    vol.rewrite(&mut file, &want[..512 * (sectors - 1)])
+        .unwrap();
+    want.copy_within(..512 * (sectors - 1), 512);
+    let dev = vol.into_device();
+    assert_eq!(read(&dev).unwrap(), want);
 }
 
 /// A file reserved by writing only its last sector gets its clusters

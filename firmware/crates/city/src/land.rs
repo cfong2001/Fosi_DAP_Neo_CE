@@ -1,4 +1,4 @@
-//! The land between the cities, on a grid of up to [`CELLS`] cells: made
+//! The land between the cities, on a grid of [`CELLS`] cells: made
 //! once a map, in slices, with the memory the build is lent.
 //!
 //! 1. Smooth noise, its own coordinates bent by more of it, says where land
@@ -15,18 +15,18 @@
 //! cell.
 
 use crate::biomes::{self, FARMS};
-use crate::plan::{AREAS, CITIES, EQ, Plan, TEXT, TILE, root};
+use crate::plan::{AREAS, CITIES, LISTS, Plan, TILE, root};
 use crate::plate::Lot;
 use crate::{Disk, hash};
 
-/// The most cells.
-pub const CELLS: usize = 6_700;
+/// The cells.
+pub const CELLS: usize = (SIDE * SIDE) as usize;
 /// Sectors a grid takes on the card, a word each cell.
 pub const SECTORS: u32 = (2 * CELLS).div_ceil(512) as u32;
 /// Words lent for the ways still to look at, two each.
 const AHEAD: usize = 3_800;
 /// The memory it takes.
-pub const WORDS: usize = 4 * CELLS + AHEAD;
+pub const WORDS: usize = 5 * CELLS + AHEAD;
 
 /// Heights count in eighths of what the card keeps, which are quarters of a
 /// floor; this one is the sea's.
@@ -56,44 +56,38 @@ fn some(plan: &Plan, of: u32, x: i32, z: i32, shift: u32) -> i32 {
     crate::plan::noise(plan.seed ^ of << 8, x, z, shift)
 }
 
+/// Cells along the world, whatever its size.
+const SIDE: i32 = 64;
+
 /// The grid over a world.
 #[derive(Clone, Copy, Debug)]
 pub struct Grid {
-    wide: i32,
-    long: i32,
     /// A cell is `1 << shift` lots a side.
     shift: u32,
 }
 
 impl Grid {
     pub fn new(plan: &Plan) -> Grid {
-        let mut shift = 2;
-        while (plan.wide >> shift) * (plan.long >> shift) > CELLS as i32 {
-            shift += 1;
-        }
         Grid {
-            wide: plan.wide >> shift,
-            long: plan.long >> shift,
-            shift,
+            shift: (plan.side() / SIDE).trailing_zeros(),
         }
     }
 
-    fn cells(&self) -> usize {
-        (self.wide * self.long) as usize
+    fn there((x, z): (i32, i32)) -> bool {
+        (0..SIDE).contains(&x) && (0..SIDE).contains(&z)
     }
 
     fn cell(&self, (x, z): (i32, i32)) -> usize {
-        ((z >> self.shift) * self.wide + (x >> self.shift)) as usize
+        ((z >> self.shift) * SIDE + (x >> self.shift)) as usize
     }
 
     fn at(&self, cell: usize) -> (i32, i32) {
-        (cell as i32 % self.wide, cell as i32 / self.wide)
+        (cell as i32 % SIDE, cell as i32 / SIDE)
     }
 
     fn next(&self, cell: usize, way: usize) -> Option<usize> {
         let ((x, z), (dx, dz)) = (self.at(cell), WAYS[way]);
-        let there = (0..self.wide).contains(&(x + dx)) && (0..self.long).contains(&(z + dz));
-        there.then(|| ((z + dz) * self.wide + x + dx) as usize)
+        Grid::there((x + dx, z + dz)).then(|| ((z + dz) * SIDE + x + dx) as usize)
     }
 }
 
@@ -101,38 +95,39 @@ impl Grid {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Cell {
     /// 0 to 127, the sea at 16.
-    high: i32,
+    high: u8,
     /// 0 for none, up to 3, and where it runs.
-    river: usize,
-    flows: usize,
+    river: u8,
+    flows: u8,
     /// 0 for none; 1 for a lane, 2 for a road, and where it goes on: 8 if
     /// it ends.
-    road: usize,
-    leads: usize,
+    road: u8,
+    leads: u8,
 }
 
 impl Cell {
     fn pack(&self) -> u16 {
-        let river = if self.river == 0 {
-            0
-        } else {
-            1 + (self.river - 1) * 8 + self.flows
+        let one = |size: u8, by: u16, on: u8| match size {
+            0 => 0,
+            _ => 1 + u16::from(size - 1) * by + u16::from(on),
         };
-        let road = if self.road == 0 {
-            0
-        } else {
-            1 + (self.road - 1) * 9 + self.leads
-        };
-        ((self.high as usize * 25 + river) * 19 + road) as u16
+        let (river, road) = (
+            one(self.river, 8, self.flows),
+            one(self.road, 9, self.leads),
+        );
+        (u16::from(self.high) * 25 + river) * 19 + road
     }
 
     fn of(word: u16) -> Cell {
-        let (rest, road) = (usize::from(word) / 19, usize::from(word) % 19);
-        let river = rest % 25;
-        let two = |v: usize, by: usize| v.checked_sub(1).map_or((0, 0), |v| (1 + v / by, v % by));
+        let (rest, road) = (word / 19, word % 19);
+        let (high, river) = (rest / 25, rest % 25);
+        let two = |v: u16, by: u16| match v {
+            0 => (0, 0),
+            _ => ((1 + (v - 1) / by) as u8, ((v - 1) % by) as u8),
+        };
         let ((river, flows), (road, leads)) = (two(river, 8), two(road, 9));
         Cell {
-            high: (rest / 25) as i32,
+            high: high as u8,
             river,
             flows,
             road,
@@ -142,13 +137,14 @@ impl Cell {
 }
 
 /// The memory: per cell its height, the way its water goes, how much of it
-/// there is and its turn; and the cells still ahead, the least first.
+/// there is, its turn and how much it rises each round; and the cells still ahead, the least first.
 struct Land<'a> {
     grid: Grid,
     high: &'a mut [u16],
     way: &'a mut [u16],
     water: &'a mut [u16],
     order: &'a mut [u16],
+    lift: &'a mut [u16],
     ahead: Ahead<'a>,
 }
 
@@ -205,10 +201,8 @@ impl Ahead<'_> {
     }
 }
 
-/// Steps [`step`] takes for a world with `long` rows of cells.
-pub fn steps(plan: &Plan) -> usize {
-    Grid::new(plan).long as usize + ROUNDS + 1 + ROADS
-}
+/// Steps [`step`] takes.
+pub const STEPS: usize = SIDE as usize + ROUNDS + 1 + ROADS;
 
 /// The roads: the towns every world has, then the villages' lanes.
 const ROADS: usize = AREAS - 1;
@@ -218,8 +212,11 @@ const fn town(road: usize) -> usize {
         1,
         2,
         CITIES,
-        CITIES + TEXT,
-        CITIES + EQ,
+        CITIES + LISTS,
+        CITIES + LISTS + 1,
+        CITIES + LISTS + 2,
+        CITIES + LISTS + 3,
+        CITIES + LISTS + 4,
         4,
         5,
         6,
@@ -235,45 +232,29 @@ const fn town(road: usize) -> usize {
 /// writes the grid to the card.
 pub fn step(plan: &Plan, disk: &mut dyn Disk, words: &mut [u16], i: usize) -> Option<()> {
     let grid = Grid::new(plan);
-    let n = grid.cells();
     let (high, rest) = words.get_mut(..WORDS)?.split_at_mut(CELLS);
     let (way, rest) = rest.split_at_mut(CELLS);
     let (water, rest) = rest.split_at_mut(CELLS);
     let (order, rest) = rest.split_at_mut(CELLS);
+    let (lift, rest) = rest.split_at_mut(CELLS);
     let mut land = Land {
         grid,
-        high: &mut high[..n],
-        way: &mut way[..n],
-        water: &mut water[..n],
-        order: &mut order[..n],
+        high,
+        way,
+        water,
+        order,
+        lift,
         ahead: Ahead { of: rest, n: 0 },
     };
-    let rows = grid.long as usize;
+    let rows = SIDE as usize;
     match i.checked_sub(rows) {
         None => land.rise(plan, i as i32),
-        Some(round) if round < ROUNDS => {
-            if round == 0 {
-                // What rises goes on doing so: it is kept in the order's
-                // place until the rain is over.
-                for (to, h) in land.water.iter_mut().zip(&*land.high) {
-                    *to = *h;
-                }
-            }
-            land.rain(plan);
-        }
+        Some(round) if round < ROUNDS => land.rain(),
         Some(ROUNDS) => land.rivers(),
         Some(road) => {
             land.road(plan, road - ROUNDS);
             if road - ROUNDS == ROADS {
-                let mut b = [0; 512];
-                for (k, cells) in land.high.chunks(256).enumerate() {
-                    for (to, w) in b.chunks_exact_mut(2).zip(cells) {
-                        to.copy_from_slice(&w.to_le_bytes());
-                    }
-                    if !disk.write(plan.land_at() + k as u32, &b) {
-                        return None;
-                    }
-                }
+                return disk.put(plan.land_at(), land.high).then_some(());
             }
         }
     }
@@ -282,9 +263,8 @@ pub fn step(plan: &Plan, disk: &mut dyn Disk, words: &mut [u16], i: usize) -> Op
 
 /// Reads the grid back into `cells`.
 pub fn load(plan: &Plan, disk: &mut dyn Disk, cells: &mut [u16]) -> Option<()> {
-    let n = Grid::new(plan).cells();
     let mut b = [0; 512];
-    for (k, cells) in cells.get_mut(..n)?.chunks_mut(256).enumerate() {
+    for (k, cells) in cells.get_mut(..CELLS)?.chunks_mut(256).enumerate() {
         if !disk.read(plan.land_at() + k as u32, &mut b) {
             return None;
         }
@@ -296,8 +276,9 @@ pub fn load(plan: &Plan, disk: &mut dyn Disk, cells: &mut [u16]) -> Option<()> {
 }
 
 impl Land<'_> {
-    /// How much the land of a cell rises each round: 0 in the sea.
-    fn lift(&self, plan: &Plan, (x, z): (i32, i32)) -> (i32, i32) {
+    /// How high a cell is before any rain, about the sea, and how much it
+    /// rises each round: 0 in the sea.
+    fn shape(&self, plan: &Plan, (x, z): (i32, i32)) -> (i32, i32) {
         // Four units a cell, so that the noise is as smooth as it says; the
         // same number of bays and ranges whatever the world's size.
         let some = |of: u32, x: i32, z: i32, shift: u32| some(plan, of, x, z, shift);
@@ -309,11 +290,10 @@ impl Land<'_> {
         let near = plan.near(((x << self.grid.shift) + half, (z << self.grid.shift) + half));
         // Cells from the nearest town, and from the end of the world.
         let near = (near >> self.grid.shift).max(0);
-        let edge = x
-            .min(z)
-            .min(self.grid.wide - 1 - x)
-            .min(self.grid.long - 1 - z);
-        let land = land - 118 + (6 - near).max(0) * 22 - (10 - edge).max(0) * 13;
+        let edge = x.min(z).min(SIDE - 1 - x).min(SIDE - 1 - z);
+        let land = land - 118 + (6 - near).max(0) * 22
+            - (10 - edge - wx / 24).max(0) * 13
+            - (2 - edge).max(0) * 80;
         // Ranges run where a noise is in its middle.
         let ridge = 150 - 2 * (some(6, u + 90, v, 5) - 128).abs();
         let bump = (some(7, u, v, 4) - 128) / 3;
@@ -323,9 +303,10 @@ impl Land<'_> {
 
     /// Row `z` of the land before any rain.
     fn rise(&mut self, plan: &Plan, z: i32) {
-        for x in 0..self.grid.wide {
-            let (land, _) = self.lift(plan, (x, z));
-            let cell = (z * self.grid.wide + x) as usize;
+        for x in 0..SIDE {
+            let (land, lift) = self.shape(plan, (x, z));
+            let cell = (z * SIDE + x) as usize;
+            self.lift[cell] = lift as u16;
             self.high[cell] = if land > 0 {
                 SEA + 1 + land / 16
             } else {
@@ -340,7 +321,7 @@ impl Land<'_> {
         self.way.fill(NONE);
         self.ahead.n = 0;
         // From the coast on.
-        for cell in 0..self.grid.cells() {
+        for cell in 0..CELLS {
             if i32::from(self.high[cell]) < SEA {
                 continue;
             }
@@ -386,12 +367,12 @@ impl Land<'_> {
     }
 
     /// A round of rising and rain.
-    fn rain(&mut self, plan: &Plan) {
+    fn rain(&mut self) {
         let n = self.drain();
         self.gather(n);
         for k in 0..n {
             let cell = usize::from(self.order[k]);
-            let (_, lift) = self.lift(plan, self.grid.at(cell));
+            let lift = i32::from(self.lift[cell]);
             let way = usize::from(self.way[cell]);
             let below = self.grid.next(cell, way).map_or(0, |to| self.high[to]);
             let below = i32::from(below).max(SEA);
@@ -409,7 +390,7 @@ impl Land<'_> {
     fn rivers(&mut self) {
         let n = self.drain();
         self.gather(n);
-        for cell in 0..self.grid.cells() {
+        for cell in 0..CELLS {
             let high = i32::from(self.high[cell]);
             let river = if high < SEA {
                 0
@@ -417,9 +398,9 @@ impl Land<'_> {
                 FLOWS.iter().filter(|&&f| self.water[cell] >= f).count()
             };
             self.high[cell] = Cell {
-                high: (high >> 3).max(i32::from(high >= SEA) * 18),
-                river,
-                flows: usize::from(self.way[cell] & 7),
+                high: (high >> 3).max(i32::from(high >= SEA) * 18) as u8,
+                river: river as u8,
+                flows: (self.way[cell] & 7) as u8,
                 ..Cell::default()
             }
             .pack();
@@ -456,7 +437,7 @@ impl Land<'_> {
                     continue;
                 };
                 let there = Cell::of(self.high[to]);
-                let climb = (there.high - here.high).unsigned_abs() as u16;
+                let climb = u16::from(there.high.abs_diff(here.high));
                 let wet = there.high < 16;
                 let step = if way & 1 == 0 { 10 } else { 14 };
                 let step = step * if wet { 5 } else { 1 }
@@ -484,7 +465,7 @@ impl Land<'_> {
                 return;
             }
             let way = usize::from(self.way[cell]);
-            leads = (way + 4) % 8;
+            leads = (way as u8 + 4) % 8;
             let Some(to) = self.grid.next(cell, way) else {
                 return;
             };
@@ -493,57 +474,176 @@ impl Land<'_> {
     }
 }
 
+/// [`crate::plan::noise`] of a whole tile, its corners asked for once.
+struct Fine {
+    of: [[i32; 5]; 5],
+}
+
+impl Fine {
+    #[inline(never)]
+    fn new(seed: u32, (x0, z0): (i32, i32)) -> Fine {
+        let at = |x: i32, z: i32| (hash(seed ^ (x as u32) << 16 ^ z as u32) & 255) as i32;
+        let (a, b) = (x0 >> 2, z0 >> 2);
+        Fine {
+            of: core::array::from_fn(|j| core::array::from_fn(|i| at(a + i as i32, b + j as i32))),
+        }
+    }
+
+    /// Row `z` of it.
+    #[inline(always)]
+    fn row(&self, z: usize) -> [i32; 16] {
+        /// `noise`'s shares at a quarter, a half and three.
+        const EASE: [i32; 4] = [0, 40, 128, 216];
+        let (v, top, low) = (EASE[z & 3], &self.of[z >> 2], &self.of[(z >> 2) + 1]);
+        let edge: [i32; 5] = core::array::from_fn(|i| top[i] * (256 - v) + low[i] * v);
+        core::array::from_fn(|x| {
+            let (a, b, u) = (edge[x >> 2], edge[(x >> 2) + 1], EASE[x & 3]);
+            (a * (256 - u) + b * u) >> 16
+        })
+    }
+}
+
+/// The cells a tile takes: from two before it to two after.
+struct Around {
+    from: (i32, i32),
+    of: [Cell; (AROUND * AROUND) as usize],
+}
+const AROUND: i32 = 8;
+
+impl Around {
+    #[inline(never)]
+    fn new(cells: &[u16], from: (i32, i32)) -> Around {
+        Around {
+            from,
+            of: core::array::from_fn(|i| {
+                let (x, z) = (from.0 + i as i32 % AROUND, from.1 + i as i32 / AROUND);
+                let (x, z) = (x.clamp(0, SIDE - 1), z.clamp(0, SIDE - 1));
+                Cell::of(cells[(z * SIDE + x) as usize])
+            }),
+        }
+    }
+
+    #[inline(always)]
+    fn get(&self, x: i32, z: i32) -> Cell {
+        self.of[((z - self.from.1) * AROUND + x - self.from.0) as usize]
+    }
+
+    /// Nothing but deep water.
+    fn is_sea(&self) -> bool {
+        self.of
+            .iter()
+            .all(|c| c.high <= 8 && c.river == 0 && c.road == 0)
+    }
+}
+
 /// The lots of tile `tx`, `tz`: land, water and roads.
+///
+/// What changes slowly over the land is worked out for the whole tile and
+/// drawn straight from side to side.
 pub fn paint(plan: &Plan, cells: &[u16], (tx, tz): (i32, i32), lots: &mut [Lot; 256]) {
     let grid = Grid::new(plan);
     let shift = grid.shift;
-    let get = |x: i32, z: i32| {
-        let (x, z) = (x.clamp(0, grid.wide - 1), z.clamp(0, grid.long - 1));
-        Cell::of(cells[(z * grid.wide + x) as usize])
-    };
     let (x0, z0) = (tx * TILE, tz * TILE);
+    let (ca, cb) = (x0 >> shift, z0 >> shift);
+    let around = Around::new(cells, (ca - 2, cb - 2));
+    if around.is_sea() {
+        lots.fill(Lot::WATER);
+        return;
+    }
+    let get = |x: i32, z: i32| around.get(x, z);
     let half = 1 << (shift - 1);
-    for (i, lot) in lots.iter_mut().enumerate() {
-        let (x, z) = (x0 + (i as i32 & 15), z0 + (i as i32 >> 4));
-        // Between the middles of four cells.
-        let (a, b) = (x - half >> shift, z - half >> shift);
-        let (u, v) = (x - half - (a << shift), z - half - (b << shift));
-        let row = |b: i32| get(a, b).high * ((1 << shift) - u) + get(a + 1, b).high * u;
-        let high = (row(b) * ((1 << shift) - v) + row(b + 1) * v) * 16 >> (2 * shift);
-        // Coasts and slopes are frayed, less so where it is flat.
-        let fine = some(plan, 8, x, z, 2) - 128;
-        let rough = (high - 16 * 16).abs().min(96);
-        let high = high + fine * rough / 256 + fine / 12 - 16 * 16;
-        if high < 0 {
-            *lot = if high < -70 {
-                Lot::WATER
-            } else {
-                Lot::land(Lot::SHALLOW, 0)
-            };
-            continue;
-        }
-        // What is hardly a hill is flat.
-        let up = (high - 40 >> 6).clamp(0, Lot::PEAK);
-        let grain = (hash((x << 16 ^ z) as u32 ^ plan.seed) & 1) as i32;
-        // The climate: warm in the south, cold in the north and higher up.
+    let fine = Fine::new(plan.seed ^ 8 << 8, (x0, z0));
+    // The climate: warm in the south, cold in the north.
+    let climate = |x: i32, z: i32| {
+        // Bent, or its borders would run straight where the noise's do.
+        let (x4, z4) = ((x * 4) >> shift, (z * 4) >> shift);
+        let bent = |of: u32| (some(plan, of, x4, z4, 4) - 128) / 3;
+        let (x4, z4) = (x4 + bent(11), z4 + bent(12));
         let wide = |of: u32| {
-            let (x, z) = (x * 4 >> shift, z * 4 >> shift);
+            let (x, z) = (x4, z4);
             (some(plan, of, x, z, 6) * 2 + some(plan, of, x + 64, z, 5)) / 3 - 128
         };
-        let north = z * 170 / plan.long;
-        let warm = 214 + plan.warm - north + wide(9) * 3 / 4 + fine / 12 - up;
-        let wet = 124 + plan.rain + wide(10) * 3 / 2 + fine / 12;
-        let farm = up == 0 && (0..CITIES).any(|c| plan.near_to(c, (x, z)) < 8 + fine / 14);
-        let biome = if farm { &FARMS } else { biomes::of(warm, wet) };
-        *lot = if high < 14 && !farm {
-            Lot::land(Lot::SAND, 0)
-        } else if up > 10 {
-            Lot::land(biome.peak, up + grain)
-        } else if up > 5 {
-            Lot::land(biome.slope, up + grain)
-        } else {
-            biome.lot(plan.seed, (x, z), up)
-        };
+        [
+            16 * (214 + plan.warm + wide(9) * 3 / 4) - z * 16 * 170 / plan.side(),
+            16 * (124 + plan.rain + wide(10) * 3 / 2),
+        ]
+    };
+    let corners =
+        [(0, 0), (TILE, 0), (0, TILE), (TILE, TILE)].map(|(x, z)| climate(x0 + x, z0 + z));
+    // At the west end of a row, and how much more each lot to the east.
+    let climate = |of: usize, z: i32| {
+        let [a, b, c, d] = corners.map(|c| c[of]);
+        let (west, east) = (a * (16 - z) + c * z, b * (16 - z) + d * z);
+        (16 * west, east - west)
+    };
+    let mid = [0, 1].map(|of| (climate(of, 8).0 + 8 * climate(of, 8).1) >> 12);
+    let near = biomes::near(mid[0], mid[1]);
+    // The cities whose farms may reach here.
+    let mid = (x0 + TILE / 2, z0 + TILE / 2);
+    let towns: [bool; CITIES] = core::array::from_fn(|c| plan.near_to(c, mid) < 8 + 9 + 14);
+    let mut b_last = i32::MIN;
+    let mut row = [0; 6];
+    let a0 = (x0 - half) >> shift;
+    for z in 0..TILE {
+        // Between the middles of four cells: a row of heights, 16 a step.
+        let b = (z0 + z - half) >> shift;
+        let v = z0 + z - half - (b << shift);
+        if b_last != b || v > 0 {
+            b_last = b;
+            for (k, to) in row
+                .iter_mut()
+                .enumerate()
+                .take(2 + (TILE >> shift) as usize)
+            {
+                let a = a0 + k as i32;
+                let high = |b: i32| i32::from(get(a, b).high);
+                *to = high(b) * ((1 << shift) - v) + high(b + 1) * v;
+            }
+        }
+        let ((mut warm, warmer), (mut wet, wetter)) = (climate(0, z), climate(1, z));
+        for (x, fine) in (0..TILE).zip(fine.row(z as usize)) {
+            (warm, wet) = (warm + warmer, wet + wetter);
+            let i = (z * TILE + x) as usize;
+            let a = (x0 + x - half) >> shift;
+            let u = x0 + x - half - (a << shift);
+            let k = (a - a0) as usize;
+            let high = ((row[k] * ((1 << shift) - u) + row[k + 1] * u) * 16) >> (2 * shift);
+            // Coasts and slopes are frayed, less so where it is flat.
+            let fine = fine - 128;
+            let rough = (high - 16 * 16).abs().min(96);
+            let high = high + ((fine * rough) >> 8) + ((fine * 85) >> 10) - 16 * 16;
+            if high < 0 {
+                lots[i] = if high < -70 {
+                    Lot::WATER
+                } else {
+                    Lot::land(Lot::SHALLOW, 0)
+                };
+                continue;
+            }
+            // What is hardly a hill is flat.
+            let up = ((high - 40) >> 6).clamp(0, Lot::PEAK);
+            let at = (x0 + x, z0 + z);
+            let farm = up == 0
+                && (0..CITIES).any(|c| towns[c] && plan.near_to(c, at) < 8 + ((fine * 73) >> 10));
+            if high < 14 && !farm {
+                lots[i] = Lot::land(Lot::SAND, 0);
+                continue;
+            }
+            let biome = if farm {
+                &FARMS
+            } else {
+                let fine = (fine * 85) >> 10;
+                near.of((warm >> 12) + fine - up, (wet >> 12) + fine)
+            };
+            let grain = (hash((at.0 << 16 ^ at.1) as u32 ^ plan.seed) & 1) as i32;
+            lots[i] = if up > 10 {
+                Lot::land(biome.peak, up + grain)
+            } else if up > 5 {
+                Lot::land(biome.slope, up + grain)
+            } else {
+                biome.lot(plan.seed, at, up, grain)
+            };
+        }
     }
     // A cell's middle, off its true one so that nothing runs straight.
     let middle = |x: i32, z: i32| {
@@ -554,21 +654,21 @@ pub fn paint(plan: &Plan, cells: &[u16], (tx, tz): (i32, i32), lots: &mut [Lot; 
             ((z << shift) + half + off(h >> 8) - z0) * 16,
         ]
     };
-    let (ca, cb) = (x0 >> shift, z0 >> shift);
     let more = 1 + (TILE >> shift);
     // The rivers first, as roads go over them.
     for roads in [false, true] {
-        for i in 0..(more + 3) * (more + 3) {
-            let (x, z) = (ca - 1 + i % (more + 3), cb - 1 + i / (more + 3));
-            if !(0..grid.wide).contains(&x) || !(0..grid.long).contains(&z) {
+        for i in 0..(more + 2) * (more + 2) {
+            let (x, z) = (ca - 1 + i % (more + 2), cb - 1 + i / (more + 2));
+            if !Grid::there((x, z)) {
                 continue;
             }
             let of = |c: Cell| {
-                if roads {
+                let (size, on) = if roads {
                     (c.road, c.leads)
                 } else {
                     (c.river, c.flows)
-                }
+                };
+                (usize::from(size), usize::from(on))
             };
             let (size, on) = of(get(x, z));
             if size == 0 {
@@ -582,8 +682,7 @@ pub fn paint(plan: &Plan, cells: &[u16], (tx, tz): (i32, i32), lots: &mut [Lot; 
             let end = WAYS.get(on).map_or(here, |&w| between(w));
             let mut any = false;
             for (way, &(dx, dz)) in WAYS.iter().enumerate() {
-                let there =
-                    (0..grid.wide).contains(&(x + dx)) && (0..grid.long).contains(&(z + dz));
+                let there = Grid::there((x + dx, z + dz));
                 let (size, leads) = of(get(x + dx, z + dz));
                 if there && size > 0 && leads == (way + 4) % 8 {
                     any = true;
@@ -606,9 +705,14 @@ fn curve(p: [[i32; 2]; 3], road: bool, size: usize, lots: &mut [Lot; 256]) {
         let s = n - t;
         [0, 1].map(|i| (p[0][i] * s * s + 2 * p[1][i] * s * t + p[2][i] * t * t) / (n * n))
     };
-    let mut last = at(0);
     // A river's half width; a road is a lot wide, a lane too.
     let r = if road { 0 } else { [6, 14, 24][size - 1] };
+    // It stays between its points.
+    let off = |i: usize| p.iter().all(|p| p[i] + r < 0) || p.iter().all(|p| p[i] - r >= 16 * TILE);
+    if off(0) || off(1) {
+        return;
+    }
+    let mut last = at(0);
     for t in 0..=n {
         let [x, z] = at(t);
         let along_x = (x - last[0]).abs() >= (z - last[1]).abs();

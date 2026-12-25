@@ -6,6 +6,7 @@
 //!   an order stand next to each other in its city;
 //! - [`plan`]: where everything stands, and where it is in the map's file;
 //! - [`land`]: hills, rivers and roads, and [`biomes`]: what grows there;
+//! - [`marks`]: the landmarks, whose rooms are the player's features;
 //! - [`build`]: writes that file, a slice at a time, and changes it;
 //! - [`maps`]: the parts of it near the eye, read as it moves;
 //! - [`fly`]: moves the eye, and [`plate`] draws what it sees;
@@ -21,6 +22,7 @@ pub mod curve;
 pub mod fly;
 pub mod land;
 pub mod maps;
+pub mod marks;
 pub mod plan;
 pub mod town;
 
@@ -33,4 +35,17 @@ pub trait Disk {
     /// Fills `out`, whole sectors, from `sector` on.
     fn read(&mut self, sector: u32, out: &mut [u8]) -> bool;
     fn write(&mut self, sector: u32, data: &[u8; 512]) -> bool;
+    /// Writes whole sectors in one go, two bytes a word, the lower one first.
+    fn put(&mut self, sector: u32, words: &[u16]) -> bool {
+        let mut b = [0; 512];
+        words
+            .chunks_exact(256)
+            .zip(sector..)
+            .all(|(words, sector)| {
+                for (to, w) in b.chunks_exact_mut(2).zip(words) {
+                    to.copy_from_slice(&w.to_le_bytes());
+                }
+                self.write(sector, &b)
+            })
+    }
 }

@@ -4,10 +4,10 @@
 //! formatted with: seas, plains, woods and mountains. Three cities stand on
 //! it, each with every song: by genre, by artist and by the month it came.
 //! Between them, wherever that number puts them, are the villages, with a
-//! tower a song: the favourites and the lists made on the player. The lists
-//! as text and the equaliser have a landmark each.
+//! tower a song: the favourites and the lists made on the player. The
+//! player's features live in landmarks of their own ([`crate::marks`]).
 //!
-//! `/NEOCE.MAP`, by sectors of 512 bytes:
+//! The map is a region at the end of `/NEOCE.IDX`, by sectors of 512 bytes:
 //!
 //! ```text
 //!   the head                     1          (crate::build::Head)
@@ -19,7 +19,12 @@
 //!   the world in tiles           1 a tile of 16 by 16 lots, 2 bytes each,
 //!                                then in blocks of 2, 4, 8, 16 and 32 lots
 //! ```
+//!
+//! The tiles of a scale go by fours: four that make a square, the next such
+//! four beside it until those make a square, and so on. What is close by on
+//! the land is close by on the card, and comes in one read.
 
+use crate::marks::LANDMARKS;
 use crate::plate::{Lot, Spot};
 use crate::{curve, hash, land};
 
@@ -32,12 +37,10 @@ pub const CITIES: usize = 3;
 pub const GENRE: usize = 0;
 pub const ARTIST: usize = 1;
 pub const ADDED: usize = 2;
-/// The other places: the favourites, the made lists, the lists as
-/// text and the equaliser.
+/// The other places: the favourites and the made lists, then the landmarks
+/// ([`crate::marks`]).
 pub const LISTS: usize = 9;
-pub const TEXT: usize = LISTS;
-pub const EQ: usize = LISTS + 1;
-pub const SLOTS: usize = LISTS + 2;
+pub const SLOTS: usize = LISTS + LANDMARKS;
 /// Cities, then slots.
 pub const AREAS: usize = CITIES + SLOTS;
 /// A slot's lots along its sides, whole tiles.
@@ -90,7 +93,7 @@ impl Outline {
         while songs > PARTS << (2 * fine) {
             fine += 1;
         }
-        let count = songs + (1 << (2 * fine)) - 1 >> (2 * fine);
+        let count = (songs + (1 << (2 * fine)) - 1) >> (2 * fine);
         // A round city that bulges here and there needs about this.
         let side = even(root_up(count * 2)).max(6);
         // How far out a part is, 64 at the square's side; noise pulls it in
@@ -141,29 +144,29 @@ impl Outline {
         let i = word as i32 * 32 + bits.trailing_zeros() as i32;
         let (x, z) = curve::lot(self.side, self.side, i);
         // To and fro in a part.
-        let own = rank & (1 << (2 * self.fine)) - 1;
-        let (a, b) = (own & (1 << self.fine) - 1, own >> self.fine);
+        let own = rank & ((1 << (2 * self.fine)) - 1);
+        let (a, b) = (own & ((1 << self.fine) - 1), own >> self.fine);
         let a = if b & 1 == 0 {
             a
         } else {
-            a ^ (1 << self.fine) - 1
+            a ^ ((1 << self.fine) - 1)
         };
         ((x << self.fine) + a, (z << self.fine) + b)
     }
 
     /// Which place that is; none outside the city.
-    fn rank(&self, (x, z): (i32, i32)) -> Option<i32> {
+    fn rank(&self, (x, z): (i32, i32), last: &mut curve::Last) -> Option<i32> {
         let part = (x >> self.fine, z >> self.fine);
         if x < 0 || z < 0 || part.0 >= self.side || part.1 >= self.side {
             return None;
         }
-        let i = curve::place(self.side, self.side, part);
+        let i = curve::place(self.side, self.side, part, last);
         let (word, bit) = (i as usize / 32, i % 32);
         let bits = self.parts[word];
         if bits >> bit & 1 == 0 {
             return None;
         }
-        let n = i32::from(self.before[word]) + (bits & (1 << bit) - 1).count_ones() as i32;
+        let n = i32::from(self.before[word]) + (bits & ((1 << bit) - 1)).count_ones() as i32;
         let most = (1 << self.fine) - 1;
         let (a, b) = (x & most, z & most);
         let a = if b & 1 == 0 { a } else { a ^ most };
@@ -193,11 +196,8 @@ pub struct Plan {
     pub(crate) rain: i32,
     /// The corner of each city and slot.
     corners: [Spot; AREAS],
-    /// The world, whole tiles.
-    pub wide: i32,
-    pub long: i32,
-    /// The first tile of each level, and the file's end.
-    levels: [u32; LEVELS + 1],
+    /// The world is a square of `1 << fine` tiles a side.
+    pub(crate) fine: u32,
 }
 
 /// The whole part of a square root. The library's own has a table.
@@ -211,7 +211,26 @@ pub(crate) fn root(n: u32) -> u32 {
 }
 
 /// The most sectors a map takes.
-pub const SECTORS: u32 = 12_900;
+pub const SECTORS: u32 = 26_300;
+
+/// The bits of `v` with a gap after each.
+const fn apart_by_one(v: u32) -> u32 {
+    let v = (v | v << 4) & 0x0F0F;
+    let v = (v | v << 2) & 0x3333;
+    (v | v << 1) & 0x5555
+}
+
+/// Tile `i` of a square in the order they are on the card: four, then the
+/// next four.
+pub(crate) const fn turn(i: u32) -> (i32, i32) {
+    const fn even(v: u32) -> i32 {
+        let v = v & 0x5555;
+        let v = (v | v >> 1) & 0x3333;
+        let v = (v | v >> 2) & 0x0F0F;
+        ((v | v >> 4) & 0xFF) as i32
+    }
+    (even(i), even(i >> 1))
+}
 
 /// What a lot of the world is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,17 +269,46 @@ fn out(seed: u32, v: i32, along: i32) -> i32 {
     v + k
 }
 
-/// The cell at a lot; none on a street.
-#[inline(never)]
-fn cell(seed: u32, v: i32, along: i32) -> Option<i32> {
-    let mut k = v / (BLOCK + 1);
-    while street(seed, k, along) < v {
-        k += 1;
+/// The streets and the part of the curve asked for last: whoever goes from
+/// one lot to the next asks for the same ones again and again.
+pub(crate) struct Lately {
+    /// By side, street and how far down it: where it runs.
+    streets: [(i16, i16, i16); 128],
+    place: curve::Last,
+}
+
+impl Lately {
+    #[inline(always)]
+    pub(crate) const fn new() -> Lately {
+        Lately {
+            streets: [(-1, -1, 0); 128],
+            place: curve::Last::new(),
+        }
     }
-    while k > 0 && street(seed, k - 1, along) >= v {
-        k -= 1;
+
+    #[inline(always)]
+    fn street(&mut self, plan: &Plan, down: bool, k: i32, along: i32) -> i32 {
+        let at = &mut self.streets[(along & 31 | (k & 1) << 5 | i32::from(down) << 6) as usize];
+        if (at.0, at.1) != (k as i16, along as i16) {
+            let seed = if down { !plan.seed } else { plan.seed };
+            *at = (k as i16, along as i16, street(seed, k, along) as i16);
+        }
+        at.2.into()
     }
-    (street(seed, k, along) != v).then_some(v - k)
+
+    /// The cell at a lot, `v` along one side and `along` the other; none on
+    /// a street.
+    #[inline(never)]
+    fn cell(&mut self, plan: &Plan, down: bool, v: i32, along: i32) -> Option<i32> {
+        let mut k = v / (BLOCK + 1);
+        while self.street(plan, down, k, along) < v {
+            k += 1;
+        }
+        while k > 0 && self.street(plan, down, k - 1, along) >= v {
+            k -= 1;
+        }
+        (self.street(plan, down, k, along) != v).then_some(v - k)
+    }
 }
 
 /// The least whose square is not under `n`.
@@ -280,8 +328,8 @@ fn apart(a: (i32, i32), b: (i32, i32)) -> i32 {
 pub(crate) fn noise(seed: u32, x: i32, z: i32, shift: u32) -> i32 {
     let (a, b) = (x >> shift, z >> shift);
     let ease = |v: i32| {
-        let t = (v - (v >> shift << shift)) * 256 >> shift;
-        t * t * (768 - 2 * t) >> 16
+        let t = ((v - (v >> shift << shift)) * 256) >> shift;
+        (t * t * (768 - 2 * t)) >> 16
     };
     let (u, v) = (ease(x), ease(z));
     let mut sum = 0;
@@ -309,25 +357,18 @@ impl Plan {
             warm: from.warm,
             rain: from.rain,
             corners: [(0, 0); AREAS],
-            wide: 0,
-            long: 0,
-            levels: [0; LEVELS + 1],
+            fine: 5,
         };
         plan.outline.draw(songs, seed);
         let last = (plan.outline.side << plan.outline.fine) - 1;
         let city = even(last + last / BLOCK + 3);
         // The world in fields as big as a slot; a city takes some a side.
         let side = (city + SLOT - 1) / SLOT;
-        let (w, h) = (3 * side + 3, 2 * side + 3);
-        plan.city = city;
-        (plan.wide, plan.long) = (w * SLOT + 2 * EDGE, h * SLOT + 2 * EDGE);
-        let mut at = plan.places_at(CITIES);
-        for level in 0..LEVELS {
-            plan.levels[level] = at;
-            let (wide, long) = plan.tiles(level);
-            at += (wide * long) as u32;
+        while plan.side() < (3 * side + 4) * SLOT + 2 * EDGE {
+            plan.fine += 1;
         }
-        plan.levels[LEVELS] = at;
+        let h = (plan.side() - 2 * EDGE) / SLOT;
+        plan.city = city;
         let mut n = seed;
         let mut dice = |most: i32| {
             n = hash(n.wrapping_add(0x9E37_79B9));
@@ -337,21 +378,22 @@ impl Plan {
         let (first, flip) = (dice(3), dice(2));
         for order in 0..CITIES as i32 {
             let zone = (order + first) % 3;
-            let x = zone * (side + 1) + dice(2);
-            let z = if zone & 1 == flip {
-                dice(2)
-            } else {
-                h - side - dice(2)
-            };
-            let mid = |field: i32, own: i32| (EDGE + field * SLOT + (side * SLOT - own) / 2) & !1;
-            plan.corners[order as usize] = (mid(x, city) as i16, mid(z, city) as i16);
+            let x = zone * h / 3 + dice(h / 3 - side);
+            let z = if zone & 1 == flip { 1 } else { h - side - 1 };
+            let some = dice(h / 2 - side - 1);
+            let z = if z == 1 { z + some } else { z - some };
+            let mid = |field: i32| (EDGE + field * SLOT + (side * SLOT - city) / 2) & !1;
+            plan.corners[order as usize] = (mid(x) as i16, mid(z) as i16);
         }
         // Each village in the one of some fields that is furthest from all.
         for area in CITIES..AREAS {
             let (mut best, mut tries) = (-1, 0);
             while tries < 8 || best < 0 {
                 tries += 1;
-                let at = (EDGE + dice(w) * SLOT, EDGE + dice(h) * SLOT);
+                let at = (
+                    EDGE + SLOT + dice(h - 2) * SLOT,
+                    EDGE + SLOT + dice(h - 2) * SLOT,
+                );
                 let far = (0..area).map(|a| {
                     let mid = (at.0 + SLOT / 2, at.1 + SLOT / 2);
                     // Its corners must not reach into a city.
@@ -422,34 +464,48 @@ impl Plan {
 
     /// What of a city is at `x` and `z`.
     pub fn at(&self, x: i32, z: i32) -> Option<Stands> {
-        for order in 0..CITIES {
-            let (cx, cz) = self.corner(order);
-            let (dx, dz) = (x - cx, z - cz);
-            if !(0..self.city).contains(&dx) || !(0..self.city).contains(&dz) {
-                continue;
-            }
-            // The song's house there; on a street, at its corner.
-            let song = |dx: i32, dz: i32| {
-                let a = cell(self.seed, dx, dz)?;
-                let b = cell(!self.seed, dz, a).or_else(|| cell(!self.seed, dz + 1, a))?;
-                let rank = self.outline.rank(self.turned(order, (a, b)));
-                rank.filter(|&r| r < self.songs)
-            };
-            // A street goes on as long as a house stands on it.
-            let lot = match cell(self.seed, dx, dz) {
-                None => song(dx - 1, dz)
-                    .or_else(|| song(dx + 1, dz))
-                    .map(|_| Stands::Lot(Lot::road(false, dz))),
-                Some(a) if cell(!self.seed, dz, a).is_none() => song(dx, dz - 1)
-                    .or_else(|| song(dx, dz))
-                    .map(|_| Stands::Lot(Lot::road(true, dx))),
-                _ => song(dx, dz).map(|rank| Stands::Song(order, rank)),
-            };
-            if lot.is_some() {
-                return lot;
-            }
+        (0..CITIES).find_map(|order| self.in_city(order, x, z, &mut Lately::new()))
+    }
+
+    /// What of this one is.
+    pub(crate) fn in_city(
+        &self,
+        order: usize,
+        x: i32,
+        z: i32,
+        lately: &mut Lately,
+    ) -> Option<Stands> {
+        let (cx, cz) = self.corner(order);
+        let (dx, dz) = (x - cx, z - cz);
+        if !(0..self.city).contains(&dx) || !(0..self.city).contains(&dz) {
+            return None;
         }
-        None
+        // A street goes on as long as a house stands on it.
+        let Some(a) = lately.cell(self, false, dx, dz) else {
+            let house = self
+                .house(order, dx - 1, dz, lately)
+                .or_else(|| self.house(order, dx + 1, dz, lately));
+            return house.map(|_| Stands::Lot(Lot::road(false, dz)));
+        };
+        if lately.cell(self, true, dz, a).is_none() {
+            let house = self
+                .house(order, dx, dz - 1, lately)
+                .or_else(|| self.house(order, dx, dz, lately));
+            return house.map(|_| Stands::Lot(Lot::road(true, dx)));
+        }
+        let rank = self.house(order, dx, dz, lately)?;
+        Some(Stands::Song(order, rank))
+    }
+
+    /// The song whose house is there; on a street, at its corner.
+    fn house(&self, order: usize, dx: i32, dz: i32, lately: &mut Lately) -> Option<i32> {
+        let a = lately.cell(self, false, dx, dz)?;
+        let b = lately
+            .cell(self, true, dz, a)
+            .or_else(|| lately.cell(self, true, dz + 1, a))?;
+        let at = self.turned(order, (a, b));
+        let rank = self.outline.rank(at, &mut lately.place)?;
+        (rank < self.songs).then_some(rank)
     }
 
     // The file.
@@ -478,23 +534,30 @@ impl Plan {
         self.ranks_at(CITIES) + sectors(PLACE * n) * order as u32
     }
 
-    /// Tiles along x and z at `level`.
-    pub fn tiles(&self, level: usize) -> (i32, i32) {
-        let n = |lots: i32| (lots + (TILE << level) - 1) / (TILE << level);
-        (n(self.wide), n(self.long))
+    /// Lots along the world.
+    pub const fn side(&self) -> i32 {
+        TILE << self.fine
     }
 
-    /// The first tile of `level`; of [`LEVELS`], the file's end.
-    #[inline(always)]
-    pub const fn level_at(&self, level: usize) -> u32 {
-        self.levels[level]
+    /// Tiles along the world at `level`.
+    pub const fn tiles(&self, level: usize) -> i32 {
+        1 << (self.fine - level as u32)
     }
 
     /// The sector of a tile, if there is one.
     pub fn tile(&self, level: usize, x: i32, z: i32) -> Option<u32> {
-        let (w, h) = self.tiles(level);
-        let there = (0..w).contains(&x) && (0..h).contains(&z);
-        there.then(|| self.level_at(level) + (z * w + x) as u32)
+        let n = self.tiles(level);
+        if !(0..n).contains(&x) || !(0..n).contains(&z) {
+            return None;
+        }
+        Some(self.level_at(level) + (apart_by_one(x as u32) | apart_by_one(z as u32) << 1))
+    }
+
+    /// The first tile of `level`; of [`LEVELS`], the file's end.
+    pub fn level_at(&self, level: usize) -> u32 {
+        // Each level has a quarter of the tiles of the one before.
+        let all = 4 << (2 * self.fine);
+        self.places_at(CITIES) + (all - (all >> (2 * level))) / 3
     }
 
     pub fn sectors(&self) -> u32 {
@@ -549,14 +612,14 @@ pub fn floors(look: Lot, count: usize) -> i32 {
 }
 
 /// The lot at `x` and `z` of a slot whose village has towers for `looks`.
-pub fn village(at: (i32, i32), looks: &[Lot]) -> Option<Lot> {
+pub fn village(at: (i32, i32), looks: &[u16]) -> Option<Lot> {
     // The two nearest houses: it is one's, or on the lane between them.
     let mut near = [(i32::MAX, 0); 2];
     for n in 0..looks.len() {
         let (x, z) = tower(n);
         let off = ((x - at.0).abs(), (z - at.1).abs());
         if off.0 < 2 && off.1 < 2 {
-            let look = looks[n];
+            let look = Lot::from_bits(looks[n]);
             let tall = floors(look, looks.len()) * [256, 205, 154][(off.0 + off.1) as usize] / 256;
             return Some(look.with(look.hue(), tall).alight(true));
         }
@@ -568,37 +631,6 @@ pub fn village(at: (i32, i32), looks: &[Lot]) -> Option<Lot> {
         }
     }
     (near[0].0 <= 3 && near[1].0 <= 4).then_some(Lot::land(Lot::SAND, 0))
-}
-
-/// The text slot's tower, and the equaliser's.
-pub const TOWER: (i32, i32) = (SLOT / 2, SLOT / 2);
-
-pub fn landmark(slot: usize, (x, z): (i32, i32)) -> Option<Lot> {
-    let (dx, dz) = (x - TOWER.0, z - TOWER.1);
-    if slot == TEXT {
-        let far = dx * dx + dz * dz;
-        return match far {
-            0 => Some(Lot::new(1, 24, 9).alight(true)),
-            1 => Some(Lot::new(1, 19, 9).alight(true)),
-            2 => Some(Lot::new(1, 14, 9).alight(true)),
-            3..14 => Some(Lot::land(Lot::SAND, 0)),
-            _ => None,
-        };
-    }
-    // Ten towers in the colours of the bands, as on a mixing desk.
-    if dx.abs() > 20 || dz.abs() > 1 {
-        return None;
-    }
-    let along = dx + 20;
-    if along % 4 == 0 {
-        return None;
-    }
-    let band = (along / 4) as usize;
-    const TALL: [i32; 10] = [18, 21, 19, 15, 12, 11, 13, 16, 19, 17];
-    const HUE: [u8; 10] = [0, 8, 4, 9, 1, 6, 2, 7, 13, 10];
-    let off = (along % 4 - 2).abs() + dz.abs();
-    let tall = TALL[band] * [256, 205, 154][off as usize] / 256;
-    Some(Lot::new(HUE[band], tall, band as u8 * 7).alight(true))
 }
 
 /// What songs without a genre are, and those with one no family has.
@@ -727,7 +759,7 @@ pub fn letter(name: &str) -> u8 {
         .iter()
         .find(|b| b.is_ascii_alphanumeric() || **b > 127);
     match first {
-        Some(b) if b.is_ascii_alphabetic() => (b & 31) as u8,
+        Some(b) if b.is_ascii_alphabetic() => b & 31,
         _ => 0,
     }
 }
@@ -747,7 +779,7 @@ mod tests {
                 }
             }
             let there = |(x, z)| matches!(plan.at(x, z), Some(Stands::Song(..)));
-            let all = (0..plan.long).flat_map(|z| (0..plan.wide).map(move |x| (x, z)));
+            let all = (0..plan.side()).flat_map(|z| (0..plan.side()).map(move |x| (x, z)));
             assert_eq!(all.filter(|&at| there(at)).count(), 3 * songs);
         }
     }
@@ -756,12 +788,16 @@ mod tests {
     fn the_sections_follow_each_other() {
         let plan = Plan::new(36_000, Seed::default());
         assert!(plan.places_at(0) >= plan.ranks_at(2) + sectors(72_000));
-        assert_eq!(plan.tile(0, 0, 0), Some(plan.places_at(CITIES)));
-        let (w, h) = plan.tiles(LEVELS - 1);
-        assert_eq!(
-            plan.tile(LEVELS - 1, w - 1, h - 1),
-            Some(plan.sectors() - 1)
-        );
+        let mut next = plan.places_at(CITIES);
+        for level in 0..LEVELS {
+            assert_eq!(plan.level_at(level), next);
+            for i in 0..(plan.tiles(level) * plan.tiles(level)) as u32 {
+                let (x, z) = turn(i);
+                assert_eq!(plan.tile(level, x, z), Some(next));
+                next += 1;
+            }
+        }
+        assert_eq!(next, plan.sectors());
         assert_eq!(plan.tile(0, -1, 0), None);
         for songs in (0..65_535).step_by(77).chain([65_535]) {
             let takes = Plan::new(songs, Seed::default()).sectors();
@@ -779,11 +815,12 @@ mod tests {
                 (a - x).abs() > 2 || (b - z).abs() > 2
             }));
         }
-        let looks = [Lot::new(2, 4, 3); ROOM];
+        let look = Lot::new(2, 4, 3);
+        let looks = [look.bits(); ROOM];
         for count in [1, 9, 30, ROOM] {
             for n in 0..count {
                 let lot = village(tower(n), &looks[..count]);
-                assert_eq!(lot.map(Lot::floors), Some(floors(looks[0], count)));
+                assert_eq!(lot.map(Lot::floors), Some(floors(look, count)));
             }
         }
     }

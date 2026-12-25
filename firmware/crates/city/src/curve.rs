@@ -119,36 +119,65 @@ pub fn lot(wide: i32, long: i32, mut n: i32) -> (i32, i32) {
     on(part.at, way, n)
 }
 
-/// How far along the curve the lot at `x` and `z` is.
-pub fn place(wide: i32, long: i32, (x, z): (i32, i32)) -> i32 {
-    let mut part = Part::whole(wide, long);
-    let mut n = 0;
-    loop {
-        // How far in it is, along both sides.
-        let within = |p: &Part| {
-            let (x, z) = (x - p.at.0, z - p.at.1);
-            let far = |d: (i32, i32)| x * d.0 + z * d.1;
-            (far(p.along), far(p.over))
-        };
-        if part.w <= 1 || part.h <= 1 {
-            let (a, b) = within(&part);
-            return n + if part.h == 1 { a } else { b };
-        }
+/// A small part of the rectangle and how far along the curve it begins: who
+/// asks for one lot after another finds most of them in the last one's.
+#[derive(Clone, Copy)]
+pub struct Last(Part, i32);
+
+impl Default for Last {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Last {
+    pub const fn new() -> Last {
+        Last(Part::whole(0, 0), 0)
+    }
+}
+
+impl Part {
+    /// How far in the lot at `x` and `z` is, along both sides.
+    #[inline(always)]
+    const fn within(&self, (x, z): (i32, i32)) -> (i32, i32) {
+        let (x, z) = (x - self.at.0, z - self.at.1);
+        (
+            x * self.along.0 + z * self.along.1,
+            x * self.over.0 + z * self.over.1,
+        )
+    }
+
+    #[inline(always)]
+    const fn has(&self, at: (i32, i32)) -> bool {
+        let (a, b) = self.within(at);
+        a >= 0 && a < self.w && b >= 0 && b < self.h
+    }
+}
+
+/// How far along the curve the lot at `at` is.
+pub fn place(wide: i32, long: i32, at: (i32, i32), last: &mut Last) -> i32 {
+    let (mut part, mut n) = if last.0.has(at) {
+        (last.0, last.1)
+    } else {
+        (Part::whole(wide, long), 0)
+    };
+    while part.w > 1 && part.h > 1 {
         let [a, b, c] = part.cut();
-        let has = |p: &Part| {
-            let (a, b) = within(p);
-            a >= 0 && a < p.w && b >= 0 && b < p.h
-        };
-        part = if has(&a) {
+        part = if a.has(at) {
             a
-        } else if has(&b) {
+        } else if b.has(at) {
             n += a.lots();
             b
         } else {
             n += a.lots() + b.lots();
             c
         };
+        if part.lots() > 16 {
+            *last = Last(part, n);
+        }
     }
+    let (a, b) = part.within(at);
+    n + if part.h == 1 { a } else { b }
 }
 
 #[cfg(test)]
@@ -167,13 +196,13 @@ mod tests {
             (100, 88),
         ] {
             let mut seen = [false; 10_000];
-            let mut last = lot(wide, long, 0);
+            let (mut last, mut near) = (lot(wide, long, 0), Last::new());
             for n in 0..wide * long {
                 let (x, z) = lot(wide, long, n);
                 assert!((0..wide).contains(&x) && (0..long).contains(&z));
                 assert!(!seen[(z * wide + x) as usize], "{wide} by {long}: {n}");
                 seen[(z * wide + x) as usize] = true;
-                assert_eq!(place(wide, long, (x, z)), n);
+                assert_eq!(place(wide, long, (x, z), &mut near), n);
                 let far = (x - last.0).abs().max((z - last.1).abs());
                 assert!(far <= 1, "{wide} by {long}: {far} lots at {n}");
                 last = (x, z);

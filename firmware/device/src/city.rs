@@ -33,11 +33,12 @@ use neo_playback::Repeat;
 use neo_playback::catalog::{self, By, Catalog, Group};
 use neo_playback::library::{Card, Item, Scope};
 use neo_playback::marks::{self, Auto};
+use neo_ui::Ui;
 use neo_ui::gfx::{Damage, Rect};
 use neo_ui::scene::{Align, Buf, Label, Overflow, Paint, Scene, WAVE_PERIOD, render};
 use neo_ui::state::{AppState, Command};
 use neo_ui::text::{Face, Fonts};
-use neo_ui::{Screen, Ui};
+use neo_ui::ui::Goes;
 
 use super::{Strip, View, WORK, cover_bytes, start};
 use crate::board::{Board, now_ms};
@@ -88,11 +89,16 @@ pub struct City {
     /// One was among its streets when it was last left.
     within: bool,
     /// The song that was played, and the next city it grows in.
-    grows: Option<(usize, usize)>,
+    grows: Option<(u16, u8)>,
     told: u32,
 }
 
 impl City {
+    /// Makes it anew: the world is another one.
+    pub fn again(&mut self) {
+        *self = City::OFF;
+    }
+
     pub const OFF: City = City {
         stage: Stage::Off,
         song: None,
@@ -178,6 +184,13 @@ impl Disk for Lib<'_> {
     fn write(&mut self, sector: u32, block: &[u8; 512]) -> bool {
         library::write_map(self.map + 512 * u64::from(sector), block)
     }
+
+    fn put(&mut self, sector: u32, words: &[u16]) -> bool {
+        // SAFETY: the same bytes; the core has a word's lower one first, as
+        // the card does.
+        let bytes = unsafe { core::slice::from_raw_parts(words.as_ptr().cast(), 2 * words.len()) };
+        library::write_map(self.map + 512 * u64::from(sector), bytes)
+    }
 }
 
 impl Source for Lib<'_> {
@@ -193,9 +206,8 @@ impl Source for Lib<'_> {
         // Another world is another map.
         let (number, warm, rain) = self.library.settings.look.world;
         self.library.fingerprint()
-            ^ number
-                .wrapping_add(warm as u32 * 512 + rain as u32)
-                .wrapping_mul(0x9E37_79B1)
+            ^ number.wrapping_mul(0x9E37_79B1)
+            ^ u32::from_le_bytes([rain as u8, warm as u8, 0, 0]).wrapping_mul(0x85EB_CA77)
     }
 
     fn song(&mut self, at: usize) -> Option<Song> {
@@ -296,7 +308,7 @@ crate::overlay! {
 struct LandTable {
     open: fn(u32) -> Stage,
     build: fn(u32) -> Stage,
-    touch: fn(usize, usize, bool),
+    touch: fn(&mut City),
 }
 
 crate::overlay! {
@@ -534,25 +546,33 @@ fn key(key: Key, now: u32) -> Act {
     }
 }
 
-/// `song` was played: its building grows in city `order`. `shown` is whether
-/// the city is on show; then its town has the plan, whose coast takes 8 ms to
-/// make, and the head was looked at.
+/// The song in `City::grows` was played: its building grows in the next city
+/// if the city is on show, or a frame would take as long as three, and
+/// otherwise in all that are left.
 #[inline(never)]
-fn touch(song: usize, order: usize, shown: bool) {
+fn touch(city: &mut City) {
+    let Some((song, from)) = city.grows.take() else {
+        return;
+    };
     // No list is asked for: COVER may be another's.
     let Some(mut lib) = Lib::new(None) else {
         return;
     };
-    if shown {
-        // SAFETY: the city shows, in `Stage::Town`.
+    if city.stage == Stage::Town {
+        // SAFETY: the stage says a town is there. It has the plan,
+        // whose coast takes 8 ms to make, and the head was looked at.
         if let What::Town(town) = unsafe { parts().1.what.assume_init_mut() }
-            && let Some((spot, _)) = build::touch(&mut lib, &town.plan, order, song, true)
+            && let Some((spot, _)) =
+                build::touch(&mut lib, &town.plan, from.into(), song.into(), true)
         {
             town.changed_at(spot);
         }
+        city.grows = (from + 1 < CITIES as u8).then_some((song, from + 1));
     } else if read_head(&mut lib).is_some() {
         let plan = plan_of(&lib);
-        build::touch(&mut lib, &plan, order, song, true);
+        for order in from.into()..CITIES {
+            build::touch(&mut lib, &plan, order, song.into(), true);
+        }
     }
 }
 
@@ -804,6 +824,11 @@ fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>, n
             line(scene, 277, b, Face::Body, SOFT);
             line(scene, 300, c, Face::Small, FAINT);
         }
+        At::Room => {
+            line(scene, 256, a, Face::Body, BRIGHT);
+            line(scene, 279, b, Face::Small, SOFT);
+            line(scene, 300, c, Face::Small, FAINT);
+        }
         At::Playing => {
             line(scene, 248, a, Face::Body, BRIGHT);
             line(scene, 268, b, Face::Body, SOFT);
@@ -849,8 +874,10 @@ impl View {
     pub(super) fn follow_city(&mut self, song: Option<usize>, place: usize) -> bool {
         let on = self.ui.city() && !self.ui.locked();
         let city = &mut self.m.city;
+        if city.grows.is_some() {
+            LAND.call(|t| (t.touch)(city));
+        }
         if !on {
-            while grow(city, false) {}
             if city.stage == Stage::Town {
                 // SAFETY: the stage says a town is there.
                 let what = unsafe { parts().1.what.assume_init_ref() };
@@ -890,10 +917,7 @@ impl View {
         let stage = city.stage;
         let done = match stage {
             Stage::Town if new => TOWN.call(|t| (t.follow)(city, now)),
-            Stage::Town => {
-                grow(city, true);
-                Some(())
-            }
+            Stage::Town => Some(()),
             Stage::Enter => TOWN.call(|t| (t.enter)(city, now)),
             Stage::Land => LAND.call(|t| city.stage = (t.build)(now)),
             Stage::Build => MAP.call(|t| city.stage = (t.build)(now)),
@@ -924,10 +948,9 @@ impl View {
         let seed = self.next_seed();
         match act {
             Act::None => {}
-            Act::Home => self.ui.from_city(None),
-            Act::Texts => self.ui.from_city(Some(Screen::Music)),
-            Act::Equaliser => self.ui.from_city(Some(Screen::Eq)),
-            Act::Player => self.ui.from_city(Some(Screen::NowPlaying)),
+            Act::Home => self.ui.from_city(Goes::Out),
+            Act::Room(mark, n) => self.ui.from_city(Goes::Room(mark, n)),
+            Act::Player => self.ui.from_city(Goes::Player),
             Act::Toggle => crate::with_player(|p| self.apply(Command::TogglePause, p)),
             Act::Skip(n) => {
                 let cmd = if n > 0 { Command::Next } else { Command::Prev };
@@ -956,25 +979,19 @@ impl View {
         }
     }
 
-    /// `song` was played to where it counts.
+    /// `song` was played to where it counts: `follow_city` has it grow.
     pub(super) fn city_played(&mut self, song: usize) {
-        let city = &mut self.m.city;
-        // While the city shows, one of the three a pass, or a frame would
-        // take as long as three.
-        while grow(city, false) {}
-        city.grows = Some((song, 0));
-        while city.stage != Stage::Town && grow(city, false) {}
+        self.m.city.grows = Some((song as u16, 0));
     }
 }
 
-/// The song that was played grows in the next city, if there is one.
-fn grow(city: &mut City, shown: bool) -> bool {
-    let Some((song, order)) = city.grows else {
-        return false;
-    };
-    LAND.call(|t| (t.touch)(song, order, shown));
-    city.grows = (order + 1 < CITIES).then_some((song, order + 1));
-    true
+pub type Tell = fn(&AppState, &mut Town);
+
+/// The words over the room one is before. In the "browse" overlay.
+pub fn tell(state: &AppState, town: &mut Town) {
+    let (name, value) = neo_ui::rooms::room(state, (town.mark(), town.room()));
+    town.words[0].put(name);
+    town.words[1].put(value.as_str());
 }
 
 /// A frame of the city, if one is due while it is built. False when its
@@ -996,6 +1013,13 @@ pub fn paint<'a>(
         Stage::Land | Stage::Build | Stage::Enter | Stage::Town
     );
     if city.stage == Stage::Town {
+        // SAFETY: the stage says a town is there.
+        if let What::Town(town) = unsafe { parts().1.what.assume_init_mut() }
+            && town.at() == At::Room
+            && (town.words[0].is_empty() || now & 0x1FF < 40)
+        {
+            super::BROWSE.call(|t| (t.room)(state, town));
+        }
         TOWN.call(|t| (t.go)(now, heard.then_some(levels)));
     }
     let drawn = CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready));

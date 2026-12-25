@@ -1876,3 +1876,47 @@ fn a_turn_during_the_players_hold_keeps_the_player() {
     ui.raw(Raw::Up(Button::Ok), 6_100, &s);
     assert_eq!(ui.screen(), Screen::NowPlaying);
 }
+
+/// Every row of Settings is one room of the city's landmarks, and OK in the
+/// room does what OK on the row does.
+#[cfg(feature = "city")]
+#[test]
+fn a_room_does_what_its_row_does() {
+    use neo_ui::rooms::{INSIDE, Room};
+    use neo_ui::ui::{Goes, SETTINGS};
+    let v = entries();
+    let s = state(&v, 0, None);
+    let mut rooms = Vec::new();
+    for (mark, inside) in INSIDE.iter().enumerate() {
+        for (n, room) in inside.iter().enumerate() {
+            let mut ui = Ui::new(0);
+            ui.from_city(Goes::Room(mark as u8, n as u8));
+            let did = ui.tick(10, &s);
+            assert_eq!(ui.tick(20, &s), None, "once");
+            match *room {
+                Room::Set(item) => {
+                    let row = SETTINGS.iter().position(|&i| i == item).unwrap();
+                    let mut list = at(Screen::Settings, &s);
+                    for _ in 0..row {
+                        list.raw(Raw::Wheel(1), 3, &s);
+                    }
+                    let want = press(&mut list, Button::Ok, 10, &s);
+                    assert_eq!(did, want, "{item:?}");
+                    let settings = list.screen() == Screen::Settings;
+                    let there = if settings {
+                        Screen::Home
+                    } else {
+                        list.screen()
+                    };
+                    assert_eq!(ui.screen(), there, "{item:?}");
+                    assert!(did.is_some() || !settings, "{item:?} does nothing");
+                    rooms.push(item);
+                }
+                Room::Go(screen) => assert_eq!((did, ui.screen()), (None, screen)),
+            }
+        }
+    }
+    for item in SETTINGS {
+        assert_eq!(rooms.iter().filter(|&&r| r == item).count(), 1, "{item:?}");
+    }
+}
