@@ -5,7 +5,7 @@
 //! it, each with every song: by genre, by artist and by the month it came.
 //! Between them, wherever that number puts them, are the villages, with a
 //! tower a song: the favourites and the lists made on the player. The
-//! player's features live in landmarks of their own ([`crate::marks`]).
+//! player's features live in landmarks of their own ([`crate::marks`]), and the settings in a capital ([`crate::capital`]).
 //!
 //! The map is a region at the end of `/NEOCE.IDX`, by sectors of 512 bytes:
 //!
@@ -24,7 +24,7 @@
 //! four beside it until those make a square, and so on. What is close by on
 //! the land is close by on the card, and comes in one read.
 
-use crate::marks::LANDMARKS;
+use crate::marks::{CAPITAL, LANDMARKS};
 use crate::plate::{Lot, Spot};
 use crate::streets::{Shape, mark};
 use crate::{hash, land};
@@ -243,6 +243,16 @@ impl Plan {
     pub fn corner(&self, area: usize) -> (i32, i32) {
         let (x, z) = self.corners[area];
         (x.into(), z.into())
+    }
+
+    /// Whether tile `x`, `z` of a scale has some of the capital.
+    pub(crate) fn is_capital(&self, level: usize, (x, z): (i32, i32)) -> bool {
+        let on = |v: i32, corner: i32| {
+            let from = (v * TILE) << level;
+            from < corner + SLOT && corner < from + (TILE << level)
+        };
+        let at = self.corner(CAPITAL);
+        on(x, at.0) && on(z, at.1)
     }
 
     /// What the streets of a city are laid out from: each has its own.

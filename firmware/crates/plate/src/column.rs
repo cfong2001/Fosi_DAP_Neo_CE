@@ -348,20 +348,34 @@ impl Run<'_, '_> {
                 let grass = plate.land[Lot::GRASS as usize][k].roof;
                 if lot.is_land() {
                     let coat = &plate.land[lot.kind()][k];
-                    let tree = lines
-                        && matches!(lot.up(), 1 | 2)
-                        && lot.kind() != Lot::FIELD.into()
-                        && lot.kind() != Lot::WHEAT.into()
-                        && inx.max(inz) < 2 * CLOSE;
+                    // Masts are in the finest grid alone.
+                    let tree = lot.is_mast()
+                        || lines
+                            && matches!(lot.up(), 1 | 2)
+                            && lot.kind() != Lot::FIELD.into()
+                            && lot.kind() != Lot::WHEAT.into()
+                            && inx.max(inz) < 2 * CLOSE;
                     if tree {
-                        self.tree((x, z), coat, tall, k);
+                        self.tree((x, z), lot, tall, k);
                         over = eye.y;
                     } else if tall > 0 {
                         // A block of land fills its lot.
                         let step = inx.max(inz).max(200);
                         let brow = horizon + under(over, step);
                         if brow < self.row {
-                            self.fill(brow, coat.walls[usize::from(inx > inz)]);
+                            let side = usize::from(inx > inz);
+                            let c = coat.walls[side];
+                            if lines && lot.is_hall() {
+                                // Columns, and the beam on them.
+                                let eye = [eye.x, eye.z][side];
+                                let foot = horizon + under(over + FLOOR, step);
+                                if foot < self.row {
+                                    let dark = c - (c >> 2 & 0x39E7);
+                                    let on = (self.ray.at(side, step) + eye) & 128 != 0;
+                                    self.fill(foot, if on { coat.roof } else { dark });
+                                }
+                            }
+                            self.fill(brow, c);
                         }
                     }
                     if over > 0 {
@@ -453,13 +467,16 @@ impl Run<'_, '_> {
         }
     }
 
-    /// A tree on its lawn, from where the ray comes to it.
+    /// A tree or a mast on its lawn, from where the ray comes to it.
     #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     #[inline(never)]
-    fn tree(&mut self, (x, z): (i32, i32), coat: &Coat, tall: i32, k: usize) {
-        let eye = self.eye;
-        let h = hash((x << 16 ^ z) as u32);
-        let (size, tall) = (210 + (h & 127) as i32, tall + (h >> 8 & 127) as i32 + FLOOR);
+    fn tree(&mut self, (x, z): (i32, i32), lot: Lot, tall: i32, k: usize) {
+        let (eye, coat) = (self.eye, &self.plate.land[lot.kind()][k]);
+        let mut h = hash((x << 16 ^ z) as u32);
+        let (mut size, mut tall) = (210 + (h & 127) as i32, tall + (h >> 8 & 127) as i32 + FLOOR);
+        if lot.up() > 31 {
+            (h, size, tall) = (0x8080_0000, 36, tall - (h >> 8 & 127) as i32);
+        }
         let off = |v: i32, h: u32| v + (h & 255) as i32 - 128;
         let mid = [
             off(x * LOT + LOT / 2 - eye.x, h >> 16),

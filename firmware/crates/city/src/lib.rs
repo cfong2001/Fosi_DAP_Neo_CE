@@ -8,6 +8,7 @@
 //! - [`plan`]: where everything stands, and where it is in the map's file;
 //! - [`land`]: hills, rivers and roads, and [`biomes`]: what grows there;
 //! - [`marks`]: the landmarks, whose rooms are the player's features;
+//! - [`capital`]: the one whose rooms are the settings, which shows them;
 //! - [`build`]: writes that file, a slice at a time, and changes it;
 //! - [`maps`]: the parts of it near the eye, read as it moves;
 //! - [`fly`]: moves the eye, and [`plate`] draws what it sees;
@@ -19,6 +20,7 @@
 
 pub mod biomes;
 pub mod build;
+pub mod capital;
 pub mod curve;
 pub mod fly;
 pub mod land;

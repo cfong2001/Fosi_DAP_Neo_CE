@@ -33,6 +33,11 @@ impl View {
         View::at(spot, 34, 25, 40)
     }
 
+    /// Over a setting's place in the capital.
+    pub const fn site(spot: Spot) -> View {
+        View::at(spot, 32, 21, 46)
+    }
+
     /// Before a tower of `floors`.
     pub const fn tower(spot: Spot, floors: i32) -> View {
         let f = if floors < 6 { 6 } else { floors };

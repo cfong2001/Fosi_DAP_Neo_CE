@@ -8,7 +8,7 @@ use crate::plate::{City, Eye, GRIDS, Grid, LOT, Lot, Spot};
 use crate::{Disk, cos, sin};
 
 /// Tiles along each window, and its lots.
-const TILES: [i32; GRIDS] = [6, 6, 4];
+pub(crate) const TILES: [i32; GRIDS] = [6, 6, 4];
 pub const AREA: [usize; GRIDS] = [
     (TILES[0] * TILES[0]) as usize * 256,
     (TILES[1] * TILES[1]) as usize * 256,
@@ -35,6 +35,8 @@ pub struct Maps {
     /// The unit it all lies round.
     eye: (i32, i32),
     set: bool,
+    /// A tile of the capital was read: the card has only its lawn.
+    pub(crate) fresh: bool,
 }
 
 fn split(lots: &mut [Lot]) -> [&mut [Lot]; GRIDS] {
@@ -113,6 +115,11 @@ impl Maps {
                 self.have[g] &= !bit(g, x, z);
             }
         }
+    }
+
+    /// Window `g`'s corner, in its own lots.
+    pub(crate) fn corner(&self, g: usize) -> (i32, i32) {
+        (self.from[g].0 * TILE, self.from[g].1 * TILE)
     }
 
     /// Whether everything is as the card has it.
@@ -301,6 +308,7 @@ impl Maps {
                     }
                 }
                 self.have[g] |= bit(g, x, z);
+                self.fresh |= plan.is_capital(level, four[k]);
                 if g > 0 {
                     self.pass(plan, g, (x, z), &mut lots);
                 }

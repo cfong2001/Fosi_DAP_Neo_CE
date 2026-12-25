@@ -9,13 +9,14 @@
 use core::fmt::Write;
 
 use crate::build::{Head, Place as Row, Quarter, Reader, place, rank};
+use crate::capital::{ALL, Dials};
 use crate::fly::{Flight, View};
 use crate::maps::Maps;
-use crate::marks::{COUNT, NAMES, room};
+use crate::marks::{CAPITAL, COUNT, NAMES, room};
 use crate::plan::{
     ADDED, AREAS, ARTIST, CITIES, FAMILIES, GENRE, LISTS, Plan, ROOM, SLOT, floors, grown, tower,
 };
-use crate::plate::{BANDS, Eye, HUES, LOT, Lot, Shine, Spot, middle};
+use crate::plate::{BANDS, Eye, HUES, LOT, Lot, Plate, Shine, Spot, middle};
 use crate::streets::PLACES;
 use crate::{Disk, Rgb, WIDTH, sin};
 
@@ -186,18 +187,18 @@ const MONTHS: [&str; 12] = [
 pub struct Town {
     pub plan: Plan,
     pub head: Head,
-    maps: Maps,
+    pub(crate) maps: Maps,
     fly: Flight,
-    eye: Eye,
-    at: At,
+    pub(crate) eye: Eye,
+    pub(crate) at: At,
     /// The place on the map: a city, then the slots.
-    area: usize,
+    pub(crate) area: usize,
     /// The neighborhood, and which it is.
     q: usize,
     quarter: Quarter,
     /// The song's place in the order, or in the list, and the places that
     /// are its artist's, or the list's.
-    i: usize,
+    pub(crate) i: usize,
     run: (usize, usize),
     song: u16,
     list: [u16; ROOM],
@@ -235,11 +236,11 @@ pub struct Town {
     hop: u32,
     fast: u32,
     since: u32,
-    last: u32,
+    pub(crate) last: u32,
     air: Rgb,
-    rise: i32,
+    pub(crate) rise: i32,
     line: i32,
-    levels: [u8; BANDS],
+    pub(crate) levels: [u8; BANDS],
     /// Each band's level over the last half second, in 256ths.
     rest: [i32; BANDS],
     // And what the last one showed: beams, and signs.
@@ -247,6 +248,12 @@ pub struct Town {
     showing: usize,
     signs: [(u8, i16, i16); AREAS],
     signed: usize,
+    // The capital: the settings it was drawn by, whether something there still
+    // grows, when it last did, and how many of its tiles are still to draw.
+    pub(crate) dials: Dials,
+    pub(crate) rising: bool,
+    pub(crate) raised: u32,
+    pub(crate) left: u8,
 }
 
 /// The colour of the air at the horizon.
@@ -332,6 +339,10 @@ impl Town {
             showing: 0,
             signs: [(0, 0, 0); AREAS],
             signed: 0,
+            dials: Dials::default(),
+            rising: false,
+            raised: now,
+            left: 0,
         }
     }
 
@@ -792,7 +803,12 @@ impl Town {
                     None => b.set(format_args!("{n} song{}", s(n))),
                     Some(LISTS..) => {
                         let n = rooms;
-                        b.set(format_args!("{n} room{}", s(n)));
+                        let what = if self.area == CAPITAL {
+                            "setting"
+                        } else {
+                            "room"
+                        };
+                        b.set(format_args!("{n} {what}s"));
                     }
                     Some(list) => match usize::from(self.head.towers[list]) {
                         0 => b.set(format_args!("No songs yet")),
@@ -990,6 +1006,9 @@ impl Town {
         let fast = went > (self.eye.y / 14 + 90) * ms.max(1) as i32 / 40;
         self.fast = if fast { 3 } else { self.fast.saturating_sub(1) };
         self.maps.aim(&self.plan, &self.eye, lots);
+        if core::mem::take(&mut self.maps.fresh) {
+            self.left = ALL;
+        }
         self.maps.read(disk, &self.plan, lots, buffer);
         self.lights(ms);
         self.line = (now.wrapping_sub(self.hop).min(1_800) * 256 / 1_800) as i32;
@@ -1036,7 +1055,12 @@ impl Town {
             At::Room => {
                 let (x, z) = self.plan.slot(self.area - CITIES);
                 let ((dx, dz), tall) = stand_in(self.mark(), self.i);
-                one(((x + dx) as i16, (z + dz) as i16), tall)
+                let spot = ((x + dx) as i16, (z + dz) as i16);
+                if self.area == CAPITAL {
+                    (View::site(spot), Some((spot, 3)))
+                } else {
+                    one(spot, tall)
+                }
             }
             At::Playing => match self.here {
                 Some(spot) => one(spot, self.tall),
@@ -1141,7 +1165,12 @@ impl Town {
             // Brighter from high up, where it is the map.
             moon: (self.eye.y / 500).clamp(200, 240),
             air: self.air,
-            now: self.door.or(self.here),
+            // The capital's buildings stay as they are set.
+            now: if self.area == CAPITAL && self.at == At::Room {
+                None
+            } else {
+                self.door.or(self.here)
+            },
             // A room's windows are all lit.
             levels: if self.door.is_some() {
                 &[255; BANDS]
@@ -1156,6 +1185,13 @@ impl Town {
             words: if self.at == At::Playing { 246 } else { 252 },
         };
         (city, self.eye.scaled(city.scale), shine)
+    }
+
+    /// Draws the line through the songs heard.
+    #[inline(always)]
+    pub fn trail(&self, plate: &mut Plate) {
+        let scale = self.maps.scale;
+        plate.trail(scale, &self.eye.scaled(scale), &self.heard[..self.hearing]);
     }
 
     /// The places' names on the map: each area's, with the column and the
@@ -1194,7 +1230,6 @@ mod tests {
     use crate::build::Source;
     use crate::build::tests::{Made, Mem, build};
     use crate::maps::LOTS;
-    use crate::plate::Plate;
     use crate::plate::hand::{Sheet, TILES};
     use std::boxed::Box;
     use std::vec;
@@ -1485,7 +1520,11 @@ mod tests {
         // All the landmarks, room by room, or one of each kind of place.
         let marks: Vec<Option<Key>> = (0..crate::marks::LANDMARKS)
             .flat_map(|m| {
-                let there = Key::Turn(if m == 0 { -5 } else { 1 });
+                let there = Key::Turn(if m == 0 {
+                    1 - AREAS as i8 + CITIES as i8 + LISTS as i8 - 1
+                } else {
+                    1
+                });
                 let rooms = (1..COUNT[m]).map(|_| Key::Turn(1));
                 [there, Key::Ok].into_iter().chain(rooms).chain([Key::Back])
             })
@@ -1506,8 +1545,18 @@ mod tests {
             Some(Key::Ok),
             Some(Key::Ok),
         ];
+        let mut dials = Dials {
+            of: [1, 1, 16, 1, 2, 1, 9, 2, 10, 4, 1, 1, 1, 1, 2, 0, 1, 0],
+            bands: [6, 4, 0, -3, -1, 3, 5],
+        };
         let keys = match std::env::var("CITY_MARKS") {
-            Ok(_) => marks,
+            Ok(of) => {
+                // Each setting's number, a digit each.
+                for (to, c) in dials.of.iter_mut().zip(of.bytes()) {
+                    *to = c - b'0';
+                }
+                marks
+            }
             Err(_) => keys.to_vec(),
         };
         for (shot, key) in keys.into_iter().enumerate() {
@@ -1527,6 +1576,10 @@ mod tests {
                 });
                 let levels = t.playing.is_some().then_some(&levels);
                 t.frame(&Now { now, levels }, &mut w, &mut lots, &mut buffer);
+                t.trail(&mut plate);
+                if t.rises() {
+                    t.raise(&dials, &mut lots, &mut plate);
+                }
                 if f % 6 != 5 {
                     continue;
                 }
@@ -1542,7 +1595,7 @@ mod tests {
                     assert_eq!(row, &whole[tile as usize * COLS..][..COLS]);
                 }
             }
-            assert!(t.whole());
+            assert!(t.whole() && !t.rising && t.left == 0);
             if let Some(dir) = &shots {
                 let mut out = b"P6 240 320 255\n".to_vec();
                 for p in &px {

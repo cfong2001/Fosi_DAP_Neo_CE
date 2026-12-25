@@ -10,8 +10,8 @@ The card has SONGS songs of ten kinds by sixty artists; a few have sound.
    to the next one, a tap of Power opens the player and one in the city
    shuffles. Holding OK goes back up, and from the map Home.
 2. Booted again on that card: the city is up at once, and the map's only
-   blocks written are those of a song that was played. In a landmark, OK in
-   a room changes its setting, and Back from a room's screen is to the room.
+   blocks written are those of a song that was played. In the capital, OK in
+   a room changes its setting and what stands there, and Back from a room's screen is to the room.
 
 Every frame takes under FRAME_MS, but for the one in which a setting goes to
 the card: the code's two halves are loaded for each and
@@ -209,16 +209,22 @@ def again(raw, blocks, total):
     own = set(region(blocks))
     log = {lba for lba, _ in tw.writes(p.board, made)} & own
     assert not log, f'the map was written again: {len(log)} blocks'
-    # The White House comes before the first city, and Focus mode is its
-    # second room.
-    p.walk('landmark', 'wheel -1\nwait 900')
-    p.walk('room', 'press ok\nwait 900\nwheel 1\nwait 500')
+    # The capital comes before the first city, and Focus mode is its eleventh
+    # room.
+    p.walk('capital', 'wheel -1\nwait 900')
+    p.walk('setting', 'press ok\nwait 900\nwheel 10\nwait 1500')
+    woods = p.frame()
     p.do('press ok')
     p.until(lambda: b'\nfocus off' in tw.read_file(p.card(), CFG), 4_500, 100)
     # Paused, and one of them waits for the card to have the setting.
     p.walk('changed', 'wait 100', most=FRAME_MS + 9)
-    # The room before it opens a screen, and Back from there is to the room.
-    p.do('wheel -1\nwait 900')
+    # The woods round the memorial are a market now.
+    p.laps(1_500)
+    p.shot('market')
+    built = sum(a != b for a, b in zip(woods[:256 * 240], p.frame()))
+    assert built > 2_000, f'only {built} pixels show that focus mode is off'
+    # Power opens a screen, and Back from there is to the room.
+    p.do('wheel -4\nwait 1500')
     p.shot('door')
     words = p.words()
     p.do('press ok\nwait 500')
@@ -235,8 +241,8 @@ def again(raw, blocks, total):
     p.until(lambda: p.report()[0] == 1, 1_500)
     p.walk('shuffled', 'wait 1200')
     assert p.underruns() == 0
-    print(f'again: the city was up {ms} ms after OK, with no write; OK in a room of the White House turned focus '
-          f'mode off on the card, and Back from another was to its room; a '
+    print(f'again: the city was up {ms} ms after OK, with no write; OK in a room of the capital turned focus '
+          f'mode off on the card and changed {built} pixels of the city, and Back from another was to its room; a '
           f'tap of Power shuffled it and flew to the song; 0 underruns')
 
 
