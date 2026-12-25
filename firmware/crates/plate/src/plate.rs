@@ -1260,9 +1260,9 @@ impl Run<'_, '_> {
         let (mut last, mut c) = ((8, 8), c);
         for y in y..y + n {
             // Near enough that 32 bits do.
-            let half = over * 128 / (y - horizon).max(1);
-            let u = ((half * ray.d[0] >> 17) - low[0]) as u32 >> 7 & 7;
-            let v = ((half * ray.d[1] >> 17) - low[1]) as u32 >> 7 & 7;
+            let half = over * 32 / (y - horizon).max(1);
+            let u = ((half * ray.d[0] >> 15) - low[0]) as u32 >> 7 & 7;
+            let v = ((half * ray.d[1] >> 15) - low[1]) as u32 >> 7 & 7;
             if (u, v) != last {
                 last = (u, v);
                 c = shades[(hash(seed ^ u << 5 ^ v) & 3) as usize];

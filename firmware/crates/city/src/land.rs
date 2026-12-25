@@ -15,7 +15,7 @@
 //! cell.
 
 use crate::biomes::{self, FARMS};
-use crate::plan::{AREAS, CITIES, EQ, Plan, TEXT, TILE, root};
+use crate::plan::{AREAS, CITIES, LISTS, Plan, TILE, root};
 use crate::plate::Lot;
 use crate::{Disk, hash};
 
@@ -218,8 +218,11 @@ const fn town(road: usize) -> usize {
         1,
         2,
         CITIES,
-        CITIES + TEXT,
-        CITIES + EQ,
+        CITIES + LISTS,
+        CITIES + LISTS + 1,
+        CITIES + LISTS + 2,
+        CITIES + LISTS + 3,
+        CITIES + LISTS + 4,
         4,
         5,
         6,

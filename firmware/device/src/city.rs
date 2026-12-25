@@ -30,11 +30,12 @@ use neo_playback::Repeat;
 use neo_playback::catalog::{self, By, Catalog, Group};
 use neo_playback::library::{Card, Item, Scope};
 use neo_playback::marks::{self, Auto};
+use neo_ui::Ui;
 use neo_ui::gfx::{Damage, Rect};
 use neo_ui::scene::{Align, Buf, Label, Overflow, Paint, Scene, WAVE_PERIOD, render};
 use neo_ui::state::{AppState, Command};
 use neo_ui::text::{Face, Fonts};
-use neo_ui::{Screen, Ui};
+use neo_ui::ui::Goes;
 
 use super::{Strip, View, WORK, cover_bytes, start};
 use crate::board::{Board, now_ms};
@@ -82,6 +83,11 @@ pub struct City {
 }
 
 impl City {
+    /// Makes it anew: the world is another one.
+    pub fn again(&mut self) {
+        *self = City::OFF;
+    }
+
     pub const OFF: City = City {
         stage: Stage::Off,
         song: None,
@@ -729,6 +735,11 @@ fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>, n
             line(scene, 277, b, Face::Body, SOFT);
             line(scene, 300, c, Face::Small, FAINT);
         }
+        At::Room => {
+            line(scene, 256, a, Face::Body, BRIGHT);
+            line(scene, 279, b, Face::Small, SOFT);
+            line(scene, 300, c, Face::Small, FAINT);
+        }
         At::Playing => {
             line(scene, 248, a, Face::Body, BRIGHT);
             line(scene, 268, b, Face::Body, SOFT);
@@ -845,10 +856,9 @@ impl View {
         let seed = self.next_seed();
         match act {
             Act::None => {}
-            Act::Home => self.ui.from_city(None),
-            Act::Texts => self.ui.from_city(Some(Screen::Music)),
-            Act::Equaliser => self.ui.from_city(Some(Screen::Eq)),
-            Act::Player => self.ui.from_city(Some(Screen::NowPlaying)),
+            Act::Home => self.ui.from_city(Goes::Out),
+            Act::Room(mark, n) => self.ui.from_city(Goes::Room(mark, n)),
+            Act::Player => self.ui.from_city(Goes::Player),
             Act::Toggle => crate::with_player(|p| self.apply(Command::TogglePause, p)),
             Act::Skip(n) => {
                 let cmd = if n > 0 { Command::Next } else { Command::Prev };
@@ -884,6 +894,15 @@ impl View {
     }
 }
 
+pub type Tell = fn(&AppState, &mut Town);
+
+/// The words over the room one is before. In the "browse" overlay.
+pub fn tell(state: &AppState, town: &mut Town) {
+    let (name, value) = neo_ui::rooms::room(state, (town.mark(), town.room()));
+    town.words[0].put(name);
+    town.words[1].put(value.as_str());
+}
+
 /// A frame of the city, if one is due while it is built. False when its
 /// overlay did not load.
 #[inline(always)]
@@ -903,6 +922,13 @@ pub fn paint<'a>(
         Stage::Land | Stage::Build | Stage::Enter | Stage::Town
     );
     if city.stage == Stage::Town {
+        // SAFETY: the stage says a town is there.
+        if let What::Town(town) = unsafe { parts().1.what.assume_init_mut() }
+            && town.at() == At::Room
+            && (town.words[0].is_empty() || now & 0x1FF < 40)
+        {
+            super::BROWSE.call(|t| (t.room)(state, town));
+        }
         TOWN.call(|t| (t.go)(now, heard.then_some(levels)));
     }
     CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready))

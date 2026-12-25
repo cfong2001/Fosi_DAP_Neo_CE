@@ -12,6 +12,8 @@
 pub mod gfx;
 pub mod input;
 pub mod jump;
+#[cfg(feature = "city")]
+pub mod rooms;
 pub mod scene;
 pub mod screens;
 pub mod shelf;

@@ -179,6 +179,9 @@ struct BrowseTable {
     /// Looks for the shelf's next cover ([`View::album_find`]).
     #[cfg(feature = "shelf")]
     find: fn(&mut View, u16),
+    /// Says what is in a room of the city: the names are Settings' ones.
+    #[cfg(feature = "city")]
+    room: city::Tell,
 }
 
 crate::overlay! {
@@ -190,6 +193,8 @@ crate::overlay! {
         follow: Browser::follow,
         #[cfg(feature = "shelf")]
         find: View::album_find,
+        #[cfg(feature = "city")]
+        room: city::tell,
     };
 }
 
@@ -2453,6 +2458,7 @@ impl View {
             #[cfg(feature = "city")]
             Command::NewWorld => {
                 library::get_mut().settings.look.world.0 = crate::board::now_ms() | 1;
+                self.m.city.again();
             }
             Command::ParentFolder => {
                 let index = library::get().index();

@@ -4,8 +4,8 @@
 //! formatted with: seas, plains, woods and mountains. Three cities stand on
 //! it, each with every song: by genre, by artist and by the month it came.
 //! Between them, wherever that number puts them, are the villages, with a
-//! tower a song: the favourites and the lists made on the player. The lists
-//! as text and the equaliser have a landmark each.
+//! tower a song: the favourites and the lists made on the player. The
+//! player's features live in landmarks of their own ([`crate::marks`]).
 //!
 //! `/NEOCE.MAP`, by sectors of 512 bytes:
 //!
@@ -20,6 +20,7 @@
 //!                                then in blocks of 2, 4, 8, 16 and 32 lots
 //! ```
 
+use crate::marks::LANDMARKS;
 use crate::plate::{Lot, Spot};
 use crate::{curve, hash, land};
 
@@ -32,12 +33,10 @@ pub const CITIES: usize = 3;
 pub const GENRE: usize = 0;
 pub const ARTIST: usize = 1;
 pub const ADDED: usize = 2;
-/// The other places: the favourites, the made lists, the lists as
-/// text and the equaliser.
+/// The other places: the favourites and the made lists, then the landmarks
+/// ([`crate::marks`]).
 pub const LISTS: usize = 9;
-pub const TEXT: usize = LISTS;
-pub const EQ: usize = LISTS + 1;
-pub const SLOTS: usize = LISTS + 2;
+pub const SLOTS: usize = LISTS + LANDMARKS;
 /// Cities, then slots.
 pub const AREAS: usize = CITIES + SLOTS;
 /// A slot's lots along its sides, whole tiles.
@@ -568,37 +567,6 @@ pub fn village(at: (i32, i32), looks: &[Lot]) -> Option<Lot> {
         }
     }
     (near[0].0 <= 3 && near[1].0 <= 4).then_some(Lot::land(Lot::SAND, 0))
-}
-
-/// The text slot's tower, and the equaliser's.
-pub const TOWER: (i32, i32) = (SLOT / 2, SLOT / 2);
-
-pub fn landmark(slot: usize, (x, z): (i32, i32)) -> Option<Lot> {
-    let (dx, dz) = (x - TOWER.0, z - TOWER.1);
-    if slot == TEXT {
-        let far = dx * dx + dz * dz;
-        return match far {
-            0 => Some(Lot::new(1, 24, 9).alight(true)),
-            1 => Some(Lot::new(1, 19, 9).alight(true)),
-            2 => Some(Lot::new(1, 14, 9).alight(true)),
-            3..14 => Some(Lot::land(Lot::SAND, 0)),
-            _ => None,
-        };
-    }
-    // Ten towers in the colours of the bands, as on a mixing desk.
-    if dx.abs() > 20 || dz.abs() > 1 {
-        return None;
-    }
-    let along = dx + 20;
-    if along % 4 == 0 {
-        return None;
-    }
-    let band = (along / 4) as usize;
-    const TALL: [i32; 10] = [18, 21, 19, 15, 12, 11, 13, 16, 19, 17];
-    const HUE: [u8; 10] = [0, 8, 4, 9, 1, 6, 2, 7, 13, 10];
-    let off = (along % 4 - 2).abs() + dz.abs();
-    let tall = TALL[band] * [256, 205, 154][off as usize] / 256;
-    Some(Lot::new(HUE[band], tall, band as u8 * 7).alight(true))
 }
 
 /// What songs without a genre are, and those with one no family has.

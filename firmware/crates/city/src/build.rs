@@ -12,9 +12,10 @@
 
 use crate::Disk;
 use crate::land;
+use crate::marks;
 use crate::plan::{
-    ADDED, ARTIST, CITIES, EQ, FAMILIES, GENRE, LEVELS, LISTS, LOOK, PLACE, Plan, QUARTER,
-    QUARTER_SECTORS, QUARTERS, ROOM, SLOT, SLOTS, Stands, TEXT, TILE, hue, landmark, village,
+    ADDED, ARTIST, CITIES, FAMILIES, GENRE, LEVELS, LISTS, LOOK, PLACE, Plan, QUARTER,
+    QUARTER_SECTORS, QUARTERS, ROOM, SLOT, SLOTS, Stands, TILE, hue, village,
 };
 use crate::plate::{Lot, Spot, shrink};
 
@@ -972,7 +973,7 @@ impl Build {
                 for (i, lot) in lots.iter_mut().enumerate() {
                     let at = (tx * TILE + (i as i32 & 15), tz * TILE + (i as i32 >> 4));
                     let own = match slot {
-                        TEXT | EQ => landmark(slot, at),
+                        LISTS.. => marks::lot(slot - LISTS, at),
                         _ if shown => village(at, &looks[..n]),
                         _ => None,
                     };

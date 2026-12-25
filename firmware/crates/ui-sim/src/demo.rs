@@ -1164,6 +1164,8 @@ impl Sim {
                 self.clock = Some((c.hour, c.minute));
             }
             Command::SetClock24(on) => s.clock_24h = on,
+            #[cfg(feature = "city")]
+            Command::NewWorld | Command::City(_) => {}
             Command::SelfCheck => {
                 self.check = SelfCheck::from_code(self.check_code);
                 self.check.usb_audio = self.check_usb_audio;
