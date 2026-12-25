@@ -329,6 +329,9 @@ enum Phase {
     Done,
 }
 
+/// How much of the work the streets are: this many times 256 lots' worth.
+const STREETS: u32 = 24;
+
 /// How a slice ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -455,8 +458,13 @@ impl Build {
     pub fn part(&self) -> i32 {
         let n = self.plan.songs as u32;
         let tiles = self.plan.tiles(0) * self.plan.tiles(0);
-        let all = 2 * n + CITIES as u32 * 3 * n + 32 * tiles as u32 + 48 * land::STEPS as u32;
-        (self.done.min(all) as u64 * 256 / u64::from(all.max(1))) as i32
+        let all = 2 * n
+            + CITIES as u32 * 3 * n
+            + 32 * tiles as u32
+            + 48 * land::STEPS as u32
+            + 256 * STREETS;
+        ((self.done + self.streets.done() * STREETS / CITIES as u32).min(all) as u64 * 256
+            / u64::from(all.max(1))) as i32
     }
 
     fn next(&mut self, phase: Phase) {
@@ -465,10 +473,23 @@ impl Build {
 
     /// Whether [`Build::earth`] has the next step, which has its own code.
     pub fn on_land(&self) -> bool {
-        matches!(
-            self.phase,
-            Phase::Land | Phase::Streets | Phase::Paint | Phase::Under
-        )
+        matches!(self.phase, Phase::Land | Phase::Paint | Phase::Under)
+    }
+
+    /// Whether [`Build::lay`] has it, which has its own too.
+    pub fn on_streets(&self) -> bool {
+        self.phase == Phase::Streets
+    }
+
+    /// The next step, whichever it is: for who has all the code at once.
+    pub fn go(&mut self, source: &mut dyn Source, disk: &mut dyn Disk, words: &mut [u16]) -> Step {
+        if self.on_land() {
+            self.earth(disk, words)
+        } else if self.on_streets() {
+            self.lay(disk, words)
+        } else {
+            self.step(source, disk, words)
+        }
     }
 
     /// Goes on with the land for a few milliseconds: as [`Build::step`].
@@ -483,14 +504,19 @@ impl Build {
                     self.next(Phase::Streets);
                 }
             }),
-            Phase::Streets => self.streets.step(&self.plan, disk, words).map(|done| {
-                if done {
-                    self.next(Phase::Albums);
-                }
-            }),
             _ => self.paint(disk, words),
         };
         ok.map_or(Step::Failed, |()| Step::Working)
+    }
+
+    /// Goes on with the cities' streets, as [`Build::step`].
+    pub fn lay(&mut self, disk: &mut dyn Disk, words: &mut [u16]) -> Step {
+        match self.streets.step(&self.plan, disk, words) {
+            None => return Step::Failed,
+            Some(true) => self.next(Phase::Albums),
+            Some(false) => {}
+        }
+        Step::Working
     }
 
     /// The land of the next tile, of the world's or of a village's.
@@ -1472,11 +1498,7 @@ pub(crate) mod tests {
         let mut words = vec![0x5A5A; LENT];
         let mut last = 0;
         loop {
-            let step = if b.on_land() {
-                b.earth(&mut disk, &mut words)
-            } else {
-                b.step(made, &mut disk, &mut words)
-            };
+            let step = b.go(made, &mut disk, &mut words);
             match step {
                 Step::Working => {}
                 Step::Done => break,
@@ -1502,11 +1524,7 @@ pub(crate) mod tests {
         let mut of: Vec<(Phase, u32, usize, u128)> = Vec::new();
         while b.phase != Phase::Done {
             let (phase, reads, at) = (b.phase, disk.1, std::time::Instant::now());
-            let step = if b.on_land() {
-                b.earth(&mut disk, &mut words)
-            } else {
-                b.step(&mut made, &mut disk, &mut words)
-            };
+            let step = b.go(&mut made, &mut disk, &mut words);
             assert!(step != Step::Failed, "{b:?}");
             // Paint and Tiles take turns.
             let i = of.iter().position(|l| l.0 == phase).unwrap_or(of.len());
@@ -1624,11 +1642,7 @@ pub(crate) mod tests {
         let mut again = Build::villages(b.plan, b.head);
         let mut words = vec![0; LENT];
         loop {
-            let step = if again.on_land() {
-                again.earth(&mut disk, &mut words)
-            } else {
-                again.step(&mut made, &mut disk, &mut words)
-            };
+            let step = again.go(&mut made, &mut disk, &mut words);
             if step != Step::Working {
                 break;
             }

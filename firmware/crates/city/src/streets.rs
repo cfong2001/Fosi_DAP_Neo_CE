@@ -57,8 +57,8 @@ pub(crate) fn long(a: At) -> i32 {
     root(dot(a, a) as u32) as i32
 }
 
-/// The way that is most like `d`.
-#[inline(never)]
+/// The way that is most like `d`. Two parts of the code have it, once each.
+#[inline(always)]
 pub(crate) fn way(d: At) -> usize {
     let mut best = (-1, 0);
     for (k, &w) in WAYS.iter().enumerate() {
@@ -97,7 +97,6 @@ fn sharp(a: At, b: At) -> bool {
 pub struct Shape {
     /// Lots along its square, whole tiles.
     pub side: i32,
-    songs: i32,
     seed: u32,
     /// The clearance of the avenues' junctions and of the streets', in units.
     avenue: i32,
@@ -107,7 +106,7 @@ pub struct Shape {
 }
 
 impl Shape {
-    pub fn new(songs: i32, seed: u32) -> Shape {
+    pub fn new(songs: i32) -> Shape {
         // A large library has larger blocks, or its junctions would not fit
         // in the memory lent.
         let (street, rows) = if songs > 12_000 { (10, 3) } else { (8, 2) };
@@ -116,12 +115,16 @@ impl Shape {
         let side = (radius * 5 / 2 + 6 + TILE - 1) / TILE * TILE;
         Shape {
             side,
-            songs,
-            seed,
+            seed: 0,
             avenue: (radius * 3 / 4).clamp(street + 3, 32) * U,
             street: street * U,
             rows,
         }
+    }
+
+    /// Another city of that size.
+    pub(crate) const fn of(self, seed: u32) -> Shape {
+        Shape { seed, ..self }
     }
 
     /// How far out a lot is, up to 127: [`RIM`] is about where the city ends.
@@ -912,7 +915,7 @@ mod tests {
             (12_100, 7),
             (36_000, 6),
         ] {
-            let shape = Shape::new(songs, seed);
+            let shape = Shape::new(songs).of(seed);
             let mut words = std::vec![0; 30_000];
             let mut g = Graph::new(shape, &mut words);
             let mut work = Work::default();

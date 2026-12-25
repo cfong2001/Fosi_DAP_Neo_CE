@@ -365,11 +365,7 @@ impl Page {
             ..Card::default()
         };
         loop {
-            let step = if b.on_land() {
-                b.earth(&mut disk, &mut words)
-            } else {
-                b.step(&mut Books(&self.card), &mut disk, &mut words)
-            };
+            let step = b.go(&mut Books(&self.card), &mut disk, &mut words);
             match step {
                 Step::Working => {}
                 Step::Done => break,

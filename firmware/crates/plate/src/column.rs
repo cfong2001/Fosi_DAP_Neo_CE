@@ -108,7 +108,7 @@ struct Turned {
 
 impl Turned {
     /// The box is `mid` from the eye.
-    #[inline(always)]
+    #[inline(never)]
     fn new(ray: &Ray, way: usize, mid: [i32; 2], half: [i32; 2]) -> Turned {
         let mut of = Turned {
             d: [0; 2],
@@ -354,7 +354,7 @@ impl Run<'_, '_> {
                         && lot.kind() != Lot::WHEAT.into()
                         && inx.max(inz) < 2 * CLOSE;
                     if tree {
-                        self.tree((x, z), coat, tall, out, k);
+                        self.tree((x, z), coat, tall, k);
                         over = eye.y;
                     } else if tall > 0 {
                         // A block of land fills its lot.
@@ -386,25 +386,16 @@ impl Run<'_, '_> {
                     let leaves = of.to[0].min(of.to[1]);
                     if step >= 200 && step < leaves {
                         if playing {
-                            self.playing(lot, coat, &of, tall);
+                            // It stands out, higher and white.
+                            let tall = (tall * 3 / 2).max((8 * FLOOR) >> city.scale);
+                            let windows = (step < 26_000).then_some(lot);
+                            self.slab(&of, tall, [coat.ground, 0xFFFF, 0xFFFF], windows);
                         } else if half == 0 && step < CLOSE {
                             self.parts(lot, (coat, yard), &of, tall);
                         } else {
-                            let foot = horizon + under(eye.y, step);
-                            if foot < self.row {
-                                self.fill(foot, yard);
-                            }
-                            let brow = horizon + under(over, step);
-                            if brow < self.row {
-                                let own = (shade(x, z) * sun(lot.faces(), side)) >> 5;
-                                self.fill(brow, lit(coat.walls[0], own));
-                            }
-                            if over > 0 {
-                                let back = horizon + under(over, leaves);
-                                if back < self.row {
-                                    self.fill(back, lit(coat.roof, shade(x, z)));
-                                }
-                            }
+                            let own = shade(x, z);
+                            let wall = lit(coat.walls[0], (own * sun(lot.faces(), side)) >> 5);
+                            self.slab(&of, tall, [yard, wall, lit(coat.roof, own)], None);
                         }
                     }
                     let end = horizon + under(eye.y, out);
@@ -465,8 +456,8 @@ impl Run<'_, '_> {
     /// A tree on its lawn, from where the ray comes to it.
     #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     #[inline(never)]
-    fn tree(&mut self, (x, z): (i32, i32), coat: &Coat, tall: i32, _out: i32, k: usize) {
-        let (eye, horizon) = (self.eye, self.eye.horizon);
+    fn tree(&mut self, (x, z): (i32, i32), coat: &Coat, tall: i32, k: usize) {
+        let eye = self.eye;
         let h = hash((x << 16 ^ z) as u32);
         let (size, tall) = (210 + (h & 127) as i32, tall + (h >> 8 & 127) as i32 + FLOOR);
         let off = |v: i32, h: u32| v + (h & 255) as i32 - 128;
@@ -476,23 +467,43 @@ impl Run<'_, '_> {
         ];
         let of = Turned::new(&self.ray, (h >> 4 & 15) as usize, mid, [size; 2]);
         let (side, step) = of.meets();
-        let leaves = of.to[0].min(of.to[1]);
-        if step < 200 || step >= leaves {
-            return;
+        if step >= 200 && step < of.to[0].min(of.to[1]) {
+            let lawn = self.plate.land[Lot::GRASS as usize][k].roof;
+            self.slab(&of, tall, [lawn, coat.walls[side], coat.roof], None);
         }
+    }
+
+    /// A box `tall` units high that the ray meets: the ground up to it, its
+    /// wall and its roof, plain or with the windows of `lot`, which plays.
+    #[inline(never)]
+    fn slab(&mut self, of: &Turned, tall: i32, c: [u16; 3], plays: Option<Lot>) {
+        let (eye, horizon) = (self.eye, self.eye.horizon);
+        let (side, step) = of.meets();
+        let over = eye.y - tall;
         let foot = horizon + under(eye.y, step);
         if foot < self.row {
-            self.fill(foot, self.plate.land[Lot::GRASS as usize][k].roof);
+            self.fill(foot, c[0]);
         }
-        let over = eye.y - tall;
         let brow = horizon + under(over, step);
         if brow < self.row {
-            self.fill(brow, coat.walls[side]);
+            if let Some(lot) = plays {
+                let face = Face {
+                    lot,
+                    c: c[1],
+                    step,
+                    along: of.along(side, step),
+                    tall,
+                    now: true,
+                };
+                self.wall(&face, brow);
+            } else {
+                self.fill(brow, c[1]);
+            }
         }
         if over > 0 {
-            let back = horizon + under(over, leaves);
+            let back = horizon + under(over, of.to[0].min(of.to[1]));
             if back < self.row {
-                self.fill(back, coat.roof);
+                self.fill(back, c[2]);
             }
         }
     }
@@ -560,43 +571,6 @@ impl Run<'_, '_> {
             n[i] += 1;
             if n[i] > 3 {
                 break;
-            }
-        }
-    }
-
-    /// The building that plays stands out: higher, white, and it shows what
-    /// stands behind it nothing of its lot.
-    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
-    #[inline(never)]
-    fn playing(&mut self, lot: Lot, coat: &Coat, of: &Turned, tall: i32) {
-        let (side, step) = of.meets();
-        let leaves = of.to[0].min(of.to[1]);
-        let tall = (tall * 3 / 2).max((8 * FLOOR) >> self.city.scale);
-        let (over, horizon) = (self.eye.y - tall, self.eye.horizon);
-        let foot = horizon + under(self.eye.y, step);
-        if foot < self.row {
-            self.fill(foot, coat.ground);
-        }
-        let brow = horizon + under(over, step);
-        if brow < self.row {
-            if step < 26_000 {
-                let face = Face {
-                    lot,
-                    c: 0xFFFF,
-                    step,
-                    along: of.along(side, step),
-                    tall,
-                    now: true,
-                };
-                self.wall(&face, brow);
-            } else {
-                self.fill(brow, 0xFFFF);
-            }
-        }
-        if over > 0 {
-            let back = horizon + under(over, leaves);
-            if back < self.row {
-                self.fill(back, 0xFFFF);
             }
         }
     }
@@ -681,8 +655,9 @@ impl Run<'_, '_> {
             return self.fill(end, c);
         }
         let (way, off) = lot.runs();
-        let [c, s] = WAYS[(way + 8) & 15];
-        let mid = [mid[0] + c * off / 4, mid[1] + s * off / 4];
+        // Square to its way, a quarter turn on.
+        let [c, s] = WAYS[way];
+        let mid = [mid[0] - s * off / 4, mid[1] + c * off / 4];
         let of = Turned::new(&self.ray, way, mid, [LOT, STREET_HALF]);
         for (step, c) in [(of.from[1], side), (of.to[1], flat.walls[0]), (out, side)] {
             let a = to(step);

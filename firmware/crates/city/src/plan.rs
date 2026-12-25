@@ -75,6 +75,8 @@ pub struct Plan {
     pub songs: i32,
     /// The lots along the square a city is in, whole tiles.
     pub city: i32,
+    /// What they all have in common.
+    shape: Shape,
     /// The number the world is made from.
     pub(crate) seed: u32,
     pub(crate) warm: i32,
@@ -153,10 +155,12 @@ impl Plan {
     pub fn new(songs: usize, from: Seed) -> Plan {
         let seed = from.number;
         let songs = (songs as i32).min(mark::MOST);
-        let city = Shape::new(songs, seed).side;
+        let shape = Shape::new(songs);
+        let city = shape.side;
         let mut plan = Plan {
             songs,
             city,
+            shape,
             seed,
             warm: from.warm,
             rain: from.rain,
@@ -243,7 +247,7 @@ impl Plan {
 
     /// What the streets of a city are laid out from: each has its own.
     pub(crate) fn shape(&self, order: usize) -> Shape {
-        Shape::new(self.songs, hash(self.seed ^ order as u32))
+        self.shape.of(hash(self.seed ^ order as u32))
     }
 
     // The file.

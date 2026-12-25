@@ -14,7 +14,8 @@
 //!
 //! A build has all before `Here` for its tables.
 //!
-//! Three overlays share the work. "map" opens the map and builds it. "town"
+//! Five overlays share the work. "land" opens the map, and builds it with
+//! "streets" and "map". "town"
 //! has the keys, the next song and the eye's way over the map, and "city"
 //! draws what the eye sees: a frame takes these two in turn.
 
@@ -75,6 +76,8 @@ enum Stage {
     Map,
     /// The land is being made, then what stands on it.
     Land,
+    /// Its streets.
+    Streets,
     Build,
     /// It is whole.
     Enter,
@@ -320,6 +323,27 @@ struct MapTable {
     build: fn(u32) -> Stage,
 }
 
+crate::overlay! {
+    /// The cities' streets, as they are laid out.
+    static STREETS: StreetsTable = "streets", StreetsTable { build: lay };
+}
+
+struct StreetsTable {
+    build: fn(u32) -> Stage,
+}
+
+/// Which part of the code goes on with a build.
+#[inline(always)]
+fn next(build: &Build) -> Stage {
+    if build.on_land() {
+        Stage::Land
+    } else if build.on_streets() {
+        Stage::Streets
+    } else {
+        Stage::Build
+    }
+}
+
 /// Looks at the card's map: whole, or what there is to build.
 fn open(_: u32) -> Stage {
     let (_, here) = parts();
@@ -370,20 +394,32 @@ fn building<'a>(
 
 /// [`build`] while it is at the land.
 fn earth(now: u32) -> Stage {
+    ground(now, Build::on_land, Build::earth)
+}
+
+/// [`build`] while it is at the streets.
+fn lay(now: u32) -> Stage {
+    ground(now, Build::on_streets, Build::lay)
+}
+
+/// A slice of steps that need nothing of the library.
+#[inline(always)]
+fn ground(
+    now: u32,
+    on: fn(&Build) -> bool,
+    step: fn(&mut Build, &mut dyn Disk, &mut [u16]) -> Step,
+) -> Stage {
     let (before, here) = parts();
     let (Some(mut disk), Some((build, words))) = (Lib::new(None), building(before, &mut here.what))
     else {
         return Stage::Off;
     };
-    while build.on_land() {
-        if build.earth(&mut disk, words) == Step::Failed {
+    while on(build) && now_ms().wrapping_sub(now) < SLICE_MS {
+        if step(build, &mut disk, words) == Step::Failed {
             return Stage::Off;
         }
-        if now_ms().wrapping_sub(now) >= SLICE_MS {
-            return Stage::Land;
-        }
     }
-    Stage::Build
+    next(build)
 }
 
 /// Goes on with the build that [`open`] began, for a slice from `now` on.
@@ -397,7 +433,7 @@ fn build(now: u32) -> Stage {
     let Some((build, words)) = building(before, &mut here.what) else {
         return Stage::Off;
     };
-    while !build.on_land() {
+    while next(build) == Stage::Build {
         match build.step(&mut source, &mut disk, words) {
             Step::Working if now_ms().wrapping_sub(now) < SLICE_MS => {}
             Step::Working => return Stage::Build,
@@ -413,7 +449,7 @@ fn build(now: u32) -> Stage {
             Step::Failed => return Stage::Off,
         }
     }
-    Stage::Land
+    next(build)
 }
 
 #[inline(always)]
@@ -439,10 +475,13 @@ fn read_head(lib: &mut Lib) -> Option<Head> {
     Head::read(lib).filter(|h| h.stamp == stamp && h.songs as usize == songs)
 }
 
+/// Now, the music's levels while it is heard, and what goes over the city.
+type Go = for<'a> fn(u32, Option<&[u8; neo_city::plate::BANDS]>, &mut Scene<'a>, &AppState<'a>);
+
 struct TownTable {
     enter: fn(&mut City, u32),
     follow: fn(&City, u32),
-    go: fn(u32, Option<&[u8; neo_city::plate::BANDS]>),
+    go: Go,
     key: fn(&mut City, Key, u32) -> Act,
     shuffle: fn(u32) -> Option<usize>,
 }
@@ -520,8 +559,14 @@ fn follow_song(city: &City, town: &mut Town, lib: &mut Lib, now: u32) {
     }
 }
 
-/// Moves the eye and the lights on to `now`, and reads what it comes to see.
-fn go(now: u32, levels: Option<&[u8; neo_city::plate::BANDS]>) {
+/// Moves the eye and the lights on to `now`, reads what it comes to see, and
+/// has the words there.
+fn go<'a>(
+    now: u32,
+    levels: Option<&[u8; neo_city::plate::BANDS]>,
+    scene: &mut Scene<'a>,
+    state: &AppState<'a>,
+) {
     let (before, here) = parts();
     // SAFETY: called in `Stage::Town` alone; LOTS lots of any value, and
     // WORK as bytes: no cover decodes while the city has COVER, and the last
@@ -535,6 +580,7 @@ fn go(now: u32, levels: Option<&[u8; neo_city::plate::BANDS]>) {
     };
     if let (What::Town(town), Some(mut lib)) = (what, Lib::new(Some(&here.lists))) {
         town.frame(&Now { now, levels }, &mut lib, lots, buffer);
+        words(scene, town, state);
     }
 }
 
@@ -646,7 +692,6 @@ fn frame<'a>(
             &mut *(*WORK.0.get()).as_mut_ptr(),
         )
     };
-    scene.clear();
     // SAFETY: the caller's `ready` says a build or a town is there.
     let what = ready.then(|| unsafe { here.what.assume_init_mut() });
     let seen = match what {
@@ -654,7 +699,11 @@ fn frame<'a>(
             let town = &*town;
             let seen = town.scene(lots);
             plate.start(&seen.0, &seen.1, &seen.2);
-            words(scene, town, state, now);
+            // Its string would leave with the overlay the other words are of.
+            if town.says(now) {
+                scene.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
+                line(scene, 12, Label::Str(town::EMPTY), Face::Body, BRIGHT);
+            }
             Some(seen)
         }
         what => {
@@ -794,9 +843,10 @@ const SOFT: u16 = 0xAD55;
 const FAINT: u16 = 0x8410;
 
 /// What stands over the city: the places' names on the map, where one is,
-/// and of the song playing how far it is.
+/// and of the song playing how far it is. No string of its own, which would
+/// leave with the overlay.
 #[inline(never)]
-fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>, now: u32) {
+fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>) {
     for &(area, x, y) in town.signs() {
         let area = usize::from(area);
         let at = town.area() == area;
@@ -869,10 +919,6 @@ fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>, n
             }
         }
     }
-    if town.says(now) {
-        scene.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
-        line(scene, 12, Label::Str(town::EMPTY), Face::Body, BRIGHT);
-    }
 }
 
 impl View {
@@ -922,6 +968,7 @@ impl View {
             Stage::Town => Some(()),
             Stage::Enter => TOWN.call(|t| (t.enter)(city, now)),
             Stage::Land => LAND.call(|t| city.stage = (t.build)(now)),
+            Stage::Streets => STREETS.call(|t| city.stage = (t.build)(now)),
             Stage::Build => MAP.call(|t| city.stage = (t.build)(now)),
             _ => LAND.call(|t| city.stage = (t.open)(now)),
         };
@@ -1009,10 +1056,11 @@ pub fn paint<'a>(
     levels: &[u8; neo_city::plate::BANDS],
     out: (&mut Board, &neo_hal::panel::Panel),
 ) -> bool {
+    scene.clear();
     let heard = state.playing.as_ref().is_some_and(|p| p.playing);
     let ready = matches!(
         city.stage,
-        Stage::Land | Stage::Build | Stage::Enter | Stage::Town
+        Stage::Land | Stage::Streets | Stage::Build | Stage::Enter | Stage::Town
     );
     if city.stage == Stage::Town {
         // SAFETY: the stage says a town is there.
@@ -1022,7 +1070,7 @@ pub fn paint<'a>(
         {
             super::BROWSE.call(|t| (t.room)(state, town));
         }
-        TOWN.call(|t| (t.go)(now, heard.then_some(levels)));
+        TOWN.call(|t| (t.go)(now, heard.then_some(levels), scene, state));
     }
     let drawn = CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready));
     #[cfg(neo_hand)]

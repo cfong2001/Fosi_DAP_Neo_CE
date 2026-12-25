@@ -101,6 +101,7 @@ impl Lot {
 
     /// A street that goes `way` of [`crate::WAYS`], its middle `off` 16ths of a
     /// lot to the side of the lot's, -16 to 15.
+    #[inline(always)]
     pub const fn street(way: usize, off: i32) -> Lot {
         let of = (way as u16 & 15) << 5 | (off + 16) as u16 & 31;
         Lot((of >> 3) << 10 | (8 | of & 7) << 5)
@@ -114,6 +115,7 @@ impl Lot {
     }
 
     /// How far a street's middle is off the lot's; far, if it is none.
+    #[inline(always)]
     pub const fn off(self) -> i32 {
         if self.is_road() {
             self.runs().1.abs()
@@ -123,6 +125,7 @@ impl Lot {
     }
 
     /// Whether most of the lot is a street.
+    #[inline(always)]
     pub(crate) const fn is_street(self) -> bool {
         self.off() <= 8
     }
@@ -209,31 +212,31 @@ impl Lot {
     }
 }
 
-/// The land under the moon, by its kinds.
+/// The land by day, by its kinds.
 pub const LAND: [Rgb; 32] = {
     let mut of = [[0; 3]; 32];
-    of[Lot::SHALLOW as usize] = [28, 108, 140];
-    of[Lot::SAND as usize] = [206, 186, 128];
-    of[Lot::GRASS as usize] = [78, 138, 74];
-    of[Lot::WOOD as usize] = [34, 92, 54];
-    of[Lot::ROCK as usize] = [126, 120, 134];
-    of[Lot::SNOW as usize] = [226, 234, 250];
-    of[Lot::SAVANNA as usize] = [172, 164, 78];
-    of[Lot::AUTUMN as usize] = [208, 104, 40];
-    of[Lot::BLOSSOM as usize] = [244, 156, 196];
-    of[Lot::CLAY as usize] = [180, 84, 54];
-    of[Lot::DUNE as usize] = [230, 200, 130];
-    of[Lot::CACTUS as usize] = [70, 130, 70];
-    of[Lot::ICE as usize] = [160, 206, 236];
-    of[Lot::PINE as usize] = [32, 78, 74];
-    of[Lot::MOSS as usize] = [66, 112, 58];
-    of[Lot::FLOWER as usize] = [236, 210, 90];
-    of[Lot::JUNGLE as usize] = [24, 110, 50];
-    of[Lot::ASH as usize] = [64, 56, 62];
-    of[Lot::LAVA as usize] = [255, 96, 24];
-    of[Lot::CRYSTAL as usize] = [142, 222, 242];
-    of[Lot::FIELD as usize] = [150, 156, 74];
-    of[Lot::WHEAT as usize] = [222, 186, 84];
+    of[Lot::SHALLOW as usize] = [52, 122, 146];
+    of[Lot::SAND as usize] = [204, 188, 144];
+    of[Lot::GRASS as usize] = [92, 134, 76];
+    of[Lot::WOOD as usize] = [48, 94, 58];
+    of[Lot::ROCK as usize] = [122, 118, 120];
+    of[Lot::SNOW as usize] = [230, 234, 240];
+    of[Lot::SAVANNA as usize] = [162, 152, 92];
+    of[Lot::AUTUMN as usize] = [164, 104, 58];
+    of[Lot::BLOSSOM as usize] = [214, 164, 182];
+    of[Lot::CLAY as usize] = [158, 102, 74];
+    of[Lot::DUNE as usize] = [214, 190, 138];
+    of[Lot::CACTUS as usize] = [96, 128, 82];
+    of[Lot::ICE as usize] = [196, 214, 226];
+    of[Lot::PINE as usize] = [44, 82, 72];
+    of[Lot::MOSS as usize] = [82, 114, 70];
+    of[Lot::FLOWER as usize] = [196, 184, 96];
+    of[Lot::JUNGLE as usize] = [42, 102, 54];
+    of[Lot::ASH as usize] = [76, 70, 74];
+    of[Lot::LAVA as usize] = [236, 98, 38];
+    of[Lot::CRYSTAL as usize] = [176, 206, 220];
+    of[Lot::FIELD as usize] = [142, 146, 84];
+    of[Lot::WHEAT as usize] = [204, 176, 98];
     of
 };
 
@@ -604,8 +607,8 @@ impl Plate {
                 );
             }
             // Alight it hardly fades, and the roof is nearly white.
-            let white = Wide::new([255; 3]);
-            let [roof, wall] = [100, 24].map(|v| hue.to(white, v).dim(lamps));
+            let white = Wide::new([255, 250, 240]);
+            let [roof, wall] = [110, 56].map(|v| hue.to(white, v).dim(lamps));
             let of = [roof, wall, hue.dim((170 * lamps) >> 8), ground];
             shades(&mut self.coats[ALIGHT][h], of, air, 2);
             self.panes[h] = hue.to(Wide::new([255, 220, 160]), 70).pack();
