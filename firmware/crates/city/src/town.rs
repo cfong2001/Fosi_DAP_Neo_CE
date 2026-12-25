@@ -130,7 +130,10 @@ const BEAMS_SHOWN: usize = 48;
 /// The rows of the music, each this many milliseconds.
 pub const ROWS: usize = 24;
 const ROW_MS: u32 = 60;
-/// How long something said shows.
+/// What OK on a village without songs says. Whoever draws it names it: a
+/// string that `Town` pointed to would leave with the overlay it came in.
+pub const EMPTY: &str = "Add songs to build here";
+/// How long it shows.
 const SAID_MS: u32 = 1_800;
 
 /// The colours of the 16 families, and of other neighborhoods.
@@ -203,7 +206,6 @@ pub struct Town {
     pub words: [Line; 3],
     pub names: [Line; AREAS],
     said: Option<u32>,
-    pub saying: &'static str,
     // What frames keep.
     lift: i32,
     light: [i32; HUES],
@@ -286,7 +288,6 @@ impl Town {
             words: [Line::EMPTY; 3],
             names: [Line::EMPTY; AREAS],
             said: None,
-            saying: "",
             lift: 0,
             light: [90; HUES],
             glow: [90; HUES],
@@ -364,11 +365,7 @@ impl Town {
         map_of(&self.plan, self.area)
     }
 
-    pub fn say(&mut self, words: &'static str, now: u32) {
-        (self.saying, self.said) = (words, Some(now));
-    }
-
-    /// Whether what was said still shows.
+    /// Whether [`EMPTY`] still shows.
     pub fn says(&self, now: u32) -> bool {
         self.said.is_some_and(|t| now.wrapping_sub(t) < SAID_MS)
     }
@@ -458,7 +455,7 @@ impl Town {
                 Some(list) => {
                     self.listed = world.list(list, &mut self.list).min(ROOM);
                     if self.listed == 0 {
-                        self.say("Add songs to build here", now);
+                        self.said = Some(now);
                     } else {
                         (self.at, self.i, self.run) = (At::Song, 0, (0, self.listed));
                     }

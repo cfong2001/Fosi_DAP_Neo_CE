@@ -679,7 +679,7 @@ impl Page {
             .as_ref()
             .filter(|(at, _)| now.wrapping_sub(*at) < 1_800)
             .map(|s| s.1.as_str());
-        if let Some(words) = said.or(t.says(now).then_some(t.saying)) {
+        if let Some(words) = said.or(t.says(now).then_some(neo_city::town::EMPTY)) {
             s.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
             line(&mut s, 12, Label::Str(words), Face::Body, 0xFFFF);
         }

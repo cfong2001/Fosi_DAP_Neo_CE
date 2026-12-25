@@ -864,7 +864,7 @@ fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>, n
     }
     if town.says(now) {
         scene.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
-        line(scene, 12, Label::Str(town.saying), Face::Body, BRIGHT);
+        line(scene, 12, Label::Str(town::EMPTY), Face::Body, BRIGHT);
     }
 }
 
