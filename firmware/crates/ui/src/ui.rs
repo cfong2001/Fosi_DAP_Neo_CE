@@ -1040,10 +1040,13 @@ impl Ui {
     }
 
     /// Now playing needs the track's words: Find steps through them, and
-    /// the line that teaches Power names them while it may still show. The
-    /// firmware reads them from the card when this says so, and not else.
-    pub fn wants_words(&self, taught: u8) -> bool {
-        self.screen() == Screen::NowPlaying && (self.mode == Mode::Find || taught < FOUND_WORDS)
+    /// the line that teaches Power names them once it is due. The firmware
+    /// reads them from the card when this says so, and not else: finding
+    /// them reads the song's whole folder.
+    pub fn wants_words(&self, taught: u8, now: u32) -> bool {
+        self.screen() == Screen::NowPlaying
+            && (self.mode == Mode::Find
+                || taught < FOUND_WORDS && now.wrapping_sub(self.last_input) >= TEACH_MS)
     }
 
     /// Now playing's song has words.

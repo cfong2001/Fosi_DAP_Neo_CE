@@ -118,9 +118,9 @@ pub static COVERS: [AtomicU32; 4] = [
 
 /// A cover is stored in the cache only if its decode took this long: a
 /// small one decodes about as fast as the card gives it back, and is not
-/// worth the 41 KB of card writes.
+/// worth the 62 KB of card writes.
 #[cfg(not(feature = "read-only"))]
-const STORE_MIN_MS: u32 = 300;
+const STORE_MIN_MS: u32 = 50;
 /// Sectors of a cached cover read per engine lock: 4 KiB, one multiple-block
 /// read.
 const LOAD_SECTORS: usize = 8;
@@ -146,7 +146,7 @@ struct CoverTable {
     /// The cover cache (`neo_cover::cache`), which runs only after a track
     /// change too: the lookup of a track's cover, a slice of reading one
     /// back, and a step of writing one.
-    find: fn(&Identity) -> Option<(u8, cache::Entry)>,
+    find: fn(&Identity) -> Option<(u16, cache::Entry)>,
     load: fn(&mut View, u32),
     #[cfg(not(feature = "read-only"))]
     store: fn(&mut View),
@@ -254,14 +254,14 @@ struct Load {
     /// The track's cover picture, for the decode a bad slot falls back to.
     host: Picture,
     entry: cache::Entry,
-    slot: u8,
+    slot: u16,
     /// Sectors read, and the CRC-32 of the pixels so far.
     done: u16,
     crc: u32,
 }
 
 /// A decoded cover on its way into the cache, a sector a pass: the
-/// slot's pixels first, the directory sector last.
+/// slot's pixels first, its head last.
 #[cfg(not(feature = "read-only"))]
 struct Store {
     id: Identity,
@@ -271,9 +271,9 @@ struct Store {
     h: u16,
     fitted: bool,
     frame: Option<[u8; 3]>,
-    /// The slot, once the directory said which, and the pixel sectors
-    /// written with their CRC-32.
-    slot: Option<u8>,
+    /// The slot, once the heads of the set said which, and the pixel
+    /// sectors written with their CRC-32.
+    slot: Option<u16>,
     done: u16,
     crc: u32,
 }
@@ -2034,9 +2034,11 @@ impl View {
             self.follow_cover(position);
         }
         // The resumed track has no place in the index yet, nor lyrics. Its
-        // words are read once the screen needs them.
+        // words are read once the screen needs them, after a frame that is
+        // due: finding them takes 150 ms in a folder of 1,000 songs.
         let position = position.filter(|&p| p != library::RESUMED);
-        let on = self.ui.wants_words(library.settings.look.taught);
+        let taught = library.settings.look.taught;
+        let on = !self.urgent && self.ui.wants_words(taught, pass);
         if self.m.lyrics.follow(position, on, times(&snap)) {
             self.urgent = true;
         }
@@ -2208,7 +2210,8 @@ impl View {
             let n = (want - usize::from(load.done)).min(LOAD_SECTORS);
             let from = usize::from(load.done) * 512;
             let chunk = &mut bytes[from..from + n * 512];
-            let sector = cache::sector_of(usize::from(load.slot), usize::from(load.done));
+            let head = usize::from(load.slot) * cache::SLOT_SECTORS;
+            let sector = head + 1 + usize::from(load.done);
             sound = neo_rt::engine(|| library::get_mut().cover_read(sector, chunk));
             let kept = (load.entry.bytes() - from).min(n * 512);
             load.crc = cache::crc32(load.crc, &chunk[..kept]);
@@ -2238,12 +2241,12 @@ impl View {
         }
     }
 
-    /// Writes the cover just shown into the cache, one sector a call. The
-    /// pixels go into the slot first and the directory sector last, so
-    /// a cut at any point leaves the slot's old entry whole in the
-    /// directory or the new one, and an old entry over half-new pixels
-    /// fails its checksum when it is read. The store ends when the
-    /// cover changes, or when a write fails.
+    /// Writes the cover just shown into the cache, one sector a call, after
+    /// a first call that reads the heads of its set to choose the slot.
+    /// The pixels go into the slot first and its head last, so a cut at any
+    /// point leaves the old head or the new one, and an old head over half
+    /// new pixels fails its checksum when they are read. The store ends
+    /// when the cover changes, or when a read or a write fails.
     #[cfg(not(feature = "read-only"))]
     #[inline(never)]
     fn store_step(&mut self) {
@@ -2258,46 +2261,43 @@ impl View {
         // with the frame that draws them; read here only.
         let pixels = unsafe { &cover_bytes_shared()[..n] };
         let mut block = [0u8; 512];
-        match st.slot {
-            None => {
-                if !neo_rt::engine(|| library::get_mut().cover_read(0, &mut block)) {
-                    return;
-                }
-                st.slot = Some(cache::slot_for(&block, &st.id) as u8);
+        let Some(slot) = st.slot else {
+            st.slot = choose(&st.id).map(|c| c.slot as u16);
+            if st.slot.is_some() {
+                self.m.store = Some(st);
             }
-            Some(slot) if usize::from(st.done) * 512 < n => {
-                let from = usize::from(st.done) * 512;
-                let part = &pixels[from..(from + 512).min(n)];
-                block[..part.len()].copy_from_slice(part);
-                st.crc = cache::crc32(st.crc, part);
-                let sector = cache::sector_of(usize::from(slot), usize::from(st.done));
-                if !neo_rt::engine(|| library::get_mut().cover_write(sector, &block)) {
-                    return;
-                }
+            return;
+        };
+        let head = usize::from(slot) * cache::SLOT_SECTORS;
+        if usize::from(st.done) * 512 < n {
+            let from = usize::from(st.done) * 512;
+            let part = &pixels[from..(from + 512).min(n)];
+            block[..part.len()].copy_from_slice(part);
+            st.crc = cache::crc32(st.crc, part);
+            let sector = head + 1 + usize::from(st.done);
+            if neo_rt::engine(|| library::get_mut().cover_write(sector, &block)) {
                 st.done += 1;
+                self.m.store = Some(st);
             }
-            Some(slot) => {
-                // The directory sector, read again and changed in one entry.
-                if !neo_rt::engine(|| library::get_mut().cover_read(0, &mut block)) {
-                    return;
-                }
-                let entry = cache::Entry {
-                    id: st.id,
-                    crc: st.crc,
-                    seq: 0,
-                    w: st.w,
-                    h: st.h,
-                    fitted: st.fitted,
-                    frame: st.frame,
-                };
-                cache::record(&mut block, usize::from(slot), entry);
-                if neo_rt::engine(|| library::get_mut().cover_write(0, &block)) {
-                    COVERS[3].fetch_add(1, Ordering::Relaxed);
-                }
-                return;
-            }
+            return;
         }
-        self.m.store = Some(st);
+        // The set's heads again, for a serial above theirs.
+        let Some(choice) = choose(&st.id) else {
+            return;
+        };
+        let entry = cache::Entry {
+            id: st.id,
+            crc: st.crc,
+            seq: choice.seq,
+            w: st.w,
+            h: st.h,
+            fitted: st.fitted,
+            frame: st.frame,
+        };
+        entry.write(&mut block);
+        if neo_rt::engine(|| library::get_mut().cover_write(head, &block)) {
+            COVERS[3].fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Shows the `w` x `h` cover in COVER, in one frame; a cover that
@@ -2710,15 +2710,53 @@ unsafe fn cover_bytes_shared() -> &'static [u8] {
     }
 }
 
-/// The cover cache's slot and entry for `id`, if it holds one.
+/// Reads the head of the cover cache's slot `slot`.
 #[inline(never)]
-fn cached(id: &Identity) -> Option<(u8, cache::Entry)> {
-    let mut sector = [0u8; 512];
-    if !neo_rt::engine(|| library::get_mut().cover_read(0, &mut sector)) {
+fn read_head(slot: usize, sector: &mut [u8; 512]) -> bool {
+    let at = slot * cache::SLOT_SECTORS;
+    neo_rt::engine(|| library::get_mut().cover_read(at, sector))
+}
+
+/// Which slot a store of `id` takes, from the heads of its set.
+#[cfg(not(feature = "read-only"))]
+#[inline(never)]
+fn choose(id: &Identity) -> Option<cache::Choice> {
+    let slots = library::get().cover_slots();
+    if slots == 0 {
         return None;
     }
-    let (slot, entry) = cache::lookup(&sector, id)?;
-    Some((slot as u8, entry))
+    let mut choice = cache::Choice::new(*id, slots);
+    let mut sector = [0u8; 512];
+    for way in 0..cache::WAYS {
+        let slot = cache::place(id, slots, way);
+        if !read_head(slot, &mut sector) {
+            return None;
+        }
+        choice.see(slot, cache::Entry::read(&sector));
+    }
+    Some(choice)
+}
+
+/// The cover cache's slot and head for `id`, if it holds one.
+#[inline(never)]
+fn cached(id: &Identity) -> Option<(u16, cache::Entry)> {
+    let slots = library::get().cover_slots();
+    if slots == 0 {
+        return None;
+    }
+    let mut sector = [0u8; 512];
+    for way in 0..cache::WAYS {
+        let slot = cache::place(id, slots, way);
+        if !read_head(slot, &mut sector) {
+            return None;
+        }
+        if let Some(entry) = cache::Entry::read(&sector)
+            && entry.id == *id
+        {
+            return Some((slot as u16, entry));
+        }
+    }
+    None
 }
 
 /// A track's file, each read of it inside its own engine lock.

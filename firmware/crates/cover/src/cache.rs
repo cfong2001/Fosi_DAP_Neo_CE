@@ -1,81 +1,81 @@
 //! The cover cache: covers kept decoded, at the size Now Playing draws
-//! them, in a region of `/NEOCE.IDX`.
-//!
-//! The region is a directory sector and [`SLOTS`] slots. A slot holds one
-//! cover's pixels as the screen takes them (RGB565, little-endian, row by
-//! row, `w * h` of them, at most [`MAX_PIXELS`]), in whole sectors. The
-//! directory says, for each slot, whose cover it holds, how it is drawn
-//! and the CRC-32 of its pixels.
+//! them, in a region of `/NEOCE.IDX` with about two slots for each album.
+//! A cover's is one of [`WAYS`] slots in a row, the first of them by a hash
+//! of whose cover it is ([`crate::thumb::place`]).
 //!
 //! ```text
-//! sector 0                the directory, below
-//! sector 1 + 121 * s      slot s, s < SLOTS, SLOT_SECTORS sectors
+//! slot (62,464 bytes, 122 sectors)
+//!   sector 0       the head
+//!   sectors 1..    the pixels as the screen takes them: RGB565,
+//!                  little-endian, row by row, w * h of them
 //!
-//! directory (512 bytes)
-//!   0   "NCV3"
-//!   4   the box the pixels were made for, width << 16 | height
-//!   8   SLOTS
-//!   12  the sequence number the next store takes
-//!   16  16 reserved bytes, zero
-//!   32  SLOTS entries of 32 bytes
-//!   508 CRC-32 of bytes 0 to 507
-//!
-//! entry (32 bytes)
-//!   0   the cover's identity, 4 words
-//!   16  CRC-32 of the pixels, `w * h * 2` bytes
-//!   20  sequence number; 0 is an empty slot
-//!   24  w, 26 h
-//!   28  flags: 1 used, 2 fitted to the box, 4 frame colour present
-//!   29  the frame colour, 3 bytes
+//! head (512 bytes, zero where not said)
+//!   0   "NCS1"
+//!   4   whose cover it is, 4 words
+//!   20  CRC-32 of the pixels, w * h * 2 bytes
+//!   24  serial number, more than those of the set when it was stored
+//!   28  w, 30 h
+//!   32  flags: 1 fitted to the box, 2 frame colour present
+//!   33  the frame colour, 3 bytes
+//!   36  the box the pixels were made for, width << 16 | height
+//!   40  CRC-32 of bytes 0 to 39
 //! ```
 //!
-//! A store writes the pixels into the slot first and the directory sector
-//! last. The directory is one sector, which the card writes whole or not
-//! at all, so a power cut leaves the old directory or the new one. A cut
-//! during the pixels leaves the slot's old entry in the directory with a
-//! slot that no longer matches its CRC; a reader that checks the CRC while
-//! it reads treats that as a miss, and so is any entry or directory that
-//! is damaged in any other way. Nothing here is drawn before it is checked.
+//! A store writes the pixels first and the head last. The card writes a
+//! sector whole or not at all, so a cut leaves the old head or the new one,
+//! and an old head over half new pixels fails its CRC when the pixels are
+//! read. A head that is damaged in any other way is an empty slot, and what
+//! another index left in the region is either right or a miss. Nothing is
+//! drawn before it is checked.
 //!
-//! Eviction is a ring: a store takes the slot of the same identity, else an
-//! empty one, else the oldest. Hits do not move an entry.
+//! A store takes the slot of the same identity, else one that is empty or
+//! holds a cover that is not looked for there, else the oldest of its set.
+//! Hits do not change a serial.
 //!
 //! Everything here is plain functions over bytes, so the device runs them
 //! from the `cover` overlay and the host tests run them as they are.
 
+pub use crate::thumb::{WAYS, place};
+
 /// Bytes of a sector.
 pub const SECTOR: usize = 512;
-/// Covers kept.
-pub const SLOTS: usize = 12;
 /// Now Playing's box, which the pixels fit: `neo_ui::screens::ART`.
 pub const BOX: (u16, u16) = (176, 176);
 /// The most pixels a slot holds.
 pub const MAX_PIXELS: usize = BOX.0 as usize * BOX.1 as usize;
-/// Sectors of a slot.
-pub const SLOT_SECTORS: usize = MAX_PIXELS * 2 / SECTOR;
-/// Sectors of the region: the directory and the slots.
-pub const REGION_SECTORS: usize = 1 + SLOTS * SLOT_SECTORS;
-/// Bytes of the region in the index file.
-pub const REGION_BYTES: u64 = (REGION_SECTORS * SECTOR) as u64;
-
+/// Sectors of a slot: its head and the pixels.
+pub const SLOT_SECTORS: usize = 1 + MAX_PIXELS * 2 / SECTOR;
+pub const SLOT: usize = SLOT_SECTORS * SECTOR;
+/// Slots a region has at least and at most: 750 KB and 61 MB.
+pub const MANY: (usize, usize) = (12, 1024);
 const _: () = assert!((MAX_PIXELS * 2).is_multiple_of(SECTOR));
-const _: () = assert!(32 + SLOTS * 32 <= SECTOR - 4);
 
-/// Also says how the pixels were made: covers from before the decoder
-/// shrank them in 8-bit colour and dithered them (`NCV2`) are made again.
-const MAGIC: &[u8; 4] = b"NCV3";
-const USED: u8 = 1;
-const FITTED: u8 = 2;
-const FRAME: u8 = 4;
+/// Also says how the pixels were made: change it when the decoder draws
+/// them another way, so that they are made again.
+const MAGIC: &[u8; 4] = b"NCS1";
+const GEOMETRY: u32 = (BOX.0 as u32) << 16 | BOX.1 as u32;
+const FITTED: u8 = 1;
+const FRAME: u8 = 2;
+/// Bytes of the head its CRC covers.
+const HEAD: usize = 40;
 
-/// Whose cover an entry holds: the track file's first cluster, size and
-/// where it is, and the hash of its directory records (name, size, times;
+/// Bytes the region takes for `albums` on a card with `free` MiB free: a
+/// power of two of slots for two an album, within [`MANY`]. At most one
+/// slot for each 2 MiB free, under a twentieth of it, unless that is less
+/// than the least.
+pub fn region(albums: usize, free: u32) -> u64 {
+    let slots = (2 * albums).min(free as usize / 4).next_power_of_two();
+    (slots.clamp(MANY.0, MANY.1) * SLOT) as u64
+}
+
+/// Whose cover: the track file's first cluster, size and where it is, and
+/// the hash of its directory records (name, size, times;
 /// `neo_playback::library::Entry::key`). Another cluster, size or time is
 /// another identity, so a replaced file misses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Identity(pub [u32; 4]);
 
-/// What the directory says of a slot.
+/// What a slot's head says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
     pub id: Identity,
@@ -90,6 +90,14 @@ pub struct Entry {
     pub frame: Option<[u8; 3]>,
 }
 
+fn word(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+fn half(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+
 impl Entry {
     /// Bytes of pixels.
     pub fn bytes(&self) -> usize {
@@ -101,15 +109,96 @@ impl Entry {
         self.bytes().div_ceil(SECTOR)
     }
 
-    fn sound(&self) -> bool {
-        let pixels = usize::from(self.w) * usize::from(self.h);
-        pixels > 0 && pixels <= MAX_PIXELS && self.seq != 0
+    /// The head in `sector`, or `None` when it is not one (never written,
+    /// damaged, or made for other pixels) or cannot be right.
+    #[inline(never)]
+    pub fn read(sector: &[u8; SECTOR]) -> Option<Entry> {
+        if &sector[..4] != MAGIC
+            || word(sector, 36) != GEOMETRY
+            || word(sector, HEAD) != crc32(0, &sector[..HEAD])
+        {
+            return None;
+        }
+        let flags = sector[32];
+        let entry = Entry {
+            id: Identity([4, 8, 12, 16].map(|at| word(sector, at))),
+            crc: word(sector, 20),
+            seq: word(sector, 24),
+            w: half(sector, 28),
+            h: half(sector, 30),
+            fitted: flags & FITTED != 0,
+            frame: (flags & FRAME != 0).then(|| [sector[33], sector[34], sector[35]]),
+        };
+        let pixels = usize::from(entry.w) * usize::from(entry.h);
+        (pixels > 0 && pixels <= MAX_PIXELS).then_some(entry)
+    }
+
+    /// Makes `sector` the head.
+    #[inline(never)]
+    pub fn write(&self, sector: &mut [u8; SECTOR]) {
+        sector.fill(0);
+        sector[..4].copy_from_slice(MAGIC);
+        for (to, w) in sector[4..20].chunks_exact_mut(4).zip(self.id.0) {
+            to.copy_from_slice(&w.to_le_bytes());
+        }
+        sector[20..24].copy_from_slice(&self.crc.to_le_bytes());
+        sector[24..28].copy_from_slice(&self.seq.to_le_bytes());
+        sector[28..30].copy_from_slice(&self.w.to_le_bytes());
+        sector[30..32].copy_from_slice(&self.h.to_le_bytes());
+        sector[32] =
+            if self.fitted { FITTED } else { 0 } | if self.frame.is_some() { FRAME } else { 0 };
+        sector[33..36].copy_from_slice(&self.frame.unwrap_or([0; 3]));
+        sector[36..HEAD].copy_from_slice(&GEOMETRY.to_le_bytes());
+        let crc = crc32(0, &sector[..HEAD]);
+        sector[HEAD..HEAD + 4].copy_from_slice(&crc.to_le_bytes());
     }
 }
 
-/// The region's sector for slot `slot`'s `k`th sector of pixels.
-pub fn sector_of(slot: usize, k: usize) -> usize {
-    1 + slot * SLOT_SECTORS + k
+/// The slot a store takes, as the heads of its set are seen one by one.
+#[derive(Clone, Copy, Debug)]
+pub struct Choice {
+    id: Identity,
+    slots: usize,
+    /// The slot chosen so far.
+    pub slot: usize,
+    /// What it holds: 0 the cover stored, 1 nothing, else 2 and its serial.
+    rank: u64,
+    /// More than every serial seen.
+    pub seq: u32,
+}
+
+impl Choice {
+    /// Of a region of `slots`, for `id`.
+    pub fn new(id: Identity, slots: usize) -> Self {
+        Choice {
+            id,
+            slots,
+            slot: place(&id, slots, 0),
+            rank: u64::MAX,
+            seq: 1,
+        }
+    }
+
+    /// Takes account of `head`, what `slot`, one of the set's, holds.
+    #[inline(never)]
+    pub fn see(&mut self, slot: usize, head: Option<Entry>) {
+        // A cover that is looked for elsewhere is never found here.
+        let head = head.filter(|e| (0..WAYS).any(|w| place(&e.id, self.slots, w) == slot));
+        let rank = match head {
+            Some(e) => {
+                self.seq = self.seq.max(e.seq.saturating_add(1));
+                if e.id == self.id {
+                    0
+                } else {
+                    2 + u64::from(e.seq)
+                }
+            }
+            None => 1,
+        };
+        if rank < self.rank {
+            (self.slot, self.rank) = (slot, rank);
+        }
+    }
 }
 
 /// The CRC-32 (IEEE, reflected) of `data` after `crc`, which is 0 to
@@ -141,158 +230,4 @@ pub fn crc32(crc: u32, data: &[u8]) -> u32 {
         c = (c >> 4) ^ NIBBLES[(c & 15) as usize];
     }
     !c
-}
-
-/// The directory as the sector holds it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Directory {
-    next: u32,
-    entries: [Option<Entry>; SLOTS],
-}
-
-fn word(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
-}
-
-fn half(b: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes([b[at], b[at + 1]])
-}
-
-impl Directory {
-    /// No cover kept.
-    pub const fn empty() -> Self {
-        Directory {
-            next: 1,
-            entries: [None; SLOTS],
-        }
-    }
-
-    /// The directory in `sector`, or the empty one when the sector is not
-    /// one (never written, damaged, or made for another layout). An entry
-    /// that cannot be right is an empty slot.
-    pub fn read(sector: &[u8; SECTOR]) -> Self {
-        let geometry = u32::from(BOX.0) << 16 | u32::from(BOX.1);
-        if &sector[..4] != MAGIC
-            || word(sector, 4) != geometry
-            || word(sector, 8) != SLOTS as u32
-            || word(sector, SECTOR - 4) != crc32(0, &sector[..SECTOR - 4])
-        {
-            return Self::empty();
-        }
-        let mut dir = Directory {
-            next: word(sector, 12).max(1),
-            entries: [None; SLOTS],
-        };
-        for (i, slot) in dir.entries.iter_mut().enumerate() {
-            let e = &sector[32 + 32 * i..64 + 32 * i];
-            let flags = e[28];
-            let entry = Entry {
-                id: Identity([word(e, 0), word(e, 4), word(e, 8), word(e, 12)]),
-                crc: word(e, 16),
-                seq: word(e, 20),
-                w: half(e, 24),
-                h: half(e, 26),
-                fitted: flags & FITTED != 0,
-                frame: (flags & FRAME != 0).then(|| [e[29], e[30], e[31]]),
-            };
-            *slot = (flags & USED != 0 && entry.sound()).then_some(entry);
-        }
-        dir
-    }
-
-    /// The directory as a sector.
-    pub fn write(&self, sector: &mut [u8; SECTOR]) {
-        sector.fill(0);
-        sector[..4].copy_from_slice(MAGIC);
-        let geometry = u32::from(BOX.0) << 16 | u32::from(BOX.1);
-        sector[4..8].copy_from_slice(&geometry.to_le_bytes());
-        sector[8..12].copy_from_slice(&(SLOTS as u32).to_le_bytes());
-        sector[12..16].copy_from_slice(&self.next.to_le_bytes());
-        for (i, entry) in self.entries.iter().enumerate() {
-            let Some(entry) = entry else { continue };
-            let e = &mut sector[32 + 32 * i..64 + 32 * i];
-            for (k, w) in entry.id.0.iter().enumerate() {
-                e[4 * k..4 * k + 4].copy_from_slice(&w.to_le_bytes());
-            }
-            e[16..20].copy_from_slice(&entry.crc.to_le_bytes());
-            e[20..24].copy_from_slice(&entry.seq.to_le_bytes());
-            e[24..26].copy_from_slice(&entry.w.to_le_bytes());
-            e[26..28].copy_from_slice(&entry.h.to_le_bytes());
-            e[28] = USED
-                | if entry.fitted { FITTED } else { 0 }
-                | if entry.frame.is_some() { FRAME } else { 0 };
-            e[29..32].copy_from_slice(&entry.frame.unwrap_or([0; 3]));
-        }
-        let crc = crc32(0, &sector[..SECTOR - 4]);
-        sector[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
-    }
-
-    /// The slot that holds `id`, and its entry.
-    pub fn find(&self, id: &Identity) -> Option<(usize, Entry)> {
-        self.entries
-            .iter()
-            .enumerate()
-            .find_map(|(slot, e)| e.filter(|e| e.id == *id).map(|e| (slot, e)))
-    }
-
-    /// The slot a store of `id` takes: its own, else an empty one, else
-    /// the oldest.
-    pub fn victim(&self, id: &Identity) -> usize {
-        if let Some((slot, _)) = self.find(id) {
-            return slot;
-        }
-        if let Some(slot) = self.entries.iter().position(Option::is_none) {
-            return slot;
-        }
-        let mut oldest = 0;
-        for (slot, e) in self.entries.iter().enumerate() {
-            let age = |s: usize| self.next.wrapping_sub(self.entries[s].map_or(0, |e| e.seq));
-            if e.is_some() && age(slot) > age(oldest) {
-                oldest = slot;
-            }
-        }
-        oldest
-    }
-
-    /// Puts `entry` in `slot` as the newest, and drops any other slot
-    /// that held its identity.
-    pub fn put(&mut self, slot: usize, mut entry: Entry) {
-        for (i, e) in self.entries.iter_mut().enumerate() {
-            if i != slot && e.is_some_and(|e| e.id == entry.id) {
-                *e = None;
-            }
-        }
-        entry.seq = self.next;
-        self.next = self.next.wrapping_add(1).max(1);
-        self.entries[slot] = Some(entry);
-    }
-
-    /// Entries kept.
-    pub fn len(&self) -> usize {
-        self.entries.iter().flatten().count()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-}
-
-/// The entry for `id` in the directory `sector`, and its slot.
-#[inline(never)]
-pub fn lookup(sector: &[u8; SECTOR], id: &Identity) -> Option<(usize, Entry)> {
-    Directory::read(sector).find(id)
-}
-
-/// The slot a store of `id` takes, by the directory `sector`.
-#[inline(never)]
-pub fn slot_for(sector: &[u8; SECTOR], id: &Identity) -> usize {
-    Directory::read(sector).victim(id)
-}
-
-/// Makes `sector` the directory with `entry` stored in `slot`.
-#[inline(never)]
-pub fn record(sector: &mut [u8; SECTOR], slot: usize, entry: Entry) {
-    let mut dir = Directory::read(sector);
-    dir.put(slot, entry);
-    dir.write(sector);
 }
