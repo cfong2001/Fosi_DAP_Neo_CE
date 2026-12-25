@@ -2,9 +2,12 @@
 //! blocks on a dark plate, in the colour of their neighborhood, and the
 //! songs already heard alight among them.
 //!
-//! A lot is 16 bits, so the city of 10,000 songs is 20 KB. As on the street,
-//! a ray a column goes from lot to lot and paints from the bottom of the
-//! screen up, and the strips are drawn from the last to the first.
+//! A lot is 16 bits. For each of the screen's 240 columns a ray goes out over
+//! the plan from lot to lot, and what it meets is painted from the bottom of
+//! the screen up: ground, a wall, its roof, and whatever stands taller
+//! behind. A strip leaves off where the one above it goes on, so nothing is
+//! held but each column's place, and strips are drawn from the last to the
+//! first.
 
 use crate::{Angle, FOCAL, HEIGHT, Rgb, STRIP, WIDTH, add, cos, hash, lit, mix, pack, sin};
 
@@ -48,6 +51,20 @@ impl Lot {
         Lot((seed as u16) << 10 | (hue as u16 & 15) << 5 | floors as u16)
     }
 
+    /// The same building in another colour, and as high as `floors`.
+    pub const fn with(self, hue: usize, floors: i32) -> Lot {
+        Lot(Self::new(hue as u8, floors, (self.0 >> 10) as u8).0 | self.0 & Self::ALIGHT)
+    }
+
+    /// As the map's file has it.
+    pub const fn from_bits(bits: u16) -> Lot {
+        Lot(bits)
+    }
+
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
     /// A road along x or z, its lights running on through the phases 0 to 7.
     pub const fn road(along_x: bool, phase: i32) -> Lot {
         Lot((along_x as u16) << 10 | (8 | phase as u16 & 7) << 5)
@@ -77,7 +94,7 @@ impl Lot {
         (self.0 & 31) as i32
     }
 
-    const fn seed(self) -> u32 {
+    pub const fn seed(self) -> u32 {
         (self.0 >> 10) as u32
     }
 
@@ -111,17 +128,28 @@ const fn both(up: [(i32, i32); 5]) -> [[(i32, i32); 5]; 2] {
 /// A place on the plate, in lots.
 pub type Spot = (i16, i16);
 
-/// The world: `wide` lots along x. All of it is there in blocks of 2 by 2
-/// lots, and one part of it, the city the eye is over, lot by lot.
-#[derive(Clone, Copy)]
-pub struct City<'a> {
-    pub wide: i32,
-    /// See [`shrink`].
-    pub far: &'a [Lot],
-    /// The part: rows of `span` lots from `from` on. Its corners are even.
+/// A part of the world at one scale: rows of `span` lots, or blocks of
+/// them, from `from` on, which counts in the same.
+#[derive(Clone, Copy, Default)]
+pub struct Grid<'a> {
     pub lots: &'a [Lot],
     pub from: Spot,
     pub span: i32,
+}
+
+/// How many scales are drawn at once, each twice as coarse as the last.
+pub const GRIDS: usize = 3;
+
+/// The world as the eye has it: near it in units, further off in blocks of
+/// 2 by 2 and of 4 by 4. A unit is `1 << scale` lots a side.
+#[derive(Clone, Copy)]
+pub struct City<'a> {
+    pub scale: u32,
+    /// Each grid's corners fall on corners of the next one's blocks.
+    pub grids: [Grid<'a>; GRIDS],
+    /// What is there at all, in units: the last grid has all of it.
+    pub low: (i32, i32),
+    pub high: (i32, i32),
     /// How high it all is, of 256.
     pub rise: i32,
     /// The most floors there are.
@@ -152,31 +180,40 @@ pub fn shrink(lots: &[Lot], wide: i32, out: &mut [Lot]) {
     }
 }
 
-impl City<'_> {
-    const fn long(&self) -> i32 {
-        self.far.len() as i32 * 4 / self.wide
-    }
-
-    /// Whether the part has the lot, or the block, at `x` and `z`.
+impl Grid<'_> {
+    /// Whether it has the lot, or the block, at `x` and `z`.
     #[inline(always)]
     const fn has(&self, x: i32, z: i32) -> bool {
         let (x, z) = (x - self.from.0 as i32, z - self.from.1 as i32);
         x >= 0 && x < self.span && z >= 0 && z * self.span < self.lots.len() as i32
     }
 
-    fn at(&self, (x, z): Spot) -> Lot {
-        let (x, z) = (i32::from(x), i32::from(z));
-        if self.has(x, z) {
-            let (x, z) = (x - i32::from(self.from.0), z - i32::from(self.from.1));
-            self.lots[(z * self.span + x) as usize]
-        } else if (0..self.wide).contains(&x) && (0..self.long()).contains(&z) {
-            self.far[((z >> 1) * (self.wide >> 1) + (x >> 1)) as usize]
-        } else {
-            Lot::WATER
-        }
+    fn at(&self, x: i32, z: i32) -> Option<Lot> {
+        let i = (z - i32::from(self.from.1)) * self.span + x - i32::from(self.from.0);
+        self.has(x, z).then(|| self.lots[i as usize])
+    }
+}
+
+impl City<'_> {
+    /// Whether the unit at `x` and `z` is off the world.
+    #[inline(always)]
+    const fn off(&self, x: i32, z: i32) -> bool {
+        x < self.low.0 || z < self.low.1 || x >= self.high.0 || z >= self.high.1
     }
 
-    /// The height of the roof at `spot`; 0 off the plate.
+    fn at(&self, (x, z): Spot) -> Lot {
+        let at = |(level, grid): (usize, &Grid)| {
+            let half = self.scale + level as u32;
+            grid.at(i32::from(x) >> half, i32::from(z) >> half)
+        };
+        self.grids
+            .iter()
+            .enumerate()
+            .find_map(at)
+            .unwrap_or(Lot::WATER)
+    }
+
+    /// The height of the roof at `spot`; 0 off the world.
     pub fn roof(&self, spot: Spot) -> i32 {
         self.at(spot).floors() * FLOOR
     }
@@ -194,6 +231,17 @@ pub struct Eye {
 }
 
 impl Eye {
+    /// The same eye over a city whose units are `1 << scale` lots.
+    #[must_use]
+    pub const fn scaled(self, scale: u32) -> Eye {
+        Eye {
+            x: self.x >> scale,
+            y: self.y >> scale,
+            z: self.z >> scale,
+            ..self
+        }
+    }
+
     /// A place's column and row, and the pixels a lot has there.
     pub fn see(&self, (x, y, z): (i32, i32, i32)) -> Option<(i32, i32, i32)> {
         let (s, c) = (sin(self.yaw) >> 4, cos(self.yaw) >> 4);
@@ -284,8 +332,8 @@ struct Column {
     row: i16,
     x: i16,
     z: i16,
-    /// The place is in blocks of 2 by 2 lots.
-    far: bool,
+    /// Which grid the place is of.
+    level: u8,
     /// How far the ray has come, in rows' measure: see [`under`].
     at: i32,
     ray: Ray,
@@ -368,7 +416,7 @@ impl Plate {
             row: 0,
             x: 0,
             z: 0,
-            far: false,
+            level: 0,
             at: 0,
             ray: Ray {
                 d: [0; 2],
@@ -402,10 +450,10 @@ impl Plate {
         reach: 0,
     };
 
-    /// Starts a frame.
+    /// Starts a frame. The eye is [`Eye::scaled`] as the city is.
     pub fn start(&mut self, city: &City, eye: &Eye, shine: &Shine) {
         // From higher up one sees further.
-        let reach = (22 * LOT + eye.y * 2).min(260 * LOT);
+        let reach = ((22 * LOT >> city.scale) + eye.y * 2).min(260 * LOT);
         self.reach = reach * 256 / FOCAL;
         self.haze = ((HAZE as u32) << 20) / self.reach.unsigned_abs();
         for (h, &hue) in shine.hues.iter().enumerate() {
@@ -453,8 +501,11 @@ impl Plate {
             }
         }
         // Nothing before this comes up into the picture.
-        let from = (eye.y - (city.most * FLOOR * city.rise >> 7) - 2_100).max(0) * 256
-            / (HEIGHT - eye.horizon).max(1);
+        let from =
+            (eye.y - (city.most * FLOOR * city.rise >> 7 + city.scale) - (2_100 >> city.scale))
+                .max(0)
+                * 256
+                / (HEIGHT - eye.horizon).max(1);
         let from = from.max(200);
         let turn = (sin(eye.yaw) >> 4, cos(eye.yaw) >> 4);
         for (x, col) in self.columns.iter_mut().enumerate() {
@@ -463,7 +514,7 @@ impl Plate {
                 row: HEIGHT as i16,
                 x: (eye.x + ray.at(0, from)).div_euclid(LOT) as i16,
                 z: (eye.z + ray.at(1, from)).div_euclid(LOT) as i16,
-                far: false,
+                level: 0,
                 at: from,
                 ray,
             };
@@ -473,9 +524,12 @@ impl Plate {
 
     /// Places the glows and the line.
     fn hang(&mut self, city: &City, eye: &Eye, shine: &Shine) {
-        let see = |x: i32, y: i32, z: i32| eye.see((x, y, z));
+        let see = |x: i32, y: i32, z: i32| {
+            let at = eye.see([x, y, z].map(|v| v >> city.scale).into());
+            at.map(|(x, y, size)| (x, y, size >> city.scale))
+        };
         // The haze takes the lights too: how much of 256 is left.
-        let end = LOT * 256 / self.reach.max(1);
+        let end = (LOT >> city.scale) * 256 / self.reach.max(1);
         let left = |size: i32| (384 - 384 * end / size.max(1)).clamp(0, 256);
         let mut n = 0;
         for &(spot, strong) in shine.beams {
@@ -738,41 +792,42 @@ impl Run<'_, '_> {
                 self.beyond(i32::from(col.row));
                 return;
             }
-            // Off the plate it counts in lots, and in the part, while near.
-            if col.far {
-                let (x, z) = (i32::from(col.x) * 2, i32::from(col.z) * 2);
-                let off = x < 0 || z < 0 || x >= city.wide || z >= city.long();
-                if off || col.at < FAR && city.has(x, z) {
-                    (col.x, col.z) = self.near(col);
-                    col.far = false;
-                }
+            // The finest grid that this far off asks for and that has the
+            // place; off the world it counts in units.
+            let level = u32::from(col.level);
+            let (x, z) = (i32::from(col.x) << level, i32::from(col.z) << level);
+            let off = city.off(x, z);
+            let fit = if off {
+                0
+            } else {
+                let least = (col.at / FAR).min(2) as usize;
+                let has = |&l: &usize| l == 2 || city.grids[l].has(x >> l, z >> l);
+                (least..3).find(has).unwrap_or(2) as u32
+            };
+            if fit > level {
+                (col.x, col.z) = (col.x >> (fit - level), col.z >> (fit - level));
+            } else if fit < level {
+                let (x, z) = self.near(col);
+                (col.x, col.z) = (x >> fit, z >> fit);
+            }
+            col.level = fit as u8;
+            if off {
+                self.outside(col, i32::from(col.row), on);
+                continue;
             }
             let (mut x, mut z) = (i32::from(col.x), i32::from(col.z));
-            if !col.far {
-                if x < 0 || z < 0 || x >= city.wide || z >= city.long() {
-                    self.outside(col, i32::from(col.row), on);
-                    continue;
-                }
-                if col.at >= FAR || !city.has(x, z) {
-                    (x, z) = (x >> 1, z >> 1);
-                    col.far = true;
-                }
-            }
-            let half = i32::from(col.far);
+            let half = fit;
             // Where these lots begin, and how many there are along each.
-            let (lots, ox, oz, wide, long) = if col.far {
-                (city.far, 0, 0, city.wide >> 1, city.long() >> 1)
-            } else {
-                let long = city.lots.len() as i32 / city.span;
-                let (ox, oz) = (i32::from(city.from.0), i32::from(city.from.1));
-                (city.lots, ox, oz, city.span, long)
-            };
-            // Blocks this near are left as soon as the part begins.
-            let soon = col.far && col.at < FAR;
-            let limit = if col.far {
+            let Grid { lots, from, span } = city.grids[fit as usize];
+            let (ox, oz) = (i32::from(from.0), i32::from(from.1));
+            let (wide, long) = (span, lots.len() as i32 / span);
+            // Coarser than it should be, it is left as soon as the finer
+            // grid begins.
+            let soon = half > 0 && col.at < FAR * half as i32;
+            let limit = if half == 2 {
                 self.plate.reach
             } else {
-                self.plate.reach.min(FAR)
+                self.plate.reach.min(FAR * (half as i32 + 1))
             };
             // Where the ray leaves the lot, along each.
             let far = |i: usize, v: i32, eye: i32| {
@@ -789,20 +844,23 @@ impl Run<'_, '_> {
                 &DEEP[usize::from(on[1] < 0)],
             ];
             let from = self.shine.now.unwrap_or((0, 0));
-            let from = (i32::from(from.0) >> half, i32::from(from.1) >> half);
+            // The music's rows count in lots.
+            let lots_in = half + city.scale;
+            let from = (i32::from(from.0) >> lots_in, i32::from(from.1) >> lots_in);
             let waves = self.shine.now.is_some();
             // From lot to lot, as long as it is on the plate.
             loop {
                 let out = ex.min(ez).max(at + 1);
                 let lot = lots[i as usize];
                 let mut coat = if lot.is_alight() { ALIGHT } else { 0 };
-                let mut tall = lot.floors() * FLOOR * city.rise >> 8;
+                let mut tall = lot.floors() * FLOOR * city.rise >> 8 + city.scale;
                 if waves && tall > 0 {
-                    let (band, ago) = ((x - from.0).abs() << half, (z - from.1).abs() << half);
+                    let (band, ago) =
+                        ((x - from.0).abs() << lots_in, (z - from.1).abs() << lots_in);
                     if (band as usize) < BANDS && (ago as usize) < self.shine.wave.len() {
                         let up = i32::from(self.shine.wave[ago as usize][band as usize]);
                         // Its own height counts less here than the sound.
-                        tall = (tall >> 1) + (up * BAR >> 8);
+                        tall = (tall >> 1) + (up * BAR >> 8 + city.scale);
                         coat = coat.max((up as usize + 40 >> 6).min(ALIGHT));
                     }
                 }
@@ -886,7 +944,9 @@ impl Run<'_, '_> {
                     ez += lz;
                     off = (z - oz) as u32 >= long as u32;
                 }
-                let over = soon && (at >= FAR || city.has(x << 1, z << 1));
+                let over = soon
+                    && (at >= FAR * half as i32
+                        || city.grids[half as usize - 1].has(x << 1, z << 1));
                 if off || over || at >= limit || row <= top {
                     break;
                 }
@@ -901,23 +961,23 @@ impl Run<'_, '_> {
         }
     }
 
-    /// The lot just off the plate, where the ray left it by blocks.
+    /// The unit a column is in, when its place is a block of them.
     fn near(&self, col: &Column) -> (i16, i16) {
-        let lot = |i: usize, v: i16, eye: i32, most: i32| {
-            let v = i32::from(v) * 2;
-            if v < 0 {
-                -1
-            } else if v >= most {
-                most
+        let unit = |i: usize, v: i16, eye: i32, low: i32, high: i32| {
+            let v = i32::from(v) << col.level;
+            if v < low {
+                low - 1
+            } else if v >= high {
+                high
             } else {
-                // Which of the block's two it is in.
                 let at = (self.ray.at(i, col.at) + eye).div_euclid(LOT);
-                at.clamp(v, v + 1)
+                at.clamp(v, v + (1 << col.level) - 1)
             }
         };
+        let (low, high) = (self.city.low, self.city.high);
         (
-            lot(0, col.x, self.eye.x, self.city.wide) as i16,
-            lot(1, col.z, self.eye.z, self.city.long()) as i16,
+            unit(0, col.x, self.eye.x, low.0, high.0) as i16,
+            unit(1, col.z, self.eye.z, low.1, high.1) as i16,
         )
     }
 
@@ -1096,11 +1156,11 @@ impl Run<'_, '_> {
         let (x, z) = (i32::from(col.x), i32::from(col.z));
         let (bx, bz) = (x >> 3, z >> 3);
         // The next edge along each: of 8 lots, or of the plate before it.
-        let next = |v: i32, b: i32, on: i32, most: i32| {
+        let next = |v: i32, b: i32, on: i32, least: i32, most: i32| {
             if on > 0 {
                 let e = (b + 1) << 3;
-                if v < 0 {
-                    e.min(0)
+                if v < least {
+                    e.min(least)
                 } else if v < most {
                     e.min(most)
                 } else {
@@ -1110,15 +1170,15 @@ impl Run<'_, '_> {
                 let e = b << 3;
                 if v >= most {
                     e.max(most)
-                } else if v >= 0 {
-                    e.max(0)
+                } else if v >= least {
+                    e.max(least)
                 } else {
                     e
                 }
             }
         };
-        let nx = next(x, bx, on[0], city.wide);
-        let nz = next(z, bz, on[1], city.long());
+        let nx = next(x, bx, on[0], city.low.0, city.high.0);
+        let nz = next(z, bz, on[1], city.low.1, city.high.1);
         let (ex, ez) = (ray.to(0, nx * LOT - eye.x), ray.to(1, nz * LOT - eye.z));
         let out = ex.min(ez).max(col.at + 1);
         let end = eye.horizon + under(eye.y, out);
