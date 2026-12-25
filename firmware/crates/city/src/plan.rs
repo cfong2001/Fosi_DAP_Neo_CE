@@ -194,6 +194,8 @@ pub struct Plan {
     /// The world, whole tiles.
     pub wide: i32,
     pub long: i32,
+    /// The first tile of each level, and the file's end.
+    levels: [u32; LEVELS + 1],
 }
 
 /// The whole part of a square root. The library's own has a table.
@@ -280,9 +282,15 @@ pub(crate) fn noise(seed: u32, x: i32, z: i32, shift: u32) -> i32 {
         t * t * (768 - 2 * t) >> 16
     };
     let (u, v) = (ease(x), ease(z));
-    let at = |a: i32, b: i32| (hash(seed ^ (a as u32) << 16 ^ b as u32) & 255) as i32;
-    let row = |b: i32| at(a, b) * (256 - u) + at(a + 1, b) * u;
-    row(b) / 256 * (256 - v) + row(b + 1) / 256 * v >> 8
+    let mut sum = 0;
+    for corner in 0..4 {
+        let (right, down) = (corner & 1, corner >> 1);
+        let at = seed ^ ((a + right) as u32) << 16 ^ (b + down) as u32;
+        let share = if right == 1 { u } else { 256 - u };
+        let part = (hash(at) & 255) as i32 * share;
+        sum += part * if down == 1 { v } else { 256 - v };
+    }
+    sum >> 16
 }
 
 impl Plan {
@@ -307,7 +315,15 @@ impl Plan {
             corners: [(0, 0); AREAS],
             wide: w * SLOT + 2 * EDGE,
             long: h * SLOT + 2 * EDGE,
+            levels: [0; LEVELS + 1],
         };
+        let mut at = plan.places_at(CITIES);
+        for level in 0..LEVELS {
+            plan.levels[level] = at;
+            let (wide, long) = plan.tiles(level);
+            at += (wide * long) as u32;
+        }
+        plan.levels[LEVELS] = at;
         let mut n = seed;
         let mut dice = |most: i32| {
             n = hash(n.wrapping_add(0x9E37_79B9));
@@ -465,12 +481,9 @@ impl Plan {
     }
 
     /// The first tile of `level`; of [`LEVELS`], the file's end.
-    pub fn level_at(&self, level: usize) -> u32 {
-        let before = (0..level).map(|l| {
-            let (w, h) = self.tiles(l);
-            (w * h) as u32
-        });
-        self.places_at(CITIES) + before.sum::<u32>()
+    #[inline(always)]
+    pub const fn level_at(&self, level: usize) -> u32 {
+        self.levels[level]
     }
 
     /// The sector of a tile, if there is one.

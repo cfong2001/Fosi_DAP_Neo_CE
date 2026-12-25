@@ -77,7 +77,8 @@ const fn turn(h: u32, v: u32) -> u32 {
     (h ^ v).wrapping_mul(0x0100_0193)
 }
 
-fn word(b: &[u8], at: usize) -> u32 {
+#[inline(always)]
+fn word(b: &[u8; 512], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
@@ -101,13 +102,19 @@ impl Head {
         if !disk.read(0, &mut b) || word(&b, 0) != MAGIC || word(&b, 4) != sum(&b) {
             return None;
         }
-        Some(Head {
+        let mut head = Head {
             stamp: word(&b, 8),
             songs: word(&b, 12),
-            quarters: core::array::from_fn(|i| half(&b, 16 + 2 * i)),
-            lists: core::array::from_fn(|i| word(&b, 32 + 4 * i)),
-            towers: core::array::from_fn(|i| b[80 + i]),
-        })
+            ..Head::default()
+        };
+        for (i, q) in head.quarters.iter_mut().enumerate() {
+            *q = half(&b, 16 + 2 * i);
+        }
+        for (i, l) in head.lists.iter_mut().enumerate() {
+            *l = word(&b, 32 + 4 * i);
+        }
+        head.towers.copy_from_slice(&b[80..80 + LISTS]);
+        Some(head)
     }
 
     pub fn write(&self, disk: &mut dyn Disk) -> bool {
@@ -221,6 +228,7 @@ pub fn tile(b: &[u8; 512]) -> [Lot; 256] {
     core::array::from_fn(|i| Lot::from_bits(half(b, 2 * i)))
 }
 
+#[inline(always)]
 fn put_tile(disk: &mut dyn Disk, sector: u32, lots: &[Lot; 256]) -> bool {
     let mut b = [0; 512];
     for (to, lot) in b.chunks_exact_mut(2).zip(lots) {

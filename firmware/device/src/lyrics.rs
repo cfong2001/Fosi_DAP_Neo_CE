@@ -25,8 +25,9 @@ use neo_ui::state::{LYRIC_BYTES, LYRIC_WINDOW, Lyrics as Shown};
 use crate::library;
 
 crate::overlay! {
-    /// Finding a track's lyrics and parsing them, once per track.
-    pub(crate) static OVERLAY: Table = "lyrics", Table { load };
+    /// Finding a track's lyrics and parsing them, once per track, and
+    /// reading the lines that come into view.
+    pub(crate) static OVERLAY: Table = "lyrics", Table { load, read };
 }
 
 /// A track's file, and where its tags' lyrics are in it.
@@ -34,6 +35,7 @@ type Tagged = (File, neo_tags::Lyrics);
 
 pub(crate) struct Table {
     load: fn(usize, Option<Tagged>, &mut [Line]) -> Option<Source>,
+    read: fn(&mut Lyrics, usize),
 }
 
 /// The longest path the sidecar's name is made in, with room for `.lrc`.
@@ -149,21 +151,9 @@ impl Lyrics {
         let lines = &table()[..source.parsed.len];
         let current = source.parsed.find(lines, elapsed_ms, duration_ms);
         let first = Shown::window(current);
-        let mut raw = [0u8; LINE_BYTES];
-        for (i, line) in lines.iter().enumerate().skip(first).take(LYRIC_WINDOW) {
-            let slot = i % LYRIC_WINDOW;
-            let key = (i + 1) as u16;
-            if self.keys[slot] == key {
-                continue;
-            }
-            let raw = &mut raw[..line.len()];
-            let got = read_at(&mut source.file, source.base + u64::from(line.at()), raw);
-            let out = &mut self.bytes[slot];
-            let base = out.as_ptr() as usize;
-            let text = decode(&raw[..got], source.parsed.encoding, out);
-            self.spans[slot] = ((text.as_ptr() as usize - base) as u8, text.len() as u8);
-            self.keys[slot] = key;
-            changed = true;
+        let lacks = |i: usize| usize::from(self.keys[i % LYRIC_WINDOW]) != i + 1;
+        if (first..lines.len().min(first + LYRIC_WINDOW)).any(lacks) {
+            changed |= OVERLAY.call(|t| (t.read)(self, first)).is_some();
         }
         changed
     }
@@ -216,6 +206,30 @@ fn read_at(file: &mut File, at: u64, buf: &mut [u8]) -> usize {
         volume.read(file, buf).ok()
     })
     .unwrap_or(0)
+}
+
+/// The overlay's other entry: reads the lines of the window from `first` on
+/// that are not there yet.
+fn read(lyrics: &mut Lyrics, first: usize) {
+    let Some(source) = &mut lyrics.source else {
+        return;
+    };
+    let lines = &table()[..source.parsed.len];
+    let mut raw = [0u8; LINE_BYTES];
+    for (i, line) in lines.iter().enumerate().skip(first).take(LYRIC_WINDOW) {
+        let slot = i % LYRIC_WINDOW;
+        let key = (i + 1) as u16;
+        if lyrics.keys[slot] == key {
+            continue;
+        }
+        let raw = &mut raw[..line.len()];
+        let got = read_at(&mut source.file, source.base + u64::from(line.at()), raw);
+        let out = &mut lyrics.bytes[slot];
+        let base = out.as_ptr() as usize;
+        let text = decode(&raw[..got], source.parsed.encoding, out);
+        lyrics.spans[slot] = ((text.as_ptr() as usize - base) as u8, text.len() as u8);
+        lyrics.keys[slot] = key;
+    }
 }
 
 /// The overlay's entry: the lyrics of the track at `position`, from its
