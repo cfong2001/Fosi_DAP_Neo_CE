@@ -9,7 +9,7 @@
 use core::fmt::Write;
 
 use crate::build::{Head, Place as Row, Quarter, Reader, place, rank};
-use crate::capital::Dials;
+use crate::capital::{ALL, Dials};
 use crate::fly::{Flight, View};
 use crate::maps::Maps;
 use crate::marks::{CAPITAL, COUNT, NAMES, room};
@@ -248,11 +248,12 @@ pub struct Town {
     showing: usize,
     signs: [(u8, i16, i16); AREAS],
     signed: usize,
-    // The capital: how it was drawn, whether something there still grows, and
-    // what turns.
+    // The capital: the settings it was drawn by, whether something there still
+    // grows, when it last did, and how many of its tiles are still to draw.
     pub(crate) dials: Dials,
     pub(crate) rising: bool,
     pub(crate) raised: u32,
+    pub(crate) left: u8,
 }
 
 /// The colour of the air at the horizon.
@@ -341,6 +342,7 @@ impl Town {
             dials: Dials::default(),
             rising: false,
             raised: now,
+            left: 0,
         }
     }
 
@@ -1004,6 +1006,9 @@ impl Town {
         let fast = went > (self.eye.y / 14 + 90) * ms.max(1) as i32 / 40;
         self.fast = if fast { 3 } else { self.fast.saturating_sub(1) };
         self.maps.aim(&self.plan, &self.eye, lots);
+        if core::mem::take(&mut self.maps.fresh) {
+            self.left = ALL;
+        }
         self.maps.read(disk, &self.plan, lots, buffer);
         self.lights(ms);
         self.line = (now.wrapping_sub(self.hop).min(1_800) * 256 / 1_800) as i32;
@@ -1590,7 +1595,7 @@ mod tests {
                     assert_eq!(row, &whole[tile as usize * COLS..][..COLS]);
                 }
             }
-            assert!(t.whole() && !t.rising);
+            assert!(t.whole() && !t.rising && t.left == 0);
             if let Some(dir) = &shots {
                 let mut out = b"P6 240 320 255\n".to_vec();
                 for p in &px {

@@ -148,7 +148,7 @@ Each thread pass, `Power::step` takes the first profile whose core 1 runs at `cl
 The costs are each codec's hardest test stream in `core1/harness/emu.py`, from 8 instructions a channel-sample for WAV to 920 for AAC; APE and DSD always take the top profile, since one stream can cost ten times another.
 So FLAC and MP3 at 44.1 kHz run at `FLOOR`, FLAC at 192 kHz at `MP3`, AAC at `AAC`.
 Between two streams the profile does not drop, and when nothing plays core 1 needs nothing.
-The thread takes `LOSSLESS` whatever the stream while the screen is in use: lit and playing, or lit with input in the last 2 s, and also while a cover decodes or the library builds, so frames, covers and builds run at the clocks the timing tests measure.
+The thread takes `LOSSLESS` whatever the stream while the screen is in use: lit and playing, lit with input in the last 2 s, or lit with the city on it, and also while a cover decodes or the library builds, so frames, covers and builds run at the clocks the timing tests measure.
 A lit screen with nothing playing and no input for 2 s drops to the floor; the next input moves back up before the frame it causes is drawn.
 
 A player that is paused or idle rests once its screen is dark and the panel asleep, unless USB is plugged in or the paused track runs above 48 kHz: both cores, the buses and the card clocks run from the 24 MHz crystal and the PLL is off (`clock::REST`).

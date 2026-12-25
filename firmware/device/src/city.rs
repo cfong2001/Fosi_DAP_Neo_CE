@@ -98,6 +98,11 @@ pub struct City {
 }
 
 impl City {
+    #[inline(always)]
+    pub fn shows(&self) -> bool {
+        self.stage != Stage::Off
+    }
+
     /// Makes it anew: the world is another one.
     pub fn again(&mut self) {
         *self = City::OFF;

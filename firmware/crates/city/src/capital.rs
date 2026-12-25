@@ -596,36 +596,52 @@ fn grow(was: Lot, to: Lot) -> Lot {
 
 /// How long a building takes for a floor.
 const FLOOR_MS: u32 = 40;
+/// Tiles a frame has time for on the map.
+const A_FRAME: u8 = 2;
 /// Tiles along the capital's slot.
 const WIDE: i32 = SLOT / TILE;
+/// And in all of it.
+pub(crate) const ALL: u8 = (WIDE * WIDE) as u8;
 
 impl Town {
     /// Whether [`Town::raise`] has something to do in this frame.
     #[inline(always)]
     pub fn rises(&self) -> bool {
-        self.maps.fresh || self.rising || (self.at == At::Room && self.area == CAPITAL)
+        self.within() || !self.maps.fresh && (self.rising || self.left > 0)
+    }
+
+    /// Whether one is at a setting.
+    #[inline(always)]
+    fn within(&self) -> bool {
+        self.at == At::Room && self.area == CAPITAL
     }
 
     /// Puts the capital as `dials` have it over the windows on the map, each
     /// building a floor nearer to what it should be than it was, and turns
-    /// what turns.
+    /// what turns. From outside, where a frame has little time left, it does a
+    /// few tiles in each, and none in one that read the card.
     #[inline(never)]
     pub fn raise(&mut self, dials: &Dials, lots: &mut [Lot], plate: &mut Plate) {
-        let due = self.rising && self.last.wrapping_sub(self.raised) >= FLOOR_MS;
-        let all = self.maps.fresh || due || self.dials != *dials;
-        self.dials = *dials;
-        if all {
+        let grown = self.left == 0 && self.last.wrapping_sub(self.raised) >= FLOOR_MS;
+        if self.maps.fresh || self.rising && grown || self.dials != *dials {
+            self.left = ALL;
             (self.maps.fresh, self.rising, self.raised) = (false, false, self.last);
         }
+        self.dials = *dials;
+        let from = ALL - self.left;
+        self.left = self
+            .left
+            .saturating_sub(if self.within() { ALL } else { A_FRAME });
+        let some = i32::from(from)..i32::from(ALL - self.left);
         let here = SITES[self.i.min(ROOMS - 1)];
-        for tile in 0..WIDE * WIDE {
+        for tile in 0..i32::from(ALL) {
             let (tx, tz) = (tile % WIDE * TILE, tile / WIDE * TILE);
             // Where only the site one is at moves, only that.
             let near = |v: i8, t: i32| {
                 let of = SLOT / 2 + i32::from(v) - t;
                 of > -HALF - 1 && of < TILE + HALF
             };
-            if all || (near(here.0, tx) && near(here.1, tz)) {
+            if some.contains(&tile) || self.within() && near(here.0, tx) && near(here.1, tz) {
                 self.tile((tx, tz), lots);
             }
         }

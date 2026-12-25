@@ -605,11 +605,11 @@ fn run(mut bus: Board) -> ! {
         }
         output::DARK.store(dark, Ordering::Relaxed);
         // The clocks for what comes, before the frame: the top profile
-        // while the screen is in use, a cover decodes or the library
-        // comes up, else the least the stream needs.
+        // while the screen is in use or shows the city, a cover decodes or
+        // the library comes up, else the least the stream needs.
         let playing = snap.transport == Transport::Playing;
         let busy = library::get().coming_up() || view.decoding() || usb.waiting();
-        let fast = !dark && (playing || idle_ms < power::FAST_MS) || busy;
+        let fast = !dark && (playing || view.moves() || idle_ms < power::FAST_MS) || busy;
         // The crystal alone while the player rests.
         let least = if fast {
             clock::PROFILES.len() - 1

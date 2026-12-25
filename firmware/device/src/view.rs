@@ -1137,6 +1137,15 @@ impl View {
         self.m.job.is_some()
     }
 
+    /// The city is on show: what it draws never rests.
+    #[inline(always)]
+    pub fn moves(&self) -> bool {
+        #[cfg(feature = "city")]
+        return self.m.city.shows();
+        #[cfg(not(feature = "city"))]
+        false
+    }
+
     /// A card went in or out: browse its root, forget what was counted.
     pub fn card_changed(&mut self) {
         self.forget_card();
