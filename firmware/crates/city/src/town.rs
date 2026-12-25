@@ -11,9 +11,9 @@ use core::fmt::Write;
 use crate::build::{Head, PLACES, Place as Row, Quarter, Reader, place, rank};
 use crate::fly::{Flight, View};
 use crate::maps::Maps;
+use crate::marks::{COUNT, NAMES, room};
 use crate::plan::{
-    ADDED, AREAS, ARTIST, CITIES, EQ, FAMILIES, GENRE, LISTS, Plan, ROOM, TEXT, TOWER, floors,
-    grown, tower,
+    ADDED, AREAS, ARTIST, CITIES, FAMILIES, GENRE, LISTS, Plan, ROOM, SLOT, floors, grown, tower,
 };
 use crate::plate::{BANDS, Eye, HUES, LOT, Lot, Shine, Spot, middle};
 use crate::{Disk, Rgb, WIDTH, sin};
@@ -48,6 +48,10 @@ impl Line {
 
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or("")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     pub fn put(&mut self, words: &str) {
@@ -90,9 +94,8 @@ pub enum Act {
     None,
     /// Out of the city.
     Home,
-    /// The library as text.
-    Texts,
-    Equaliser,
+    /// What is in a room of a landmark.
+    Room(u8, u8),
     /// The cover, the times and the modes of the song playing.
     Player,
     /// Pause, or go on.
@@ -115,6 +118,8 @@ pub enum At {
     Above,
     Artist,
     Song,
+    /// Before a room of a landmark.
+    Room,
     Playing,
 }
 
@@ -145,7 +150,7 @@ pub const COLOURS: [Rgb; HUES] = [
     [245, 90, 215],
     [240, 45, 80],
     [255, 140, 110],
-    [150, 160, 180],
+    [238, 240, 246],
 ];
 
 const MONTHS: [&str; 12] = [
@@ -185,6 +190,8 @@ pub struct Town {
     /// The song playing and the area it was played in, and its spot.
     playing: Option<(u16, usize)>,
     here: Option<Spot>,
+    /// The room one is before.
+    door: Option<Spot>,
     tall: i32,
     shuffled: bool,
     heard: [Spot; HEARD],
@@ -239,6 +246,12 @@ fn map_of(plan: &Plan, area: usize) -> View {
     View::map(middle_of(plan, area), wide)
 }
 
+/// [`room`], this part's copy.
+#[inline(never)]
+fn stand_in(mark: usize, n: usize) -> ((i32, i32), i32) {
+    room(mark, n)
+}
+
 impl Town {
     /// It is large: this writes it where the caller wants it, and has no
     /// second one on the stack.
@@ -261,6 +274,7 @@ impl Town {
             listed: 0,
             playing: None,
             here: None,
+            door: None,
             tall: 0,
             shuffled: false,
             heard: [(0, 0); HEARD],
@@ -310,8 +324,7 @@ impl Town {
                 GENRE => name.set(format_args!("Genres")),
                 ARTIST => name.set(format_args!("Artists")),
                 ADDED => name.set(format_args!("Added")),
-                _ if area - CITIES == TEXT => name.set(format_args!("Library")),
-                _ if area - CITIES == EQ => name.set(format_args!("Equaliser")),
+                _ if area >= CITIES + LISTS => name.put(NAMES[area - CITIES - LISTS]),
                 _ => {
                     name.len = 0;
                     world.name(area - CITIES, name);
@@ -417,6 +430,7 @@ impl Town {
                 let (first, end) = self.run;
                 self.i = first + round(self.i - first, end - first);
             }
+            At::Room => self.i = round(self.i, COUNT[self.mark()].into()),
             At::Playing => {
                 let _ = now;
                 return Act::Skip(n.signum() as i8);
@@ -438,8 +452,9 @@ impl Town {
                         self.q = self.quarter_of(at.into(), world);
                     }
                 }
-                Some(TEXT) => return Act::Texts,
-                Some(EQ) => return Act::Equaliser,
+                Some(LISTS..) => {
+                    (self.at, self.i) = (At::Room, 0);
+                }
                 Some(list) => {
                     self.listed = world.list(list, &mut self.list).min(ROOM);
                     if self.listed == 0 {
@@ -463,6 +478,7 @@ impl Town {
                     None => Act::Play(self.song),
                 };
             }
+            At::Room => return Act::Room(self.mark() as u8, self.i as u8),
             At::Playing => return Act::Toggle,
         }
         Act::None
@@ -471,7 +487,7 @@ impl Town {
     fn back(&mut self, world: &mut dyn World) -> Act {
         self.at = match self.at {
             At::Map => return Act::Home,
-            At::Above => At::Map,
+            At::Above | At::Room => At::Map,
             At::Artist => At::Above,
             At::Song if self.village().is_some() => At::Map,
             At::Song => At::Artist,
@@ -500,6 +516,16 @@ impl Town {
     fn bounds(&self) -> (usize, usize) {
         let q = &self.quarter;
         (q.first.into(), usize::from(q.first) + usize::from(q.count))
+    }
+
+    /// The landmark one is at.
+    pub fn mark(&self) -> usize {
+        self.area.saturating_sub(CITIES + LISTS)
+    }
+
+    /// The room of it.
+    pub fn room(&self) -> usize {
+        self.i
     }
 
     /// The neighborhood of a place in the order.
@@ -655,6 +681,7 @@ impl Town {
                 self.row(self.i, &mut read, world).map_or(0, |r| r.song)
             };
         }
+        let rooms = usize::from(COUNT[self.mark()]);
         let [a, b, c] = &mut self.words;
         match self.at {
             At::Map => {
@@ -662,8 +689,10 @@ impl Town {
                 let n = self.plan.songs as usize;
                 match self.area.checked_sub(CITIES) {
                     None => b.set(format_args!("{n} song{}", s(n))),
-                    Some(TEXT) => b.set(format_args!("Lists, folders and search")),
-                    Some(EQ) => b.set(format_args!("How it sounds")),
+                    Some(LISTS..) => {
+                        let n = rooms;
+                        b.set(format_args!("{n} room{}", s(n)));
+                    }
                     Some(list) => match usize::from(self.head.towers[list]) {
                         0 => b.set(format_args!("No songs yet")),
                         n => b.set(format_args!("A {} of {n} song{}", grown(n).0, s(n))),
@@ -700,6 +729,10 @@ impl Town {
                     None => world.text(self.song, Text::Album, c),
                 }
             }
+            At::Room => {
+                let n = rooms;
+                c.set(format_args!("{} of {n}", self.i + 1));
+            }
             At::Playing => {
                 if let Some((song, _)) = self.playing {
                     world.text(song, Text::Title, a);
@@ -707,7 +740,8 @@ impl Town {
                 }
             }
         }
-        if a.len == 0 {
+        // The caller says what is in a room.
+        if a.len == 0 && self.at != At::Room {
             a.set(format_args!("Unknown"));
         }
     }
@@ -819,6 +853,7 @@ impl Town {
             self.wave[0] = self.levels;
         }
         let (view, target) = self.view();
+        self.door = target.map(|t| t.0).filter(|_| self.at == At::Room);
         let circle = matches!(self.at, At::Artist | At::Song | At::Playing);
         // High up the buildings are drawn taller, or the map would be flat;
         // at first they rise.
@@ -884,6 +919,11 @@ impl Town {
                 }
                 None => one(lot_of(&self.plan, self.area, self.i as i32), 5),
             },
+            At::Room => {
+                let (x, z) = self.plan.slot(self.area - CITIES);
+                let ((dx, dz), tall) = stand_in(self.mark(), self.i);
+                one(((x + dx) as i16, (z + dz) as i16), tall)
+            }
             At::Playing => match self.here {
                 Some(spot) => one(spot, self.tall),
                 None => (self.map(), None),
@@ -962,6 +1002,11 @@ impl Town {
                     beam(spot, if on { 200 } else { 50 });
                 }
             }
+            At::Room => {
+                if let Some(spot) = self.door {
+                    beam(spot, 200);
+                }
+            }
             At::Song | At::Above | At::Artist => {}
             At::Playing => {
                 for &(spot, strong) in &self.beams[..self.beaming] {
@@ -983,8 +1028,13 @@ impl Town {
             // Brighter from high up, where it is the map.
             moon: (self.eye.y / 500).clamp(200, 240),
             air: self.air,
-            now: self.here,
-            levels: &self.levels,
+            now: self.door.or(self.here),
+            // A room's windows are all lit.
+            levels: if self.door.is_some() {
+                &[255; BANDS]
+            } else {
+                &self.levels
+            },
             heard: &self.heard[..self.hearing],
             wave: &self.wave,
             beams: &self.shown[..self.showing],
@@ -1023,7 +1073,7 @@ fn middle_of(plan: &Plan, area: usize) -> Spot {
     let ((x, z), (dx, dz)) = if area < CITIES {
         (plan.corner(area), (plan.city / 2, plan.city / 2))
     } else {
-        (plan.slot(area - CITIES), TOWER)
+        (plan.slot(area - CITIES), (SLOT / 2, SLOT / 2))
     };
     ((x + dx) as i16, (z + dz) as i16)
 }
@@ -1122,9 +1172,15 @@ mod tests {
         t.key(Key::Back, 0, &mut w);
         t.key(Key::Back, 0, &mut w);
         t.key(Key::Turn(1), 0, &mut w);
-        assert_eq!(t.key(Key::Ok, 0, &mut w), Act::Texts);
+        assert_eq!(t.key(Key::Ok, 0, &mut w), Act::None);
+        assert_eq!(t.words[2].as_str(), "1 of 4");
+        assert_eq!(t.key(Key::Ok, 0, &mut w), Act::Room(0, 0));
+        t.key(Key::Turn(-1), 0, &mut w);
+        assert_eq!(t.key(Key::Ok, 0, &mut w), Act::Room(0, 3));
+        t.key(Key::Back, 0, &mut w);
         t.key(Key::Turn(1), 0, &mut w);
-        assert_eq!(t.key(Key::Ok, 0, &mut w), Act::Equaliser);
+        t.key(Key::Ok, 0, &mut w);
+        assert_eq!(t.key(Key::Ok, 0, &mut w), Act::Room(1, 0));
     }
 
     #[test]
@@ -1183,6 +1239,15 @@ mod tests {
             std::fs::write(std::format!("{dir}/map.ppm"), out).unwrap();
         }
         let mut now = 0;
+        // All the landmarks, room by room, or one of each kind of place.
+        let marks: Vec<Option<Key>> = (0..crate::marks::LANDMARKS)
+            .flat_map(|m| {
+                let there = Key::Turn(if m == 0 { -5 } else { 1 });
+                let rooms = (1..COUNT[m]).map(|_| Key::Turn(1));
+                [there, Key::Ok].into_iter().chain(rooms).chain([Key::Back])
+            })
+            .map(Some)
+            .collect();
         let keys = [
             None,
             Some(Key::Ok),
@@ -1198,6 +1263,10 @@ mod tests {
             Some(Key::Ok),
             Some(Key::Ok),
         ];
+        let keys = match std::env::var("CITY_MARKS") {
+            Ok(_) => marks,
+            Err(_) => keys.to_vec(),
+        };
         for (shot, key) in keys.into_iter().enumerate() {
             match key.map(|k| t.key(k, now, &mut w)) {
                 Some(Act::Play(song)) => t.follow(song, Some(77), now, &mut w),

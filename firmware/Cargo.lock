@@ -73,6 +73,7 @@ dependencies = [
  "neo-city",
  "neo-ui",
  "neo-ui-assets",
+ "neo-ui-sim",
 ]
 
 [[package]]
