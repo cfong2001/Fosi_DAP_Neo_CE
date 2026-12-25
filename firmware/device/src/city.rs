@@ -82,6 +82,8 @@ pub struct City {
     song: Option<(usize, usize)>,
     /// One was among its streets when it was last left.
     within: bool,
+    /// The song that was played, and the next city it grows in.
+    grows: Option<(usize, usize)>,
     told: u32,
 }
 
@@ -90,6 +92,7 @@ impl City {
         stage: Stage::Off,
         song: None,
         within: false,
+        grows: None,
         told: 0,
     };
 
@@ -288,7 +291,7 @@ crate::overlay! {
 struct LandTable {
     open: fn(u32) -> Stage,
     build: fn(u32) -> Stage,
-    touch: fn(usize, bool),
+    touch: fn(usize, usize, bool),
 }
 
 crate::overlay! {
@@ -526,26 +529,25 @@ fn key(key: Key, now: u32) -> Act {
     }
 }
 
-/// `song` was played: its building grows in each of the cities. `shown` is
-/// whether the city is on show.
+/// `song` was played: its building grows in city `order`. `shown` is whether
+/// the city is on show; then its town has the plan, whose coast takes 8 ms to
+/// make, and the head was looked at.
 #[inline(never)]
-fn touch(song: usize, shown: bool) {
+fn touch(song: usize, order: usize, shown: bool) {
     // No list is asked for: COVER may be another's.
     let Some(mut lib) = Lib::new(None) else {
         return;
     };
-    if read_head(&mut lib).is_none() {
-        return;
-    }
-    let plan = plan_of(&lib);
-    for order in 0..CITIES {
-        let lot = build::touch(&mut lib, &plan, order, song, true);
-        if let Some((spot, _)) = lot.filter(|_| shown) {
-            // SAFETY: the city shows, in `Stage::Town`.
-            if let What::Town(town) = unsafe { parts().1.what.assume_init_mut() } {
-                town.changed_at(spot);
-            }
+    if shown {
+        // SAFETY: the city shows, in `Stage::Town`.
+        if let What::Town(town) = unsafe { parts().1.what.assume_init_mut() }
+            && let Some((spot, _)) = build::touch(&mut lib, &town.plan, order, song, true)
+        {
+            town.changed_at(spot);
         }
+    } else if read_head(&mut lib).is_some() {
+        let plan = plan_of(&lib);
+        build::touch(&mut lib, &plan, order, song, true);
     }
 }
 
@@ -798,6 +800,7 @@ impl View {
         let on = self.ui.city() && !self.ui.locked();
         let city = &mut self.m.city;
         if !on {
+            while grow(city, false) {}
             if city.stage == Stage::Town {
                 // SAFETY: the stage says a town is there.
                 let what = unsafe { parts().1.what.assume_init_ref() };
@@ -837,7 +840,10 @@ impl View {
         let stage = city.stage;
         let done = match stage {
             Stage::Town if new => TOWN.call(|t| (t.follow)(city, now)),
-            Stage::Town => Some(()),
+            Stage::Town => {
+                grow(city, true);
+                Some(())
+            }
             Stage::Enter => TOWN.call(|t| (t.enter)(city, now)),
             Stage::Land => LAND.call(|t| city.stage = (t.build)(now)),
             Stage::Build => MAP.call(|t| city.stage = (t.build)(now)),
@@ -902,9 +908,23 @@ impl View {
 
     /// `song` was played to where it counts.
     pub(super) fn city_played(&mut self, song: usize) {
-        let shown = self.m.city.stage == Stage::Town;
-        LAND.call(|t| (t.touch)(song, shown));
+        let city = &mut self.m.city;
+        // While the city shows, one of the three a pass, or a frame would
+        // take as long as three.
+        while grow(city, false) {}
+        city.grows = Some((song, 0));
+        while city.stage != Stage::Town && grow(city, false) {}
     }
+}
+
+/// The song that was played grows in the next city, if there is one.
+fn grow(city: &mut City, shown: bool) -> bool {
+    let Some((song, order)) = city.grows else {
+        return false;
+    };
+    LAND.call(|t| (t.touch)(song, order, shown));
+    city.grows = (order + 1 < CITIES).then_some((song, order + 1));
+    true
 }
 
 /// A frame of the city, if one is due while it is built. False when its
