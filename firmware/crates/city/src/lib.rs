@@ -9,6 +9,7 @@
 
 #![no_std]
 
+pub mod land;
 mod ride;
 
 pub use ride::{FLOOR_ROWS, Ride, Scene, floors_for, height_of, row_of_floor};
@@ -531,8 +532,13 @@ impl Wall {
 impl Sky {
     /// Row `y`'s colour in the four columns of an ordered dither.
     fn row(&self, y: i32) -> [u16; 4] {
+        self.over(y, HORIZON)
+    }
+
+    /// The same with the horizon elsewhere.
+    fn over(&self, y: i32, horizon: i32) -> [u16; 4] {
         const D: [[u32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-        let t = (y * 256 / HORIZON).clamp(0, 256) as u32;
+        let t = (y * 256 / horizon).clamp(0, 256) as u32;
         // Most of the low colour is near the horizon.
         let t = t * t >> 8;
         let line = D[(y & 3) as usize];
