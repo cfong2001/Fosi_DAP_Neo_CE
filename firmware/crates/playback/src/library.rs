@@ -29,8 +29,9 @@
 //!   the marks (`crate::marks`), at the byte offset and of the length the
 //!   header gives ([`Index::marks`]). The index does not read or write
 //!   them: the device does, in place;
-//! - after that, when the build reserved it ([`Builder::with_cache`]),
-//!   the cover cache's region, at the byte offset and of the length the
+//! - after that and the albums' small covers ([`Builder::with_tiles`]),
+//!   when the build reserved it ([`Builder::with_cache`]), the cover
+//!   cache's region, at the byte offset and of the length the
 //!   header gives ([`Index::cache`]). The index does not read or write it:
 //!   the device keeps decoded covers there (`neo_cover::cache`), in place,
 //!   never changing the file's clusters or its size.
@@ -225,7 +226,17 @@ struct Head {
 }
 
 /// Header words in use.
+#[cfg(not(feature = "map"))]
 const WORDS: usize = 23;
+#[cfg(feature = "map")]
+const WORDS: usize = 24;
+/// The last of them: the small covers' region ends with the city's map.
+#[cfg(feature = "map")]
+const MAPPED: u32 = u32::from_le_bytes(*b"MAP1");
+/// Bytes of the map (`neo_city::plan`): room for that of the most tracks an
+/// index holds, about 5 MB.
+#[cfg(feature = "map")]
+pub const MAP_BYTES: u64 = 512 * 26_300;
 
 impl Head {
     fn lists_at(&self) -> usize {
@@ -267,6 +278,8 @@ impl Head {
             self.catalog[1] as u32,
             self.tiles[0] as u32,
             self.tiles[1] as u32,
+            #[cfg(feature = "map")]
+            MAPPED,
         ]
     }
 }
@@ -539,7 +552,7 @@ impl<'a> Index<'a> {
 
     /// Where the file ends with its regions; `None` with none.
     pub fn regions_end(&self) -> Option<u64> {
-        let regions = [self.h.catalog, self.h.marks, self.h.cache, self.h.tiles];
+        let regions = [self.h.catalog, self.h.marks, self.h.tiles, self.h.cache];
         let last = regions.iter().rev().find(|r| r[1] > 0)?;
         Some(last[0] + last[1])
     }
@@ -547,7 +560,17 @@ impl<'a> Index<'a> {
     /// The region of the albums' small covers (`neo_cover::thumb`), which
     /// the device reads and writes as it does the cover cache's.
     pub fn tiles(&self) -> Option<(u64, u64)> {
-        (self.h.tiles[1] > 0).then_some((self.h.tiles[0], self.h.tiles[1]))
+        let len = self.h.tiles[1];
+        #[cfg(feature = "map")]
+        let len = len.saturating_sub(MAP_BYTES);
+        (len > 0).then_some((self.h.tiles[0], len))
+    }
+
+    /// The city's map, which follows them.
+    #[cfg(feature = "map")]
+    pub fn map(&self) -> Option<u64> {
+        let [at, len] = self.h.tiles;
+        len.checked_sub(MAP_BYTES).map(|within| at + within)
     }
 
     /// The catalog's region (`crate::catalog`).
@@ -561,10 +584,10 @@ impl<'a> Index<'a> {
     }
 
     /// Gives up the last region the index has, for a file that could not
-    /// take it: the small covers, the cover cache, the marks, the catalog.
+    /// take it: the cover cache, the small covers, the marks, the catalog.
     pub fn drop_last(&mut self) {
         let h = &mut self.h;
-        for r in [&mut h.tiles, &mut h.cache, &mut h.marks, &mut h.catalog] {
+        for r in [&mut h.cache, &mut h.tiles, &mut h.marks, &mut h.catalog] {
             if r[1] > 0 {
                 *r = [0, 0];
                 return;
@@ -589,6 +612,18 @@ impl<'a> Index<'a> {
             .then(|| u32::from_le_bytes(w))
     }
 
+    /// The same with the day it was put on the card, a FAT date.
+    #[cfg(feature = "map")]
+    pub fn stamp(&self, card: &mut dyn Card, position: usize) -> Option<(u32, u16)> {
+        let mut w = [0u8; 6];
+        (position < self.tracks() && card.read(self.stamps_at(position) + 4, &mut w)).then(|| {
+            (
+                u32::from_le_bytes([w[0], w[1], w[2], w[3]]),
+                u16::from_le_bytes([w[4], w[5]]),
+            )
+        })
+    }
+
     /// The index, and the arena past its play order, which no one uses
     /// between two calls.
     pub fn with_spare(&mut self) -> (Index<'_>, &mut [u16]) {
@@ -603,6 +638,16 @@ impl<'a> Index<'a> {
         for &p in list {
             self.push_order(usize::from(p));
         }
+    }
+
+    /// The play order: what `fill` puts at the start of the arena past the
+    /// index, and how much that is; none leaves none. The rest of what it
+    /// gets is scratch.
+    pub fn set_order_with(&mut self, fill: impl FnOnce(&mut [u16]) -> Option<usize>) -> bool {
+        self.order = 0;
+        let songs = fill(self.with_spare().1);
+        self.order = songs.unwrap_or(0);
+        songs.is_some()
     }
 
     /// The play order: every song by its title, as `catalog` lists them.
@@ -1103,6 +1148,11 @@ impl<'a> Index<'a> {
         {
             return None;
         }
+        // Another interface's build left no room for the map.
+        #[cfg(feature = "map")]
+        if w(23) != MAPPED {
+            return None;
+        }
         // Kept only when the whole region lies in the file, past the heap's
         // start, on a sector: else the file has none.
         let region = |at: u32, len: u32| {
@@ -1571,8 +1621,11 @@ pub struct Builder {
     /// bit each; `None` before the first of the folder.
     seen: Option<[u32; 4]>,
     top: usize,
-    /// Bytes of cover cache to reserve after the heap, and of marks.
-    cache: u64,
+    /// Bytes to reserve for the cover cache for so many albums on a card
+    /// with `free` MiB free.
+    cache: fn(usize, u32) -> u64,
+    free: u32,
+    /// Bytes of marks to reserve after the heap.
     marks: u64,
     /// Bytes to reserve for the small covers of so many albums.
     tiles: fn(usize) -> u64,
@@ -1625,17 +1678,19 @@ impl Builder {
             last_name: (0, 0),
             seen: None,
             top: len,
-            cache: 0,
+            cache: |_, _| 0,
+            free: 0,
             marks: 0,
             tiles: |_| 0,
         }
     }
 
-    /// Reserves `bytes` after the marks for the cover cache: the header
-    /// says where, and the caller makes the file that long
-    /// ([`Index::cache`]). Call before the first step.
-    pub fn with_cache(mut self, bytes: u64) -> Self {
-        self.cache = bytes;
+    /// Reserves what `bytes` says the cover cache for the albums found
+    /// takes on a card with `free` MiB free, last: the header says where,
+    /// and the caller makes the file that long ([`Index::cache`]). Call
+    /// before the first step.
+    pub fn with_cache(mut self, free: u32, bytes: fn(usize, u32) -> u64) -> Self {
+        (self.free, self.cache) = (free, bytes);
         self
     }
 
@@ -1646,7 +1701,7 @@ impl Builder {
     }
 
     /// Reserves what `bytes` says the small covers of the albums found
-    /// take, last, as for the cache.
+    /// take, before the cache's room.
     pub fn with_tiles(mut self, bytes: fn(usize) -> u64) -> Self {
         self.tiles = bytes;
         self
@@ -2137,9 +2192,10 @@ impl Builder {
             0
         };
         let h = &mut index.h;
-        let regions = [&mut h.catalog, &mut h.marks, &mut h.cache, &mut h.tiles];
+        let regions = [&mut h.catalog, &mut h.marks, &mut h.tiles, &mut h.cache];
         let tiles = (self.tiles)(self.album_count);
-        let sizes = [catalog, self.marks, self.cache, tiles];
+        let cache = (self.cache)(self.album_count, self.free);
+        let sizes = [catalog, self.marks, tiles, cache];
         for (region, len) in regions.into_iter().zip(sizes) {
             if at + len <= u64::from(u32::MAX) {
                 *region = [at, len];
@@ -2170,8 +2226,14 @@ pub fn marks_in(head: &[u8; HEAD_BYTES]) -> Option<(u64, u64)> {
 /// Where the small covers are in it, and their bytes, the same way.
 pub fn tiles_in(head: &[u8; HEAD_BYTES]) -> Option<(u64, u64)> {
     let w = |i: usize| word_of(head, i);
-    (w(0) == MAGIC && (6..=VERSION).contains(&w(1)) && w(22) > 0)
-        .then(|| (w(21).into(), w(22).into()))
+    let len = u64::from(w(22));
+    #[cfg(feature = "map")]
+    let len = if w(23) == MAPPED {
+        len.saturating_sub(MAP_BYTES)
+    } else {
+        len
+    };
+    (w(0) == MAGIC && (6..=VERSION).contains(&w(1)) && len > 0).then(|| (w(21).into(), len))
 }
 
 /// Bytes of an index file [`marks_in`] and [`tiles_in`] look at.

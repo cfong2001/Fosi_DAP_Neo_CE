@@ -21,7 +21,7 @@ six things.
    record describes a valid CE core-1 image (header magic, ABI version,
    length and CRC-32, core1/ABI.md) at CE_CODE_LOAD with no data or .bss,
    stored inside stock's decoder run, with no overlap and zeros between
-   them (tools/core1_programs.py). Core 0 checks the same header again
+   them but for overlays of rule 6 (tools/core1_programs.py). Core 0 checks the same header again
    before it loads a program.
 5. Module 61, stock's voice-recorder overlay, is either stock, or its code
    bytes hold the interface's asset blob (magic NEOUIA01, version, length
@@ -34,7 +34,7 @@ six things.
    and no larger than the window, and the CRC-32 of the module 0 code in
    this image, the one the overlays were linked with) from their first
    byte, then zeros; an overlay that does not fit is after module 61's
-   asset blob. Its record and data stay stock. Neither module 1 nor
+   asset blob or after the core-1 programs. Its record and data stay stock. Neither module 1 nor
    module 8 loads or reads module 39 (tools/overlays.py); module 0 checks
    each overlay's CRC-32 again before it runs it.
 
@@ -159,15 +159,16 @@ def gate(candidate, template):
         raise Refused(f'package check: {e}') from e
     t, c = Image(template), Image(candidate)
     try:
-        decoders = core1_programs.check_packed(t, c)
-    except core1_programs.Bad as e:
-        raise Refused(f'core-1 modules: {e}') from e
-    try:
         linked = overlays.check_packed(t, c)
     except overlays.Bad as e:
         raise Refused(f'overlays: {e}') from e
+    far = linked['far'] if linked != 'stock' else ()
     try:
-        assets = ui_assets.check_packed(t, c, linked['far'] if linked != 'stock' else ())
+        decoders = core1_programs.check_packed(t, c, far)
+    except core1_programs.Bad as e:
+        raise Refused(f'core-1 modules: {e}') from e
+    try:
+        assets = ui_assets.check_packed(t, c, far)
     except ui_assets.Bad as e:
         raise Refused(f'interface assets: {e}') from e
     spans = allowed_spans(template, candidate, decoders != 'stock', assets != 'stock',

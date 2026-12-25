@@ -807,7 +807,7 @@ pub struct Settings {
     /// Focus mode and the lock screen show the sound's spectrum.
     pub visualizer: bool,
     /// Power has been tapped into a mode, so no line says what it does.
-    pub taught: bool,
+    pub taught: u8,
 }
 
 /// Points on the EQ graph (`neo_eq::response::GRAPH`): 61 about a sixth
@@ -961,6 +961,12 @@ impl Tag {
 /// What the interface asks the firmware to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// Another world for the city.
+    #[cfg(feature = "city")]
+    NewWorld,
+    /// A key pressed in the city.
+    #[cfg(feature = "city")]
+    City(neo_city::town::Key),
     /// Open or play `library.entries[index]`.
     OpenEntry(usize),
     /// Show the parent of the browsed folder.
@@ -1015,7 +1021,7 @@ pub enum Command {
     SetFocus(bool),
     SetMotion(bool),
     /// Power has been tapped into a mode: keep it.
-    Taught,
+    Taught(u8),
     SetVisualizer(bool),
     /// Switch off after this many minutes, or never with 0.
     SetSleep(u16),

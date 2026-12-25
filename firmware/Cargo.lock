@@ -59,6 +59,23 @@ name = "neo-bt"
 version = "0.0.0"
 
 [[package]]
+name = "neo-city"
+version = "0.0.0"
+dependencies = [
+ "neo-plate",
+]
+
+[[package]]
+name = "neo-city-web"
+version = "0.0.0"
+dependencies = [
+ "neo-city",
+ "neo-ui",
+ "neo-ui-assets",
+ "neo-ui-sim",
+]
+
+[[package]]
 name = "neo-core"
 version = "0.0.0"
 
@@ -82,6 +99,7 @@ name = "neo-device"
 version = "0.0.0"
 dependencies = [
  "neo-bt",
+ "neo-city",
  "neo-core",
  "neo-cover",
  "neo-eq",
@@ -122,11 +140,22 @@ name = "neo-hal-regs"
 version = "0.0.0"
 
 [[package]]
+name = "neo-hand"
+version = "0.0.0"
+dependencies = [
+ "neo-plate",
+]
+
+[[package]]
 name = "neo-link"
 version = "0.0.0"
 
 [[package]]
 name = "neo-lyrics"
+version = "0.0.0"
+
+[[package]]
+name = "neo-plate"
 version = "0.0.0"
 
 [[package]]
@@ -165,6 +194,7 @@ version = "0.0.0"
 name = "neo-ui"
 version = "0.0.0"
 dependencies = [
+ "neo-city",
  "neo-core",
  "neo-eq",
  "neo-playlist",

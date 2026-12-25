@@ -173,7 +173,7 @@ fn build_with<'a>(
     let census = census(volume);
     let mut index = Index::new(arena);
     let mut builder = Builder::new(volume, &census.counts(), &mut index)
-        .with_cache(cache)
+        .with_cache(cache as u32, |_, bytes| bytes.into())
         .with_marks(marks);
     let mut file = Mem::default();
     let mut tags = Tags::default();

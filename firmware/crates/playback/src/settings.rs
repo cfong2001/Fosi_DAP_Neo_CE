@@ -270,9 +270,15 @@ pub struct Look {
     /// `visualizer off`: no spectrum in focus mode and on the lock screen;
     /// on by default.
     pub visualizer: bool,
-    /// `taught on`: Power has been tapped into a mode, so the screen no
-    /// longer says what it does; off where the file does not say.
-    pub taught: bool,
+    /// What the screen need not say any more. `taught on` (1): Power has
+    /// been tapped into a mode. `taught words` (2): Find has also shown a
+    /// song's words. `off` (0) where the file does not say.
+    pub taught: u8,
+    /// `world N`: the number the city's world is made from, 0 for the one
+    /// the card was formatted with; `warmth N` and `rain N`, -100 to 100,
+    /// choose what its land is.
+    #[cfg(feature = "map")]
+    pub world: (u32, i8, i8),
 }
 
 impl Default for Look {
@@ -294,7 +300,9 @@ impl Default for Look {
             clock_24h: true,
             motion: true,
             visualizer: true,
-            taught: false,
+            taught: 0,
+            #[cfg(feature = "map")]
+            world: (0, 0, 0),
         }
     }
 }
@@ -356,7 +364,8 @@ impl Settings {
             Ok(t) => t,
             Err(e) => core::str::from_utf8(&text[..e.valid_up_to()]).unwrap_or(""),
         };
-        let mut lines = text.lines().map(str::trim);
+        // Not `lines`, whose code is larger: `trim` takes the `\r`.
+        let mut lines = text.split('\n').map(str::trim);
         let version = lines
             .next()
             .and_then(|l| l.strip_prefix(MAGIC))
@@ -462,7 +471,18 @@ impl Settings {
                 "motion" => s.look.motion = on_off(value).unwrap_or(s.look.motion),
                 "visualizer" => s.look.visualizer = on_off(value).unwrap_or(s.look.visualizer),
                 "lyrics" => s.look.lyrics = on_off(value).unwrap_or(s.look.lyrics),
-                "taught" => s.look.taught = on_off(value).unwrap_or(s.look.taught),
+                #[cfg(feature = "map")]
+                "world" => s.look.world.0 = int::<u32>(value).unwrap_or(0),
+                #[cfg(feature = "map")]
+                "warmth" => s.look.world.1 = percent(value),
+                #[cfg(feature = "map")]
+                "rain" => s.look.world.2 = percent(value),
+                "taught" => {
+                    s.look.taught = match value {
+                        "words" => 2,
+                        v => on_off(v).map_or(s.look.taught, u8::from),
+                    }
+                }
                 "dac-filter" => {
                     if let Some(f) = int::<u8>(value).filter(|&f| f < 5) {
                         s.look.dac_filter = f;
@@ -611,7 +631,10 @@ impl Settings {
             ("lyrics", Value::Text(on(l.lyrics))),
             ("motion", Value::Text(on(l.motion))),
             ("visualizer", Value::Text(on(l.visualizer))),
-            ("taught", Value::Text(on(l.taught))),
+            (
+                "taught",
+                Value::Text(["off", "on", "words"][usize::from(l.taught.min(2))]),
+            ),
             ("dac-filter", Value::Number(l.dac_filter.into())),
             (
                 "dac-gain",
@@ -632,6 +655,14 @@ impl Settings {
         ];
         for (key, value) in lines {
             w.line(key, value);
+        }
+        #[cfg(feature = "map")]
+        for (key, n) in [
+            ("world", l.world.0.into()),
+            ("warmth", l.world.1.into()),
+            ("rain", l.world.2.into()),
+        ] {
+            w.line(key, Value::Number(n));
         }
         w.line("bluetooth", Value::Text(on(l.bluetooth)));
         w.line(
@@ -675,6 +706,12 @@ impl Settings {
 
 /// A whole number that fits a `T`: one parser for them all, where the core
 /// library's is code again for each. The digits wrap at 64 bits.
+/// -100 to 100; past them, the nearest.
+#[cfg(feature = "map")]
+fn percent(text: &str) -> i8 {
+    int::<i64>(text).unwrap_or(0).clamp(-100, 100) as i8
+}
+
 fn int<T: TryFrom<i64>>(text: &str) -> Option<T> {
     fn digits(text: &str) -> Option<i64> {
         let (minus, digits) = match text.strip_prefix('-') {

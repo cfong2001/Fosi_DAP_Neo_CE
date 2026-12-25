@@ -1,0 +1,864 @@
+//! The whole library as one city, a building for each song: thousands of low
+//! blocks on a dark plate, in the colour of their neighborhood, and the
+//! songs already heard alight among them.
+//!
+//! A lot is 16 bits. For each of the screen's 240 columns a ray goes out over
+//! the plan from lot to lot, and what it meets is painted from the bottom of
+//! the screen up: ground, a wall, its roof, and whatever stands taller
+//! behind. The screen is drawn in tiles a few columns wide and as high as it
+//! is: a column is walked once, nothing of it is held, and no tile needs
+//! another, so they can be drawn in any order and by either core.
+
+use crate::column::column;
+use crate::sky::Sky;
+use crate::{
+    Angle, COLS, FOCAL, HEIGHT, Rgb, WIDTH, Wide, add, add_two, cos, faint, mix, pack, sin, spread,
+};
+
+/// A lot's side, in 1,024ths of a lot.
+pub const LOT: i32 = 1_024;
+/// A floor's height, and a window's width with its wall.
+pub(crate) const FLOOR: i32 = 150;
+pub(crate) const PANE: i32 = 146;
+/// How high the loudest sound lifts a house.
+pub(crate) const BAR: i32 = 2 * LOT;
+/// Shades of haze.
+pub(crate) const HAZE: usize = 16;
+/// From here on a block of 2 by 2 lots is drawn as one: 50 lots off.
+pub(crate) const FAR: i32 = 50 * LOT * 256 / FOCAL;
+/// Neighborhoods have one of 16 colours.
+pub const HUES: usize = 16;
+
+/// What stands on a lot: a building with its floors, its neighborhood's
+/// colour, whether it is alight, and its shape from the seed of its sound.
+/// Without floors it is ground, water, a road, or land with its height in
+/// place of the seed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct Lot(u16);
+
+impl Lot {
+    pub const GROUND: Lot = Lot(0);
+    pub const WATER: Lot = Lot(1 << 5);
+    const ALIGHT: u16 = 1 << 9;
+    /// The most floors, and the highest land.
+    pub const MOST: i32 = 31;
+    pub const PEAK: i32 = 27;
+    /// What lies between the cities.
+    pub const SHALLOW: u8 = 2;
+    pub const SAND: u8 = 3;
+    pub const GRASS: u8 = 4;
+    pub const WOOD: u8 = 5;
+    pub const ROCK: u8 = 6;
+    pub const SNOW: u8 = 7;
+    pub const SAVANNA: u8 = 16;
+    pub const AUTUMN: u8 = 17;
+    pub const BLOSSOM: u8 = 18;
+    pub const CLAY: u8 = 19;
+    pub const DUNE: u8 = 20;
+    pub const CACTUS: u8 = 21;
+    pub const ICE: u8 = 22;
+    pub const PINE: u8 = 23;
+    pub const MOSS: u8 = 24;
+    pub const FLOWER: u8 = 25;
+    pub const JUNGLE: u8 = 26;
+    pub const ASH: u8 = 27;
+    /// These two glow.
+    pub const LAVA: u8 = 28;
+    pub const CRYSTAL: u8 = 29;
+    pub const FIELD: u8 = 30;
+    pub const WHEAT: u8 = 31;
+    /// With more it is a tower, and fills its lot.
+    pub(crate) const LOW: i32 = 8;
+
+    pub const fn new(hue: u8, floors: i32, seed: u8) -> Lot {
+        let floors = if floors < 1 {
+            1
+        } else if floors > Self::MOST {
+            Self::MOST
+        } else {
+            floors
+        };
+        Lot((seed as u16) << 10 | (hue as u16 & 15) << 5 | floors as u16)
+    }
+
+    /// The same building in another colour, and as high as `floors`.
+    pub const fn with(self, hue: usize, floors: i32) -> Lot {
+        Lot(Self::new(hue as u8, floors, (self.0 >> 10) as u8).0 | self.0 & Self::ALIGHT)
+    }
+
+    /// As the map's file has it.
+    pub const fn from_bits(bits: u16) -> Lot {
+        Lot(bits)
+    }
+
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// A road along x or z, its lights running on through the phases 0 to 7.
+    pub const fn road(along_x: bool, phase: i32) -> Lot {
+        Lot((along_x as u16) << 10 | (8 | phase as u16 & 7) << 5)
+    }
+
+    /// Land of a kind, `up` floors high.
+    pub const fn land(kind: u8, up: i32) -> Lot {
+        let bits = (kind as u16 & 15) << 5 | (kind as u16 >> 4) << 9;
+        Lot((up as u16) << 10 | bits)
+    }
+
+    #[inline(always)]
+    pub(crate) const fn is_land(self) -> bool {
+        self.0 & 31 == 0 && matches!(self.kind(), 2..=7 | 16..)
+    }
+
+    pub const fn is_road(self) -> bool {
+        self.0 & 31 == 0 && matches!(self.kind(), 8..=15)
+    }
+
+    /// Which kind of land.
+    #[inline(always)]
+    pub const fn kind(self) -> usize {
+        (self.0 >> 5 & 31) as usize
+    }
+
+    /// How high it is, in floors.
+    #[inline(always)]
+    pub const fn up(self) -> i32 {
+        if self.is_land() {
+            (self.0 >> 10) as i32
+        } else {
+            self.floors()
+        }
+    }
+
+    #[must_use]
+    pub const fn alight(self, on: bool) -> Lot {
+        Lot(if on && self.0 & 31 != 0 {
+            self.0 | Self::ALIGHT
+        } else {
+            self.0 & !Self::ALIGHT
+        })
+    }
+
+    #[inline(always)]
+    pub(crate) const fn is_alight(self) -> bool {
+        self.0 & Self::ALIGHT != 0 && self.0 & 31 != 0
+    }
+
+    #[inline(always)]
+    pub const fn hue(self) -> usize {
+        (self.0 >> 5 & 15) as usize
+    }
+
+    #[inline(always)]
+    pub const fn floors(self) -> i32 {
+        (self.0 & 31) as i32
+    }
+
+    pub const fn seed(self) -> u32 {
+        (self.0 >> 10) as u32
+    }
+
+    /// Which of the shapes it has along x and along z.
+    #[inline(always)]
+    pub(crate) const fn shape(self) -> [usize; 2] {
+        if self.floors() > Self::LOW || self.floors() == 0 {
+            [4, 4]
+        } else {
+            [(self.0 >> 10 & 3) as usize, (self.0 >> 12 & 3) as usize]
+        }
+    }
+}
+
+/// The land under the moon, by its kinds.
+pub const LAND: [Rgb; 32] = {
+    let mut of = [[0; 3]; 32];
+    of[Lot::SHALLOW as usize] = [28, 108, 140];
+    of[Lot::SAND as usize] = [206, 186, 128];
+    of[Lot::GRASS as usize] = [78, 138, 74];
+    of[Lot::WOOD as usize] = [34, 92, 54];
+    of[Lot::ROCK as usize] = [126, 120, 134];
+    of[Lot::SNOW as usize] = [226, 234, 250];
+    of[Lot::SAVANNA as usize] = [172, 164, 78];
+    of[Lot::AUTUMN as usize] = [208, 104, 40];
+    of[Lot::BLOSSOM as usize] = [244, 156, 196];
+    of[Lot::CLAY as usize] = [180, 84, 54];
+    of[Lot::DUNE as usize] = [230, 200, 130];
+    of[Lot::CACTUS as usize] = [70, 130, 70];
+    of[Lot::ICE as usize] = [160, 206, 236];
+    of[Lot::PINE as usize] = [32, 78, 74];
+    of[Lot::MOSS as usize] = [66, 112, 58];
+    of[Lot::FLOWER as usize] = [236, 210, 90];
+    of[Lot::JUNGLE as usize] = [24, 110, 50];
+    of[Lot::ASH as usize] = [64, 56, 62];
+    of[Lot::LAVA as usize] = [255, 96, 24];
+    of[Lot::CRYSTAL as usize] = [142, 222, 242];
+    of[Lot::FIELD as usize] = [150, 156, 74];
+    of[Lot::WHEAT as usize] = [222, 186, 84];
+    of
+};
+
+/// The buildings' walls on their lots along x, from the lower corner: long
+/// blocks, and houses with a yard to one side.
+pub(crate) const ACROSS: [[(i32, i32); 5]; 2] =
+    both([(0, LOT), (60, LOT), (0, 800), (150, 880), (0, LOT)]);
+/// And along z.
+pub(crate) const DEEP: [[(i32, i32); 5]; 2] =
+    both([(120, 860), (60, 640), (260, 930), (160, 740), (0, LOT)]);
+
+/// The walls as a ray meets them that goes up along the lot, and down.
+const fn both(up: [(i32, i32); 5]) -> [[(i32, i32); 5]; 2] {
+    let mut down = up;
+    let mut i = 0;
+    while i < 5 {
+        down[i] = (LOT - up[i].1, LOT - up[i].0);
+        i += 1;
+    }
+    [up, down]
+}
+/// A place on the plate, in lots.
+pub type Spot = (i16, i16);
+
+/// A part of the world at one scale: rows of `span` lots, or blocks of
+/// them, from `from` on, which counts in the same.
+#[derive(Clone, Copy, Default)]
+pub struct Grid<'a> {
+    pub lots: &'a [Lot],
+    pub from: Spot,
+    pub span: i32,
+}
+
+/// How many scales are drawn at once, each twice as coarse as the last.
+pub const GRIDS: usize = 3;
+
+/// The world as the eye has it: near it in units, further off in blocks of
+/// 2 by 2 and of 4 by 4. A unit is `1 << scale` lots a side.
+#[derive(Clone, Copy)]
+pub struct City<'a> {
+    pub scale: u32,
+    /// Each grid's corners fall on corners of the next one's blocks.
+    pub grids: [Grid<'a>; GRIDS],
+    /// What is there at all, in units: the last grid has all of it.
+    pub low: (i32, i32),
+    pub high: (i32, i32),
+    /// How high it all is, of 256.
+    pub rise: i32,
+    /// The most floors there are.
+    pub most: i32,
+}
+
+/// A block of 2 by 2 lots as the lot that shows most: one alight, a road
+/// along the block, or the tallest. Where the blocks are of lots, `fine`, a
+/// road wins over houses; from further off a city would be nothing but
+/// streets.
+#[inline(always)]
+pub fn shrink(four: [Lot; 4], fine: bool) -> Lot {
+    if four == [four[0]; 4] {
+        // Sea and plains, mostly.
+        return four[0];
+    }
+    // A lot's worth as a number: alight, then floors, then height.
+    let worth = |l: Lot| i32::from(l.is_alight()) << 16 | l.floors() << 8 | l.up();
+    let (mut most, mut road, mut roads) = (four[0], four[0], 0);
+    for l in four {
+        if worth(l) > worth(most) {
+            most = l;
+        }
+        if l.is_road() {
+            (road, roads) = (l, roads + 1);
+        }
+    }
+    let over = roads > 1 && !most.is_alight() && (fine || most.floors() == 0);
+    if over { road } else { most }
+}
+
+impl Grid<'_> {
+    /// Whether it has the lot, or the block, at `x` and `z`.
+    #[inline(always)]
+    pub(crate) const fn has(&self, x: i32, z: i32) -> bool {
+        let (x, z) = (x - self.from.0 as i32, z - self.from.1 as i32);
+        x >= 0 && x < self.span && z >= 0 && z * self.span < self.lots.len() as i32
+    }
+
+    // Two overlays have it, once each: a shared one would be module 0's.
+    #[inline(always)]
+    fn at(&self, x: i32, z: i32) -> Option<Lot> {
+        let i = (z - i32::from(self.from.1)) * self.span + x - i32::from(self.from.0);
+        self.has(x, z).then(|| self.lots[i as usize])
+    }
+}
+
+impl City<'_> {
+    /// Whether the unit at `x` and `z` is off the world.
+    #[inline(always)]
+    pub(crate) const fn off(&self, x: i32, z: i32) -> bool {
+        x < self.low.0 || z < self.low.1 || x >= self.high.0 || z >= self.high.1
+    }
+
+    #[inline(always)]
+    fn at(&self, (x, z): Spot) -> Lot {
+        let at = |(level, grid): (usize, &Grid)| {
+            let half = self.scale + level as u32;
+            grid.at(i32::from(x) >> half, i32::from(z) >> half)
+        };
+        self.grids
+            .iter()
+            .enumerate()
+            .find_map(at)
+            .unwrap_or(Lot::WATER)
+    }
+
+    /// The height of the roof at `spot`; 0 off the world.
+    #[inline(always)]
+    pub fn roof(&self, spot: Spot) -> i32 {
+        self.at(spot).up() * FLOOR
+    }
+}
+
+/// Where the eye is, in 1,024ths of a lot.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Eye {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub yaw: Angle,
+    /// The horizon's row: over the screen's middle, the eye looks down.
+    pub horizon: i32,
+}
+
+impl Eye {
+    /// The same eye over a city whose units are `1 << scale` lots.
+    #[must_use]
+    pub const fn scaled(self, scale: u32) -> Eye {
+        Eye {
+            x: self.x >> scale,
+            y: self.y >> scale,
+            z: self.z >> scale,
+            ..self
+        }
+    }
+
+    /// A place's column and row, and the pixels a lot has there.
+    #[inline(always)]
+    pub fn see(&self, (x, y, z): (i32, i32, i32)) -> Option<(i32, i32, i32)> {
+        let (s, c) = (sin(self.yaw) >> 4, cos(self.yaw) >> 4);
+        let (x, z) = (x - self.x, z - self.z);
+        let depth = ((z >> 2) * c + (x >> 2) * s) >> 8;
+        (depth > 300).then(|| {
+            let across = ((x >> 2) * c - (z >> 2) * s) >> 8;
+            (
+                (WIDTH as i32 / 2 + across * FOCAL / depth).clamp(-2_000, 2_000),
+                (self.horizon + (self.y - y) * FOCAL / depth).clamp(-2_000, 2_000),
+                LOT * FOCAL / depth,
+            )
+        })
+    }
+}
+
+/// The middle of a lot.
+pub const fn middle(spot: Spot) -> (i32, i32) {
+    (spot.0 as i32 * LOT + LOT / 2, spot.1 as i32 * LOT + LOT / 2)
+}
+
+/// What the city shows of the listening.
+#[derive(Clone, Copy)]
+pub struct Shine<'a> {
+    /// The neighborhoods' colours, and how much of 256 each has now.
+    pub hues: &'a [Rgb; HUES],
+    pub light: &'a [u8; HUES],
+    /// Half the columns, each twice as wide: for a flight, too fast to see.
+    pub coarse: bool,
+    /// How much of 256 the ones alight have, and the roads.
+    pub lamps: i32,
+    /// How much of 256 the land has by the moon.
+    pub moon: i32,
+    /// The colour of the air far off.
+    pub air: Rgb,
+    /// The song playing, and the music's levels.
+    pub now: Option<Spot>,
+    pub levels: &'a [u8],
+    /// The songs heard, the last one first: they glow, and a line runs
+    /// through the last few.
+    pub heard: &'a [Spot],
+    /// What was heard, the latest first, a row of [`BANDS`] each: the houses
+    /// are its bars. The bass is in the playing song's own column, a band is
+    /// a lot further to both sides, and each moment runs on down the streets.
+    pub wave: &'a [[u8; BANDS]],
+    /// Buildings with a beam of light over them, and how strong it is.
+    pub beams: &'a [(Spot, u8)],
+    /// The roads' lights, in eighths of a lot.
+    pub run: u32,
+    /// How much of 256 of the line from the last song is there.
+    pub line: i32,
+    /// From this row on it is dimmed, for words.
+    pub words: i32,
+}
+
+/// The bands of the music.
+pub const BANDS: usize = 24;
+/// Songs back that the line goes through, and its points for each.
+const HOPS: usize = 7;
+const POINTS: usize = 20;
+const GLOWS: usize = 40;
+
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+struct Glow {
+    x: i16,
+    y: i16,
+    r: i16,
+    color: u16,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+struct Beam {
+    x: i16,
+    /// Its foot's row, how high it goes, and its width.
+    y: i16,
+    tall: i16,
+    wide: i16,
+    color: u16,
+}
+
+const BEAMS: usize = 48;
+/// The coats: asleep, twice lifted by the music, and alight.
+const COATS: usize = 4;
+pub(crate) const ALIGHT: usize = COATS - 1;
+
+/// The colours of a building in one shade of haze.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+pub(crate) struct Coat {
+    pub(crate) roof: u16,
+    /// The walls along x and along z.
+    pub(crate) walls: [u16; 2],
+    pub(crate) ground: u16,
+}
+
+/// A part of the screen: [`COLS`] columns, all its rows.
+pub type Tile = [[u16; COLS]; HEIGHT as usize];
+
+/// What a frame is drawn with. Both cores read it, so its layout is C's.
+#[repr(C)]
+pub struct Plate {
+    pub(crate) coats: [[[Coat; HAZE]; HUES]; COATS],
+    /// Land, by its kinds.
+    pub(crate) land: [[Coat; HAZE]; 32],
+    /// A glint on water, a road and its two lights, as a coat's four.
+    pub(crate) flats: [Coat; HAZE],
+    /// What the colours were made from.
+    key: u32,
+    light: [u8; HUES],
+    /// The lit windows, by neighborhood.
+    pub(crate) panes: [u16; HUES],
+    /// How high the roofs are, by [`Lot::up`].
+    pub(crate) talls: [i32; 64],
+    pub(crate) sky: Sky,
+    beams: [Beam; BEAMS],
+    beaming: usize,
+    glows: [Glow; GLOWS],
+    glowing: usize,
+    line: [[[i16; 2]; POINTS + 1]; HOPS],
+    hops: usize,
+    /// One over how far the haze reaches.
+    pub(crate) haze: u32,
+    pub(crate) reach: i32,
+    /// Where the rays begin, and the eye's turn: its sine and cosine.
+    pub(crate) from: i32,
+    pub(crate) turn: [i32; 2],
+}
+
+impl Default for Plate {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+/// In a plate's key, once its colours are made.
+const MADE: u32 = 0x5A17_E000;
+
+/// Four colours in every shade of haze, which takes them toward the air: of
+/// `most` fifths the far half, and most of it at the end.
+#[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
+#[inline(never)]
+fn shades(to: &mut [Coat; HAZE], of: [Wide; 4], air: Wide, most: u32) {
+    for (k, to) in to.iter_mut().enumerate() {
+        let far = (k * k * 256 / (HAZE * HAZE)) as u32 * most / 5;
+        let [roof, a, b, ground] = of.map(|c| c.to(air, far).pack());
+        *to = Coat {
+            roof,
+            walls: [a, b],
+            ground,
+        };
+    }
+}
+
+impl Plate {
+    pub const EMPTY: Plate = Plate {
+        coats: [[[Coat {
+            roof: 0,
+            walls: [0; 2],
+            ground: 0,
+        }; HAZE]; HUES]; COATS],
+        land: [[Coat {
+            roof: 0,
+            walls: [0; 2],
+            ground: 0,
+        }; HAZE]; 32],
+        flats: [Coat {
+            roof: 0,
+            walls: [0; 2],
+            ground: 0,
+        }; HAZE],
+        key: 0,
+        light: [0; HUES],
+        panes: [0; HUES],
+        talls: [0; 64],
+        sky: Sky::EMPTY,
+        beams: [Beam {
+            x: 0,
+            y: 0,
+            tall: 0,
+            wide: 0,
+            color: 0,
+        }; BEAMS],
+        beaming: 0,
+        glows: [Glow {
+            x: 0,
+            y: 0,
+            r: 0,
+            color: 0,
+        }; GLOWS],
+        glowing: 0,
+        line: [[[0; 2]; POINTS + 1]; HOPS],
+        hops: 0,
+        haze: 0,
+        reach: 0,
+        from: 0,
+        turn: [0; 2],
+    };
+
+    /// Starts a frame. The eye is [`Eye::scaled`] as the city is.
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
+    #[inline(never)]
+    pub fn start(&mut self, city: &City, eye: &Eye, shine: &Shine) {
+        // From higher up one sees further.
+        let reach = (((22 * LOT) >> city.scale) + eye.y * 2).min(260 * LOT);
+        self.reach = reach * 256 / FOCAL;
+        self.haze = ((HAZE as u32) << 20) / self.reach.unsigned_abs();
+        let air = Wide::new(shine.air);
+        let lamps = shine.lamps as u32;
+        // What the colours come from: those that stay as they were need no
+        // work. The light goes in steps too small to see.
+        let [r, g, b] = shine.air.map(u32::from);
+        let key = MADE ^ (r << 24 | g << 16 | b << 8) ^ lamps << 9 ^ shine.moon as u32;
+        let all = self.key != key;
+        self.key = key;
+        for (h, &rgb) in shine.hues.iter().enumerate() {
+            let light = shine.light[h] & !3;
+            if !all && self.light[h] == light {
+                continue;
+            }
+            self.light[h] = light;
+            let (hue, light) = (Wide::new(rgb), u32::from(light));
+            let ground = hue.dim(light / 9);
+            for up in 0..ALIGHT {
+                let v = (light * (3 + up as u32 * 2) / 3).min(256);
+                let walls = [v * 5 / 8, v * 3 / 8].map(|v| hue.dim(v));
+                let of = [hue.dim(v), walls[0], walls[1], ground];
+                shades(&mut self.coats[up][h], of, air, 5);
+            }
+            // Alight it hardly fades, and the roof is nearly white.
+            let white = Wide::new([255; 3]);
+            let [roof, wall] = [100, 24].map(|v| hue.to(white, v).dim(lamps));
+            let of = [roof, wall, hue.dim((170 * lamps) >> 8), ground];
+            shades(&mut self.coats[ALIGHT][h], of, air, 2);
+            self.panes[h] = hue.to(Wide::new([255, 220, 160]), 70).pack();
+        }
+        if all {
+            let of = [
+                [120, 176, 214],
+                [40, 42, 50],
+                [150, 92, 40],
+                [255, 220, 160],
+            ];
+            let of = of.map(|c| Wide::new([4, 8, 16]).to(Wide::new(c), lamps));
+            shades(&mut self.flats, of, air, 5);
+            for (kind, (to, c)) in self.land.iter_mut().zip(LAND).enumerate() {
+                let glows = kind == Lot::LAVA.into() || kind == Lot::CRYSTAL.into();
+                let moon = if glows { 256 } else { shine.moon as u32 };
+                let of = [256, 170, 110, 110].map(|v| Wide::new(c).dim((v * moon) >> 8));
+                shades(to, of, air, 5);
+            }
+        }
+        // Nothing before this comes up into the picture.
+        let from =
+            (eye.y - ((city.most * FLOOR * city.rise) >> (7 + city.scale)) - (2_100 >> city.scale))
+                .max(0)
+                * 256
+                / (HEIGHT - eye.horizon).max(1);
+        self.from = from.max(200);
+        self.turn = [sin(eye.yaw) >> 4, cos(eye.yaw) >> 4];
+        for (up, tall) in self.talls.iter_mut().enumerate() {
+            *tall = (up as i32 * FLOOR * city.rise) >> (8 + city.scale);
+        }
+        self.sky.turn(eye, shine, self.reach);
+        self.hang(city, eye, shine);
+    }
+
+    /// Places the glows and the line.
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
+    fn hang(&mut self, city: &City, eye: &Eye, shine: &Shine) {
+        let see = |x: i32, y: i32, z: i32| {
+            let at = eye.see([x, y, z].map(|v| v >> city.scale).into());
+            at.map(|(x, y, size)| (x, y, size >> city.scale))
+        };
+        // The haze takes the lights too: how much of 256 is left.
+        let end = (LOT >> city.scale) * 256 / self.reach.max(1);
+        let left = |size: i32| (384 - 384 * end / size.max(1)).clamp(0, 256);
+        let mut n = 0;
+        for &(spot, strong) in shine.beams {
+            let (x, z) = middle(spot);
+            let Some((x, y, size)) = see(x, (city.roof(spot) * city.rise) >> 8, z) else {
+                continue;
+            };
+            if n == BEAMS || !(-20..WIDTH as i32 + 20).contains(&x) || y < 0 {
+                continue;
+            }
+            let hue = shine.hues[city.at(spot).hue()];
+            self.beams[n] = Beam {
+                x: x as i16,
+                y: y as i16,
+                tall: (size * 5 + 24).min(230) as i16,
+                wide: (size / 6 + 1).min(11) as i16,
+                color: pack(mix(
+                    [0; 3],
+                    mix(hue, [255; 3], 60),
+                    (i32::from(strong) * left(size)) >> 8,
+                )),
+            };
+            n += 1;
+        }
+        self.beaming = n;
+        let mut n = 0;
+        for &spot in shine.heard {
+            let now = shine.now == Some(spot);
+            let (x, z) = middle(spot);
+            let Some((x, y, size)) = see(x, (city.roof(spot) * 3 / 4 * city.rise) >> 8, z) else {
+                continue;
+            };
+            let beat = i32::from(shine.levels.get(2).copied().unwrap_or(0));
+            let r = if now {
+                ((size * 2 + 9) * (200 + beat / 2)) >> 8
+            } else {
+                size + 2
+            };
+            let r = r.min(62);
+            if n == GLOWS
+                || r < 4
+                || !(-r..WIDTH as i32 + r).contains(&x)
+                || !(-r..HEIGHT + r).contains(&y)
+            {
+                continue;
+            }
+            let hue = shine.hues[city.at(spot).hue()];
+            let color = if now {
+                mix(hue, [255; 3], 100)
+            } else {
+                mix([0; 3], hue, (190 * left(size)) >> 8)
+            };
+            self.glows[n] = Glow {
+                x: x as i16,
+                y: y as i16,
+                r: r as i16,
+                color: pack(color),
+            };
+            n += 1;
+        }
+        self.glowing = n;
+        // The line leaps from roof to roof.
+        self.hops = 0;
+        for two in shine.heard.windows(2).take(HOPS) {
+            let ((tx, tz), (fx, fz)) = (middle(two[0]), middle(two[1]));
+            let (dx, dz) = (tx - fx, tz - fz);
+            let (to, from) = (city.roof(two[0]), city.roof(two[1]));
+            let high = (dx.abs().max(dz.abs()) / 5).min(9 * LOT);
+            for (i, p) in self.line[self.hops].iter_mut().enumerate() {
+                let i = i as i32;
+                let n = POINTS as i32;
+                let up = from + (to - from) / n * i + high * 4 * i / n * (n - i) / n;
+                *p = see(fx + dx / n * i, up, fz + dz / n * i)
+                    .map_or([i16::MIN, 0], |(x, y, _)| [x as i16, y as i16]);
+            }
+            self.hops += 1;
+        }
+    }
+
+    /// Draws the tile whose first column is `left`: any of them at any time.
+    #[inline(never)]
+    pub fn draw(&self, city: &City, eye: &Eye, shine: &Shine, left: usize, out: &mut Tile) {
+        let mut sky = [0; COLS];
+        for x in (0..COLS).step_by(1 + usize::from(shine.coarse)) {
+            sky[x] = column(self, (city, eye, shine), left + x, out);
+            if shine.coarse {
+                sky[x + 1] = sky[x];
+            }
+        }
+        self.sky.fill(&sky, left, out);
+        if shine.coarse {
+            let all = sky.iter().copied().min().unwrap_or(0) as usize;
+            for two in out[all..].as_flattened_mut().chunks_exact_mut(2) {
+                two[1] = two[0];
+            }
+        }
+        for (k, hop) in self.line[..self.hops].iter().enumerate() {
+            let shown = if k == 0 { shine.line } else { 256 };
+            let c = pack(mix(
+                [0; 3],
+                [150, 130, 120],
+                ((256 - 34 * k as i32) * shine.lamps) >> 8,
+            ));
+            trace(hop, shown, c, left as i32, out);
+        }
+        for b in &self.beams[..self.beaming] {
+            b.draw(left as i32, out);
+        }
+        for g in &self.glows[..self.glowing] {
+            g.draw(left as i32, out);
+        }
+        // The words' ground: most of its light is taken, two pixels at once.
+        let words = shine.words.clamp(0, HEIGHT) as usize;
+        for (i, row) in out[words..].iter_mut().enumerate() {
+            for two in row.as_chunks_mut::<2>().0 {
+                let c = u32::from(two[0]) | u32::from(two[1]) << 16;
+                let half = c >> 1 & 0x7BEF_7BEF;
+                let most = half >> 1 & 0x7BEF_7BEF;
+                let c = if i < 8 {
+                    half + most
+                } else {
+                    most + (most >> 1 & 0x7BEF_7BEF)
+                };
+                *two = [c as u16, (c >> 16) as u16];
+            }
+        }
+    }
+
+    /// The whole picture, `WIDTH` pixels a row: for a machine with room.
+    pub fn picture(&self, city: &City, eye: &Eye, shine: &Shine, out: &mut [u16]) {
+        let mut tile: Tile = [[0; COLS]; HEIGHT as usize];
+        for left in (0..WIDTH).step_by(COLS) {
+            self.draw(city, eye, shine, left, &mut tile);
+            for (row, from) in out.chunks_exact_mut(WIDTH).zip(&tile) {
+                row[left..left + COLS].copy_from_slice(from);
+            }
+        }
+    }
+}
+
+/// A hop's line up to `shown` of 256 of it.
+#[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
+#[inline(never)]
+fn trace(hop: &[[i16; 2]], shown: i32, c: u16, left: i32, out: &mut Tile) {
+    let end = left + COLS as i32;
+    let most = shown as usize * POINTS / 256;
+    for two in hop[..=most.min(POINTS)].windows(2) {
+        let [(ax, ay), (bx, by)] = [two[0], two[1]].map(|[x, y]| (i32::from(x), i32::from(y)));
+        if ax == i32::from(i16::MIN)
+            || bx == i32::from(i16::MIN)
+            || ax.max(bx) < left
+            || ax.min(bx) >= end
+        {
+            continue;
+        }
+        let n = (bx - ax).abs().max((by - ay).abs()).max(1);
+        if n > 600 {
+            continue;
+        }
+        let (dx, dy) = ((bx - ax) * 65_536 / n, (by - ay) * 65_536 / n);
+        for i in 0..n {
+            let (x, y) = (ax + ((dx * i) >> 16) - left, ay + ((dy * i) >> 16));
+            if let Some(p) = out.get_mut(y as usize).and_then(|r| r.get_mut(x as usize)) {
+                *p = add(*p, c);
+            }
+        }
+    }
+}
+
+pub(crate) const DITHER: [[i32; 4]; 4] = [
+    [0, 16, 4, 20],
+    [24, 8, 28, 12],
+    [6, 22, 2, 18],
+    [30, 14, 26, 10],
+];
+
+impl Beam {
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
+    #[inline(never)]
+    fn draw(&self, left: i32, out: &mut Tile) {
+        let (x, tall) = (i32::from(self.x) - left, i32::from(self.tall));
+        let from = (x - i32::from(self.wide) / 2).max(0);
+        let to = (x + (i32::from(self.wide) + 1) / 2).min(COLS as i32);
+        if from >= to {
+            return;
+        }
+        let foot = i32::from(self.y);
+        let top = (foot - tall).clamp(0, HEIGHT);
+        let s = spread(self.color);
+        // It thins out as it goes up.
+        let less = 512 * 256 / tall;
+        let mut up = (top - foot + tall) * less;
+        let rows = top as usize..foot.clamp(top, HEIGHT) as usize;
+        for (y, row) in rows.clone().zip(&mut out[rows]) {
+            let steps = &DITHER[y & 3];
+            for x in from as usize..to as usize {
+                let c = spread(faint(s, (((up >> 8) + steps[x & 3]) >> 5) as u32));
+                row[x] = add_two(row[x], c);
+            }
+            up += less;
+        }
+    }
+}
+
+impl Glow {
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
+    #[inline(never)]
+    fn draw(&self, left: i32, out: &mut Tile) {
+        let (cx, cy, r) = (
+            i32::from(self.x) - left,
+            i32::from(self.y),
+            i32::from(self.r),
+        );
+        let (from, to) = ((cx - r).max(0), (cx + r).min(COLS as i32));
+        if from >= to {
+            return;
+        }
+        let all = 256 * 4_096 / (r * r);
+        let s = spread(self.color);
+        let rows = (cy - r).max(0) as usize..(cy + r).clamp(0, HEIGHT) as usize;
+        // How near the row's nearest column is: a row further off has none.
+        let side = from.max(cx.min(to - 1)) - cx;
+        for (y, row) in rows.clone().zip(&mut out[rows]) {
+            let left = r * r - (y as i32 - cy) * (y as i32 - cy);
+            if left <= side * side {
+                continue;
+            }
+            let steps = &DITHER[y & 3];
+            let mut near = left - (from - cx) * (from - cx);
+            let mut less = 2 * (from - cx) + 1;
+            for (x, p) in (from..to).zip(&mut row[from as usize..to as usize]) {
+                if near > 0 {
+                    // Bright in the middle, falling off as its square.
+                    let a = (near * all) >> 12;
+                    // Of 512; the pattern hides the steps between.
+                    let a = (a * a) >> 7;
+                    let c = spread(faint(s, ((a + steps[x as usize & 3]) >> 5) as u32));
+                    *p = add_two(*p, c);
+                }
+                near -= less;
+                less += 2;
+            }
+        }
+    }
+}

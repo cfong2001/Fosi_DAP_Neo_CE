@@ -273,6 +273,8 @@ pub struct Sim {
     pub elapsed_ms: u32,
     pub no_art: bool,
     pub lyrics: Vec<SimLyrics>,
+    /// The screen needs the words, as at the last [`Sim::prepare`].
+    words: bool,
     pub eq: SimEq,
     pub playlists: Vec<Playlist<'static>>,
     /// The folder each playlist opens as.
@@ -285,8 +287,9 @@ pub struct Sim {
     listed: Vec<Item>,
     /// The tracks [`Sim::counts`] counted last, and its answer.
     counted: std::cell::Cell<(usize, [u16; 4])>,
-    /// The track of the play order the queue was put after; Next goes
-    /// back to the order after it once the queue is played.
+    /// What plays in turn, the list a track was chosen in, and the place in it
+    /// of the track that plays or that a queued one followed.
+    pub order: Vec<usize>,
     pub base: usize,
     /// Each cover as the album grid's tile, and the tiles of the rows
     /// browsed, when those are albums.
@@ -553,7 +556,7 @@ impl Sim {
                 visualizer: true,
                 // The demo's listener has found Power; `taught off` for one
                 // who has not.
-                taught: true,
+                taught: 2,
             },
             tracks,
             covers: crate::covers::all()
@@ -568,6 +571,7 @@ impl Sim {
             elapsed_ms: 72_000,
             no_art: false,
             lyrics: Vec::new(),
+            words: false,
             eq,
             playlists,
             playlist_folders: vec![3, 2],
@@ -575,6 +579,7 @@ impl Sim {
             queue: Vec::new(),
             listed: Vec::new(),
             counted: Default::default(),
+            order: Vec::new(),
             base: 0,
             auto: None,
             tags: None,
@@ -658,13 +663,15 @@ impl Sim {
         self.tracks[track].cover
     }
 
-    /// Whether Add's destination has all of what is selected.
-    pub fn look(&mut self, ui: &neo_ui::Ui) {
+    /// Whether Add's destination has all of what is selected, once the
+    /// wheel rests on it: the firmware's `REST_MS`.
+    pub fn look(&mut self, ui: &neo_ui::Ui, now: u32) {
         let row = match ui.screen() {
             neo_ui::Screen::Browse => Some(usize::from(ui.level().cursor)),
             _ => None,
         };
-        self.has = ui.adding().and_then(|dest| {
+        let rests = ui.scroll_elapsed(now) >= 120;
+        self.has = ui.adding().filter(|_| rests).and_then(|dest| {
             let own = match dest.checked_sub(LISTS) {
                 Some(list) => &self.made[usize::from(list)],
                 None if dest == FAVOURITES => self.favourites.as_ref()?,
@@ -814,13 +821,13 @@ impl Sim {
             })
             .collect();
         // The queue, then the rest in turn.
-        let after = self.playing.map_or(self.tracks.len(), |_| self.base + 1);
+        let rest = self.order.get(self.base + 1..).unwrap_or(&[]);
+        let rest = rest.iter().filter(|_| self.playing.is_some());
         self.queued = self
             .queue
             .iter()
-            .copied()
-            .chain(after..self.tracks.len())
-            .map(|t| Entry {
+            .chain(rest)
+            .map(|&t| Entry {
                 kind: EntryKind::Track,
                 file_name: self.tracks[t].file,
                 title: self.tracks[t].title,
@@ -851,6 +858,7 @@ impl Sim {
                 favourite: self.favourites.iter().flatten().any(|&f| f == i),
                 lyrics: t
                     .lyrics
+                    .filter(|_| self.words)
                     .map(|k| self.lyrics[k].view(self.elapsed_ms, t.duration_ms)),
             }
         });
@@ -945,7 +953,11 @@ impl Sim {
         };
         self.elapsed_ms += ms;
         if self.elapsed_ms >= self.tracks[t].duration_ms {
-            self.apply(Command::Next);
+            if self.settings.play_mode == PlayMode::One {
+                self.elapsed_ms = 0;
+            } else {
+                self.apply(Command::Next);
+            }
         }
     }
 
@@ -974,7 +986,12 @@ impl Sim {
                 let it = items.get(i)?;
                 match it.kind {
                     EntryKind::Track => {
-                        self.base = it.target;
+                        let tracks = |r: &[Item]| -> Vec<usize> {
+                            let r = r.iter().filter(|it| it.kind == EntryKind::Track);
+                            r.map(|it| it.target).collect()
+                        };
+                        self.order = tracks(&items);
+                        self.base = tracks(&items[..i]).len();
                         self.playing = Some(it.target);
                         self.paused = false;
                         self.elapsed_ms = 0;
@@ -1031,20 +1048,23 @@ impl Sim {
             Command::TogglePause => self.paused = !self.paused,
             Command::Next | Command::Prev => {
                 if let Some(p) = self.playing {
-                    let n = self.tracks.len();
-                    self.playing = Some(match cmd {
-                        Command::Next if !self.queue.is_empty() => self.queue.remove(0),
+                    let n = self.order.len();
+                    let round = s.play_mode != PlayMode::Once;
+                    self.playing = match cmd {
+                        Command::Next if !self.queue.is_empty() => Some(self.queue.remove(0)),
+                        // The last track ends the list, unless it repeats.
+                        Command::Next if self.base + 1 >= n && !round => None,
                         Command::Next => {
                             self.base = (self.base + 1) % n;
-                            self.base
+                            Some(self.order[self.base])
                         }
                         // Back from a queued track to the one it followed.
-                        _ if p != self.base => self.base,
+                        _ if p != self.order[self.base] => Some(self.order[self.base]),
                         _ => {
-                            self.base = (self.base + n - 1) % n;
-                            self.base
+                            self.base = self.base.saturating_sub(1);
+                            Some(self.order[self.base])
                         }
-                    });
+                    };
                     self.elapsed_ms = 0;
                 }
             }
@@ -1073,8 +1093,8 @@ impl Sim {
                 let track = if queued {
                     self.queue.remove(i)
                 } else {
-                    self.base = (self.base + 1 + i - self.queue.len()).min(self.tracks.len() - 1);
-                    self.base
+                    self.base = (self.base + 1 + i - self.queue.len()).min(self.order.len() - 1);
+                    self.order[self.base]
                 };
                 (self.playing, self.paused, self.elapsed_ms) = (Some(track), false, 0);
             }
@@ -1105,13 +1125,14 @@ impl Sim {
             Command::SetFocus(on) => s.focus = on,
             Command::SetMotion(on) => s.motion = on,
             Command::SetVisualizer(on) => s.visualizer = on,
-            Command::Taught => s.taught = true,
+            Command::Taught(level) => s.taught = level,
             Command::SetGain(high) => s.gain_high = high,
             Command::SetBalance(b) => s.balance = b,
             Command::SetCrossfeed(c) => s.crossfeed = c,
             Command::SetPlayMode(m) => s.play_mode = m,
             Command::ShuffleAll => {
                 s.play_mode = PlayMode::Shuffle;
+                self.order = (0..self.tracks.len()).collect();
                 (self.base, self.playing) = (0, Some(0));
                 (self.paused, self.elapsed_ms) = (false, 0);
             }
@@ -1143,6 +1164,8 @@ impl Sim {
                 self.clock = Some((c.hour, c.minute));
             }
             Command::SetClock24(on) => s.clock_24h = on,
+            #[cfg(feature = "city")]
+            Command::NewWorld | Command::City(_) => {}
             Command::SelfCheck => {
                 self.check = SelfCheck::from_code(self.check_code);
                 self.check.usb_audio = self.check_usb_audio;
@@ -1267,7 +1290,9 @@ impl Sim {
 
     /// What the EQ screens show, for the interface's `shown`, at the
     /// playing track's rate (44.1 kHz with none), as the device has it.
-    pub fn prepare(&mut self, shown: Option<EqShown>) {
+    pub fn prepare(&mut self, ui: &neo_ui::Ui, now: u32) {
+        self.words = ui.wants_words(self.settings.taught, now);
+        let shown = ui.eq_shown();
         let rate = self.playing.map_or(44100, |t| self.tracks[t].rate);
         self.eq.prepare(shown, rate);
     }
@@ -1295,7 +1320,24 @@ impl Sim {
             .map_err(|e| format!("cover: {e:?}"))?;
         self.sleeves.push(Record::of(&pixels, w, h));
         let serial = self.covers.len() as u32;
-        self.covers.push(fitted(w, h, pixels, serial));
+        let art = neo_ui::screens::ART;
+        let (w, h) =
+            neo_cover::decode_shown(&mut Bytes(jpeg), &mut scratch, &mut pixels, art.w as u16)
+                .map_err(|e| format!("cover: {e:?}"))?;
+        let frame = scratch.decoder.frame();
+        self.covers.push(if scratch.decoder.toned() {
+            pixels.truncate(usize::from(w) * usize::from(h));
+            Cover {
+                width: w,
+                height: h,
+                pixels: pixels.leak(),
+                frame,
+                serial,
+                fitted: Some(art),
+            }
+        } else {
+            fitted(w, h, pixels, serial)
+        });
         Ok(self.covers.len() - 1)
     }
 }

@@ -55,7 +55,7 @@ fn a_moving_page_is_the_page_moved() {
         for line in script.lines() {
             run.line(line).unwrap();
         }
-        run.sim.prepare(run.ui.eq_shown());
+        run.sim.prepare(&run.ui, run.now);
         let state = run.sim.state();
         let mut still = Scene::default();
         screens::build(&run.ui, &state, run.now, &fonts, &mut still);
@@ -105,7 +105,7 @@ fn a_cover_is_drawn_finely_once_its_page_rests() {
     for line in ["focus off", "play 0"] {
         run.line(line).unwrap();
     }
-    run.sim.prepare(run.ui.eq_shown());
+    run.sim.prepare(&run.ui, run.now);
     let state = run.sim.state();
     let mut scene = Scene::default();
     screens::build(&run.ui, &state, run.now, &fonts, &mut scene);

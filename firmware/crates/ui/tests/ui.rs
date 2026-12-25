@@ -2,7 +2,8 @@
 //! theater colours and the retained model, through the public API.
 
 use neo_ui::input::{
-    Button, Gestures, Input, LONG_PRESS_MS, OK_PRESS_MS, POWER_OFF_MS, POWER_PRESS_MS, Raw,
+    Button, FAR_PRESS_MS, Gestures, Input, LONG_PRESS_MS, OK_PRESS_MS, POWER_OFF_MS,
+    POWER_PRESS_MS, Raw,
 };
 use neo_ui::scene::{Paint, Retained, Scene, render};
 use neo_ui::screens::{self, ART, ROW};
@@ -104,7 +105,7 @@ fn state<'a>(entries: &'a [Entry<'a>], depth: u8, cover: Option<Cover<'a>>) -> A
             clock_24h: true,
             motion: false,
             visualizer: true,
-            taught: true,
+            taught: 2,
         },
         eq: EQ,
         playlists: &[],
@@ -170,12 +171,12 @@ fn focus_hides_after_five_idle_seconds_and_the_first_press_already_acts() {
     ui.tick(1_000 + FOCUS_HIDE_MS, &s);
     assert!(ui.focus_hidden());
     assert_eq!(
-        press(&mut ui, Button::Play, 7_000, &s),
+        press(&mut ui, Button::Ok, 7_000, &s),
         Some(Command::TogglePause)
     );
     assert!(!ui.focus_hidden());
     assert_eq!(
-        press(&mut ui, Button::Play, 7_100, &s),
+        press(&mut ui, Button::Ok, 7_100, &s),
         Some(Command::TogglePause)
     );
     // The volume and a skip work without the controls, which stay hidden.
@@ -397,22 +398,6 @@ fn music_opens_what_the_tags_name_and_remembers_the_way() {
         press(&mut ui, Button::Back, 0, &s);
         assert_eq!(ui.screen(), Screen::Home);
     }
-}
-
-#[test]
-fn long_back_returns_home_from_any_depth() {
-    let e = entries();
-    let s = state(&e, 0, None);
-    let mut ui = Ui::new(0);
-    ui.raw(Raw::Wheel(5), 0, &s);
-    press(&mut ui, Button::Ok, 0, &s);
-    press(&mut ui, Button::Ok, 0, &s);
-    assert_eq!(ui.screen(), Screen::Eq);
-    ui.raw(Raw::Down(Button::Back), 100, &s);
-    assert_eq!(ui.tick(100 + LONG_PRESS_MS, &s), None);
-    assert_eq!(ui.raw(Raw::Up(Button::Back), 900, &s), None);
-    assert_eq!(ui.stack().len(), 1);
-    assert_eq!(ui.screen(), Screen::Home);
 }
 
 #[test]
@@ -855,7 +840,7 @@ fn the_cover_grows_from_home_to_the_player_and_back() {
     assert!(widths.is_sorted() && widths[0] < widths[3], "{widths:?}");
     assert_eq!(cover(&ui, 1_000 + GROW_MS), neo_ui::scene::shadow_box(ART));
     assert_eq!(ui.page(1_050), None);
-    ui.input(Input::Long(Button::Ok), 3_000, &s);
+    ui.input(Input::Press(Button::Back), 3_000, &s);
     assert_eq!(ui.screen(), Screen::Home);
     assert!(cover(&ui, 3_000).w > cover(&ui, 3_100).w);
     assert_eq!(cover(&ui, 3_000 + GROW_MS), screens::ART_HOME);
@@ -1297,7 +1282,7 @@ fn going_back_from_the_playing_album_never_meets_the_list_it_replaced() {
     assert_eq!(ui.screen(), Screen::Browse);
     ui.input(Input::Long(Button::Ok), 4_000, &s);
     assert_eq!(ui.screen(), Screen::NowPlaying);
-    ui.input(Input::Long(Button::Ok), 5_000, &s);
+    ui.input(Input::Press(Button::Back), 5_000, &s);
     assert_eq!(ui.screen(), Screen::Home);
 }
 
@@ -1510,8 +1495,9 @@ fn a_mode_never_outlives_its_screen() {
     for screen in [Screen::NowPlaying, Screen::Browse] {
         let mut ui = at(screen, &s);
         adding(&mut ui, &s);
-        for now in [200, 800] {
-            ui.input(Input::Long(Button::Back), now, &s);
+        // Out of the mode, then back to Home.
+        for now in [200, 400, 600] {
+            ui.input(Input::Press(Button::Back), now, &s);
         }
         assert_eq!((ui.screen(), ui.mode()), (Screen::Home, Mode::Play));
         let mut ui = at(screen, &s);
@@ -1795,7 +1781,7 @@ fn the_last_song_row_taken_out_leaves_the_cursor_on_a_song() {
 fn power_is_taught_once() {
     let e = entries();
     let mut s = state(&e, 0, None);
-    s.settings.taught = false;
+    s.settings.taught = 0;
     let mut ui = at(Screen::NowPlaying, &s);
     let says = |ui: &Ui, s: &AppState, now: u32| {
         let mut scene = Scene::default();
@@ -1815,13 +1801,13 @@ fn power_is_taught_once() {
     assert_eq!(ui.raw(Raw::Down(Button::Power), 2_000, &s), None);
     assert_eq!(
         ui.raw(Raw::Up(Button::Power), 2_000, &s),
-        Some(Command::Taught)
+        Some(Command::Taught(1))
     );
-    s.settings.taught = true;
+    s.settings.taught = 2;
     press(&mut ui, Button::Ok, 2_100, &s);
     assert_eq!(says(&ui, &s, 10_000), None);
     // Home has no modes to tell of.
-    s.settings.taught = false;
+    s.settings.taught = 0;
     assert_eq!(says(&at(Screen::Home, &s), &s, 10_000), None);
     let list = at(Screen::Browse, &s);
     assert!(says(&list, &s, 10_000).is_some_and(|l| l.starts_with("Power: find")));
@@ -1866,4 +1852,71 @@ fn what_could_not_be_queued_is_not_called_added() {
     tap_power(&mut ui, 600, &s);
     tap_power(&mut ui, 700, &s);
     assert_eq!(press(&mut ui, Button::Ok, 800, &s), put);
+}
+
+#[test]
+fn a_hold_let_go_between_ticks_still_goes_back() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = at(Screen::NowPlaying, &s);
+    ui.raw(Raw::Down(Button::Ok), 5_000, &s);
+    ui.raw(Raw::Up(Button::Ok), 5_000 + OK_PRESS_MS + 10, &s);
+    assert_ne!(ui.screen(), Screen::NowPlaying);
+}
+
+#[test]
+fn a_turn_during_the_players_hold_keeps_the_player() {
+    let e = entries();
+    let s = state(&e, 0, None);
+    let mut ui = at(Screen::NowPlaying, &s);
+    ui.raw(Raw::Down(Button::Ok), 5_000, &s);
+    ui.tick(5_000 + OK_PRESS_MS, &s);
+    ui.raw(Raw::Wheel(1), 5_600, &s);
+    ui.tick(5_000 + FAR_PRESS_MS, &s);
+    ui.raw(Raw::Up(Button::Ok), 6_100, &s);
+    assert_eq!(ui.screen(), Screen::NowPlaying);
+}
+
+/// Every row of Settings is one room of the city's landmarks, and OK in the
+/// room does what OK on the row does.
+#[cfg(feature = "city")]
+#[test]
+fn a_room_does_what_its_row_does() {
+    use neo_ui::rooms::{INSIDE, Room};
+    use neo_ui::ui::{Goes, SETTINGS};
+    let v = entries();
+    let s = state(&v, 0, None);
+    let mut rooms = Vec::new();
+    for (mark, inside) in INSIDE.iter().enumerate() {
+        for (n, room) in inside.iter().enumerate() {
+            let mut ui = Ui::new(0);
+            ui.from_city(Goes::Room(mark as u8, n as u8));
+            let did = ui.tick(10, &s);
+            assert_eq!(ui.tick(20, &s), None, "once");
+            match *room {
+                Room::Set(item) => {
+                    let row = SETTINGS.iter().position(|&i| i == item).unwrap();
+                    let mut list = at(Screen::Settings, &s);
+                    for _ in 0..row {
+                        list.raw(Raw::Wheel(1), 3, &s);
+                    }
+                    let want = press(&mut list, Button::Ok, 10, &s);
+                    assert_eq!(did, want, "{item:?}");
+                    let settings = list.screen() == Screen::Settings;
+                    let there = if settings {
+                        Screen::Home
+                    } else {
+                        list.screen()
+                    };
+                    assert_eq!(ui.screen(), there, "{item:?}");
+                    assert!(did.is_some() || !settings, "{item:?} does nothing");
+                    rooms.push(item);
+                }
+                Room::Go(screen) => assert_eq!((did, ui.screen()), (None, screen)),
+            }
+        }
+    }
+    for item in SETTINGS {
+        assert_eq!(rooms.iter().filter(|&&r| r == item).count(), 1, "{item:?}");
+    }
 }

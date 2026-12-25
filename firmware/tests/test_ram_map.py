@@ -84,7 +84,8 @@ def test_a_record_loading_taken_ram_is_refused():
         rm.check_records(bytes(raw))
 
 
-@pytest.mark.parametrize('image, target', [('neo.img', '.'), ('shelf.img', 'shelf'), ('test-119hz.img', 'test-119hz')])
+@pytest.mark.parametrize('image, target', [('neo.img', '.'), ('shelf.img', 'shelf'), ('city.img', 'city'),
+                                           ('test-119hz.img', 'test-119hz')])
 def test_the_built_elf_is_the_one_in_the_image(image, target):
     """The emulated tests take addresses from the ELF. One from another
     build makes them watch the wrong code, and some then pass."""

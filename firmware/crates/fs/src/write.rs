@@ -33,6 +33,8 @@ pub trait BlockWrite: BlockDevice {
 const UNKNOWN: u32 = u32::MAX;
 
 const NOWHERE: u32 = u32::MAX;
+/// No cluster is 0, and FSInfo's hint may be anything.
+const NONE_FREE: u32 = 0;
 
 /// Places of its chain a [`NewFile`] keeps.
 const MARKS: usize = 32;
@@ -61,7 +63,8 @@ pub struct NewFile {
     taken: u32,
     free: Option<u32>,
     held: bool,
-    /// Where to look for the first free cluster.
+    /// Where to look for the first free cluster, [`NONE_FREE`] once there is
+    /// none: that search reads the whole FAT, so it is not made again.
     hint: u32,
 }
 
@@ -186,6 +189,21 @@ impl<D: BlockWrite> Volume<D> {
         self.dev.write(lba, &b).map_err(Error::Device)
     }
 
+    /// The free space FSInfo counts in MiB, 0 where it has no count (FAT16,
+    /// or one a cut left unknown). Read through the block cache: a hint.
+    pub fn free_mib(&mut self) -> u32 {
+        let mut b = [0u8; 4];
+        if self.g.fsinfo == 0 || self.read_bytes(self.g.fsinfo + 488, &mut b).is_err() {
+            return 0;
+        }
+        let free = u32::from_le_bytes(b);
+        if free > self.g.clusters {
+            return 0;
+        }
+        // A FAT32 cluster is under 1 MiB.
+        free >> (20 - self.g.cluster_shift)
+    }
+
     /// Marks FSInfo's count unknown before `file` first changes the FAT.
     fn hold(&mut self, file: &mut NewFile) -> Result<(), Error<D::Error>> {
         if file.held {
@@ -242,12 +260,18 @@ impl<D: BlockWrite> Volume<D> {
     fn chain_at(&mut self, file: &mut NewFile, index: u32) -> Result<u32, Error<D::Error>> {
         while file.clusters <= index {
             self.hold(file)?;
-            let hint = if file.last != 0 {
-                file.last + 1
-            } else {
-                file.hint
+            let hint = match file.hint {
+                NONE_FREE => return Err(Error::Full),
+                hint if file.last == 0 => hint,
+                _ => file.last + 1,
             };
-            let cluster = self.find_free(hint)?;
+            let cluster = match self.find_free(hint) {
+                Err(Error::Full) => {
+                    file.hint = NONE_FREE;
+                    return Err(Error::Full);
+                }
+                found => found?,
+            };
             self.fat_set(cluster, self.eoc())?;
             if file.last == 0 {
                 file.first = cluster;
@@ -506,6 +530,7 @@ impl<D: BlockWrite> Volume<D> {
         let freed = self.free_chain(next)?;
         self.fat_flush()?;
         file.last = tail;
+        file.hint = tail;
         file.clusters = want;
         file.taken = file.taken.saturating_sub(freed);
         file.at = (NOWHERE, 0);
@@ -533,20 +558,39 @@ impl<D: BlockWrite> Volume<D> {
         Ok(())
     }
 
-    /// Rewrites the sector of `file` at its position (a multiple of 512,
-    /// inside its size) and moves past it. No FAT or directory changes.
-    pub fn rewrite(&mut self, file: &mut File, data: &[u8; BLOCK]) -> Result<(), Error<D::Error>> {
-        let pos = file.position();
-        if !pos.is_multiple_of(BLOCK as u64) || pos >= file.size() {
+    /// Rewrites whole sectors of `file` from its position (a multiple of
+    /// 512) on, all inside its size, and moves past them. No FAT or
+    /// directory changes.
+    pub fn rewrite(&mut self, file: &mut File, mut data: &[u8]) -> Result<(), Error<D::Error>> {
+        const SECTOR: u64 = BLOCK as u64;
+        let mut pos = file.position();
+        let end = pos + data.len() as u64;
+        if !pos.is_multiple_of(SECTOR)
+            || !end.is_multiple_of(SECTOR)
+            || end > file.size().next_multiple_of(SECTOR)
+        {
             return Err(Error::Full);
         }
-        let at = self
-            .locate(&file.extent, &mut file.walk, pos)?
-            .ok_or(Error::Corrupt)?;
-        let lba = self.lba(at)?;
-        self.dev.write(lba, data).map_err(Error::Device)?;
         self.data_cache.lba = u64::MAX;
-        file.seek(pos + BLOCK as u64);
+        while !data.is_empty() {
+            let mut locate = |this: &mut Self, pos| {
+                this.locate(&file.extent, &mut file.walk, pos)?
+                    .ok_or(Error::Corrupt)
+            };
+            let at = locate(self, pos)?;
+            // One write goes on over clusters that follow each other.
+            let cluster = 1 << self.g.cluster_shift;
+            let mut n = cluster - pos % cluster;
+            while pos + n < end && locate(self, pos + n)? == at + n {
+                n += cluster;
+            }
+            let (now, rest) = data.split_at(n.min(end - pos) as usize);
+            let lba = self.lba(at)?;
+            self.dev.write(lba, now).map_err(Error::Device)?;
+            pos += now.len() as u64;
+            data = rest;
+        }
+        file.seek(end);
         Ok(())
     }
 }

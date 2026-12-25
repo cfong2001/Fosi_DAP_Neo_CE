@@ -1,0 +1,27 @@
+[package]
+name = "neo-city-web"
+description = "The city in a browser: neo-city's own map, flight and drawing, on a card in memory."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The page. Not by default: with it the menus of every crate built at the same
+# time have the city's rows, and the menus' own tests have none.
+page = ["neo-ui-sim/city", "neo-ui/city"]
+
+[dependencies]
+neo-city = { path = "../city" }
+neo-ui = { path = "../ui" }
+neo-ui-assets = { path = "../ui-assets" }
+neo-ui-sim = { path = "../ui-sim" }
+
+
+[[bin]]
+name = "city-film"
+required-features = ["page"]

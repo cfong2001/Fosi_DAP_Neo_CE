@@ -176,11 +176,11 @@ def pack(template, elf, programs=None, assets=None):
     summary = validate_grown(image).summary()
     if not (summary['crc_valid'] and summary['header_mirror_valid']):
         raise AssertionError('rknano_image rejects the packed image')
-    if programs is not None:
-        core1_programs.check_packed(stock, Image(image))
     far = ()
     if linked:
         far = overlays.check_packed(stock, Image(image))['far']
+    if programs is not None:
+        core1_programs.check_packed(stock, Image(image), far)
     if assets is not None:
         ui_assets.check_packed(stock, Image(image), far)
     return image, len(code), bss_addr, bss_len, placed, linked

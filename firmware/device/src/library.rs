@@ -31,7 +31,7 @@ use core::fmt::Write;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use neo_cover::cache::{Identity, REGION_BYTES};
+use neo_cover::cache::{self, Identity};
 #[cfg(feature = "shelf")]
 use neo_cover::sleeve as thumb;
 #[cfg(not(feature = "shelf"))]
@@ -233,6 +233,14 @@ enum Store {
     Ram(u64),
 }
 
+/// Bytes for the small covers of so many albums, and the city's map.
+#[cfg(not(feature = "city"))]
+const TILES: fn(usize) -> u64 = thumb::region;
+#[cfg(feature = "city")]
+const TILES: fn(usize) -> u64 = |albums| thumb::region(albums) + library::MAP_BYTES;
+#[cfg(feature = "city")]
+const _: () = assert!(library::MAP_BYTES == 512 * neo_city::plan::SECTORS as u64);
+
 /// Sectors of the index file kept, and the one being written per stream.
 const CACHED: usize = 4;
 
@@ -272,7 +280,7 @@ fn ram_file() -> &'static mut [u8] {
 
 /// [`IdxCard`] for the thread outside the engine lock: each read takes it,
 /// so a long run of them leaves the engine room.
-struct Shy;
+pub(crate) struct Shy;
 
 impl Card for Shy {
     fn read(&mut self, at: u64, buf: &mut [u8]) -> bool {
@@ -341,9 +349,9 @@ impl Card for IdxCard {
     }
 }
 
-/// Writes a sector of one of the index file's regions in place.
+/// Writes whole sectors of one of the index file's regions in place.
 #[cfg(not(feature = "read-only"))]
-fn rewrite(at: u64, block: &[u8; 512]) -> bool {
+fn rewrite(at: u64, block: &[u8]) -> bool {
     let s = idx();
     let Some(vol) = volume().filter(|_| s.store == Store::File) else {
         return false;
@@ -352,6 +360,12 @@ fn rewrite(at: u64, block: &[u8; 512]) -> bool {
     let file = unsafe { s.file.assume_init_mut() };
     file.seek(at);
     vol.rewrite(file, block).is_ok()
+}
+
+/// [`rewrite`] for the city's map, from outside the engine lock.
+#[cfg(feature = "city")]
+pub fn write_map(at: u64, block: &[u8]) -> bool {
+    neo_rt::engine(|| rewrite(at, block))
 }
 
 fn set_store(store: Store, file: Option<File>) {
@@ -450,13 +464,9 @@ impl Reader for SdFile {
     }
 }
 
-/// The "library" overlay's entry points: what a card's coming up runs,
-/// from its opening to the last slice of the index's build.
+/// The "library" overlay's entry points: what a card's coming up runs once
+/// it is open, to the last slice of the index's build.
 struct Lifecycle {
-    /// [`Library::mount`], once at boot.
-    mount: fn(&mut Library),
-    /// [`Library::follow_card`].
-    follow_card: fn(&mut Library, bool),
     /// [`Library::resume`].
     resume: fn(&mut Library) -> bool,
     /// [`Library::step`].
@@ -505,6 +515,9 @@ struct Order {
     made_list: fn(&mut Library, u8, Option<usize>, bool) -> Option<bool>,
     /// [`Library::clear_list`].
     clear_list: fn(&mut Library, u8),
+    /// [`Library::ordered`].
+    #[cfg(feature = "city")]
+    ordered: fn(&mut Library) -> usize,
 }
 
 /// A change to a track's mark.
@@ -544,8 +557,6 @@ crate::overlay! {
     /// indexed. A build whose overlay does not load fails, and the
     /// library comes up empty.
     static LIFECYCLE: Lifecycle = "library", Lifecycle {
-        mount: Library::mount,
-        follow_card: Library::follow_card,
         resume: Library::resume,
         step: Library::step,
         give_way: Library::give_way,
@@ -572,6 +583,8 @@ crate::overlay! {
         change_mark: Library::change_mark,
         made_list: Library::made_list,
         clear_list: Library::clear_list,
+        #[cfg(feature = "city")]
+        ordered: Library::ordered,
     };
 }
 
@@ -613,17 +626,17 @@ pub fn get_mut() -> &'static mut Library {
     unsafe { LIBRARY.get() }
 }
 
-/// [`Library::mount`] in the "library" overlay. The library stays empty
-/// if it did not load.
+/// [`Library::mount`] in the "update" overlay, which opens volumes. The
+/// library stays empty if it did not load.
 pub fn mount() {
     let library = get_mut();
-    LIFECYCLE.call(|t| (t.mount)(library));
+    crate::update::OVERLAY.call(|t| (t.mount)(library));
 }
 
-/// [`Library::follow_card`] in the "library" overlay.
+/// [`Library::follow_card`] in the "update" overlay.
 pub fn follow_card(inserted: bool) {
     let library = get_mut();
-    if LIFECYCLE
+    if crate::update::OVERLAY
         .call(|t| (t.follow_card)(library, inserted))
         .is_none()
         && inserted
@@ -749,6 +762,13 @@ pub fn count_favourites() {
     ORDER.call(|t| (t.count_favourites)(library));
 }
 
+/// [`Library::ordered`] in the "order" overlay.
+#[cfg(feature = "city")]
+pub fn ordered() -> usize {
+    let library = get_mut();
+    ORDER.call(|t| (t.ordered)(library)).unwrap_or(0)
+}
+
 /// [`Library::change_mark`] in the "order" overlay: outside the engine
 /// lock.
 pub fn change_mark(position: usize, change: Change) -> Option<Mark> {
@@ -844,7 +864,7 @@ impl Queue for Tracks {
 #[allow(clippy::large_enum_variant)]
 /// Clusters a step takes for the cover cache. Each step holds the card for
 /// at most two sectors of each FAT, which an output ring outlasts at any
-/// rate; all of them at once are 1,000 clusters on a card of small ones.
+/// rate; all of them at once are thousands on a card of small ones.
 #[cfg(not(feature = "read-only"))]
 const RESERVE_STEP: u32 = 64;
 
@@ -1656,6 +1676,12 @@ impl Library {
         for stage in &mut self.staged.stage {
             stage.0 = 0;
         }
+        // Read before the new file takes its first cluster, which leaves
+        // the count unknown until it is committed.
+        #[cfg(not(feature = "read-only"))]
+        let free = vol.free_mib();
+        #[cfg(feature = "read-only")]
+        let free = 0;
         #[cfg(not(feature = "read-only"))]
         {
             self.staged.file = file.then(|| vol.create(b"NEOCE   IDX").ok()).flatten();
@@ -1682,8 +1708,8 @@ impl Library {
         let builder = if on_card {
             builder
                 .with_marks(marks::REGION)
-                .with_cache(REGION_BYTES)
-                .with_tiles(thumb::region)
+                .with_cache(free, cache::region)
+                .with_tiles(TILES)
         } else {
             builder
         };
@@ -1737,6 +1763,12 @@ impl Library {
         match open_root(INDEX) {
             Some(f) => {
                 set_store(Store::File, Some(f));
+                // Its room may hold the head of an old one.
+                #[cfg(feature = "city")]
+                if let Some(at) = self.index.map() {
+                    let none = [0; 512];
+                    rewrite(at, &none);
+                }
                 true
             }
             None => false,
@@ -2046,9 +2078,40 @@ impl Library {
     }
 
     /// Where the marks start in the index file, when the card keeps them.
-    fn marks_at(&self) -> Option<u64> {
+    pub(crate) fn marks_at(&self) -> Option<u64> {
         let (at, _) = self.index.marks()?;
         (idx().store == Store::File).then_some(at)
+    }
+
+    /// Where the city's map starts in the index file, when the card keeps
+    /// one.
+    #[cfg(feature = "city")]
+    pub fn map_at(&self) -> Option<u64> {
+        self.index.map().filter(|_| idx().store == Store::File)
+    }
+
+    /// The number the card was formatted with.
+    #[cfg(feature = "city")]
+    pub fn card(&self) -> u32 {
+        neo_rt::engine(|| volume().map_or(0, |v| v.serial()))
+    }
+
+    /// Says which files the card had when it was indexed.
+    #[cfg(feature = "city")]
+    pub fn fingerprint(&self) -> u32 {
+        self.fingerprint
+    }
+
+    /// The play order is what `fill` makes it: [`Index::set_order_with`].
+    #[cfg(feature = "city")]
+    pub fn fill_order(&mut self, fill: impl FnOnce(&mut [u16]) -> Option<usize>) -> bool {
+        self.index.set_order_with(fill)
+    }
+
+    /// The play order was made anew, to play from its start.
+    #[cfg(feature = "city")]
+    fn ordered(&mut self) -> usize {
+        self.splice(0)
     }
 
     /// The favourites on the card, as last counted; `None` when it keeps
@@ -2500,6 +2563,14 @@ impl Library {
             e.location[2],
             e.key,
         ]))
+    }
+
+    /// Slots of the cover cache's region.
+    #[inline(always)]
+    pub fn cover_slots(&self) -> usize {
+        self.index
+            .cache()
+            .map_or(0, |(_, len)| len as usize / cache::SLOT)
     }
 
     /// Sectors of the cover cache's region from `sector`: `buf`'s length,

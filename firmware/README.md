@@ -8,7 +8,7 @@ This workspace builds the Rust firmware for the Fosi Audio DAP Neo and packs it 
 
 The workspace replaces module 0 of the stock V137 package, the system core's resident code, and keeps every other stock byte except the decoders, the overlays and the asset blob. It holds 21 host-testable crates, the `device` binary for core 0, ten decoder programs for core 1, and the Python tools that pack and gate the image. The design is in [DESIGN.md](DESIGN.md).
 
-Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `3c4530dcc7b5ea64ab5614793bfbe5b6b93bcac888d945467cf9e5bf7571ef13`, pinned in [PINS.txt](PINS.txt). `build.sh` writes it to `out/neo.img`, and a clean build gives the same bytes.
+Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `e0ef02ec518e9fc33d210994ac5fda8bbec42ef2d53a72564f68b5392b3d871c`, pinned in [PINS.txt](PINS.txt). `build.sh` writes it to `out/neo.img`, and a clean build gives the same bytes.
 
 > **Not a release.** This image has run only in emulation, never on a player. The older patch build that ran on one was different code. Flash it only to test it, on a unit whose recovery you have already proven, and then restore a release. Recovery does not depend on this image: everything outside module 0, the decoders, the overlays and the asset blob is stock, and the Rockusb ID `2207:262D` belongs to the chip's mask ROM.
 
@@ -29,7 +29,7 @@ Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `
 | --- | --- |
 | Interface | Home, Music, Playlists, Settings and Now Playing in the Soft focus look, drawn in strips and sent to the panel as the rectangles that changed. Home opens with what plays, and its cover grows into Now Playing. Pages slide, the selection glides, a skip brings its cover in from the side skipped to, and Now Playing's ground melts from one cover's colours to the next at 60 frames a second. Settings, Animations stops the motion. The goldens in [`crates/ui-sim`](crates/ui-sim/goldens) show every screen. |
 | Visualizer | Focus mode and the lock screen show the spectrum of the sound in 24 bars, worked out from the samples on their way to the DAC. Settings, Visualizer switches it off. |
-| Covers | The cover is read from the tags and decoded once per track, in slices while the frames go on. A cover that took 300 ms or more to decode is kept in `/NEOCE.IDX`, up to 12 of them, and shows in about 22 ms the next time. Baseline and progressive JPEG show, from the tags of every format, Ogg Vorbis and Opus included; PNG covers show the no-art tile. |
+| Covers | The cover is read from the tags and decoded once per track, in slices while the frames go on. A cover that took 50 ms or more to decode is kept in `/NEOCE.IDX`, with room for about two an album and at most 1,024 (61 MB, never more than a twentieth of the free space), and shows in about 30 ms the next time. Baseline and progressive JPEG show, from the tags of every format, Ogg Vorbis and Opus included; PNG covers show the no-art tile. |
 | Lyrics | A `.lrc` file beside the track, else the tags (ID3v2 `USLT` or `SYLT`, FLAC `LYRICS` or `UNSYNCEDLYRICS`, MP4 `©lyr`), replace the cover in Find on Now Playing. The line playing sits in the middle and each new line scrolls in over 300 ms. Limits: 64 KiB of text, 512 lines, 255 bytes a line. |
 | Artists, albums, songs, genres | Songs of one album name in one folder are one album, whoever sings them. Music opens on Artists, Albums, Songs, Genres, Folders and Shuffle all. Songs is every track by its title. Songs, playlists and Up next name the artist under each title. Albums show as a grid of their covers, three to a row, with the name and artist of the one selected. A cover is made the first time its album is on screen and kept in `/NEOCE.IDX`. An album is a name and an album artist; without that tag, tracks by several artists show as an album for each. |
 | Library | Natural order, so `Disc 2` comes before `Disc 10`. RAM keeps 2 bytes a track. A changed card rebuilds its index in slices while the interface runs. |
@@ -39,7 +39,7 @@ Current image: [`release/neo.img`](release/neo.img), 13,631,492 bytes, SHA-256 `
 | Equalizer | Settings, Equalizer lists Off, 16 built-in curves, your presets, "Card EQ" and "Edit current" under a graph of the realised curve. The row plays once the wheel has rested 100 ms, crossfaded in. The editor offers Tone (5 bands) or all 31 Bands, moves 0.5 dB a detent, and sets the preamp. |
 | Crossfeed | Settings, Crossfeed: Off, Light, Medium or Strong. Each ear hears the other channel's low frequencies 9.5, 6 or 4.5 dB under its own. Mono and the middle of the mix do not change. |
 | Output | The limiter and the dither sit after the EQ on core 1. With the EQ, crossfeed, ReplayGain and preamp off, the output is the decoded PCM bit for bit. A pause fades out and a resume fades in over 40 ms; a skip fades out over 20 ms. |
-| Keys | The modes and keys are in [How you use it](../README.md#how-you-use-it). A key held counts after 0.35 s for Vol+ and Vol-, which then skip, and after 0.45 s for OK, which then goes back. Held on for a second, OK goes to Now Playing, or from Now Playing to Home. Power takes longer, since a slip there costs more: held for 0.7 s and let go it locks, and held for 2 s it switches the player off. The first key after the battery falls to 15% and to 5% shows "Battery low". The player also locks when the screen goes dark. Locked, OK still pauses and Vol+ and Vol- set the volume and skip, while the wheel does nothing. Bluetooth headphones have a volume of their own. Its switch is under Settings, Bluetooth. [`crates/ui/src/input.rs`](crates/ui/src/input.rs) holds the map. |
+| Keys | The modes and keys are in [How you use it](../README.md#how-you-use-it). A key held counts after 0.35 s for Vol+ and Vol-, which then skip, and after 0.45 s for OK, which then goes back. Held on for a second, OK goes to Now Playing, or from Now Playing to Home. On Now Playing it goes back as it is let go, so the way Home shows no other screen. Power takes longer, since a slip there costs more: held for 0.7 s and let go it locks, and held for 2 s it switches the player off. The first key after the battery falls to 15% and to 5% shows "Battery low". The player also locks when the screen goes dark. Locked, OK still pauses and Vol+ and Vol- set the volume and skip, while the wheel does nothing. Bluetooth headphones have a volume of their own. Its switch is under Settings, Bluetooth. [`crates/ui/src/input.rs`](crates/ui/src/input.rs) holds the map. |
 | Power | The screen darkens after the Power Profile's idle time. A 2 s hold of Power mutes, powers the DAC down, holds core 1 in reset and switches off on release. At 3.35 V or less for 10 s off USB it saves its place and switches off. Settings, Sleep timer does the same after 15 to 90 minutes. |
 | Bluetooth | Settings, Bluetooth scans, pairs and connects. The player reconnects to the saved headphones, their keys pause and skip, and the wired output is silent while they are linked. It switches off after 5 minutes without a link. |
 | Clock | The clock chip sets the status bar's time at boot. Settings, Clock sets the date, the time and 12 or 24-hour time. |
@@ -178,7 +178,7 @@ A connected Bluetooth link holds the DAC in reset, so the DAC line shows "Held f
 | `tests` | The emulated player (`machine.py`) and the 26 `test_*.py` suites; `stock_*.py` record stock's routines |
 | `fuzz` | 6 fuzz targets |
 | `ref` | Inputs: the stock V137 image, the two old CE images the asset generator reads, the Rockusb recovery review, the reverse-engineering notes the code cites, and the font files |
-| `release` | The current image, `neo.img`, and its `sha256sum` file; `shelf` holds the image with albums as a shelf ([its README](release/shelf/README.md)), and `test-119hz` holds an experiment with the panel's refresh ([its README](release/test-119hz/README.md)) |
+| `release` | The current image, `neo.img`, and its `sha256sum` file; `shelf` holds the image with albums as a shelf ([its README](release/shelf/README.md)), `city` the one with Music as a map ([its README](release/city/README.md)), and `test-119hz` holds an experiment with the panel's refresh ([its README](release/test-119hz/README.md)) |
 | `PINS.txt` | The image hashes a build must reproduce |
 
 The fixture generators in `crates/eq/tools`, `crates/playlist/tools` and `crates/theater/tools` read the earlier binary-patch tree, which is no longer in the repository. It is at commit `a790264` on `dev`. The committed fixtures stay valid without it.
@@ -196,9 +196,11 @@ cargo clippy --all-targets -- -D warnings
 cargo clippy --release -p neo-device --target thumbv7m-none-eabi -- -D warnings
 cargo clippy --release -p neo-device --target thumbv7m-none-eabi --features read-only -- -D warnings
 cargo clippy --release -p neo-device --target thumbv7m-none-eabi --no-default-features --features shelf -- -D warnings
+cargo clippy --release -p neo-device --target thumbv7m-none-eabi --features city -- -D warnings
 cargo clippy --release -p neo-device --target thumbv7m-none-eabi --features panel-119hz -- -D warnings
 cargo test
 cargo test -p neo-hal --no-default-features
+cargo test -p neo-ui --features city --test ui a_room
 ./build.sh --check
 python3 tools/gen_sort_fixture.py --check
 python3 tests/test_pack.py
@@ -215,7 +217,7 @@ python3 tests/test_eq.py
 cargo run -p neo-ui-sim -- --check
 ```
 
-`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree. `./build.sh --shelf` builds the image of `release/shelf` into `out/shelf.img`, and `./build.sh --test-119hz` the one of `release/test-119hz` into `out/test-119hz.img`. Their pins move with them the same way.
+`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree. `./build.sh --city` builds the image of `release/city` into `out/city.img`, `./build.sh --shelf` the one of `release/shelf` into `out/shelf.img`, and `./build.sh --test-119hz` the one of `release/test-119hz` into `out/test-119hz.img`. Their pins move with them the same way.
 
 ## How it works
 

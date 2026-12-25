@@ -17,15 +17,17 @@ Cases, each on a card of FLAC tracks with a baseline JPEG cover made here:
 2. Booted again on the card as case 1 left it, with the settings naming the
    last cover's track (at frame 0), the resumed track's cover comes from the
    cache with no decode.
-3. A bit flipped in a cached cover's last sector, then in its directory,
-   is a miss: the cover decodes again, shows the same pixels, and is stored
-   again.
+3. A bit flipped in a cached cover's last sector, its first sector or its
+   slot's head is a miss: the cover decodes again, shows the same pixels,
+   and is stored again.
 4. The same card with that track's cover replaced misses, and shows the new
    cover.
-5. More covers than slots: the oldest is evicted, the others stay.
+5. More covers than slots: each store takes an empty slot of its set of
+   four, or the set's oldest; going back, the covers still there are hits
+   and the others decode.
 6. An index file of an older version is rebuilt, as this one with a cache.
 7. A card with room for the index but not the cache, or not the album
-   grid's covers, gets an index without them; fsck.fat passes it and it loads
+   grid's covers either, gets an index without them; fsck.fat passes it and it loads
    again.
 
 With `--baseline IMAGE ELF` it runs case 1's measurement on an image from
@@ -44,6 +46,7 @@ import random
 import struct
 import sys
 import time
+import zlib
 from pathlib import Path
 
 FIRMWARE = Path(__file__).resolve().parents[1]
@@ -61,11 +64,14 @@ VERSION = 10                        # crates/playback/src/library.rs
 HIT_LIMIT = 30_000_000              # instructions to the screen on a hit
 ART = tc.ART
 GROUND = (0, 70, 8, 240)            # x, y, w, h of the left margin: the theater ground
-# The smaller cover: its decode must take the player's STORE_MIN_MS (300 ms)
-# or the cover is not stored. 500 x 500 did before the decoder was faster.
+# The smaller cover, and the eviction case's. Their decodes take over the
+# player's STORE_MIN_MS (50 ms), so they are stored.
 SMALL = 1000
+MANY = 500
 STORE_MS = 4000                     # the longest wait for a store
-SLOTS = 12
+SLOTS = 12                          # the least, which a small card's index has
+WAYS = 4
+SLOT_SECTORS = 122                  # crates/cover/src/cache.rs: a head, the pixels
 
 
 def cover(side, seed, tint):
@@ -190,21 +196,37 @@ def idx_cache(blocks):
     head = blocks[lbas[0]]
     at, length = struct.unpack_from('<II', head, 56)
     assert head[:4] == b'NIX2' and struct.unpack_from('<I', head, 4)[0] == VERSION, f'not index version {VERSION}'
-    assert at % 512 == 0 and length == 1453 * 512, (at, length)
-    # The album grid's covers follow it, and end the file.
+    assert at % 512 == 0 and length == SLOTS * SLOT_SECTORS * 512, (at, length)
+    # The album grid's covers are before it, and it ends the file.
     tiles, bytes_ = struct.unpack_from('<II', head, 84)
-    assert tiles == at + length and tiles + bytes_ == size, (at, length, tiles, bytes_, size)
+    assert tiles + bytes_ == at and at + length == size, (at, length, tiles, bytes_, size)
     return at, lbas
 
 
-def directory(blocks):
-    at, lbas = idx_cache(blocks)
-    return blocks[lbas[at // 512]]
-
-
 def slot_lba(blocks, slot, k):
+    """The LBA of sector `k` of slot `slot`: its head, then its pixels."""
     at, lbas = idx_cache(blocks)
-    return lbas[at // 512 + 1 + 121 * slot + k]
+    return lbas[at // 512 + SLOT_SECTORS * slot + k]
+
+
+def heads(blocks):
+    """{slot: (identity, seq, w, h, crc of the pixels)} of the slots whose
+    head is sound."""
+    out = {}
+    for slot in range(SLOTS):
+        d = blocks.get(slot_lba(blocks, slot, 0), bytes(512))
+        if d[:4] == b'NCS1' and struct.unpack_from('<I', d, 40)[0] == zlib.crc32(d[:40]):
+            crc, seq, w, h = struct.unpack_from('<IIHH', d, 20)
+            out[slot] = (struct.unpack_from('<4I', d, 4), seq, w, h, crc)
+    return out
+
+
+def ways(identity):
+    """The slots `identity`'s cover may be in (crates/cover/src/thumb.rs)."""
+    h = 0
+    for w in identity:
+        h = ((h ^ w) * 0x9E3779B1) & 0xFFFFFFFF
+    return [((h >> 16) + way) % SLOTS for way in range(WAYS)]
 
 
 def check_card(before, after, what):
@@ -265,19 +287,6 @@ def case1(raw, elf, sides, baseline=False):
     return None, total, covers, first
 
 
-def entries(blocks):
-    """The cache directory's used entries: (slot, seq, w, h, crc)."""
-    d = directory(blocks)
-    assert d[:4] == b'NCV2', 'the directory sector'
-    out = []
-    for slot in range(SLOTS):
-        e = d[32 + 32 * slot:64 + 32 * slot]
-        if e[28] & 1:
-            seq, w, h = struct.unpack_from('<IHH', e, 20)
-            out.append((slot, seq, w, h, struct.unpack_from('<I', e, 16)[0]))
-    return out
-
-
 def resuming(blocks, track):
     """`blocks` with its settings naming track `track` as the last played, at
     frame 0: what a save leaves, but fixed (the cards' short tracks loop, so
@@ -317,37 +326,31 @@ def case2(raw, elf, final, total, first, sides):
 
 def case3(raw, elf, final, total, first, sides):
     print('case 3: a corrupt entry is a miss, and is stored again')
-    newest = max(entries(final), key=lambda e: e[1])
-    slot, _, w, h, _ = newest
+    was = heads(final)
+    slot = max(was, key=lambda k: was[k][1])
+    identity, seq, w, h, _ = was[slot]
     n = w * h * 2
-    last = (n - 1) // 512
+    last = 1 + (n - 1) // 512
     at = (n - 1) % 512
     for what, bad in (('a bit flipped in the last sector of its pixels', flip(final, slot_lba(final, slot, last), at)),
-                      ('a bit flipped in its first sector', flip(final, slot_lba(final, slot, 0), 3)),
-                      ('a bit flipped in the directory', flip(final, idx_lba(final, 0), 40))):
+                      ('a bit flipped in its first pixel sector', flip(final, slot_lba(final, slot, 1), 3)),
+                      ('a bit flipped in its head', flip(final, slot_lba(final, slot, 0), 8))):
         p, art = resumed(raw, elf, bad, total, what, len(sides))
         assert (p.count(0), p.count(2)) == (1, 0), f'{what}: decodes {p.count(0)}, hits {p.count(2)}'
         assert art == first[sides[-1]]['art'], f'{what}: the cover drawn differs from the decode'
         p.until(lambda: p.count(3) > 0, STORE_MS, f'{what}: the store')
-        after = written(p, bad)
-        was, now = ({e[0]: e for e in entries(blocks)} for blocks in (final, after))
-        if 'directory' in what:
-            # A directory that fails its checksum holds nothing: every cover
-            # is a miss, and the one decoded again is stored alone.
-            assert [e[2:] for e in now.values()] == [newest[2:]], f'{what}: {now}'
-        else:
-            # The same slot, with a newer sequence number: the same pixels,
-            # so the same size and CRC, now sound. The others are as they were.
-            assert now.keys() == was.keys(), f'{what}: slots {sorted(now)}'
-            assert now[slot][1] > newest[1] and now[slot][2:] == newest[2:], f'{what}: {now[slot]}'
-            assert all(now[k] == was[k] for k in was if k != slot), f'{what}: another entry changed'
+        now = heads(written(p, bad))
+        # One slot of its set holds the same pixels again, under the same
+        # identity; a damaged head's slot is empty, so the store may take it
+        # or another empty one. The other covers are as they were.
+        found = [k for k, e in now.items() if e[0] == identity]
+        assert len(found) == 1 and found[0] in ways(identity), f'{what}: {now}'
+        assert now[found[0]][2:] == was[slot][2:], f'{what}: {now[found[0]]}'
+        if 'head' not in what:
+            assert found == [slot] and now[slot][1] > seq, f'{what}: {now[slot]}'
+        assert all(now[k] == was[k] for k in was if k != slot), f'{what}: another entry changed'
         print(f'  {what}: decoded again, the same art, stored again; underruns {p.underruns()}')
         assert p.underruns() == 0
-
-
-def idx_lba(blocks, sector):
-    _, lbas = idx_cache(blocks)
-    return lbas[sector + idx_cache(blocks)[0] // 512]
 
 
 def case4(raw, elf, final, total, covers, sides, first):
@@ -372,29 +375,41 @@ def case4(raw, elf, final, total, covers, sides, first):
 
 def case5(raw, elf):
     n = SLOTS + 1
-    print(f'case 5: {n} covers in {SLOTS} slots: the oldest is evicted')
-    covers_ = [cover(SMALL, 40 + i, ((i * 37) % 120, (i * 53) % 100, (i * 29) % 90)) for i in range(n)]
+    print(f'case 5: {n} covers in {SLOTS} slots of sets of {WAYS}')
+    covers_ = [cover(MANY, 40 + i, ((i * 37) % 120, (i * 53) % 100, (i * 29) % 90)) for i in range(n)]
     blocks, total = plain_card([None] + covers_, settings())
     p = start(raw, elf, blocks, total)
-    arts = []
+    arts, made, now = [], [], {}
     for i in range(n):
         v = p.view(f'cover {i + 1}')
         assert v['delta'][0] == 1 and v['delta'][3] == 1, f'cover {i + 1}: {v["delta"]}'
         arts.append(v['art'])
-    final = written(p, blocks)
-    seqs = sorted(e[1] for e in entries(final))
-    assert len(seqs) == SLOTS and seqs == list(range(2, n + 1)), seqs
-    # Back from the last: the newest SLOTS - 1 hit, the oldest, evicted, decodes.
+        was, now = now, heads(written(p, blocks))
+        new = [k for k in now if now[k] != was.get(k)]
+        assert len(new) == 1, f'cover {i + 1}: slots {new} changed'
+        slot, identity = new[0], now[new[0]][0]
+        own = ways(identity)
+        assert slot in own, (slot, own)
+        empty = [k for k in own if k not in was]
+        want = empty[0] if empty else min(own, key=lambda k: was[k][1])
+        assert slot == want, f'cover {i + 1}: slot {slot}, not {want}'
+        made.append(now[slot][4])
+    assert len(set(made)) == n
+    # Back from the last: what the slots hold is a hit, the rest decodes.
+    hits = evicted = 0
     for i in range(n - 2, -1, -1):
-        evicted = i == 0
-        v = p.view(f'cover {i + 1} again', expect='decode' if evicted else 'hit', back=True)
-        want = (1, 0, 1) if evicted else (0, 1, 0)
+        there = made[i] in {e[4] for e in heads(written(p, blocks)).values()}
+        v = p.view(f'cover {i + 1} again', expect='hit' if there else 'decode', back=True)
+        want = (0, 1, 0) if there else (1, 0, 1)
         assert (v['delta'][0], v['delta'][2], v['delta'][3]) == want, \
             f'cover {i + 1}: counters {v["delta"]} (started, finished, hits, stores), wanted decodes, hits, stores {want}'
         assert v['art'] == arts[i], f'cover {i + 1}: the art differs'
+        hits += there
+        evicted += not there
+    assert evicted and hits, (hits, evicted)
     assert p.underruns() == 0
-    print(f'  {SLOTS} slots hold covers 2 to {n}; going back, {n - 2} hit and cover 1 was evicted and decoded; '
-          f'underruns {p.underruns()}')
+    print(f'  each store took an empty slot of its set or the oldest; going back, {hits} hit and '
+          f'{evicted} had been evicted and decoded; underruns {p.underruns()}')
 
 
 def tiny_card(extra=()):
@@ -438,10 +453,10 @@ def case7(raw):
     fat = tw.fat_entries(blocks)
     used = sum(1 for c in range(2, tp.CLUSTERS + 2) if fat[c] & 0x0FFFFFFF)
     # Room for the index and a little more, not for its cache region; then
-    # for that too, not for the album grid's covers.
-    end = at + 1453 * 512
-    for what, room, low, high in (('its cache', at // 512 + 40, 0, at),
-                                  ("the grid's covers", end // 512 + 40, end, end)):
+    # for less, not for the album grid's covers either.
+    tiles = struct.unpack_from('<I', made[tp.DATA + tw.root_files(made)['NEOCE   IDX'][0] - 2], 84)[0]
+    for what, room, end in (('its cache', at // 512 + 40, at),
+                            ("the grid's covers", tiles // 512 + 40, tiles)):
         filler = bytes((tp.CLUSTERS - used - room) * 512)
         blocks, total = tiny_card([('FILLER  BIN', filler)])
         free = sum(1 for c in range(2, tp.CLUSTERS + 2) if tw.fat_entries(blocks)[c] & 0x0FFFFFFF == 0)
@@ -452,7 +467,7 @@ def case7(raw):
         tw.check_clean(after, total, f'the index without {what}')
         tw.check_reach(blocks, after, f'the index without {what}')
         first, size = tw.root_files(after)['NEOCE   IDX']
-        assert low <= size <= high and len(tw.chain(after, first)) == -(-size // 512), (size, at)
+        assert size == end and len(tw.chain(after, first)) == -(-size // 512), (size, end)
         again = tw.boot_on(raw, after, total)
         assert test_boot.library_how(again) == (1, 1), 'the index file loads'
         print(f'  with {free} free clusters the index is {size:,} bytes, without {what}; '

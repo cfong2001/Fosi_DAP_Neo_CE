@@ -1,18 +1,20 @@
 //! Keys and the wheel, turned into presses and long presses.
 //!
-//! The Neo has OK, Power, Vol+ and Vol− and the wheel; `Back`, `Play`,
-//! `Prev` and `Next` are for the simulator and any later device. So every
-//! screen works with the Neo's keys alone (`crate::ui`): the wheel moves,
-//! OK acts, holding OK goes back, a tap of Vol+ or Vol− steps the volume
-//! and holding one skips. Power tapped steps to the screen's next mode;
-//! held and let go it locks; held on it switches off. No two keys together
-//! mean anything.
+//! The Neo has OK, Power, Vol+ and Vol− and the wheel; `Back` is what
+//! holding OK to go back reads as, and what the simulator's scripts may
+//! press. So every screen works with the Neo's keys alone (`crate::ui`): the
+//! wheel moves, OK acts, holding OK goes back, a tap of Vol+ or Vol− steps
+//! the volume and holding one skips. Power tapped steps to the screen's next
+//! mode; held and let go it locks; held on it switches off. No two keys
+//! together mean anything.
 //!
 //! A button reports a short press when it is released before its long
 //! press, or a long press the moment it has been held that long (its
-//! release is then silent). Power alone reports its long press when it is
-//! let go, and nothing once it has switched off ([`POWER_OFF_MS`]), so
-//! switching off does only that. Wheel steps pass straight through.
+//! release is then silent, but on Now Playing, where OK goes back as it is
+//! let go, so that held on it goes Home with no screen on the way). Power
+//! alone reports its long press when it is let go, and nothing once it has
+//! switched off ([`POWER_OFF_MS`]), so switching off does only that. Wheel
+//! steps pass straight through, and end a hold of OK.
 //!
 //! [`Gestures::wheel_speed`] tells how fast the wheel turned for the last
 //! [`Input::Wheel`], from the time between detents,
@@ -93,9 +95,6 @@ pub enum Button {
     Ok,
     /// Back, or the menu key.
     Back,
-    Play,
-    Prev,
-    Next,
     Power,
     VolUp,
     VolDown,
@@ -129,6 +128,8 @@ struct Held {
     fired: bool,
     /// OK's [`Input::Far`] may still come.
     far: bool,
+    /// Letting go goes back ([`Gestures::back_on_release`]).
+    back: bool,
 }
 
 /// Tracks the one button being held.
@@ -146,7 +147,8 @@ impl Gestures {
         if let Raw::Wheel(steps) = raw {
             self.spin(steps.signum(), now);
             // It went back and turns now: not a hold any more.
-            self.held.far = false;
+            // A turn ends the hold: no further, and no going back.
+            (self.held.far, self.held.back) = (false, false);
         }
         match raw {
             Raw::Wheel(steps) => Some(Input::Wheel(steps)),
@@ -161,6 +163,7 @@ impl Gestures {
                     },
                     fired: false,
                     far: false,
+                    back: false,
                 };
                 None
             }
@@ -168,8 +171,11 @@ impl Gestures {
                 let held = core::mem::take(&mut self.held);
                 // The times decide, not when `tick` last ran: the keys'
                 // handler and the thread read one press alike.
-                if held.button != Some(button) || held.fired {
+                if held.button != Some(button) {
                     return None;
+                }
+                if held.fired {
+                    return held.back.then_some(Input::Press(Button::Back));
                 }
                 let time = now.wrapping_sub(held.since);
                 if time < held.long {
@@ -187,12 +193,25 @@ impl Gestures {
         self.held.far = false;
     }
 
+    /// The hold that just became long acts as it ends: let go, it gives
+    /// [`Button::Back`]; held on, [`Input::Far`] alone.
+    /// False when no key is held: there is no release to wait for.
+    pub fn back_on_release(&mut self) -> bool {
+        self.held.back = self.held.button.is_some();
+        self.held.back
+    }
+
+    /// The key held goes back as it is let go.
+    pub fn homing(&self) -> bool {
+        self.held.back
+    }
+
     /// Call on every frame: fires the long press of a button held long enough.
     pub fn tick(&mut self, now: u32) -> Option<Input> {
         let held = &mut self.held;
         let button = held.button?;
         if held.far && now.wrapping_sub(held.since) >= FAR_PRESS_MS {
-            held.far = false;
+            (held.far, held.back) = (false, false);
             return Some(Input::Far);
         }
         if held.fired || button == Button::Power || now.wrapping_sub(held.since) < held.long {

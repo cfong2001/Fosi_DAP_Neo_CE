@@ -19,11 +19,12 @@ The wheel moves, OK acts and Vol+ and Vol- set the volume. A tap of Power change
 | Add | Tap Power twice, on a song or album | Moves | Puts it in, or takes it out | Choose where it goes |
 | About | Tap Power a third time on Now Playing | Picks Up next or Album | Opens it | Volume |
 
-The screen names the mode you are in. Until you have tapped Power into one, a small line says what a tap does. Hold OK to leave a mode. A mode also ends after 25 seconds without a key, except the words of a song that is playing and About.
+In Find the screen says Find. In Add a panel says what OK will do, and where. About is headed Track info. Until you have tapped Power into one, a small line says what a tap does, and until Find has shown you a song's words, "Power: words" shows on a song that has them. After OK adds or takes out, the panel says so and another OK does nothing: for Play next and Up next until you turn the wheel or choose another, otherwise for a second and a half. Hold OK to leave a mode. A mode also ends after 25 seconds without a key, except the words of a song that is playing and About.
 
 | To | Do this |
 | --- | --- |
 | Go back | Hold OK. Keep holding for Now Playing |
+| Go Home | On Now Playing, hold OK for a second. "Keep holding: Home" shows; a turn of the wheel stops it |
 | Skip a song | Hold Vol+ or Vol- |
 | Play a song next, or after those waiting | Add, then choose Play next or Up next |
 | See what plays next | About, then Up next. Or Up next on Home |
@@ -38,7 +39,7 @@ The screen names the mode you are in. Until you have tapped Power into one, a sm
 
 Settings, Shortcuts shows these on the player.
 
-There are two versions, and you choose one when you install. The standard one, [`neo.img`](firmware/release/neo.img), shows albums as a grid of covers. The [album shelf](firmware/release/shelf/README.md) shows them as a row of spines that you turn through. All else is the same.
+There are three versions, and you choose one when you install. The standard one, [`neo.img`](firmware/release/neo.img), shows albums as a grid of covers. The [album shelf](firmware/release/shelf/README.md) shows them as a row of spines that you turn through. [The city](firmware/release/city/README.md) makes Music a map, where each song is a building that grows as you play it, and the settings are rooms in its landmarks. All else is the same.
 
 ## What it gives you over stock
 

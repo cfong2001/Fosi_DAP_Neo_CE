@@ -2,7 +2,7 @@
 
 Stock DP3_V137 keeps its ten core-1 decoders in modules 71 to 80, one
 contiguous run of 629,240 bytes from file offset 0xD6128. CE's ten programs
-take about 481 KB, so `pack_into` writes them one after another into that
+take about 565 KB, so `pack_into` writes them one after another into that
 run, zeroes the rest, and points each module record at its program: code
 at CE_CODE_LOAD (0x01000000, where core 0 copies an image and where stock's
 records put their code too), no data and no .bss. Every other byte and
@@ -48,6 +48,19 @@ def stock_region(stock):
             raise Bad(f'stock decoder modules leave a gap at {end:#x}')
         end = off + length
     return start, end
+
+
+def free(stock, raw):
+    """The part of stock's decoder run after the last program `raw` holds
+    there, for overlays (tools/overlays.py): (start, end), empty when it
+    holds stock's."""
+    start, end = stock_region(stock)
+    image = type(stock)(bytes(raw))
+    ends = [sum(image.module_region(i, 'code')) for i in MODULES
+            if image.modules[i]['code_exec'] == ABI['CE_CODE_LOAD'] and not image.modules[i]['data_len']]
+    if len(ends) < len(MODULES) or not all(start <= e <= end for e in ends):
+        return end, end
+    return min(end, (max(ends) + 3) & ~3), end
 
 
 def check_program(blob):
@@ -97,12 +110,14 @@ def pack_into(out, stock, programs):
     return placed
 
 
-def check_packed(stock, candidate):
+def check_packed(stock, candidate, far=()):
     """Modules 71..80 of `candidate` as flash_gate.py accepts them: either
     byte-identical to stock, or each record describes a valid CE core-1
     image stored inside stock's decoder run, the images do not overlap and
-    every other byte of the run is zero. Returns the report entry."""
+    every other byte of the run is zero, but for the overlays at the file
+    spans `far`. Returns the report entry."""
     start, end = stock_region(stock)
+    far = [(a, b) for a, b in far if start <= a < end]
     lo, hi = RECORDS
     if candidate.raw[start:end] == stock.raw[start:end] and candidate.raw[lo:hi] == stock.raw[lo:hi]:
         return 'stock'
@@ -121,7 +136,7 @@ def check_packed(stock, candidate):
         except Bad as e:
             raise Bad(f'module {index}: {e}') from None
         spans.append((off, off + length))
-    spans.sort()
+    spans = sorted(spans + far)
     for (_, a_end), (b_start, _) in zip(spans, spans[1:]):
         if b_start < a_end:
             raise Bad(f'core-1 programs overlap at {b_start:#x}')

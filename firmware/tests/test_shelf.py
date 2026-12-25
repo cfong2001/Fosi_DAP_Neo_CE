@@ -158,7 +158,10 @@ def rebuilt(raw, blocks, total, was):
     p.do('hold ok 800')
     back = p.opens(left[5], 600)
     p.shot('back')
-    assert len(tw.writes(p.board)) - made <= 40, 'the shelf wrote what it had'
+    # The song that played has its cover kept for the player, elsewhere.
+    own = set(ta.region(p.card()))
+    again = [lba for lba, _ in tw.writes(p.board, made) if lba in own]
+    assert not again, f'the shelf wrote {len(again)} blocks that it had'
     tw.check_clean(p.card(), total, 'the index built anew')
     assert p.underruns() == 0
     print(f'rebuilt: with Blue deleted the index was built anew with the covers; the first was '

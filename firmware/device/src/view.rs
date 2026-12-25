@@ -60,6 +60,9 @@ use neo_bt::{Bt, Link, event};
 use neo_eq::presets::Name;
 use neo_playback::settings::BtDevice;
 
+#[cfg(feature = "city")]
+#[path = "city.rs"]
+mod city;
 #[cfg_attr(not(feature = "shelf"), path = "grid.rs")]
 #[cfg_attr(feature = "shelf", path = "shelf.rs")]
 mod grid;
@@ -115,9 +118,9 @@ pub static COVERS: [AtomicU32; 4] = [
 
 /// A cover is stored in the cache only if its decode took this long: a
 /// small one decodes about as fast as the card gives it back, and is not
-/// worth the 41 KB of card writes.
+/// worth the 62 KB of card writes.
 #[cfg(not(feature = "read-only"))]
-const STORE_MIN_MS: u32 = 300;
+const STORE_MIN_MS: u32 = 50;
 /// Sectors of a cached cover read per engine lock: 4 KiB, one multiple-block
 /// read.
 const LOAD_SECTORS: usize = 8;
@@ -143,7 +146,7 @@ struct CoverTable {
     /// The cover cache (`neo_cover::cache`), which runs only after a track
     /// change too: the lookup of a track's cover, a slice of reading one
     /// back, and a step of writing one.
-    find: fn(&Identity) -> Option<(u8, cache::Entry)>,
+    find: fn(&Identity) -> Option<(u16, cache::Entry)>,
     load: fn(&mut View, u32),
     #[cfg(not(feature = "read-only"))]
     store: fn(&mut View),
@@ -176,6 +179,9 @@ struct BrowseTable {
     /// Looks for the shelf's next cover ([`View::album_find`]).
     #[cfg(feature = "shelf")]
     find: fn(&mut View, u16),
+    /// Says what is in a room of the city: the names are Settings' ones.
+    #[cfg(feature = "city")]
+    room: city::Tell,
 }
 
 crate::overlay! {
@@ -187,6 +193,8 @@ crate::overlay! {
         follow: Browser::follow,
         #[cfg(feature = "shelf")]
         find: View::album_find,
+        #[cfg(feature = "city")]
+        room: city::tell,
     };
 }
 
@@ -246,14 +254,14 @@ struct Load {
     /// The track's cover picture, for the decode a bad slot falls back to.
     host: Picture,
     entry: cache::Entry,
-    slot: u8,
+    slot: u16,
     /// Sectors read, and the CRC-32 of the pixels so far.
     done: u16,
     crc: u32,
 }
 
 /// A decoded cover on its way into the cache, a sector a pass: the
-/// slot's pixels first, the directory sector last.
+/// slot's pixels first, its head last.
 #[cfg(not(feature = "read-only"))]
 struct Store {
     id: Identity,
@@ -263,9 +271,9 @@ struct Store {
     h: u16,
     fitted: bool,
     frame: Option<[u8; 3]>,
-    /// The slot, once the directory said which, and the pixel sectors
-    /// written with their CRC-32.
-    slot: Option<u8>,
+    /// The slot, once the heads of the set said which, and the pixel
+    /// sectors written with their CRC-32.
+    slot: Option<u16>,
     done: u16,
     crc: u32,
 }
@@ -1044,6 +1052,8 @@ struct Model {
     serial: u32,
     /// The album grid's covers, which take COVER while it shows.
     tiles: grid::Tiles,
+    #[cfg(feature = "city")]
+    city: city::City,
     /// What the screens show from the card, and the count of commands
     /// that may have changed it.
     window: &'static mut Window,
@@ -1096,6 +1106,8 @@ impl View {
                 store: None,
                 serial: 0,
                 tiles: grid::Tiles::OFF,
+                #[cfg(feature = "city")]
+                city: city::City::OFF,
                 // SAFETY: made once, with the view; this is its only reference.
                 window: unsafe { &mut *WINDOW_RAM.0.get() },
                 changes: 0,
@@ -1140,6 +1152,8 @@ impl View {
         self.m.eq.card_changed();
         self.m.now = None;
         self.m.tiles.forget();
+        #[cfg(feature = "city")]
+        self.m.city.forget();
         (self.m.counted, self.m.marked) = (false, false);
         self.m.window.forget();
         self.m.lyrics.forget();
@@ -1458,6 +1472,11 @@ impl View {
     /// already did. The EQ's commands run their overlay first, outside
     /// it; Bluetooth's and the clock's run in theirs.
     fn run(&mut self, cmd: Command, now: u32) {
+        #[cfg(feature = "city")]
+        if let Command::City(key) = cmd {
+            self.city_key(key, now);
+            return;
+        }
         if self.setup(cmd, now) {
             return;
         }
@@ -1648,6 +1667,8 @@ impl View {
         let (elapsed, duration) = times(snap);
         if track != library::RESUMED && self.m.heard.follow(track, elapsed, duration) {
             library::change_mark(track, Change::Played);
+            #[cfg(feature = "city")]
+            self.city_played(track);
         }
     }
 
@@ -1895,6 +1916,12 @@ impl View {
 
     #[inline(never)]
     fn frame(&mut self, now: u32, headphones: bool, bus: &mut Board, panel: &Panel) {
+        #[cfg(feature = "city")]
+        let town = self.ui.city() && !self.ui.locked();
+        #[cfg(feature = "city")]
+        if town && !city::due(&mut self.m.city, now) {
+            return;
+        }
         let snap = Snap::take();
         self.refresh(&snap);
         self.prepare(&snap);
@@ -1911,6 +1938,23 @@ impl View {
         self.hears = self.ui.hears(&state);
         let retained = &mut self.retained;
         let ui = &self.ui;
+        #[cfg(feature = "city")]
+        if town {
+            retained.invalidate();
+            let m = &self.m;
+            let out = (&mut *bus, panel);
+            if city::paint(
+                &m.city,
+                (ui, &state),
+                now,
+                &fonts,
+                scene,
+                &m.levels.now,
+                out,
+            ) {
+                return;
+            }
+        }
         // The words a cover's decode keeps between slices; none once it
         // ended, was dropped, or before its first slice.
         let used = match &self.m.job {
@@ -1988,15 +2032,21 @@ impl View {
         let position = library.position_at(snap.place);
         // The grid has COVER while it shows, and the player's cover comes
         // back after it.
-        if self.follow_grid() {
+        #[cfg(feature = "city")]
+        let city = self.follow_city(position, snap.place);
+        #[cfg(not(feature = "city"))]
+        let city = false;
+        if city || self.follow_grid() {
             self.m.now = None;
         } else {
             self.follow_cover(position);
         }
         // The resumed track has no place in the index yet, nor lyrics. Its
-        // words are read once Find asks for them.
+        // words are read once the screen needs them, after a frame that is
+        // due: finding them takes 150 ms in a folder of 1,000 songs.
         let position = position.filter(|&p| p != library::RESUMED);
-        let on = self.ui.seeking();
+        let taught = library.settings.look.taught;
+        let on = !self.urgent && self.ui.wants_words(taught, pass);
         if self.m.lyrics.follow(position, on, times(&snap)) {
             self.urgent = true;
         }
@@ -2044,11 +2094,12 @@ impl View {
             Some(Job::Decoding(host)) => {
                 if host.until == 0 {
                     // SAFETY: DECODER's only borrow; zero bytes are idle.
-                    unsafe { &mut *(*DECODER.0.get()).as_mut_ptr() }.start(if grid {
-                        grid::SIDE as u16
+                    let decoder = unsafe { &mut *(*DECODER.0.get()).as_mut_ptr() };
+                    if grid {
+                        decoder.start(grid::SIDE as u16);
                     } else {
-                        COVER_SIDE
-                    });
+                        decoder.start_shown(neo_ui::screens::ART.w as u16);
+                    }
                 }
                 host.until = until.max(1);
                 // SAFETY: the only borrows of DECODER, WORK and COVER
@@ -2088,7 +2139,19 @@ impl View {
                     }
                     Some(Ok(Some((w, h)))) => {
                         COVERS[1].fetch_add(1, Ordering::Relaxed);
-                        self.decoded(w, h);
+                        let top = decoder.frame();
+                        if decoder.toned() {
+                            self.show(w, h, top, Some(neo_ui::screens::ART), true);
+                        } else {
+                            // Smaller than the player's box: fitted to it
+                            // first, so no frame at rest scales it.
+                            self.m.job = Some(Job::Fitting {
+                                width: w,
+                                height: h,
+                                top,
+                                row: 0,
+                            });
+                        }
                     }
                     // The no-art tile stays.
                     _ => self.m.job = None,
@@ -2136,21 +2199,6 @@ impl View {
         true
     }
 
-    /// A cover decoded to `w` x `h` in COVER: fitted to the player's box
-    /// first (`slice`), larger or smaller, so no frame at rest scales it.
-    fn decoded(&mut self, w: u16, h: u16) {
-        let n = usize::from(w) * usize::from(h);
-        // SAFETY: written by the decode; read here only.
-        let pixels: &[u16] = unsafe { &(&*(*COVER.0.get()).as_ptr())[..n] };
-        let top = Cover::new(w, h, pixels, 0).frame;
-        self.m.job = Some(Job::Fitting {
-            width: w,
-            height: h,
-            top,
-            row: 0,
-        });
-    }
-
     /// Reads the cover being loaded from the cache into COVER, as many
     /// 4 KiB reads as fit before `until`. The CRC-32 of what was read is
     /// checked at the end: only a cover that passes is shown, and one
@@ -2170,7 +2218,8 @@ impl View {
             let n = (want - usize::from(load.done)).min(LOAD_SECTORS);
             let from = usize::from(load.done) * 512;
             let chunk = &mut bytes[from..from + n * 512];
-            let sector = cache::sector_of(usize::from(load.slot), usize::from(load.done));
+            let head = usize::from(load.slot) * cache::SLOT_SECTORS;
+            let sector = head + 1 + usize::from(load.done);
             sound = neo_rt::engine(|| library::get_mut().cover_read(sector, chunk));
             let kept = (load.entry.bytes() - from).min(n * 512);
             load.crc = cache::crc32(load.crc, &chunk[..kept]);
@@ -2200,12 +2249,12 @@ impl View {
         }
     }
 
-    /// Writes the cover just shown into the cache, one sector a call. The
-    /// pixels go into the slot first and the directory sector last, so
-    /// a cut at any point leaves the slot's old entry whole in the
-    /// directory or the new one, and an old entry over half-new pixels
-    /// fails its checksum when it is read. The store ends when the
-    /// cover changes, or when a write fails.
+    /// Writes the cover just shown into the cache, one sector a call, after
+    /// a first call that reads the heads of its set to choose the slot.
+    /// The pixels go into the slot first and its head last, so a cut at any
+    /// point leaves the old head or the new one, and an old head over half
+    /// new pixels fails its checksum when they are read. The store ends
+    /// when the cover changes, or when a read or a write fails.
     #[cfg(not(feature = "read-only"))]
     #[inline(never)]
     fn store_step(&mut self) {
@@ -2220,46 +2269,43 @@ impl View {
         // with the frame that draws them; read here only.
         let pixels = unsafe { &cover_bytes_shared()[..n] };
         let mut block = [0u8; 512];
-        match st.slot {
-            None => {
-                if !neo_rt::engine(|| library::get_mut().cover_read(0, &mut block)) {
-                    return;
-                }
-                st.slot = Some(cache::slot_for(&block, &st.id) as u8);
+        let Some(slot) = st.slot else {
+            st.slot = choose(&st.id).map(|c| c.slot as u16);
+            if st.slot.is_some() {
+                self.m.store = Some(st);
             }
-            Some(slot) if usize::from(st.done) * 512 < n => {
-                let from = usize::from(st.done) * 512;
-                let part = &pixels[from..(from + 512).min(n)];
-                block[..part.len()].copy_from_slice(part);
-                st.crc = cache::crc32(st.crc, part);
-                let sector = cache::sector_of(usize::from(slot), usize::from(st.done));
-                if !neo_rt::engine(|| library::get_mut().cover_write(sector, &block)) {
-                    return;
-                }
+            return;
+        };
+        let head = usize::from(slot) * cache::SLOT_SECTORS;
+        if usize::from(st.done) * 512 < n {
+            let from = usize::from(st.done) * 512;
+            let part = &pixels[from..(from + 512).min(n)];
+            block[..part.len()].copy_from_slice(part);
+            st.crc = cache::crc32(st.crc, part);
+            let sector = head + 1 + usize::from(st.done);
+            if neo_rt::engine(|| library::get_mut().cover_write(sector, &block)) {
                 st.done += 1;
+                self.m.store = Some(st);
             }
-            Some(slot) => {
-                // The directory sector, read again and changed in one entry.
-                if !neo_rt::engine(|| library::get_mut().cover_read(0, &mut block)) {
-                    return;
-                }
-                let entry = cache::Entry {
-                    id: st.id,
-                    crc: st.crc,
-                    seq: 0,
-                    w: st.w,
-                    h: st.h,
-                    fitted: st.fitted,
-                    frame: st.frame,
-                };
-                cache::record(&mut block, usize::from(slot), entry);
-                if neo_rt::engine(|| library::get_mut().cover_write(0, &block)) {
-                    COVERS[3].fetch_add(1, Ordering::Relaxed);
-                }
-                return;
-            }
+            return;
         }
-        self.m.store = Some(st);
+        // The set's heads again, for a serial above theirs.
+        let Some(choice) = choose(&st.id) else {
+            return;
+        };
+        let entry = cache::Entry {
+            id: st.id,
+            crc: st.crc,
+            seq: choice.seq,
+            w: st.w,
+            h: st.h,
+            fitted: st.fitted,
+            frame: st.frame,
+        };
+        entry.write(&mut block);
+        if neo_rt::engine(|| library::get_mut().cover_write(head, &block)) {
+            COVERS[3].fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Shows the `w` x `h` cover in COVER, in one frame; a cover that
@@ -2414,6 +2460,14 @@ impl View {
                 }
                 let _ = kind;
             }
+            // [`View::run`] has these.
+            #[cfg(feature = "city")]
+            Command::City(_) => {}
+            #[cfg(feature = "city")]
+            Command::NewWorld => {
+                library::get_mut().settings.look.world.0 = crate::board::now_ms() | 1;
+                self.m.city.again();
+            }
             Command::ParentFolder => {
                 let index = library::get().index();
                 match self.m.browser.place {
@@ -2512,7 +2566,7 @@ impl View {
             Command::SetFocus(on) => library::get_mut().settings.look.focus = on,
             Command::SetMotion(on) => library::get_mut().settings.look.motion = on,
             Command::SetVisualizer(on) => library::get_mut().settings.look.visualizer = on,
-            Command::Taught => library::get_mut().settings.look.taught = true,
+            Command::Taught(level) => library::get_mut().settings.look.taught = level,
             Command::SetSleep(minutes) => set_sleep(minutes, crate::board::now_ms()),
             Command::SetGain(high) => {
                 library::get_mut().settings.look.dac_gain_high = high;
@@ -2664,15 +2718,53 @@ unsafe fn cover_bytes_shared() -> &'static [u8] {
     }
 }
 
-/// The cover cache's slot and entry for `id`, if it holds one.
+/// Reads the head of the cover cache's slot `slot`.
 #[inline(never)]
-fn cached(id: &Identity) -> Option<(u8, cache::Entry)> {
-    let mut sector = [0u8; 512];
-    if !neo_rt::engine(|| library::get_mut().cover_read(0, &mut sector)) {
+fn read_head(slot: usize, sector: &mut [u8; 512]) -> bool {
+    let at = slot * cache::SLOT_SECTORS;
+    neo_rt::engine(|| library::get_mut().cover_read(at, sector))
+}
+
+/// Which slot a store of `id` takes, from the heads of its set.
+#[cfg(not(feature = "read-only"))]
+#[inline(never)]
+fn choose(id: &Identity) -> Option<cache::Choice> {
+    let slots = library::get().cover_slots();
+    if slots == 0 {
         return None;
     }
-    let (slot, entry) = cache::lookup(&sector, id)?;
-    Some((slot as u8, entry))
+    let mut choice = cache::Choice::new(*id, slots);
+    let mut sector = [0u8; 512];
+    for way in 0..cache::WAYS {
+        let slot = cache::place(id, slots, way);
+        if !read_head(slot, &mut sector) {
+            return None;
+        }
+        choice.see(slot, cache::Entry::read(&sector));
+    }
+    Some(choice)
+}
+
+/// The cover cache's slot and head for `id`, if it holds one.
+#[inline(never)]
+fn cached(id: &Identity) -> Option<(u16, cache::Entry)> {
+    let slots = library::get().cover_slots();
+    if slots == 0 {
+        return None;
+    }
+    let mut sector = [0u8; 512];
+    for way in 0..cache::WAYS {
+        let slot = cache::place(id, slots, way);
+        if !read_head(slot, &mut sector) {
+            return None;
+        }
+        if let Some(entry) = cache::Entry::read(&sector)
+            && entry.id == *id
+        {
+            return Some((slot as u16, entry));
+        }
+    }
+    None
 }
 
 /// A track's file, each read of it inside its own engine lock.

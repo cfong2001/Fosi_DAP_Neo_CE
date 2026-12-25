@@ -275,3 +275,31 @@ fn the_usb_mode_defaults_to_the_disk_and_ignores_what_it_cannot_read() {
     let text = core::str::from_utf8(&out[..len]).unwrap();
     assert!(text.contains("\nusb-mode dac\nusb-eq off\n"));
 }
+
+/// The city's world: a number and two sliders, which a listener may write by
+/// hand.
+#[cfg(feature = "map")]
+#[test]
+fn the_world_reads_back_and_takes_what_it_can() {
+    let mut s = Settings::default();
+    assert_eq!(s.look.world, (0, 0, 0), "the card's own world");
+    s.look.world = (u32::MAX, -100, 35);
+    let mut file = [b'#'; 1024];
+    let len = s.write(&mut file).unwrap();
+    let text = core::str::from_utf8(&file[..len]).unwrap();
+    assert!(text.contains("\nworld 4294967295\nwarmth -100\nrain 35\n"));
+    assert_eq!(Settings::parse(&file), s);
+    for (lines, world) in [
+        ("world 2026", (2026, 0, 0)),
+        ("world 7\nwarmth 300\nrain -101", (7, 100, -100)),
+        ("world -1\nwarmth hot\nrain", (0, 0, 0)),
+        ("world 4294967296\nrain 5", (0, 0, 5)),
+    ] {
+        let file = format!("neo-settings 1\n{lines}\n");
+        assert_eq!(
+            Settings::parse(file.as_bytes()).look.world,
+            world,
+            "{lines}"
+        );
+    }
+}

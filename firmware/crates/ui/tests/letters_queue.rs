@@ -104,7 +104,7 @@ fn state<'a>(
             clock_24h: true,
             motion: false,
             visualizer: true,
-            taught: true,
+            taught: 2,
         },
         eq: EqView::EMPTY,
         playlists: lists,
@@ -601,8 +601,15 @@ fn ok_held_on_goes_to_the_player_and_from_the_player_home() {
     press(&mut ui, Button::Ok, 400, &s);
     assert_eq!(ui.screen(), Screen::Settings);
     assert_eq!(hold(&mut ui, 1000), (Screen::Home, Screen::NowPlaying));
-    // The player's own hold goes back, and home.
-    assert_eq!(hold(&mut ui, 5000), (Screen::Home, Screen::Home));
+    // The player's own hold shows no other screen on its way home.
+    assert_eq!(hold(&mut ui, 5000), (Screen::NowPlaying, Screen::Home));
+    // Let go sooner, it goes back one screen.
+    assert_eq!(hold(&mut ui, 6000), (Screen::Home, Screen::NowPlaying));
+    ui.raw(Raw::Down(Button::Ok), 7000, &s);
+    ui.tick(7000 + OK_PRESS_MS, &s);
+    assert_eq!(ui.screen(), Screen::NowPlaying);
+    ui.raw(Raw::Up(Button::Ok), 7000 + OK_PRESS_MS + 10, &s);
+    assert_eq!(ui.screen(), Screen::Home);
     // A turn after it went back ends the hold.
     ui.raw(Raw::Down(Button::Ok), 8000, &s);
     ui.tick(8000 + OK_PRESS_MS, &s);
