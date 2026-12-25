@@ -246,3 +246,17 @@ fn the_directory_cache_reads_what_records_do() {
         assert_eq!(dirs, want.iter().filter(|e| e.4).count(), "{name}");
     }
 }
+
+/// The city's world grows from this number (crates/city).
+#[test]
+fn the_serial_is_what_formatting_gave() {
+    for (name, sparse, _) in VOLUMES {
+        let vol = Volume::mount(Sparse::new(sparse)).unwrap();
+        match vol.kind() {
+            // tools/gen_images.py gives mkfs.vfat this number, and
+            // mkfs.exfat the time it takes its own from.
+            Kind::ExFat => assert_eq!(vol.serial(), 1_700_000_000, "{name}"),
+            _ => assert_eq!(vol.serial(), 0x1234_5678, "{name}"),
+        }
+    }
+}

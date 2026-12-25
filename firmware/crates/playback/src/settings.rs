@@ -473,9 +473,9 @@ impl Settings {
                 #[cfg(feature = "map")]
                 "world" => s.look.world.0 = int::<u32>(value).unwrap_or(0),
                 #[cfg(feature = "map")]
-                "warmth" => s.look.world.1 = int::<i8>(value).unwrap_or(0).clamp(-100, 100),
+                "warmth" => s.look.world.1 = percent(value),
                 #[cfg(feature = "map")]
-                "rain" => s.look.world.2 = int::<i8>(value).unwrap_or(0).clamp(-100, 100),
+                "rain" => s.look.world.2 = percent(value),
                 "taught" => {
                     s.look.taught = match value {
                         "words" => 2,
@@ -705,6 +705,12 @@ impl Settings {
 
 /// A whole number that fits a `T`: one parser for them all, where the core
 /// library's is code again for each. The digits wrap at 64 bits.
+/// -100 to 100; past them, the nearest.
+#[cfg(feature = "map")]
+fn percent(text: &str) -> i8 {
+    int::<i64>(text).unwrap_or(0).clamp(-100, 100) as i8
+}
+
 fn int<T: TryFrom<i64>>(text: &str) -> Option<T> {
     fn digits(text: &str) -> Option<i64> {
         let (minus, digits) = match text.strip_prefix('-') {

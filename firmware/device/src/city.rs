@@ -194,9 +194,8 @@ impl Source for Lib<'_> {
         // Another world is another map.
         let (number, warm, rain) = self.library.settings.look.world;
         self.library.fingerprint()
-            ^ number
-                .wrapping_add(warm as u32 * 512 + rain as u32)
-                .wrapping_mul(0x9E37_79B1)
+            ^ number.wrapping_mul(0x9E37_79B1)
+            ^ u32::from_le_bytes([rain as u8, warm as u8, 0, 0]).wrapping_mul(0x85EB_CA77)
     }
 
     fn song(&mut self, at: usize) -> Option<Song> {
