@@ -21,7 +21,9 @@ pub const LOT: i32 = 1_024;
 pub(crate) const FLOOR: i32 = 150;
 pub(crate) const PANE: i32 = 146;
 /// How high the loudest sound lifts a house.
-pub(crate) const BAR: i32 = 2 * LOT;
+pub(crate) const BAR: i32 = 5 * LOT / 2;
+/// So many lots along the streets, as a power of two, hear the same moment.
+pub(crate) const STREET: u32 = 2;
 /// Shades of haze.
 pub(crate) const HAZE: usize = 16;
 /// From here on a block of 2 by 2 lots is drawn as one: 50 lots off.
@@ -199,13 +201,13 @@ pub const LAND: [Rgb; 32] = {
     of
 };
 
-/// The buildings' walls on their lots along x, from the lower corner: long
-/// blocks, and houses with a yard to one side.
+/// The buildings' walls on their lots along x, from the lower corner. Each
+/// stands by itself: there is a gap to every neighbour's.
 pub(crate) const ACROSS: [[(i32, i32); 5]; 2] =
-    both([(0, LOT), (60, LOT), (0, 800), (150, 880), (0, LOT)]);
+    both([(110, 900), (90, 780), (240, 930), (170, 850), (110, 910)]);
 /// And along z.
 pub(crate) const DEEP: [[(i32, i32); 5]; 2] =
-    both([(120, 860), (60, 640), (260, 930), (160, 740), (0, LOT)]);
+    both([(120, 860), (90, 700), (250, 930), (160, 800), (120, 910)]);
 
 /// The walls as a ray meets them that goes up along the lot, and down.
 const fn both(up: [(i32, i32); 5]) -> [[(i32, i32); 5]; 2] {
@@ -383,7 +385,8 @@ pub struct Shine<'a> {
     pub heard: &'a [Spot],
     /// What was heard, the latest first, a row of [`BANDS`] each: the houses
     /// are its bars. The bass is in the playing song's own column, a band is
-    /// a lot further to both sides, and each moment runs on down the streets.
+    /// a lot further to both sides, and each moment runs on down the streets,
+    /// four lots at a time.
     pub wave: &'a [[u8; BANDS]],
     /// Buildings with a beam of light over them, and how strong it is.
     pub beams: &'a [(Spot, u8)],
@@ -563,12 +566,21 @@ impl Plate {
             }
             self.light[h] = light;
             let (hue, light) = (Wide::new(rgb), u32::from(light));
-            let ground = hue.dim(light / 9);
+            // By day: stone in the neighborhood's colour, a side in the sun
+            // and one that is not.
+            let stone = hue.to(Wide::new([236, 228, 214]), 104);
+            let day = 136 + light / 2;
+            let ground = Wide::new([122, 122, 126]).dim(day * 7 / 8);
             for up in 0..ALIGHT {
-                let v = (light * (3 + up as u32 * 2) / 3).min(256);
-                let walls = [v * 5 / 8, v * 3 / 8].map(|v| hue.dim(v));
-                let of = [hue.dim(v), walls[0], walls[1], ground];
-                shades(&mut self.coats[up][h], of, air, 5);
+                let v = (day * (6 + up as u32) / 6).min(256);
+                let walls = [v, v * 5 / 8].map(|v| stone.dim(v));
+                let roof = stone.to(Wide::new([200, 200, 204]), 110).dim(v * 15 / 16);
+                shades(
+                    &mut self.coats[up][h],
+                    [roof, walls[0], walls[1], ground],
+                    air,
+                    5,
+                );
             }
             // Alight it hardly fades, and the roof is nearly white.
             let white = Wide::new([255; 3]);
@@ -580,9 +592,9 @@ impl Plate {
         if all {
             let of = [
                 [120, 176, 214],
-                [40, 42, 50],
-                [150, 92, 40],
-                [255, 220, 160],
+                [72, 74, 82],
+                [150, 150, 146],
+                [250, 246, 232],
             ];
             let of = of.map(|c| Wide::new([4, 8, 16]).to(Wide::new(c), lamps));
             shades(&mut self.flats, of, air, 5);

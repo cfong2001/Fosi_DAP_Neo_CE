@@ -3,7 +3,7 @@
 
 use crate::plate::{
     ACROSS, ALIGHT, BANDS, BAR, City, Coat, DEEP, Eye, FAR, FLOOR, Grid, HAZE, LOT, Lot, PANE,
-    Plate, Shine, Tile,
+    Plate, STREET, Shine, Tile,
 };
 use crate::{COLS, FOCAL, HEIGHT, WIDTH, faint, hash, lit, mix, pack, spread};
 
@@ -30,6 +30,12 @@ const SHAPES: [u32; 16] = [
     shape([0o2222, 0o3333, 0o3333, 0o1111]),
     shape([0o3332, 0o3331, 0o3311, 0o2111]),
 ];
+
+/// A pane by day: half the wall's light, and some of the sky's blue.
+#[inline(always)]
+const fn glass_of(wall: u16) -> u16 {
+    lit(wall, 14) + (2 << 5 | 5)
+}
 
 /// Rows of parts, a digit each.
 const fn shape(rows: [u32; 4]) -> u32 {
@@ -228,6 +234,10 @@ impl Run<'_, '_> {
         let (nx, nz) = shine.now.unwrap_or((i16::MIN, i16::MIN));
         let (nx, nz) = (i32::from(nx) >> lots_in, i32::from(nz) >> lots_in);
         let waves = shine.now.is_some();
+        // Before the song they jump less, or it would be behind them.
+        let off = |n: i32, eye: i32| ((n << (10 + half)) - eye).abs();
+        let least = off(nx, eye.x).max(off(nz, eye.z)).max(LOT);
+        let near = (FOCAL << 16) / least;
         loop {
             let out = ex.min(ez).max(at + 1);
             let lot = lots[i as usize];
@@ -235,10 +245,13 @@ impl Run<'_, '_> {
             let (mut up, mut playing) = (0, false);
             if waves && lot.floors() > 0 {
                 let (band, ago) = ((x - nx).abs() << lots_in, (z - nz).abs() << lots_in);
-                if (band as usize) < BANDS && (ago as usize) < shine.wave.len() {
-                    let v = i32::from(shine.wave[ago as usize][band as usize]);
-                    // Its own height counts less here than the sound.
-                    tall = (tall >> 1) + ((v * BAR) >> (8 + city.scale));
+                let row = (ago as u32 >> STREET) as usize;
+                if (band as usize) < BANDS && row < shine.wave.len() {
+                    // Two bands take turns, so that neighbours jump apart.
+                    let own = band as usize ^ (lot.seed() & 1) as usize;
+                    let less = ((at.min(2 * least) * near) >> 16).min(256);
+                    let v = (i32::from(shine.wave[row][own]) * less >> 8) * less >> 8;
+                    tall = (tall * 3 >> 2) + ((v * BAR) >> (8 + city.scale));
                     up = ((v as usize + 40) >> 6).min(ALIGHT);
                     playing = lot.is_alight() && band | ago == 0;
                 }
@@ -275,7 +288,13 @@ impl Run<'_, '_> {
                     let coat = if lot.is_alight() { ALIGHT } else { up };
                     let coat = &plate.coats[coat][lot.hue()][k];
                     if half == 0 && inx.max(inz) < CLOSE && !playing {
-                        self.parts((x, z), lot, coat, [inx, inz], tall);
+                        self.parts(
+                            (x, z),
+                            lot,
+                            (coat, self.yard(lot, coat, k)),
+                            [inx, inz],
+                            tall,
+                        );
                     } else {
                         let shape = lot.shape();
                         let (ax, bx) = ACROSS[usize::from(on[0] < 0)][shape[0]];
@@ -292,16 +311,18 @@ impl Run<'_, '_> {
                             } else {
                                 let foot = horizon + under(eye.y, step);
                                 if foot < self.row {
-                                    self.fill(foot, coat.ground);
+                                    self.fill(foot, self.yard(lot, coat, k));
                                 }
+                                // No two neighbours in the same shade.
+                                let own = 27 + (lot.seed() ^ lot.seed() >> 3) % 6;
                                 let brow = horizon + under(over, step);
                                 if brow < self.row {
-                                    self.fill(brow, coat.walls[side]);
+                                    self.fill(brow, lit(coat.walls[side], own));
                                 }
                                 if over > 0 {
                                     let back = horizon + under(over, leaves);
                                     if back < self.row {
-                                        self.fill(back, coat.roof);
+                                        self.fill(back, lit(coat.roof, own));
                                     }
                                 }
                             }
@@ -309,7 +330,7 @@ impl Run<'_, '_> {
                     }
                     let end = horizon + under(eye.y, out);
                     if end < self.row {
-                        self.fill(end, coat.ground);
+                        self.fill(end, self.yard(lot, coat, k));
                     }
                 } else {
                     let end = horizon + under(eye.y, out);
@@ -362,12 +383,29 @@ impl Run<'_, '_> {
         (place.x, place.z, place.at) = (x, z, at);
     }
 
+    /// What is round a building: most low ones have a lawn.
+    #[inline(always)]
+    fn yard(&self, lot: Lot, coat: &Coat, k: usize) -> u16 {
+        if lot.floors() <= Lot::LOW && lot.seed() & 3 != 3 {
+            self.plate.land[Lot::GRASS as usize][k].roof
+        } else {
+            coat.ground
+        }
+    }
+
     /// A building close by, of 4 by 4 parts whose heights its seed picks:
     /// nothing of them is stored. It is at `x` and `z`, and the ray comes to
     /// its lot along each at `lot_at`.
     #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     #[inline(never)]
-    fn parts(&mut self, (x, z): (i32, i32), lot: Lot, coat: &Coat, lot_at: [i32; 2], tall: i32) {
+    fn parts(
+        &mut self,
+        (x, z): (i32, i32),
+        lot: Lot,
+        (coat, yard): (&Coat, u16),
+        lot_at: [i32; 2],
+        tall: i32,
+    ) {
         let (eye, horizon, lots) = (self.eye, self.eye.horizon, self.ray.lot);
         let low = [x * LOT - eye.x, z * LOT - eye.z];
         let sides = lot.shape();
@@ -385,6 +423,7 @@ impl Run<'_, '_> {
             return;
         }
         let seed = lot.seed();
+        let own = 27 + (seed ^ seed >> 3) % 6;
         let tower = lot.floors() > Lot::LOW;
         let shape = SHAPES[(seed & 7) as usize | usize::from(tower) << 3];
         // Seen from the other side, or built the other way round.
@@ -408,13 +447,13 @@ impl Run<'_, '_> {
                 let over = eye.y - tall;
                 let foot = horizon + under(eye.y, at);
                 if foot < self.row {
-                    self.fill(foot, coat.ground);
+                    self.fill(foot, yard);
                 }
                 let brow = horizon + under(over, at);
                 if brow < self.row {
                     let face = Face {
                         lot,
-                        c: coat.walls[side],
+                        c: lit(coat.walls[side], own),
                         step: at,
                         along: self.ray.at(side, at) - low[side],
                         tall,
@@ -425,7 +464,7 @@ impl Run<'_, '_> {
                 if over > 0 {
                     let back = horizon + under(over, out);
                     if back < self.row {
-                        self.tiles(lot, coat.roof, back, over, low);
+                        self.tiles(lot, lit(coat.roof, own), back, over, low);
                     }
                 }
             }
@@ -453,7 +492,7 @@ impl Run<'_, '_> {
         side: usize,
         low: i32,
     ) {
-        let tall = tall * 3 / 2;
+        let tall = (tall * 3 / 2).max((8 * FLOOR) >> self.city.scale);
         let (over, horizon) = (self.eye.y - tall, self.eye.horizon);
         let foot = horizon + under(self.eye.y, step);
         if foot < self.row {
@@ -578,7 +617,11 @@ impl Run<'_, '_> {
             now,
         } = face;
         let pane = along / PANE;
-        let glass = (26..120).contains(&(along - pane * PANE)) && (now || step < 14_000);
+        // Windows one by one, in bands from corner to corner, or in strips
+        // from the street to the roof.
+        let kind = if now { 0 } else { lot.seed() >> 4 };
+        let glass =
+            (kind == 2 || (26..120).contains(&(along - pane * PANE))) && (now || step < 14_000);
         let floors = tall / FLOOR;
         let hue = lot.hue();
         let (c, bright, dark, up, some) = if now {
@@ -589,15 +632,20 @@ impl Run<'_, '_> {
             let of = |v: i32| pack(mix([0; 3], hue, v));
             (of(150), 0xFFFF, of(70), up, 0)
         } else {
-            let some = if lot.is_alight() { 11 } else { 4 };
-            (c, self.plate.panes[hue], 0, 0, some)
+            // Lamps where it was heard, else the sky in some of the panes.
+            let (pane, some) = if lot.is_alight() {
+                (self.plate.panes[hue], 9)
+            } else {
+                (self.plate.flats[0].roof, 1)
+            };
+            (c, pane, glass_of(c), 0, some)
         };
         let seed = lot.seed() << 12 ^ (pane as u32 & 63) << 6;
         // How high up the wall the row is, and how dark: both by the row,
         // from the lowest one up.
-        let less = 17 * 256 / (foot - brow).max(1);
+        let less = 9 * 256 / (foot - brow).max(1);
         let y = foot - 1;
-        let mut shade = (15 * 256 + less) as u32;
+        let mut shade = (23 * 256 + less) as u32;
         let mut high = (self.eye.y << 8) - (y - self.eye.horizon) * step;
         // What the wall is from here up to where it is something else.
         let mut floor = (high >> 8).div_euclid(FLOOR);
@@ -611,7 +659,7 @@ impl Run<'_, '_> {
                 base += FLOOR << 8;
             }
             let of = high - base;
-            if of >= 118 << 8 {
+            if of >= 118 << 8 && kind != 3 {
                 return (None, base + (FLOOR << 8));
             }
             let lamp = if now {
@@ -620,12 +668,15 @@ impl Run<'_, '_> {
                 hash(seed ^ floor as u32) & 15 < some
             };
             let pane = if lamp { bright } else { dark };
-            if !(0..floors).contains(&floor) || !lamp && !now {
+            if !(0..floors).contains(&floor) {
                 (None, base + (FLOOR << 8))
-            } else if of < 40 << 8 {
+            } else if of < 40 << 8 && (kind != 3 || floor == 0) {
                 (None, base + (40 << 8))
             } else {
-                (Some(pane), base + (118 << 8))
+                (
+                    Some(pane),
+                    base + (if kind == 3 { FLOOR } else { 118 } << 8),
+                )
             }
         };
         if glass {
@@ -653,7 +704,7 @@ impl Run<'_, '_> {
     #[inline(never)]
     fn tiles(&mut self, lot: Lot, c: u16, a: i32, over: i32, low: [i32; 2]) {
         let seed = lot.seed() << 10;
-        let shades = [24, 27, 29, 32].map(|a| lit(c, a));
+        let shades = [27, 28, 29, 30].map(|a| lit(c, a));
         let d = self.ray.d;
         let (mut last, mut c) = (64, c);
         let from = a.max(0);

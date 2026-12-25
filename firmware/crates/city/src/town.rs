@@ -139,7 +139,7 @@ const HEARD: usize = 24;
 const BEAMS: usize = 40;
 const BEAMS_SHOWN: usize = 48;
 /// The rows of the music, each this many milliseconds.
-pub const ROWS: usize = 24;
+pub const ROWS: usize = 6;
 const ROW_MS: u32 = 60;
 /// What OK on a village without songs says. Whoever draws it names it: a
 /// string that `Town` pointed to would leave with the overlay it came in.
@@ -232,6 +232,8 @@ pub struct Town {
     rise: i32,
     line: i32,
     levels: [u8; BANDS],
+    /// Each band's level over the last half second, in 256ths.
+    rest: [i32; BANDS],
     // And what the last one showed: beams, and signs.
     shown: [(Spot, u8); BEAMS_SHOWN],
     showing: usize,
@@ -313,6 +315,7 @@ impl Town {
             rise: 4,
             line: 256,
             levels: [0; BANDS],
+            rest: [0; BANDS],
             shown: [((0, 0), 0); BEAMS_SHOWN],
             showing: 0,
             signs: [(0, 0, 0); AREAS],
@@ -916,6 +919,7 @@ impl Town {
         let ms = now.wrapping_sub(self.last).min(120);
         self.last = now;
         self.levels = on.levels.copied().unwrap_or([0; BANDS]);
+        self.jump(ms as i32);
         self.due += ms;
         while self.due >= ROW_MS {
             self.due -= ROW_MS;
@@ -927,7 +931,6 @@ impl Town {
                     *v = ((u32::from(*v) * 243) >> 8) as u8;
                 }
             }
-            self.wave[0] = self.levels;
         }
         let (view, target) = self.view();
         self.door = target.map(|t| t.0).filter(|_| self.at == At::Room);
@@ -969,6 +972,21 @@ impl Town {
         self.lights(ms);
         self.line = (now.wrapping_sub(self.hop).min(1_800) * 256 / 1_800) as i32;
         self.show_over();
+    }
+
+    /// How high the houses by the song are now: what a band does counts, more
+    /// than how loud it is, so that they jump with each note and beat.
+    #[inline(never)]
+    fn jump(&mut self, ms: i32) {
+        for ((high, rest), &v) in self.wave[0]
+            .iter_mut()
+            .zip(&mut self.rest)
+            .zip(&self.levels)
+        {
+            let v = i32::from(v) << 8;
+            *high = ((v / 3 + (v - *rest) * 2) >> 8).clamp(0, 255) as u8;
+            *rest += (v - *rest) / 8 * ms / 60;
+        }
     }
 
     /// Where the eye should be, and the building it should see whole.
