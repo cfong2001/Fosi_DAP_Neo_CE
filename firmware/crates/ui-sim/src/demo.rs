@@ -1290,8 +1290,8 @@ impl Sim {
 
     /// What the EQ screens show, for the interface's `shown`, at the
     /// playing track's rate (44.1 kHz with none), as the device has it.
-    pub fn prepare(&mut self, ui: &neo_ui::Ui) {
-        self.words = ui.wants_words(self.settings.taught);
+    pub fn prepare(&mut self, ui: &neo_ui::Ui, now: u32) {
+        self.words = ui.wants_words(self.settings.taught, now);
         let shown = ui.eq_shown();
         let rate = self.playing.map_or(44100, |t| self.tracks[t].rate);
         self.eq.prepare(shown, rate);

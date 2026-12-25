@@ -364,7 +364,8 @@ impl Settings {
             Ok(t) => t,
             Err(e) => core::str::from_utf8(&text[..e.valid_up_to()]).unwrap_or(""),
         };
-        let mut lines = text.lines().map(str::trim);
+        // Not `lines`, whose code is larger: `trim` takes the `\r`.
+        let mut lines = text.split('\n').map(str::trim);
         let version = lines
             .next()
             .and_then(|l| l.strip_prefix(MAGIC))
