@@ -774,11 +774,21 @@ impl Plate {
             {
                 continue;
             }
+            // A song heard twice glows once, and those that lie over each
+            // other share their light: an album would be one white ball.
+            let mut over = 1;
+            for g in &self.glows[..n] {
+                let far = (i32::from(g.x) - x).abs().max((i32::from(g.y) - y).abs());
+                over += i32::from(far < r) + 256 * i32::from(far == 0);
+            }
+            if over > 256 {
+                continue;
+            }
             let hue = shine.hues[city.at(spot).hue()];
             let color = if now {
                 mix(hue, [255; 3], 100)
             } else {
-                mix([0; 3], hue, (190 * left(size)) >> 8)
+                mix([0; 3], hue, (190 * left(size) / over) >> 8)
             };
             self.glows[n] = Glow {
                 x: x as i16,

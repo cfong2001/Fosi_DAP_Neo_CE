@@ -1192,6 +1192,8 @@ impl Town {
             (At::Playing | At::Song, Some((spot, _))) if self.here == Some(spot) => {
                 Some((spot, self.tall * 3 / 2 + 12, 0))
             }
+            // The capital's fill their site.
+            (At::Room, Some((spot, _))) if self.area == CAPITAL => Some((spot, 16, 0)),
             (_, at) => at.map(|(spot, tall)| (spot, tall + 2, 0)),
         };
         let see = |(spot, tall, deep): (Spot, i32, i32)| {
@@ -1213,14 +1215,19 @@ impl Town {
             tag.1 = (y - 3).clamp(64, 236) as i16;
         }
         let mut signed = 0;
-        // Some of a neighborhood shows though its middle is out of sight.
-        let out = if self.at == At::Above { 90 } else { 0 };
+        // Some of a neighborhood shows though its middle is out of sight, to a
+        // side or below.
+        let (out, low) = if self.at == At::Above {
+            (90, 1_900)
+        } else {
+            (0, 300)
+        };
         // Puts a name on another place, where it hides neither the words nor
         // the one before it.
         let mut sign = |a: usize, name: &Line, spot: Spot, deep: i32| {
             if let Some((x, y, _)) = see((spot, 0, deep))
                 && (-out..240 + out).contains(&x)
-                && (22..300 + out).contains(&y)
+                && (22..low).contains(&y)
             {
                 let y = y.min(300) - 20;
                 let (x, own) = inside(x, name.as_str().len());
