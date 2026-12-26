@@ -93,6 +93,7 @@ fn sum(b: &[u8; 512]) -> u32 {
 }
 
 /// What a list holds, in one number: never 0, which none has yet.
+#[inline(always)]
 pub fn list_stamp(songs: &[u16]) -> u32 {
     songs.iter().fold(SEED, |h, &s| mix(h, s.into())) | 1
 }
@@ -196,6 +197,7 @@ pub struct Place {
 }
 
 /// Place `i` of a sector of them.
+#[inline(always)]
 pub fn place(b: &[u8; 512], i: usize) -> Place {
     let at = PLACE * (i % PLACES);
     Place {
@@ -455,6 +457,7 @@ impl Build {
     }
 
     /// How much of 256 is done, about.
+    #[inline(always)]
     pub fn part(&self) -> i32 {
         let n = self.plan.songs as u32;
         let tiles = self.plan.tiles(0) * self.plan.tiles(0);
@@ -548,6 +551,7 @@ impl Build {
     }
 
     /// Tile `i` of the village's.
+    #[inline(always)]
     fn under(&self, i: usize) -> (i32, i32) {
         let (x, z) = self.plan.slot(self.slot);
         let side = SLOT / TILE;

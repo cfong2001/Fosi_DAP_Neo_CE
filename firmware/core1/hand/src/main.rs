@@ -12,7 +12,7 @@ use core::sync::atomic::{Ordering, fence};
 use neo_plate::hand::{ASK_AT, Ask, HAND_AT, Sheet, TOLD_AT, Told};
 use neo_plate::{Lot, Plate, Tile};
 
-const _: () = assert!(HAND_AT == 0x0001_D000);
+const _: () = assert!(HAND_AT == 0x0001_C000);
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {

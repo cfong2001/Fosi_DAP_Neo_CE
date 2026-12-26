@@ -864,9 +864,10 @@ impl Queue for Tracks {
 #[allow(clippy::large_enum_variant)]
 /// Clusters a step takes for the cover cache. Each step holds the card for
 /// at most two sectors of each FAT, which an output ring outlasts at any
-/// rate; all of them at once are thousands on a card of small ones.
+/// rate; all of them at once are thousands on a card of small ones. The city's
+/// flight waits for them, so it takes a sector's worth.
 #[cfg(not(feature = "read-only"))]
-const RESERVE_STEP: u32 = 64;
+const RESERVE_STEP: u32 = if cfg!(feature = "city") { 128 } else { 64 };
 
 enum Job {
     Idle,

@@ -36,7 +36,7 @@ def test_built_image_passes(images):
     candidate, template = images
     report = fg.gate(candidate, template)
     assert report['package'] == 'passed'
-    assert report['outside_modules_0_39_61_and_71_80'] == 'identical to stock V137'
+    assert report['outside_modules_0_33_39_61_and_71_80'] == 'identical to stock V137'
     assert sorted(report['core1_modules']) == [str(i) for i in range(71, 81)]
 
 
@@ -312,7 +312,24 @@ def test_the_city_carries_its_overlays_too(images):
     if not city.exists():
         pytest.skip('run build.sh --city first to make out/city.img')
     report = fg.gate(city.read_bytes(), images[1])
-    assert set(report['overlays']['overlays']) == OVERLAYS | {'capital', 'city', 'hand', 'land', 'streets', 'map', 'town'}
+    assert set(report['overlays']['overlays']) == OVERLAYS | {
+        'capital', 'city', 'hand', 'intro', 'land', 'light', 'map', 'streets', 'town'}
+
+
+def test_an_overlay_over_module_33_leaves_the_rest_of_it_stock(images):
+    city, template = IMAGE.with_name('city.img'), images[1]
+    if not city.exists():
+        pytest.skip('run build.sh --city first to make out/city.img')
+    start, end = fg.overlays.last_room(fg.Image(template))
+    city = city.read_bytes()
+    inside = [(a, b) for a, b in fg.gate(city, template)['overlays']['far'] if start <= a < end]
+    assert inside, 'no overlay is there: the room is no longer needed'
+    at = max(b for _, b in inside)
+    assert city[at:end] == template[at:end]
+    raw = bytearray(city)
+    raw[at] ^= 1
+    with pytest.raises(fg.Refused, match='module 33 data'):
+        fg.gate(refix(bytes(raw)), template)
 
 
 def test_stock_module_39_still_passes(images):
@@ -336,10 +353,10 @@ def test_an_overlay_after_the_assets_is_checked_too(images):
         fg.gate(refix(bytes(raw)), template)
 
 
-def test_nothing_on_the_boot_or_update_path_loads_module_39():
+def test_nothing_on_the_boot_or_update_path_loads_module_33_or_39():
     stock = fg.Image(fg.TEMPLATE.read_bytes())
-    assert 39 not in fg.ui_assets.overlays_loaded(stock, 1)
-    assert 39 not in fg.ui_assets.overlays_loaded(stock, 8)
+    assert not {33, 39} & fg.ui_assets.overlays_loaded(stock, 1)
+    assert not {33, 39} & fg.ui_assets.overlays_loaded(stock, 8)
 
 
 def overlay_damage(candidate, change):

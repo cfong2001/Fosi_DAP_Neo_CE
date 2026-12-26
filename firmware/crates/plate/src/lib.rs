@@ -8,12 +8,17 @@
 
 #![no_std]
 
+#[cfg(test)]
+extern crate std;
+
 mod column;
 pub mod hand;
 mod plate;
+mod sea;
 mod sky;
 
 pub use plate::*;
+pub use sea::Swell;
 
 /// Pixels across the panel and down.
 pub const WIDTH: usize = 240;
@@ -70,6 +75,7 @@ pub const fn hash(mut x: u32) -> u32 {
 pub type Rgb = [u8; 3];
 
 /// `a` with `t` of 256 of the way to `b`.
+#[inline(always)]
 pub fn mix(a: Rgb, b: Rgb, t: i32) -> Rgb {
     core::array::from_fn(|i| {
         let (a, b) = (i32::from(a[i]), i32::from(b[i]));
@@ -77,6 +83,7 @@ pub fn mix(a: Rgb, b: Rgb, t: i32) -> Rgb {
     })
 }
 
+#[inline(always)]
 pub fn pack([r, g, b]: Rgb) -> u16 {
     u16::from(r >> 3) << 11 | u16::from(g >> 2) << 5 | u16::from(b >> 3)
 }

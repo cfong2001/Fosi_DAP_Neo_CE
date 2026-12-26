@@ -1924,3 +1924,74 @@ fn a_room_does_what_its_row_does() {
         assert_eq!(rooms.iter().filter(|&&r| r == item).count(), 1, "{item:?}");
     }
 }
+
+/// Each setting moves its own building of the capital, and no other one.
+#[cfg(feature = "city")]
+#[test]
+fn a_room_shows_its_setting() {
+    use neo_city::capital::{self as at, Dials};
+    use neo_ui::rooms::{INSIDE, Room, dials};
+    use neo_ui::state::{BtLink, Verdict};
+    use neo_ui::ui::SettingsItem;
+    type Change = fn(&mut AppState);
+    let v = entries();
+    let one = |change: Change| -> (Dials, Dials) {
+        let mut s = state(&v, 0, None);
+        let was = dials(&s);
+        change(&mut s);
+        (was, dials(&s))
+    };
+    let changes: [(usize, SettingsItem, Change); 16] = [
+        (at::EQ, SettingsItem::Eq, |s| {
+            s.eq.committed = usize::from(s.eq.committed == 0) as _
+        }),
+        (at::CROSSFEED, SettingsItem::Crossfeed, |s| {
+            s.settings.crossfeed = Crossfeed::Strong
+        }),
+        (at::BALANCE, SettingsItem::Balance, |s| {
+            s.settings.balance -= 12
+        }),
+        (at::GAIN, SettingsItem::Gain, |s| {
+            s.settings.gain_high ^= true
+        }),
+        (at::FILTER, SettingsItem::DacFilter, |s| {
+            s.settings.dac_filter = DacFilter::NonOversampling
+        }),
+        (at::ORDER, SettingsItem::PlayMode, |s| {
+            s.settings.play_mode = PlayMode::Shuffle
+        }),
+        (at::POWER, SettingsItem::Power, |s| {
+            s.settings.power.brightness_percent = 10
+        }),
+        (at::BLUETOOTH, SettingsItem::Bluetooth, |s| {
+            s.bt.link = BtLink::Connected
+        }),
+        (at::CLOCK, SettingsItem::Clock, |s| s.clock = Some((12, 0))),
+        (at::SLEEP, SettingsItem::Sleep, |s| s.sleep_min = Some(90)),
+        (at::FOCUS, SettingsItem::Focus, |s| s.settings.focus ^= true),
+        (at::MOTION, SettingsItem::Motion, |s| {
+            s.settings.motion ^= true
+        }),
+        (at::VISUALIZER, SettingsItem::Visualizer, |s| {
+            s.settings.visualizer ^= true
+        }),
+        (at::MENU, SettingsItem::Menu, |s| {
+            s.settings.menu = Ground::Light
+        }),
+        (at::PLAYER, SettingsItem::Player, |s| {
+            s.settings.player = Ground::Light
+        }),
+        (at::CHECK, SettingsItem::SelfCheck, |s| {
+            s.check.verdicts[0] = Verdict::Fail
+        }),
+    ];
+    for (n, item, change) in changes {
+        assert_eq!(INSIDE[1][n], Room::Set(item));
+        let (was, is) = one(change);
+        for k in 0..at::ROOMS {
+            assert_eq!(was.of[k] != is.of[k], k == n, "{item:?} and room {k}");
+        }
+    }
+    assert_eq!(INSIDE[1][at::SHORTCUTS], Room::Set(SettingsItem::Shortcuts));
+    assert_eq!(INSIDE[1][at::WORLD], Room::Set(SettingsItem::World));
+}

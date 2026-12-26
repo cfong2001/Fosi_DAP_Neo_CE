@@ -17,6 +17,7 @@ page = ["neo-ui-sim/city", "neo-ui/city"]
 
 [dependencies]
 neo-city = { path = "../city" }
+neo-intro = { path = "../intro" }
 neo-tags = { path = "../tags" }
 neo-ui = { path = "../ui" }
 neo-ui-assets = { path = "../ui-assets" }

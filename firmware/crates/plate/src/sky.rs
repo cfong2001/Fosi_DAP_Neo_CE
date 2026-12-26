@@ -5,7 +5,8 @@
 //! screen the way over that sheet is straight, so a pixel costs two sums and
 //! a look at one bit.
 
-use crate::plate::{DITHER, Eye, Shine, Tile};
+use crate::plate::{Eye, Shine, Tile};
+use crate::sea::{FLAT, Waves};
 use crate::{COLS, FOCAL, HEIGHT, Rgb, WIDTH, Wide, cos, hash, sin};
 
 /// Straight up, and what the clouds are lit with.
@@ -78,17 +79,27 @@ pub(crate) struct Sky {
     key: [i32; 4],
     /// Under those the air, by the rows' and the columns' place in fours.
     air: [[u16; 4]; 4],
-    /// The deep sea's colours.
-    pub(crate) sea: [[u16; 4]; HEIGHT as usize],
+    /// The deep sea's colours for two rows each, by how light a place is: from
+    /// a trough to what glitters. The fourth is the water at rest.
+    pub(crate) sea: [[u16; 8]; HEIGHT as usize / 2],
+    /// How far off the sea is in each row, 16ths of the rows' measure.
+    pub(crate) far: [u16; HEIGHT as usize],
+    pub(crate) waves: Waves,
+    /// How far the two of them that make the sea are shifted, and how much
+    /// of 16 there is of the second.
+    pub(crate) swell: ([u32; 2], i32),
 }
+
+/// The pattern of [`crate::plate::DITHER`], a quarter as strong.
+static STEPS: [[u8; 4]; 4] = [[0, 4, 1, 5], [6, 2, 7, 3], [1, 5, 0, 4], [7, 3, 6, 2]];
 
 /// A colour for four columns: a pattern hides the steps between the panel's
 /// shades.
 #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
 #[inline(never)]
 fn four(c: Wide, y: usize, to: &mut [u16; 4]) {
-    for (to, step) in to.iter_mut().zip(&DITHER[y & 3]) {
-        let n = (*step >> 2) as u32;
+    for (to, step) in to.iter_mut().zip(&STEPS[y & 3]) {
+        let n = u32::from(*step);
         // No part comes near its most: the brightest is the clouds' 250.
         let c = Wide {
             rb: c.rb + (n << 16 | n),
@@ -109,7 +120,10 @@ impl Sky {
         high: 0,
         key: [0; 4],
         air: [[0; 4]; 4],
-        sea: [[0; 4]; HEIGHT as usize],
+        sea: [[0; 8]; HEIGHT as usize / 2],
+        far: [0; HEIGHT as usize],
+        waves: FLAT,
+        swell: ([18, 19], 0),
     };
 
     /// Starts a frame. The land and the sea are lost in the air at `reach`,
@@ -135,6 +149,15 @@ impl Sky {
             ];
             row.way = [far(c), far(-s)];
         }
+        // By its height, so that a wave is some pixels long from anywhere.
+        let high = ((eye.y >> 6) as u32).max(850);
+        let whole = (high / 850).ilog2();
+        let part = ((high >> whole) * 16 / 850) as i32 - 16;
+        self.swell = if whole.is_multiple_of(2) {
+            ([18 + whole, 19 + whole], part)
+        } else {
+            ([19 + whole, 18 + whole], 16 - part)
+        };
         // The air and the sea stay as they are while the eye does.
         let key = [eye.y, eye.horizon, reach, (air.rb << 8 ^ air.g) as i32];
         if self.key == key {
@@ -145,12 +168,41 @@ impl Sky {
             four(air.to(deep, 2), y, to);
         }
         let all = (reach >> 8).max(1);
-        for (y, to) in self.sea.iter_mut().enumerate() {
-            // How far off the sea is in this row, of 256.
-            let far = eye.y * 256 / (y as i32 - eye.horizon).max(1);
-            let far = (far / all).min(256);
-            four(sea.to(air, ((far * far) >> 8) as u32), y, to);
+        let far = |y: usize| eye.y * 256 / (y as i32 - eye.horizon).max(1);
+        for (y, to) in self.far.iter_mut().enumerate() {
+            *to = (far(y) >> 4).min(0xFFFF) as u16;
         }
+        for (y, to) in self.sea.iter_mut().enumerate() {
+            // How far off the sea is in these rows, of 256, and how much of
+            // its waves one sees from there.
+            let far = (far(2 * y + 1) / all).min(256);
+            let near = (256 - far) as u32;
+            let sea = sea.to(air, ((far * far) >> 8) as u32);
+            let (dark, light) = (Wide::new([4, 34, 76]), Wide::new([150, 200, 230]));
+            *to = [
+                (dark, 104),
+                (dark, 66),
+                (dark, 30),
+                (sea, 0),
+                (light, 26),
+                (light, 54),
+                (light, 88),
+                (white, 150),
+            ]
+            .map(|(to, t)| sea.to(to, (t * near) >> 8).pack());
+        }
+    }
+
+    /// The wind over the sea as far off as `far`: `d` is where that is for
+    /// each step of it, from `from`.
+    #[inline(never)]
+    pub(crate) fn gust(&self, far: u32, d: [u32; 2], from: [u32; 2]) -> i32 {
+        let [u, v] = [0, 1].map(|i| (d[i].wrapping_mul(far).wrapping_add(from[i]) >> 12) as i32);
+        let (u, v) = ((u >> 2) + (v >> 3), (v >> 2) - (u >> 3));
+        let (fu, fv) = (u & 255, v & 255);
+        let at = |x: i32, z: i32| i32::from(self.waves[z as usize & 31][x as usize & 31]);
+        let row = |z| at(u >> 8, z) * (256 - fu) + at((u >> 8) + 1, z) * fu;
+        (row(v >> 8) * (256 - fv) + row((v >> 8) + 1) * fv) >> 6
     }
 
     /// Fills each column of the tile from `left` on down to its row in

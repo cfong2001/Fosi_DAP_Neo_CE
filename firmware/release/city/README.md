@@ -28,9 +28,13 @@ This is the same firmware as `../neo.img` with Music as a map of a country. You 
 
 **To add a song to a list,** play it, tap Power for Now Playing, and tap Power twice more for Add. Among lists and on Now Playing every key does what it does in the standard image.
 
+## When it starts
+
+The screen starts black with one point of light, which bursts into coloured gas and stars. The player flies through them, past its own name and some planets, and down through the clouds of one to your map. This takes 11 seconds, and any key but Vol+ and Vol- ends it. The first time it also builds the map on the way. If you turn Animations off in Settings, the player starts on the map without the flight.
+
 ## Choosing a world
 
-The first time you open Music, the player draws the map and keeps it on the card, in `/NEOCE.IDX`. It takes 13.5 MB. A card without that much free space shows Music as lists.
+The first time it starts, the player draws the map and keeps it on the card, in `/NEOCE.IDX`. It takes 13.5 MB. A card without that much free space starts at Home and shows Music as lists.
 
 `/NEOCE.CFG` on the card can name a world, a line for each:
 
@@ -44,9 +48,11 @@ rain -40
 
 ## What differs from the standard image
 
+The player starts on the map. Hold OK for Home.
+
 Albums, Find, Add and the player screen are as in [How you use it](../../../README.md#how-you-use-it), and so is the sound. Settings, favourites and play counts carry over. The first start after a change from one image to the other builds the index again.
 
-The decoder's processor helps to draw the city when it has time. It may use more battery while the city shows. No one has measured how much.
+The decoder's processor helps to draw the city when it has time. It may use more battery while the city shows. No one has measured how much. AAC and WMA leave it no memory for that, so while such a song plays the city moves about half as smoothly.
 
 `./build.sh --city` in `firmware/` builds it (`out/city.img`). Its SHA-256 is in `neo.img.sha256` and in [PINS.txt](../../PINS.txt), as `city/neo.img`. [`tests/test_city.py`](../../tests/test_city.py) runs it on the emulated player, and [`tests/test_city_formats.py`](../../tests/test_city_formats.py) plays every format in it. [The city](../../DESIGN.md#the-city) in DESIGN.md says how it works and how to add to it.
 

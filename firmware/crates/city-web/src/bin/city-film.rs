@@ -26,6 +26,7 @@ fn main() {
                 p.press(key, false, now);
             }
             "shuffle" => p.shuffle(now),
+            "fly" => p.fly(now),
             "world" => p.world(n() as u32, n(), n(), now),
             "wait" => {
                 for _ in 0..n() / 40 {

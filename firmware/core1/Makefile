@@ -25,6 +25,7 @@ TARGET_CFLAGS := -std=c11 -mcpu=cortex-m3 -mthumb -Os -ffreestanding -nostdlib -
 # BUILD of its own.
 ifeq ($(HAND),1)
 TARGET_CFLAGS += -DCE_HAND
+LD_CPPFLAGS := -DCE_HAND
 endif
 TARGET_LDFLAGS := -mcpu=cortex-m3 -mthumb -nostdlib -Wl,--gc-sections -Wl,--fatal-warnings \
 	-Wl,--no-warn-rwx-segments
@@ -111,7 +112,7 @@ $(BUILD)/target/runtime/limit-small.o: runtime/limit.c
 define program
 $(BUILD)/$(1).ld: programs/$(1)/$(1).ld.S ld/core1.ld.S include/ce_core1_abi.h
 	@mkdir -p $$(@D)
-	$(CC) -E -P -x assembler-with-cpp -Iinclude -Ild $$< -o $$@
+	$(CC) -E -P -x assembler-with-cpp $(LD_CPPFLAGS) -Iinclude -Ild $$< -o $$@
 
 PROGRAM_OBJ_$(1) := $(patsubst %.c,$(BUILD)/target/%.o,$(TARGET_SRC) $(call program_codec_src,$(1)) programs/$(1)/program.c) \
 	$(patsubst %.S,$(BUILD)/target/%.o,$(TARGET_ASM))

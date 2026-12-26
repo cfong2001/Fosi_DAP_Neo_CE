@@ -6,7 +6,7 @@ set -euo pipefail
 out=$1
 cd "$(dirname "$0")/.."
 target_dir=${CARGO_TARGET_DIR:-target}/hand
-RUSTFLAGS="-Zunstable-options -Cpanic=immediate-abort" CARGO_TARGET_DIR=$target_dir \
+RUSTFLAGS="-Ctarget-cpu=cortex-m3 -Zunstable-options -Cpanic=immediate-abort" CARGO_TARGET_DIR=$target_dir \
   cargo "+$(cat device-toolchain.txt)" build --release --locked -p neo-hand \
   --target thumbv7m-none-eabi -Zbuild-std=core
 arm-none-eabi-objcopy -O binary "$target_dir/thumbv7m-none-eabi/release/neo-hand" "$out"

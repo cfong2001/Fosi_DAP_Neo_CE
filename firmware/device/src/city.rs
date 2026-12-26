@@ -14,12 +14,15 @@
 //!
 //! A build has all before `Here` for its tables.
 //!
-//! Six overlays share the work. "land" opens the map, and builds it with
+//! Eight overlays share the work. "intro" flies to the city as the player
+//! starts, over the first of the others. "land" opens the map, and builds it with
 //! "streets" and "map". "town"
 //! has the keys, the next song and the eye's way over the map, and "city"
-//! draws what the eye sees: a frame takes these two in turn. "capital" puts
-//! up the buildings that show the settings, where one sees them.
+//! draws what the eye sees: a frame takes these two in turn, and between them
+//! "light", which has the colours and the sky ready. "capital" puts up the
+//! buildings that show the settings, where one sees them.
 
+use core::cell::Cell;
 use core::mem::MaybeUninit;
 
 use neo_city::build::{self, Album, Build, Head, Song, Source, Step, list_stamp};
@@ -28,9 +31,10 @@ use neo_city::plan::{self, CITIES, LISTS, Plan, ROOM, Seed};
 #[cfg(neo_hand)]
 use neo_city::plate::hand::Sheet;
 use neo_city::plate::hand::TILES;
-use neo_city::plate::{Lot, Plate, Tile};
+use neo_city::plate::{Lot, Plate, Swell, Tile};
 use neo_city::town::{self, Act, At, Key, Line, Now, Text, Town, World};
 use neo_city::{COLS, Disk, HEIGHT, WIDTH};
+use neo_intro::{Room, Shot};
 use neo_playback::Repeat;
 use neo_playback::catalog::{self, By, Catalog, Group};
 use neo_playback::library::{Card, Item, Scope};
@@ -54,8 +58,10 @@ const _: () = assert!(HERE_AT.is_multiple_of(4) && PLATE_AT.is_multiple_of(align
 const _: () = assert!(
     HERE_AT + size_of::<Here>() <= 2 * super::COVER_SIDE as usize * super::COVER_SIDE as usize
 );
-/// A build's slice of a pass, and how often it says how far it is.
+/// A build's slice of a pass, by how much it is shorter while the flight at
+/// the start goes on, and how often it says how far it is.
 const SLICE_MS: u32 = 40;
+const LESS_MS: u32 = 30;
 const TELL_MS: u32 = 400;
 /// Sectors of the map a frame reads at most.
 const READS: usize = 12;
@@ -95,9 +101,28 @@ pub struct City {
     /// The song that was played, and the next city it grows in.
     grows: Option<(u16, u8)>,
     told: u32,
+    /// The flight at the start: since when, or one of the below.
+    flight: Cell<u32>,
+    /// For how long it has waited before the planet.
+    waited: Cell<u32>,
+    /// A frame of it was past [`neo_intro::ROOM`]: no later one needs that
+    /// memory, whatever the clock says by then.
+    past: Cell<bool>,
 }
 
+/// It is over, it is to begin, a key ended it, and there is no city to fly to.
+const OVER: u32 = 0;
+const READY: u32 = 1;
+const LEFT: u32 = 2;
+const HOME: u32 = 3;
+
 impl City {
+    /// The flight at the start goes on.
+    #[inline(always)]
+    pub fn flies(&self) -> bool {
+        self.flight.get() != OVER
+    }
+
     #[inline(always)]
     pub fn shows(&self) -> bool {
         self.stage != Stage::Off
@@ -105,16 +130,23 @@ impl City {
 
     /// Makes it anew: the world is another one.
     pub fn again(&mut self) {
-        *self = City::OFF;
+        *self = City::new();
+        self.flight.set(OVER);
     }
 
-    pub const OFF: City = City {
-        stage: Stage::Off,
-        song: None,
-        within: None,
-        grows: None,
-        told: 0,
-    };
+    /// As the player starts.
+    pub const fn new() -> City {
+        City {
+            stage: Stage::Off,
+            song: None,
+            within: None,
+            grows: None,
+            told: 0,
+            flight: Cell::new(READY),
+            waited: Cell::new(0),
+            past: Cell::new(false),
+        }
+    }
 
     /// Another card, or another index: the map is opened again.
     pub fn forget(&mut self) {
@@ -138,6 +170,8 @@ enum What {
 
 struct Here {
     lists: Lists,
+    /// When one came down to it out of the air.
+    landed: u32,
     /// The map's, once it is whole.
     head: MaybeUninit<Head>,
     what: MaybeUninit<What>,
@@ -320,6 +354,13 @@ struct LandTable {
     touch: fn(&mut City),
 }
 
+/// Blows the flight's name up, for its first frame. "intro" is full.
+fn name() {
+    // SAFETY: COVER before `Here`, of any bytes, and aligned as a `Room` is.
+    let room = unsafe { &mut *parts().0.as_mut_ptr().cast::<Room>() };
+    room.make();
+}
+
 crate::overlay! {
     /// The city's map: whether the card's is this library's, and its build.
     static MAP: MapTable = "map", MapTable { build };
@@ -351,8 +392,9 @@ fn next(build: &Build) -> Stage {
 }
 
 /// Looks at the card's map: whole, or what there is to build.
-fn open(_: u32) -> Stage {
+fn open(now: u32) -> Stage {
     let (_, here) = parts();
+    here.landed = now.wrapping_sub(MIST_MS);
     let Some(mut lib) = Lib::new(Some(&here.lists)) else {
         return Stage::Off;
     };
@@ -547,6 +589,7 @@ fn enter(city: &mut City, now: u32) {
         town.resume(place, city.song.is_some(), &mut lib);
     }
     follow_song(city, town, &mut lib, now);
+    town.arrive();
 }
 
 /// Another song plays, or this one in another order.
@@ -592,11 +635,14 @@ fn go<'a>(
         )
     };
     if let (What::Town(town), Some(mut lib)) = (what, Lib::new(Some(&here.lists))) {
+        // The scene points to the words: they are written before it is.
+        if town.asks(now) {
+            return ASKS;
+        }
         town.frame(&Now { now, levels }, &mut lib, lots, buffer);
         words(scene, town, state);
         town.trail(plate);
-        let asks = town.at() == At::Room && (town.words[0].is_empty() || now & 0x1FF < 40);
-        return if town.rises() { RISES } else { 0 } | if asks { ASKS } else { 0 };
+        return if town.rises() { RISES } else { 0 };
     }
     0
 }
@@ -619,9 +665,13 @@ fn key(city: &mut City, key: Key, now: u32) -> Act {
 
 /// The song in `City::grows` was played: its building grows in the next city
 /// if the city is on show, or a frame would take as long as three, and
-/// otherwise in all that are left.
+/// otherwise in all that are left. Before the start's flight it makes that
+/// its name.
 #[inline(never)]
 fn touch(city: &mut City) {
+    if city.flight.get() == READY {
+        name();
+    }
     let Some((song, from)) = city.grows.take() else {
         return;
     };
@@ -666,6 +716,164 @@ fn shuffle(seed: u32) -> Option<usize> {
     town::shuffle(&mut lib, plan, head, seed, scratch, out)
 }
 
+struct LightTable {
+    start: fn(),
+}
+
+crate::overlay! {
+    /// The colours of a frame, its sky, and what hangs in it.
+    static LIGHT: LightTable = "light", LightTable { start: light };
+}
+
+/// Has the plate ready for the frame that follows.
+fn light() {
+    let (before, here) = parts();
+    let (lots, plate) = before.split_at_mut(PLATE_AT);
+    // SAFETY: called in `Stage::Town` alone; LOTS lots, a `Plate` and, behind the
+    // tiles, a `Swell` of any value: WORK is free as in `frame`.
+    let (lots, plate, swell, what) = unsafe {
+        let work = (*WORK.0.get()).as_mut_ptr().cast::<u8>();
+        (
+            core::slice::from_raw_parts(lots.as_ptr().cast::<Lot>(), LOTS),
+            &mut *plate.as_mut_ptr().cast::<Plate>(),
+            &mut *work.add(SHOT_AT).cast::<Swell>(),
+            here.what.assume_init_ref(),
+        )
+    };
+    if let What::Town(town) = what {
+        let mut seen = town.scene(lots);
+        seen.1 = seen.1.back(mist(here.landed));
+        plate.roll(&seen.2, swell);
+        plate.start(&seen.0, &seen.1, &seen.2);
+    }
+}
+
+struct IntroTable {
+    fly: Fly,
+}
+
+type Fly = fn(&City, u32, &Fonts, &mut Scene<'_>, (&mut Board, &neo_hal::panel::Panel));
+
+crate::overlay! {
+    /// The flight at the start: `neo_intro`.
+    static INTRO: IntroTable = "intro", IntroTable { fly: flight };
+}
+
+/// Behind the two tiles in WORK: the moment of the flight that is drawn, and
+/// later the sea's waves as they are worked out.
+const SHOT_AT: usize = (4 * TILE).next_multiple_of(4);
+const _: () = assert!(size_of::<Room>() <= HERE_AT && align_of::<Room>() <= 4);
+const _: () = assert!(SHOT_AT + size_of::<Shot>() <= 4 * super::WORK_WORDS);
+const _: () = assert!(SHOT_AT + size_of::<Swell>() <= 4 * super::WORK_WORDS);
+const _: () = assert!(512 * READS <= SHOT_AT);
+
+/// How long the map takes to come out of the air.
+const MIST_MS: u32 = 960;
+
+/// How much of 32 of the air is still over the map.
+#[inline(always)]
+fn mist(landed: u32) -> i32 {
+    MIST_MS
+        .saturating_sub(now_ms().wrapping_sub(landed))
+        .div_ceil(MIST_MS / 32) as i32
+}
+
+/// A frame of the flight.
+#[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
+fn flight(
+    city: &City,
+    now: u32,
+    fonts: &Fonts,
+    scene: &mut Scene<'_>,
+    (bus, panel): (&mut Board, &neo_hal::panel::Panel),
+) {
+    let library = library::get();
+    let was = city.flight.get();
+    let next = if !library.ready() && !library.coming_up() {
+        // No card.
+        HOME
+    } else if was == LEFT || !library.settings.look.motion {
+        OVER
+    } else {
+        was.max(HOME + 1)
+    };
+    city.flight.set(next);
+    if next <= HOME {
+        return;
+    }
+    // SAFETY: COVER before `Here`, of any bytes, and aligned as a `Room` is:
+    // `follow_city` has no build there before `ROOM`.
+    let room = unsafe { &mut *parts().0.as_mut_ptr().cast::<Room>() };
+    if was == READY {
+        city.flight.set(now.max(HOME + 1));
+    }
+    // It waits before the planet until there is a city to come down to.
+    let waited = city.waited.get();
+    let mut ms = now.wrapping_sub(city.flight.get() + waited) as i32;
+    let more = if city.stage == Stage::Town {
+        0
+    } else {
+        (ms - neo_intro::NEAR).max(0)
+    };
+    ms -= more;
+    let waited = waited + more as u32;
+    city.waited.set(waited);
+    let (_, here) = parts();
+    if ms >= neo_intro::END {
+        here.landed = now;
+        city.flight.set(OVER);
+        return;
+    }
+    scene.clear();
+    if more > 0 && waited > 700 {
+        let part = match city.stage {
+            // SAFETY: these stages come after `open` wrote it.
+            Stage::Land | Stage::Streets | Stage::Build => {
+                match unsafe { here.what.assume_init_ref() } {
+                    What::Build(build) => Some(build.part()),
+                    What::Town(_) => None,
+                }
+            }
+            _ => None,
+        };
+        let text = if part.is_some() {
+            "Building your city"
+        } else {
+            "Reading your card"
+        };
+        centred(scene, 262, Label::Str(text), Face::Body, BRIGHT);
+        if let Some(part) = part {
+            scene.push(Rect::new(40, 292, 160, 4), Paint::Fill(0x2945));
+            let done = (160 * part / 256) as i16;
+            scene.push(Rect::new(40, 292, done.max(2), 4), Paint::Fill(0xFEE0));
+        }
+    }
+    // SAFETY: WORK is free, as no cover decodes while the city has COVER, and
+    // the last frame's strips have gone. Two tiles, and a `Shot` whose
+    // zeros are one.
+    let (pixels, shot) = unsafe {
+        let work = (*WORK.0.get()).as_mut_ptr().cast::<u8>();
+        let shot = work.add(SHOT_AT).cast::<Shot>();
+        shot.write_bytes(0, 1);
+        (
+            core::slice::from_raw_parts_mut(work.cast::<u16>(), 2 * TILE),
+            &mut *shot,
+        )
+    };
+    city.past.set(ms >= neo_intro::ROOM);
+    shot.set(ms, waited as i32, room);
+    let mut edges = neo_intro::NO_EDGES;
+    let mut tiles = pixels.split_at_mut(TILE);
+    for tile in 0..TILES {
+        let left = tile as usize * COLS;
+        shot.draw(room, &mut edges, left, tile_at(tiles.0, tile));
+        put(scene, fonts, (&mut *bus, panel), left, tiles.0);
+        tiles = (tiles.1, tiles.0);
+    }
+    panel.idle(bus);
+    scene.clear();
+}
+
 struct CityTable {
     frame: Frame,
 }
@@ -699,8 +907,8 @@ fn frame<'a>(
 ) -> bool {
     let (before, here) = parts();
     let (lots, plate) = before.split_at_mut(PLATE_AT);
-    // SAFETY: LOTS lots of any value, a `Plate` that `start` fills before it
-    // is read, both aligned (above); WORK is free, as no cover decodes while
+    // SAFETY: LOTS lots of any value, a `Plate` that [`light`] filled before
+    // this, both aligned (above); WORK is free, as no cover decodes while
     // the city has COVER, and the last frame's strips have gone.
     let (lots, plate, work) = unsafe {
         (
@@ -709,17 +917,18 @@ fn frame<'a>(
             &mut *(*WORK.0.get()).as_mut_ptr(),
         )
     };
+    let mist = mist(here.landed);
     // SAFETY: the caller's `ready` says a build or a town is there.
     let what = ready.then(|| unsafe { here.what.assume_init_mut() });
     let seen = match what {
         Some(What::Town(town)) => {
             let town = &*town;
-            let seen = town.scene(lots);
-            plate.start(&seen.0, &seen.1, &seen.2);
+            let mut seen = town.scene(lots);
+            seen.1 = seen.1.back(mist);
             // Its string would leave with the overlay the other words are of.
             if town.says(now) {
                 scene.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
-                line(scene, 12, Label::Str(town::EMPTY), Face::Body, BRIGHT);
+                centred(scene, 12, Label::Str(town::EMPTY), Face::Body, BRIGHT);
             }
             Some(seen)
         }
@@ -729,14 +938,14 @@ fn frame<'a>(
                 _ => 0,
             };
             scene.push(Rect::SCREEN, Paint::Fill(0));
-            line(
+            centred(
                 scene,
                 132,
                 Label::Str("Building your city"),
                 Face::Body,
                 0xFFFF,
             );
-            line(
+            centred(
                 scene,
                 182,
                 Label::Str("Once for this card"),
@@ -749,6 +958,10 @@ fn frame<'a>(
             None
         }
     };
+    if mist > 0 && seen.is_some() {
+        // The names are not where they will be.
+        scene.clear();
+    }
     neo_ui::screens::over_city(scene, ui, state, now);
     // SAFETY: WORK again, now for two tiles, each written before it is sent,
     // and sent before it is written again.
@@ -760,47 +973,51 @@ fn frame<'a>(
         let sheet = Sheet::new(city, eye, shine);
         Hand::lend(bus, plate, &sheet, city.grids.map(|g| g.lots))
     });
+    let misty = mist > 0 && seen.is_some();
+    let finish = |bus: &mut Board, tile: u32, pixels: &mut [u16]| {
+        if misty {
+            neo_intro::mist(tile_at(pixels, tile), mist as u32);
+        }
+        send(scene, fonts, (bus, panel), tile as usize * COLS, pixels);
+    };
     // Core 1's tiles come from the first on, core 0's from the last back.
+    #[cfg_attr(not(neo_hand), allow(unused_mut))]
     let (mut first, mut last) = (0, TILES);
     while first < last {
-        let pixels = &mut *tiles.0;
         #[cfg(neo_hand)]
-        let mine = match &mut hand {
-            Some(h) => {
-                if h.take(bus, first, tile_at(pixels, first)) {
-                    false
-                } else if h.leaves(last - 1) {
-                    true
-                } else {
-                    // Core 1 is at the last one.
-                    if h.lost(bus) {
-                        hand = None;
-                    }
-                    continue;
+        if let Some(h) = &mut hand {
+            if h.take(bus, first, tile_at(tiles.0, first)) {
+                finish(bus, first, tiles.0);
+                first += 1;
+                tiles = (tiles.1, tiles.0);
+                continue;
+            }
+            if !h.leaves(last - 1) {
+                // Core 1 is at the last one.
+                if h.lost(bus) {
+                    hand = None;
                 }
+                continue;
             }
-            None => true,
-        };
-        #[cfg(not(neo_hand))]
-        let mine = true;
-        let tile = if mine {
-            last -= 1;
-            if let Some((city, eye, shine)) = &seen {
-                let left = last as usize * COLS;
-                plate.draw(city, eye, shine, left, tile_at(pixels, last));
-            }
-            last
-        } else {
-            first += 1;
-            first - 1
-        };
-        send(
-            scene,
-            fonts,
-            (&mut *bus, panel),
-            tile as usize * COLS,
-            pixels,
-        );
+        }
+        last -= 1;
+        if let Some((city, eye, shine)) = &seen {
+            let left = last as usize * COLS;
+            plate.draw((city, eye, shine), left, tile_at(tiles.0, last), || {
+                // The panel does not wait for this one: what core 1 has done
+                // by now goes to it.
+                #[cfg(neo_hand)]
+                if let Some(h) = &mut hand
+                    && first < last
+                    && !panel.busy(bus)
+                    && h.take(bus, first, tile_at(tiles.1, first))
+                {
+                    finish(bus, first, tiles.1);
+                    first += 1;
+                }
+            });
+        }
+        finish(bus, last, tiles.0);
         tiles = (tiles.1, tiles.0);
     }
     panel.idle(bus);
@@ -824,6 +1041,18 @@ fn tile_at(pixels: &mut [u16], tile: u32) -> &mut Tile {
 fn send(
     scene: &Scene<'_>,
     fonts: &Fonts,
+    out: (&mut Board, &neo_hal::panel::Panel),
+    left: usize,
+    pixels: &mut [u16],
+) {
+    put(scene, fonts, out, left, pixels);
+}
+
+/// [`send`], for the overlay it is in.
+#[inline(always)]
+fn put(
+    scene: &Scene<'_>,
+    fonts: &Fonts,
     (bus, panel): (&mut Board, &neo_hal::panel::Panel),
     left: usize,
     pixels: &mut [u16],
@@ -841,7 +1070,9 @@ fn send(
     panel.send(bus, left as u16, 0, COLS as u16, ROWS as u16, address);
 }
 
-fn line<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color: u16) {
+/// A line of words in the middle. Two overlays have it, each its own.
+#[inline(always)]
+fn centred<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color: u16) {
     scene.push(
         Rect::new(12, y, 216, 22),
         Paint::Text {
@@ -852,6 +1083,12 @@ fn line<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color: u
             overflow: Overflow::Ellipsis,
         },
     );
+}
+
+/// "town" has this one.
+#[inline(never)]
+fn line<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color: u16) {
+    centred(scene, y, text, face, color);
 }
 
 /// Greys of the words.
@@ -944,7 +1181,7 @@ impl View {
     pub(super) fn follow_city(&mut self, song: Option<usize>, place: usize) -> bool {
         let on = self.ui.city() && !self.ui.locked();
         let city = &mut self.m.city;
-        if city.grows.is_some() {
+        if city.grows.is_some() || on && city.flight.get() == READY {
             LAND.call(|t| (t.touch)(city));
         }
         if !on {
@@ -959,42 +1196,64 @@ impl View {
             city.stage = Stage::Lists(0);
             city.told = now.wrapping_sub(TELL_MS);
         }
-        if !library::get().ready() {
-            return true;
-        }
-        let song = song.filter(|&s| s != library::RESUMED).map(|s| (place, s));
-        let new = city.song != song;
-        match city.stage {
-            Stage::Lists(n) if usize::from(n) < LISTS => {
-                library::open_list(auto(n));
-                let lists = &mut parts().1.lists;
-                let songs = library::get().listed();
-                let few = songs.len().min(ROOM);
-                lists.songs[usize::from(n)][..few].copy_from_slice(&songs[..few]);
-                lists.n[usize::from(n)] = few as u8;
-                city.stage = Stage::Lists(n + 1);
+        let flight = city.flight.get();
+        'at: {
+            if flight == HOME {
+                city.stage = Stage::Off;
+                break 'at;
+            }
+            if !library::get().ready() {
                 return true;
             }
-            Stage::Lists(_) => city.stage = Stage::Map,
-            _ => {}
-        }
-        city.song = song;
-        let stage = city.stage;
-        let done = match stage {
-            Stage::Town if new => TOWN.call(|t| (t.follow)(city, now)),
-            Stage::Town => Some(()),
-            Stage::Enter => TOWN.call(|t| (t.enter)(city, now)),
-            Stage::Land => LAND.call(|t| city.stage = (t.build)(now)),
-            Stage::Streets => STREETS.call(|t| city.stage = (t.build)(now)),
-            Stage::Build => MAP.call(|t| city.stage = (t.build)(now)),
-            _ => LAND.call(|t| city.stage = (t.open)(now)),
-        };
-        if done.is_none() {
-            city.stage = Stage::Off;
+            let song = song.filter(|&s| s != library::RESUMED).map(|s| (place, s));
+            let new = city.song != song;
+            match city.stage {
+                Stage::Lists(n) if usize::from(n) < LISTS => {
+                    library::open_list(auto(n));
+                    let lists = &mut parts().1.lists;
+                    let songs = library::get().listed();
+                    let few = songs.len().min(ROOM);
+                    lists.songs[usize::from(n)][..few].copy_from_slice(&songs[..few]);
+                    lists.n[usize::from(n)] = few as u8;
+                    city.stage = Stage::Lists(n + 1);
+                    return true;
+                }
+                Stage::Lists(_) => city.stage = Stage::Map,
+                _ => {}
+            }
+            city.song = song;
+            let stage = city.stage;
+            // The way there takes its time: a build has less of each pass until
+            // the flight waits for it, and none while the flight's name is
+            // where it has its tables.
+            let slice = if flight > HOME && city.waited.get() == 0 {
+                now.wrapping_sub(LESS_MS)
+            } else {
+                now
+            };
+            if flight > HOME
+                && !city.past.get()
+                && matches!(stage, Stage::Land | Stage::Streets | Stage::Build)
+            {
+                return true;
+            }
+            let done = match stage {
+                Stage::Town if new => TOWN.call(|t| (t.follow)(city, now)),
+                Stage::Town => Some(()),
+                Stage::Enter => TOWN.call(|t| (t.enter)(city, now)),
+                Stage::Land => LAND.call(|t| city.stage = (t.build)(slice)),
+                Stage::Streets => STREETS.call(|t| city.stage = (t.build)(slice)),
+                Stage::Build => MAP.call(|t| city.stage = (t.build)(slice)),
+                _ => LAND.call(|t| city.stage = (t.open)(now)),
+            };
+            if done.is_none() {
+                city.stage = Stage::Off;
+            }
         }
         if city.stage == Stage::Off {
             // No map: the library as text.
-            self.ui.without_city(now);
+            self.ui.without_city(!city.flies(), now);
+            city.flight.set(OVER);
             self.urgent = true;
             return false;
         }
@@ -1004,6 +1263,10 @@ impl View {
     /// A key of the city, and what it asks of the player.
     #[inline(never)]
     pub(super) fn city_key(&mut self, key: Key, now: u32) {
+        if self.m.city.flies() {
+            self.m.city.flight.set(LEFT);
+            return;
+        }
         // No town yet: Back alone does something.
         let act = if self.m.city.stage == Stage::Town {
             TOWN.call(|t| (t.key)(&mut self.m.city, key, now))
@@ -1103,6 +1366,15 @@ pub fn paint<'a>(
     levels: &[u8; neo_city::plate::BANDS],
     out: (&mut Board, &neo_hal::panel::Panel),
 ) -> bool {
+    if city.flies() {
+        if INTRO
+            .call(|t| (t.fly)(city, now, fonts, scene, out))
+            .is_none()
+        {
+            city.flight.set(OVER);
+        }
+        return true;
+    }
     scene.clear();
     let heard = state.playing.as_ref().is_some_and(|p| p.playing);
     let ready = matches!(
@@ -1110,14 +1382,18 @@ pub fn paint<'a>(
         Stage::Land | Stage::Streets | Stage::Build | Stage::Enter | Stage::Town
     );
     if city.stage == Stage::Town {
-        let next = TOWN.call(|t| (t.go)(now, heard.then_some(levels), scene, state));
-        let next = next.unwrap_or(0);
-        if next & RISES != 0 {
-            CAPITAL.call(|t| (t.raise)(state));
+        // It asks once a frame at most.
+        loop {
+            match TOWN.call(|t| (t.go)(now, heard.then_some(levels), scene, state)) {
+                Some(ASKS) => _ = super::BROWSE.call(|t| (t.room)(state)),
+                Some(RISES) => {
+                    CAPITAL.call(|t| (t.raise)(state));
+                    break;
+                }
+                _ => break,
+            }
         }
-        if next & ASKS != 0 {
-            super::BROWSE.call(|t| (t.room)(state));
-        }
+        LIGHT.call(|t| (t.start)());
     }
     let drawn = CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready));
     #[cfg(neo_hand)]
@@ -1129,7 +1405,7 @@ pub fn paint<'a>(
 
 /// Whether a frame at `now` would show anything new.
 pub fn due(city: &mut City, now: u32) -> bool {
-    let due = city.stage == Stage::Town || now.wrapping_sub(city.told) >= TELL_MS;
+    let due = city.stage == Stage::Town || city.flies() || now.wrapping_sub(city.told) >= TELL_MS;
     if due {
         city.told = now;
     }

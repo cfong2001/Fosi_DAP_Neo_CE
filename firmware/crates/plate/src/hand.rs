@@ -29,8 +29,8 @@ pub const TOLD_AT: u32 = 0x0102_1060;
 const _: () = assert!(TOLD_AT as usize + size_of::<Told>() <= 0x0102_1100);
 /// Where the drawing code lies for core 1, and its size at most: the end of
 /// the code RAM. For core 0 it is at [`CODE_LOAD`] plus this.
-pub const HAND_AT: u32 = 0x0001_D000;
-pub const HAND_BYTES: u32 = 0x3000;
+pub const HAND_AT: u32 = 0x0001_C000;
+pub const HAND_BYTES: u32 = 0x4000;
 /// Core 0's address of the RAM that core 1 has at 0.
 pub const CODE_LOAD: u32 = 0x0100_0000;
 
@@ -175,10 +175,11 @@ impl Sheet {
             levels: &self.levels,
             wave: &self.wave[..self.waves as usize],
             run: self.run,
+            time: 0,
             line: self.line,
             words: self.words,
         };
-        plate.draw(&city, &eye, &shine, tile as usize * COLS, out);
+        plate.draw((&city, &eye, &shine), tile as usize * COLS, out, || ());
     }
 
     /// How many lots grid `i` has.

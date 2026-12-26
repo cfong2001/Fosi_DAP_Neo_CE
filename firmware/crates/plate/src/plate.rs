@@ -9,7 +9,8 @@
 //! is: a column is walked once, nothing of it is held, and no tile needs
 //! another, so they can be drawn in any order and by either core.
 
-use crate::column::column;
+use crate::column::{Edge, column, smooth};
+use crate::sea::Swell;
 use crate::sky::Sky;
 use crate::{
     Angle, COLS, FOCAL, HEIGHT, Rgb, WIDTH, Wide, add, add_two, cos, faint, mix, pack, sin, spread,
@@ -26,8 +27,9 @@ pub(crate) const BAR: i32 = 5 * LOT / 2;
 pub(crate) const STREET: u32 = 2;
 /// Shades of haze.
 pub(crate) const HAZE: usize = 16;
-/// From here on a block of 2 by 2 lots is drawn as one: 50 lots off.
-pub(crate) const FAR: i32 = 50 * LOT * 256 / FOCAL;
+/// From here on a block of 2 by 2 lots is drawn as one.
+pub const AFAR: i32 = 50 * LOT;
+pub(crate) const FAR: i32 = AFAR * 256 / FOCAL;
 /// Neighborhoods have one of 16 colours.
 pub const HUES: usize = 16;
 
@@ -376,8 +378,12 @@ impl City<'_> {
     /// The height of the roof at `spot`; 0 off the world, and under a mast.
     #[inline(always)]
     pub fn roof(&self, spot: Spot) -> i32 {
-        let up = self.at(spot).up();
-        if up > 31 { 0 } else { up * FLOOR }
+        let lot = self.at(spot);
+        if lot.is_mast() {
+            0
+        } else {
+            (lot.up() & 31) * FLOOR
+        }
     }
 }
 
@@ -393,6 +399,21 @@ pub struct Eye {
 }
 
 impl Eye {
+    /// The same view from further off, by so many 64ths.
+    #[must_use]
+    #[inline(always)]
+    pub fn back(self, by: i32) -> Eye {
+        // To where the screen's middle looks at the ground.
+        let far = self.y / (HEIGHT / 2 - self.horizon).max(1) * FOCAL;
+        let by = |v: i32| v / 64 * by;
+        Eye {
+            x: self.x - (((by(far) >> 4) * (sin(self.yaw) >> 4)) >> 8),
+            y: self.y + by(self.y),
+            z: self.z - (((by(far) >> 4) * (cos(self.yaw) >> 4)) >> 8),
+            ..self
+        }
+    }
+
     /// The same eye over a city whose units are `1 << scale` lots.
     #[must_use]
     pub const fn scaled(self, scale: u32) -> Eye {
@@ -456,6 +477,8 @@ pub struct Shine<'a> {
     pub beams: &'a [(Spot, u8)],
     /// The roads' lights, in eighths of a lot.
     pub run: u32,
+    /// The moment, in ms, for the sea.
+    pub time: u32,
     /// How much of 256 of the line from the last song is there.
     pub line: i32,
     /// From this row on it is dimmed, for words.
@@ -610,6 +633,11 @@ impl Plate {
         from: 0,
         turn: [0; 2],
     };
+
+    /// Goes on with the sea, before a frame starts.
+    pub fn roll(&mut self, shine: &Shine, swell: &mut Swell) {
+        swell.roll(shine.time, &mut self.sky.waves);
+    }
 
     /// Starts a frame. The eye is [`Eye::scaled`] as the city is.
     #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
@@ -767,7 +795,8 @@ impl Plate {
     #[inline(never)]
     pub fn trail(&mut self, scale: u32, eye: &Eye, heard: &[Spot]) {
         self.hops = 0;
-        // It leaps from house to house.
+        // It leaps from house to house, at the height of a usual roof: a look
+        // at the lots there is 750 bytes that module 0 has not.
         for (two, line) in heard.windows(2).zip(&mut self.line) {
             let ((tx, tz), (fx, fz)) = (middle(two[0]), middle(two[1]));
             let (dx, dz) = (tx - fx, tz - fz);
@@ -786,20 +815,39 @@ impl Plate {
     }
 
     /// Draws the tile whose first column is `left`: any of them at any time.
+    /// `between` runs before each column.
     #[inline(never)]
-    pub fn draw(&self, city: &City, eye: &Eye, shine: &Shine, left: usize, out: &mut Tile) {
+    pub fn draw(
+        &self,
+        (city, eye, shine): (&City, &Eye, &Shine),
+        left: usize,
+        out: &mut Tile,
+        mut between: impl FnMut(),
+    ) {
         let mut sky = [0; COLS];
+        let mut edges = [Edge::default(); COLS];
         for x in (0..COLS).step_by(1 + usize::from(shine.coarse)) {
-            sky[x] = column(self, (city, eye, shine), left + x, out);
+            between();
+            (sky[x], edges[x]) = column(self, (city, eye, shine), left + x, out);
             if shine.coarse {
                 sky[x + 1] = sky[x];
             }
         }
         self.sky.fill(&sky, left, out);
+        if !shine.coarse {
+            for (x, edge) in edges.into_iter().enumerate() {
+                smooth(out, x, edge, sky[x], eye.horizon);
+            }
+        }
         if shine.coarse {
             let all = sky.iter().copied().min().unwrap_or(0) as usize;
-            for two in out[all..].as_flattened_mut().chunks_exact_mut(2) {
-                two[1] = two[0];
+            for row in &mut out[all..] {
+                for two in row.as_chunks_mut::<2>().0 {
+                    // Both at once.
+                    let c = u32::from(two[0]) | u32::from(two[1]) << 16;
+                    let c = c & 0xFFFF | c << 16;
+                    *two = [c as u16, (c >> 16) as u16];
+                }
             }
         }
         for (k, hop) in self.line[..self.hops].iter().enumerate() {
@@ -838,7 +886,7 @@ impl Plate {
     pub fn picture(&self, city: &City, eye: &Eye, shine: &Shine, out: &mut [u16]) {
         let mut tile: Tile = [[0; COLS]; HEIGHT as usize];
         for left in (0..WIDTH).step_by(COLS) {
-            self.draw(city, eye, shine, left, &mut tile);
+            self.draw((city, eye, shine), left, &mut tile, || ());
             for (row, from) in out.chunks_exact_mut(WIDTH).zip(&tile) {
                 row[left..left + COLS].copy_from_slice(from);
             }
