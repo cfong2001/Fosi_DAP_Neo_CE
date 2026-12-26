@@ -53,7 +53,9 @@ out_ring_bytes)` in the header holds:
 | mp4 (AAC, HE-AAC) | 200 KiB | 16 KiB | 32 KiB |
 | wma | 208 KiB | 8 KiB | 32 KiB |
 
-With 64 KiB rings every address is that of version 1.
+With 64 KiB rings every address is that of version 1. In the programs of
+`./build.sh --city` the input ring of vorbis is 16 KiB and that of opus
+8 KiB, which leaves room for "Work lent by core 0".
 
 ### Program budget
 

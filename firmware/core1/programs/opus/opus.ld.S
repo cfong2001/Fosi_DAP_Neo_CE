@@ -5,7 +5,7 @@
  */
 #ifdef CE_HAND
 /* Leaves room for what the drawing takes (runtime/hand.h). */
-#define CE_IN_RING_BYTES 0x4000
+#define CE_IN_RING_BYTES 0x2000
 #else
 #define CE_IN_RING_BYTES 0x10000
 #endif
