@@ -86,7 +86,7 @@ impl Orb {
     }
 
     /// The place `dx` and `dy` from its middle, 4,096ths of its size.
-    #[inline(always)]
+    #[inline(never)]
     fn place(&self, dx: i32, dy: i32) -> Place {
         let far = ((dx * dx + dy * dy) >> 12).min(4_096);
         let two = (far * far) >> 12;
@@ -120,7 +120,7 @@ impl Orb {
             2
         };
         // From close by its ground is as even: worked out every few rows.
-        let every = if r > 150 * 16 {
+        let every = if r > 125 * 16 {
             4
         } else if r > 60 * 16 {
             2
@@ -147,19 +147,19 @@ impl Orb {
             let wide = (high - low).max(16);
             let top = (self.at[1] - high) >> 4;
             let end = ((self.at[1] + high + 15) >> 4).min(HEIGHT as i32);
-            // Falling, two columns are as one.
-            if r > 150 * 16 && x & 1 != 0 {
-                for row in &mut out[top.max(0) as usize..end.max(0) as usize] {
-                    row[x] = row[x - 1];
-                }
-                continue;
-            }
             let across = scale(dx);
             let place = |y: i32| self.place(across, scale(y * 16 + 8 - self.at[1]));
             let mut y = top.max(0);
             if y >= end {
                 continue;
             }
+            // Falling, two columns are as one inside its edge.
+            let inner = if r > 100 * 16 && x & 1 != 0 {
+                low >> 4
+            } else {
+                0
+            };
+            let (first, last) = ((self.at[1] >> 4) - inner, (self.at[1] >> 4) + inner);
             let mut from = place(y);
             let mut then = if every > 1 {
                 high_at(from.u, from.v)
@@ -168,6 +168,16 @@ impl Orb {
             };
             let mut ground = then;
             while y < end {
+                if (first..last).contains(&y) {
+                    let last = last.min(end);
+                    for row in &mut out[y as usize..last as usize] {
+                        row[x] = row[x - 1];
+                    }
+                    y = last;
+                    from = place(y);
+                    then = high_at(from.u, from.v);
+                    continue;
+                }
                 let to = place(y + hop);
                 let by = |a: i32, b: i32| (b - a) / hop;
                 let more = Place {

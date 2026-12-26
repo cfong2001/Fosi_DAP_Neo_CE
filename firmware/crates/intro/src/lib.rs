@@ -300,7 +300,7 @@ impl Shot {
         self.layers = soft::Layer::two(self.travel, wide);
         // Behind the name it is darker.
         self.cloud = 256 - ((held(ms) * 116) >> 12) - (part(ms, GO + 700, SUN + 500) >> 5);
-        self.air = (part(ms, NEAR + 950, END - 500) >> 4) + (part(ms, END - 500, END) >> 4);
+        self.air = (part(ms, NEAR + 1_050, END - 500) >> 4) + (part(ms, END - 500, END) >> 4);
         self.time = ms.wrapping_add(turn);
         (self.shine, self.globes) = (0, 0);
         self.glows = [Glow::NONE; 2];
