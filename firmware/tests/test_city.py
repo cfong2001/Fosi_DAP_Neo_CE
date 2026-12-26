@@ -58,6 +58,7 @@ FLIGHT = [('stars', 1_500), ('name', 2_450), ('bubbles', 4_000), ('through', 5_5
 FLIGHT_MS = 50
 LANDS_MS = 2_600                    # from the planet to the map
 STRIPS = 20                         # tiles of a frame, each a DMA run
+LINES, ROWS = 120, 320              # or every other column, each a run
 CONFIG = (b'neo-settings 1\ntaught on\npower-off 0\nscreen-off 0\nrepeat all\nlast /M00/S000.FLA\n')
 
 
@@ -132,15 +133,17 @@ class Player(tl.Player):
         """The milliseconds of each whole frame of the city since the last call."""
         done, runs = [], self.board.vop_runs
         for (at, first), (_, end) in zip(self.entries, self.entries[1:]):
-            if end - first == STRIPS:
+            if end - first in (STRIPS, LINES):
                 done.append((runs[end - 1][2] - at) / self.board.per_ms)
         self.entries = self.entries[-1:]
         return done
 
     def shot(self, name):
         """Waits for a frame's end, and returns how many colours it has."""
-        for _ in range(60):
-            if self.entries and len(self.board.vop_runs) == self.entries[-1][1] + STRIPS:
+        runs = self.board.vop_runs
+        for _ in range(100):
+            first = self.entries[-1][1] if self.entries else len(runs)
+            if len(runs) > first and len(runs) - first == (LINES if runs[first][3] == ROWS // 2 else STRIPS):
                 break
             self.lap()
         pixels = self.frame()

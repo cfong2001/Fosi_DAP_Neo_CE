@@ -24,6 +24,7 @@
 
 use core::cell::Cell;
 use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use neo_city::build::{self, Album, Build, Head, Song, Source, Step, list_stamp};
 use neo_city::maps::LOTS;
@@ -767,6 +768,12 @@ const _: () = assert!(SHOT_AT + size_of::<Shot>() <= 4 * super::WORK_WORDS);
 const _: () = assert!(SHOT_AT + size_of::<Swell>() <= 4 * super::WORK_WORDS);
 const _: () = assert!(512 * READS <= SHOT_AT);
 
+/// When the last frame of the city was, in half milliseconds, and in the
+/// lowest bit which half of its columns it drew ([`frame`]).
+static LAST: AtomicU32 = AtomicU32::new(0);
+/// A frame no longer ago is still on the panel.
+const FRESH_MS: u32 = 150;
+
 /// How long the map takes to come out of the air.
 const MIST_MS: u32 = 960;
 
@@ -920,7 +927,7 @@ fn frame<'a>(
     let mist = mist(here.landed);
     // SAFETY: the caller's `ready` says a build or a town is there.
     let what = ready.then(|| unsafe { here.what.assume_init_mut() });
-    let seen = match what {
+    let mut seen = match what {
         Some(What::Town(town)) => {
             let town = &*town;
             let mut seen = town.scene(lots);
@@ -973,12 +980,33 @@ fn frame<'a>(
         let sheet = Sheet::new(city, eye, shine);
         Hand::lend(bus, plate, &sheet, city.grids.map(|g| g.lots))
     });
+    // Alone, core 0 draws every other column, and in the next frame those
+    // between: the panel keeps what it is not sent.
+    let last = LAST.load(Ordering::Relaxed);
+    let mut half = 0;
+    if let Some((_, _, shine)) = &mut seen {
+        #[cfg(neo_hand)]
+        let alone = hand.is_none();
+        #[cfg(not(neo_hand))]
+        let alone = true;
+        if alone && !shine.coarse && (now << 1).wrapping_sub(last) < 2 * FRESH_MS {
+            half = 1 + (last & 1) as u8;
+        }
+        shine.half = half;
+        LAST.store(now << 1 | !last & 1, Ordering::Relaxed);
+    }
     let misty = mist > 0 && seen.is_some();
-    let finish = |bus: &mut Board, tile: u32, pixels: &mut [u16]| {
+    let mut lines = Lines::NONE;
+    let finish = |tile: u32, pixels: &mut [u16]| {
         if misty {
             neo_intro::mist(tile_at(pixels, tile), mist as u32);
         }
-        send(scene, fonts, (bus, panel), tile as usize * COLS, pixels);
+        words_over(scene, fonts, tile as usize * COLS, pixels);
+    };
+    let whole = |bus: &mut Board, tile: u32, pixels: &mut [u16]| {
+        let left = tile as usize * COLS;
+        let at = pixels[left..].as_ptr() as u32;
+        panel.send(bus, left as u16, 0, COLS as u16, ROWS as u16, at);
     };
     // Core 1's tiles come from the first on, core 0's from the last back.
     #[cfg_attr(not(neo_hand), allow(unused_mut))]
@@ -987,7 +1015,8 @@ fn frame<'a>(
         #[cfg(neo_hand)]
         if let Some(h) = &mut hand {
             if h.take(bus, first, tile_at(tiles.0, first)) {
-                finish(bus, first, tiles.0);
+                finish(first, tiles.0);
+                whole(bus, first, tiles.0);
                 first += 1;
                 tiles = (tiles.1, tiles.0);
                 continue;
@@ -1004,6 +1033,7 @@ fn frame<'a>(
         if let Some((city, eye, shine)) = &seen {
             let left = last as usize * COLS;
             plate.draw((city, eye, shine), left, tile_at(tiles.0, last), || {
+                lines.send(bus, panel);
                 // The panel does not wait for this one: what core 1 has done
                 // by now goes to it.
                 #[cfg(neo_hand)]
@@ -1012,20 +1042,91 @@ fn frame<'a>(
                     && !panel.busy(bus)
                     && h.take(bus, first, tile_at(tiles.1, first))
                 {
-                    finish(bus, first, tiles.1);
+                    finish(first, tiles.1);
+                    whole(bus, first, tiles.1);
                     first += 1;
                 }
             });
         }
-        finish(bus, last, tiles.0);
-        tiles = (tiles.1, tiles.0);
+        finish(last, tiles.0);
+        if half == 0 {
+            whole(bus, last, tiles.0);
+            tiles = (tiles.1, tiles.0);
+        } else {
+            lines.all(bus, panel);
+            let left = last as usize * COLS;
+            lines = Lines::of(tile_at(tiles.0, last), left, half, tiles.1);
+        }
     }
-    panel.idle(bus);
+    lines.all(bus, panel);
     scene.clear();
+    ready && wanted(bus)
+}
+
+/// Whether a program waits for the code that draws on core 1.
+#[inline(always)]
+fn wanted(bus: &mut Board) -> bool {
     #[cfg(neo_hand)]
-    return ready && Hand::wanted(bus);
+    return Hand::wanted(bus);
     #[cfg(not(neo_hand))]
-    false
+    {
+        _ = bus;
+        false
+    }
+}
+
+/// Every other column of a tile on its way to the panel, each a transfer.
+struct Lines {
+    /// The next one's column of the panel, and where they end.
+    next: usize,
+    end: usize,
+    /// The next one's address.
+    at: u32,
+}
+
+impl Lines {
+    const NONE: Lines = Lines {
+        next: 0,
+        end: 0,
+        at: 0,
+    };
+
+    /// Has them all sent, and waits for the panel.
+    #[inline(always)]
+    fn all(&mut self, bus: &mut Board, panel: &neo_hal::panel::Panel) {
+        while self.send(bus, panel) {}
+        panel.idle(bus);
+    }
+
+    /// Puts the columns of `half` one after another in `to`.
+    #[inline(always)]
+    fn of(tile: &Tile, left: usize, half: u8, to: &mut [u16]) -> Lines {
+        let first = usize::from(half) - 1;
+        for (x, line) in to.chunks_exact_mut(ROWS).take(COLS / 2).enumerate() {
+            for (to, row) in line.iter_mut().zip(tile) {
+                *to = row[2 * x + first];
+            }
+        }
+        Lines {
+            next: left + first,
+            end: left + COLS,
+            at: to.as_ptr() as u32,
+        }
+    }
+
+    /// Has the next one sent if the panel takes it. Whether there was one.
+    #[inline(never)]
+    fn send(&mut self, bus: &mut Board, panel: &neo_hal::panel::Panel) -> bool {
+        if self.next >= self.end {
+            return false;
+        }
+        if !panel.busy(bus) {
+            panel.send(bus, self.next as u16, 0, 1, ROWS as u16, self.at);
+            self.next += 2;
+            self.at += 2 * ROWS as u32;
+        }
+        true
+    }
 }
 
 /// A tile in its buffer: where [`Strip`] looks for it.
@@ -1036,19 +1137,13 @@ fn tile_at(pixels: &mut [u16], tile: u32) -> &mut Tile {
     unsafe { &mut *tile.as_mut_ptr().cast::<Tile>() }
 }
 
-/// Puts the words over a tile and has the DMA send it.
+/// [`over`], out of line.
 #[inline(never)]
-fn send(
-    scene: &Scene<'_>,
-    fonts: &Fonts,
-    out: (&mut Board, &neo_hal::panel::Panel),
-    left: usize,
-    pixels: &mut [u16],
-) {
-    put(scene, fonts, out, left, pixels);
+fn words_over(scene: &Scene<'_>, fonts: &Fonts, left: usize, pixels: &mut [u16]) {
+    over(scene, fonts, left, pixels);
 }
 
-/// [`send`], for the overlay it is in.
+/// Puts the words over a tile and has the DMA send it.
 #[inline(always)]
 fn put(
     scene: &Scene<'_>,
@@ -1057,9 +1152,16 @@ fn put(
     left: usize,
     pixels: &mut [u16],
 ) {
+    let address = pixels[left..].as_ptr() as u32;
+    over(scene, fonts, left, pixels);
+    panel.send(bus, left as u16, 0, COLS as u16, ROWS as u16, address);
+}
+
+/// The words over a tile.
+#[inline(always)]
+fn over(scene: &Scene<'_>, fonts: &Fonts, left: usize, pixels: &mut [u16]) {
     let mut one = Damage::default();
     one.add(Rect::new(left as i16, 0, COLS as i16, ROWS as i16));
-    let address = pixels[left..].as_ptr() as u32;
     let mut strip = Strip {
         top: 0,
         rows: ROWS as i16,
@@ -1067,7 +1169,6 @@ fn put(
         pixels,
     };
     render(scene, &one, &mut strip, fonts);
-    panel.send(bus, left as u16, 0, COLS as u16, ROWS as u16, address);
 }
 
 /// A line of words in the middle. Two overlays have it, each its own.

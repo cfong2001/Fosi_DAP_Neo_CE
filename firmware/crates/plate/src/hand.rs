@@ -170,6 +170,7 @@ impl Sheet {
             heard: &[],
             beams: &[],
             coarse: self.coarse != 0,
+            half: 0,
             lamps: self.lamps,
             now: (self.now[0] != 0).then_some((self.now[1] as i16, self.now[2] as i16)),
             levels: &self.levels,

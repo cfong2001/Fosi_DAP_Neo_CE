@@ -77,10 +77,11 @@ pub type Rgb = [u8; 3];
 /// `a` with `t` of 256 of the way to `b`.
 #[inline(always)]
 pub fn mix(a: Rgb, b: Rgb, t: i32) -> Rgb {
-    core::array::from_fn(|i| {
-        let (a, b) = (i32::from(a[i]), i32::from(b[i]));
+    let part = |a: u8, b: u8| {
+        let (a, b) = (i32::from(a), i32::from(b));
         (a + (((b - a) * t) >> 8)) as u8
-    })
+    };
+    [part(a[0], b[0]), part(a[1], b[1]), part(a[2], b[2])]
 }
 
 #[inline(always)]
