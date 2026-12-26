@@ -31,6 +31,18 @@ const SHAPES: [u32; 16] = [
     shape([0o3332, 0o3331, 0o3311, 0o2111]),
 ];
 
+/// By column, then by row: which of two shades a pixel takes, 256ths.
+const PATTERN: [u32; 4] = [0xF737C707, 0x77B74787, 0xD717E727, 0x579767A7];
+
+/// How light the land is there, 256ths of 32: in wide patches.
+#[inline(always)]
+fn tone(x: i32, z: i32) -> i32 {
+    let at = |x: i32, z: i32| (hash((x << 16 ^ (z & 0xFFFF)) as u32) & 1_023) as i32;
+    let (u, v) = (x & 7, z & 7);
+    let row = |z| at(x >> 3, z) * (8 - u) + at((x >> 3) + 1, z) * u;
+    7_000 + ((row(z >> 3) * (8 - v) + row((z >> 3) + 1) * v) >> 6)
+}
+
 /// How bright a building is, of 32: no two neighbours are the same.
 #[inline(always)]
 const fn shade(x: i32, z: i32) -> u32 {
@@ -349,6 +361,33 @@ impl Run<'_, '_> {
         self.done(a, lean);
     }
 
+    /// The same with its light, 256ths of 32, `light` at the row `a` and
+    /// `more` more in each row down. The panel has a few shades of each
+    /// colour: a pattern of two mixes those between.
+    #[inline(never)]
+    fn shaded(&mut self, a: i32, lean: i32, c: u16, (light, more): (i32, i32)) {
+        let from = ((a + 4) >> 3).max(0);
+        let (s, x) = (spread(c), self.x % COLS);
+        // Four rows of the pattern, the first one's lowest.
+        let mut steps = PATTERN[x & 3].rotate_right(8 * (from as u32 & 3));
+        let mut light = light + more * (from - ((a + 4) >> 3));
+        if let Some(rows) = self.out.get_mut(from as usize..self.row.max(0) as usize) {
+            for r in rows {
+                r[x] = faint(s, (light as u32 + (steps & 0xFF)) >> 8);
+                steps = steps.rotate_right(8);
+                light += more;
+            }
+        }
+        self.done(a, lean);
+    }
+
+    /// A plain wall: darker toward its foot.
+    #[inline(always)]
+    fn upright(&mut self, a: i32, lean: i32, c: u16) {
+        let rows = (self.row - ((a + 4) >> 3)).max(1);
+        self.shaded(a, lean, c, (31 * 256, -(8 * 256) / rows));
+    }
+
     /// All is drawn up to `a`: the edge under it can be smoothed.
     #[inline(never)]
     fn done(&mut self, a: i32, lean: i32) {
@@ -488,7 +527,7 @@ impl Run<'_, '_> {
                                     self.fill(foot, leans[1 - side], c);
                                 }
                             }
-                            self.fill(brow, leans[1 - side], c);
+                            self.upright(brow, leans[1 - side], c);
                         }
                     }
                     if over > 0 {
@@ -498,7 +537,7 @@ impl Run<'_, '_> {
                                 self.water(back, leaves, Some(coat.roof));
                             } else {
                                 self.side = ground;
-                                self.fill(back, leaves, ground);
+                                self.shaded(back, leaves, ground, (tone(x, z), 0));
                             }
                         }
                     }
@@ -626,7 +665,7 @@ impl Run<'_, '_> {
                 };
                 self.wall(&face, brow, lean);
             } else {
-                self.fill(brow, lean, c[1]);
+                self.upright(brow, lean, c[1]);
             }
         }
         if over > 0 {
@@ -948,6 +987,8 @@ impl Run<'_, '_> {
         }
         let s = spread(c);
         let x = self.x % COLS;
+        // The lowest row's step first.
+        let mut steps = PATTERN[x & 3].rotate_left(8 * (3 - (y as u32 & 3)));
         let rows = brow.max(0) as usize..foot as usize;
         for r in self.out.get_mut(rows).unwrap_or_default().iter_mut().rev() {
             if high >= until {
@@ -955,9 +996,10 @@ impl Run<'_, '_> {
             }
             r[x] = match window {
                 Some(c) => c,
-                None => faint(s, shade >> 8),
+                None => faint(s, (shade + (steps >> 24)) >> 8),
             };
             high += step;
+            steps = steps.rotate_left(8);
             shade = shade.wrapping_add_signed(less);
         }
         self.done(top, lean);

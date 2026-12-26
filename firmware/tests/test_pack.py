@@ -96,7 +96,7 @@ class Refusals(unittest.TestCase):
     def test_overlays_past_module_39_go_after_the_assets(self):
         size = pack.overlays.WINDOW_END - pack.overlays.WINDOW
         extra = [(f'.overlay.o{k}', pack.SHT_PROGBITS, pack.overlays.WINDOW, bytes([k + 1] * size))
-                 for k in range(12)]
+                 for k in range(18)]
         assets = pack.ui_assets.BLOB.read_bytes()
         image, *_rest = pack.pack(TEMPLATE, module(extra=extra[:9]), assets=assets)
         stock = pack.Image(TEMPLATE)
@@ -119,7 +119,7 @@ class Refusals(unittest.TestCase):
         with self.assertRaisesRegex(pack.Refused, 'do not fit'):
             pack.pack(TEMPLATE, module(extra=extra), assets=assets)
         with self.assertRaisesRegex(pack.Refused, 'do not fit'):
-            pack.pack(TEMPLATE, module(extra=extra[:9]))
+            pack.pack(TEMPLATE, module(extra=extra))
 
     def test_overlays_past_the_assets_go_after_the_programs(self):
         size, far = 1000, [(5000, 7100), (9000, 10_000)]

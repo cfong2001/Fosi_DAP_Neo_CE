@@ -341,18 +341,16 @@ fn auto(list: u8) -> Auto {
 
 crate::overlay! {
     /// The land the cities stand on, as it is made.
-    static LAND: LandTable = "land", LandTable { open, build: earth, touch, name };
+    static LAND: LandTable = "land", LandTable { open, build: earth, touch };
 }
 
 struct LandTable {
     open: fn(u32) -> Stage,
     build: fn(u32) -> Stage,
     touch: fn(&mut City),
-    /// For the flight: "intro" is full.
-    name: fn(),
 }
 
-/// Blows the flight's name up.
+/// Blows the flight's name up, for its first frame. "intro" is full.
 fn name() {
     // SAFETY: COVER before `Here`, of any bytes, and aligned as a `Room` is.
     let room = unsafe { &mut *parts().0.as_mut_ptr().cast::<Room>() };
@@ -663,9 +661,13 @@ fn key(city: &mut City, key: Key, now: u32) -> Act {
 
 /// The song in `City::grows` was played: its building grows in the next city
 /// if the city is on show, or a frame would take as long as three, and
-/// otherwise in all that are left.
+/// otherwise in all that are left. Before the start's flight it makes that
+/// its name.
 #[inline(never)]
 fn touch(city: &mut City) {
+    if city.flight.get() == READY {
+        name();
+    }
     let Some((song, from)) = city.grows.take() else {
         return;
     };
@@ -1172,7 +1174,7 @@ impl View {
     pub(super) fn follow_city(&mut self, song: Option<usize>, place: usize) -> bool {
         let on = self.ui.city() && !self.ui.locked();
         let city = &mut self.m.city;
-        if city.grows.is_some() {
+        if city.grows.is_some() || on && city.flight.get() == READY {
             LAND.call(|t| (t.touch)(city));
         }
         if !on {
@@ -1214,10 +1216,11 @@ impl View {
             }
             city.song = song;
             let stage = city.stage;
-            // The way there takes its time: a build has less of each pass, and
-            // none while the flight's name is where it has its tables.
+            // The way there takes its time: a build has less of each pass until
+            // the flight waits for it, and none while the flight's name is
+            // where it has its tables.
             let flown = now.wrapping_sub(flight);
-            let slice = if flight > HOME {
+            let slice = if flight > HOME && city.waited.get() == 0 {
                 now.wrapping_sub(LESS_MS)
             } else {
                 now
@@ -1358,9 +1361,6 @@ pub fn paint<'a>(
     out: (&mut Board, &neo_hal::panel::Panel),
 ) -> bool {
     if city.flies() {
-        if city.flight.get() == READY {
-            LAND.call(|t| (t.name)());
-        }
         if INTRO
             .call(|t| (t.fly)(city, now, fonts, scene, out))
             .is_none()
