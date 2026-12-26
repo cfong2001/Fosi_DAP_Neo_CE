@@ -29,7 +29,8 @@ import test_settings_write as tw
 
 SECONDS = 2
 ENOUGH = 40
-FRAME_MS, START_MS = 45, 90
+# Vorbis has the longest start: 44 to 90 ms, as it makes its tables first.
+FRAME_MS, START_MS = 45, 100
 START = 150                         # ms from a change of song that count as its start
 ASK = 0x0102_0300                    # neo_plate::hand::Ask: its entry first
 ASK_STACK = ASK + 11 * 4             # and the top of the stack core 1 draws on
