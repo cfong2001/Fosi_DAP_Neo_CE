@@ -1179,7 +1179,7 @@ impl Town {
             (At::Artist, _) => Some((self.mid, 12, 0)),
             // The song that plays is drawn higher than it is, and jumps.
             (At::Playing | At::Song, Some((spot, _))) if self.here == Some(spot) => {
-                Some((spot, self.tall * 3 / 2 + 5, 0))
+                Some((spot, self.tall * 3 / 2 + 12, 0))
             }
             (_, at) => at.map(|(spot, tall)| (spot, tall + 2, 0)),
         };

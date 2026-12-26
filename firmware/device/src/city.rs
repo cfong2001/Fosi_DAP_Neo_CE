@@ -1254,27 +1254,34 @@ fn edged<'a>(scene: &mut Scene<'a>, at: Rect, text: Label<'a>, face: Face, align
     }
 }
 
+/// Room for a line in the middle of `x`, its letters `wide` at most: no wider
+/// than it needs, as each tile it is in measures it again.
+#[inline(always)]
+fn around(x: i16, y: i16, text: &str, wide: i16) -> Rect {
+    let w = (text.len() as i16 * wide).min(228);
+    Rect::new(x - w / 2, y, w, 22)
+}
+
 /// What stands over the city: the other places' names, the words on the one
 /// one is at, and of the song playing how far it is. No string of its own,
 /// which would leave with the overlay.
 #[inline(never)]
 fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>) {
+    let mut say = |x: i16, y: i16, text: &'static str, face: Face, wide: i16| {
+        let at = around(x, y, text, wide);
+        edged(scene, at, Label::Str(text), face, Align::Center);
+    };
     for (name, x, y) in town.signs() {
-        let at = Rect::new(x - 60, y, 120, 20);
-        edged(scene, at, Label::Str(name), Face::Small, Align::Center);
+        say(x, y, name, Face::Small, 10);
     }
     // From the last line up.
     let (x, mut y) = town.tag;
     for (i, line) in town.words.iter().enumerate().rev() {
-        if !line.is_empty() {
-            let (face, rows) = if i == 0 {
-                (Face::Body, 21)
-            } else {
-                (Face::Small, 17)
-            };
-            y -= rows;
-            let at = Rect::new(x - 114, y, 228, 22);
-            edged(scene, at, Label::Str(line.as_str()), face, Align::Center);
+        if i == 0 {
+            say(x, y - 21, line.as_str(), Face::Body, 14);
+        } else if !line.is_empty() {
+            y -= 17;
+            say(x, y, line.as_str(), Face::Small, 10);
         }
     }
     if let (At::Playing, Some(np)) = (town.at(), &state.playing) {
@@ -1292,10 +1299,10 @@ fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>) {
                 },
             );
         }
-        for (ms, align) in [(part, Align::Left), (np.duration_ms, Align::Right)] {
+        for (ms, x, align) in [(part, 14, Align::Left), (np.duration_ms, 166, Align::Right)] {
             let s = ms / 1_000;
             let time = Buf::format(format_args!("{}:{:02}", s / 60, s % 60));
-            let at = Rect::new(14, 301, 212, 18);
+            let at = Rect::new(x, 301, 60, 18);
             edged(scene, at, Label::Buf(time), Face::Small, align);
         }
     }
