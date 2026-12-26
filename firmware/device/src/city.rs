@@ -628,6 +628,8 @@ fn follow_song(city: &City, town: &mut Town, lib: &mut Lib, now: u32) {
 /// Moves the eye and the lights on to `now`, reads what it comes to see, and
 /// has the words written. What to do next.
 fn go(now: u32, levels: Option<&[u8; neo_city::plate::BANDS]>) -> u8 {
+    #[cfg(feature = "meter")]
+    meter::mark(0);
     let (lots, here) = parts();
     // SAFETY: called in `Stage::Town` alone; LOTS lots of any
     // value, and WORK as bytes: no cover decodes while the city has COVER, and
@@ -719,8 +721,6 @@ fn shuffle(seed: u32) -> Option<usize> {
 }
 
 struct LightTable {
-    #[cfg(feature = "meter")]
-    meter: fn(&mut Scene<'_>),
     start: for<'a> fn(&mut Scene<'a>, &AppState<'a>),
     wait: fn(&mut Scene<'_>, bool),
 }
@@ -728,8 +728,6 @@ struct LightTable {
 crate::overlay! {
     /// The colours of a frame, its sky, and what hangs in it.
     static LIGHT: LightTable = "light", LightTable {
-        #[cfg(feature = "meter")]
-        meter: meter::show,
         start: light,
         wait,
     };
@@ -789,6 +787,8 @@ fn light<'a>(scene: &mut Scene<'a>, state: &AppState<'a>) {
             library.spare(),
         );
     }
+    #[cfg(feature = "meter")]
+    meter::show(scene);
 }
 
 struct IntroTable {
@@ -1490,8 +1490,9 @@ mod meter {
     use super::*;
     use neo_hal_regs::{Bus, syst};
 
-    /// When this frame began, had its eye moved, had its light, and was drawn.
-    static AT: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+    /// When this frame began, had its eye moved, had its light, and was drawn:
+    /// the milliseconds, and what was left of the timer that counts them.
+    static AT: [[AtomicU32; 2]; 4] = [const { [const { AtomicU32::new(0) }; 2] }; 4];
     /// The sums of FRAMES of them, and what is on the screen: a frame, its
     /// eye, its light and its tiles in us, core 1's tiles, the longest frame.
     static SUM: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
@@ -1499,34 +1500,37 @@ mod meter {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     const FRAMES: u32 = 32;
 
-    /// Notes the moment, in ticks of the timer that counts the milliseconds.
+    /// Notes the moment.
     #[inline(never)]
     pub fn mark(n: usize) {
         // SAFETY: the board is there since boot, and this drops the handle.
-        let mut bus = unsafe { Board::shared() };
-        let all = bus.read(syst::RVR) + 1;
-        let now = crate::board::now_ms().wrapping_add(1).wrapping_mul(all);
-        AT[n].store(now.wrapping_sub(bus.read(syst::CVR)), Ordering::Relaxed);
+        let left = unsafe { Board::shared() }.read(syst::CVR);
+        AT[n][0].store(crate::board::now_ms(), Ordering::Relaxed);
+        AT[n][1].store(left, Ordering::Relaxed);
     }
 
     /// Two lines of the last FRAMES. A frame's times are known in the next.
     pub fn show(scene: &mut Scene<'_>) {
         static LAST: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
         let get = |a: &AtomicU32| a.load(Ordering::Relaxed);
-        let [began, eye] = [0, 1].map(|n| get(&AT[n]));
+        // SAFETY: as in `mark`.
+        let all = unsafe { Board::shared() }.read(syst::RVR) + 1;
+        // A moment in ticks of the timer.
+        let at = |n: usize| {
+            let ms = get(&AT[n][0]).wrapping_add(1);
+            ms.wrapping_mul(all).wrapping_sub(get(&AT[n][1]))
+        };
+        let [began, eye] = [0, 1].map(at);
         let [was, was_eye, was_light] = [0, 1, 2].map(|n| get(&LAST[n]));
         let frame = began.wrapping_sub(was);
         let now = [
             frame,
             was_eye,
             was_light,
-            get(&AT[3])
-                .wrapping_sub(was)
-                .wrapping_sub(was_eye + was_light),
+            at(3).wrapping_sub(was).wrapping_sub(was_eye + was_light),
             crate::hand::drew(),
         ];
-        // SAFETY: as in `mark`.
-        let us = unsafe { Board::shared() }.read(syst::RVR) / 1_000 + 1;
+        let us = all / 1_000 + 1;
         // Away from the city for a while: that was no frame.
         if frame / us < 500_000 {
             for (sum, v) in SUM.iter().zip(now) {
@@ -1549,7 +1553,7 @@ mod meter {
         mark(2);
         LAST[0].store(began, Ordering::Relaxed);
         LAST[1].store(eye.wrapping_sub(began), Ordering::Relaxed);
-        LAST[2].store(get(&AT[2]).wrapping_sub(eye), Ordering::Relaxed);
+        LAST[2].store(at(2).wrapping_sub(eye), Ordering::Relaxed);
         let ten = |n: usize| get(&SHOWN[n]) / 100;
         let part = |n: usize| (ten(n) / 10, ten(n) % 10);
         let [a, b, c, d, e] = [part(0), part(5), part(1), part(2), part(3)];
@@ -1609,8 +1613,6 @@ pub fn paint<'a>(
         Stage::Land | Stage::Streets | Stage::Build | Stage::Enter | Stage::Town
     );
     if city.stage == Stage::Town {
-        #[cfg(feature = "meter")]
-        meter::mark(0);
         // It asks once a frame at most.
         loop {
             match TOWN.call(|t| (t.go)(now, heard.then_some(levels))) {
@@ -1623,8 +1625,6 @@ pub fn paint<'a>(
             }
         }
         LIGHT.call(|t| (t.start)(scene, state));
-        #[cfg(feature = "meter")]
-        LIGHT.call(|t| (t.meter)(scene));
     } else {
         LIGHT.call(|t| (t.wait)(scene, ready));
     }
