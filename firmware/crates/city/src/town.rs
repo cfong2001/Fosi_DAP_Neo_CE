@@ -144,6 +144,8 @@ const BEAMS: usize = 40;
 const BEAMS_SHOWN: usize = 48;
 /// The neighborhoods with their names over them.
 const ROUND: usize = 5;
+/// How many on each side in the order may be among them.
+const NEAR: usize = 12;
 /// The rows of the music, each this many milliseconds.
 pub const ROWS: usize = 6;
 const ROW_MS: u32 = 60;
@@ -254,8 +256,8 @@ pub struct Town {
     signed: usize,
     /// Where the words are: their middle's column, and the row they end at.
     pub tag: (i16, i16),
-    /// Over a city, the neighborhood one is at and the ones the wheel goes
-    /// to next: what they are called, and where.
+    /// Over a city, the neighborhood one is at and the ones nearest to it:
+    /// what they are called, and where.
     round: [(Line, Spot); ROUND],
     rounds: usize,
     // The capital: the settings it was drawn by, whether something there still
@@ -853,21 +855,30 @@ impl Town {
                 let n = usize::from(self.quarter.count);
                 let all = usize::from(self.head.quarters[self.area]).max(1);
                 b.set(format_args!("{n} song{}, {} of {all}", s(n), self.q + 1));
-                self.rounds = all.min(ROUND);
-                for (k, (name, spot)) in self.round.iter_mut().enumerate().take(all) {
-                    // Itself, one on, one back, two on and two back.
-                    let by = k.div_ceil(2);
-                    let q = self.q + if k % 2 == 1 { by } else { all - by };
-                    let quarter = match k {
-                        0 => self.quarter,
-                        _ => {
-                            Quarter::read(world, &self.plan, self.area, q % all).unwrap_or_default()
-                        }
-                    };
-                    call(self.area, quarter.name.into(), name);
-                    *spot = quarter.middle;
+                call(self.area, self.quarter.name.into(), a);
+                self.round[0].1 = self.quarter.middle;
+                // Of those near it in the order, the ones near it on the
+                // ground: those that show with it.
+                let (x, z) = self.quarter.middle;
+                let mut best = [(i32::MAX, Quarter::default()); ROUND - 1];
+                for q in self.q.saturating_sub(NEAR)..(self.q + NEAR).min(all) {
+                    let quarter = Quarter::read(world, &self.plan, self.area, q);
+                    let quarter = quarter.unwrap_or_default();
+                    let (u, v) = quarter.middle;
+                    let far = i32::from(u.abs_diff(x)) + i32::from(v.abs_diff(z));
+                    if q != self.q && quarter.count > 0 && far < best[ROUND - 2].0 {
+                        best[ROUND - 2] = (far, quarter);
+                        best.sort_unstable_by_key(|b| b.0);
+                    }
                 }
-                *a = self.round[0].0;
+                self.rounds = 1;
+                for ((_, q), (name, spot)) in best.iter().zip(&mut self.round[1..]) {
+                    if q.count > 0 {
+                        call(self.area, q.name.into(), name);
+                        *spot = q.middle;
+                        self.rounds += 1;
+                    }
+                }
             }
             At::Artist => {
                 world.text(self.song, Text::Artist, a);
@@ -1316,8 +1327,8 @@ impl Town {
         plate.trail(scale, &self.eye.scaled(scale), &self.heard[..self.hearing]);
     }
 
-    /// The names of the other places on the map, or of the neighborhoods next
-    /// to one's own, each with its middle's column and its row.
+    /// The names of the other places on the map, or of the neighborhoods near
+    /// one's own, each with its middle's column and its row.
     pub fn signs(&self) -> impl Iterator<Item = (&str, i16, i16)> {
         self.signs[..self.signed].iter().map(|&(a, x, y)| {
             let a = usize::from(a);
