@@ -84,13 +84,32 @@ pub(crate) const POINTS: usize = 200;
 /// A line of the name.
 #[derive(Clone, Copy)]
 pub(crate) struct Stroke {
+    /// Its two ends, units of its row.
+    at: [i8; 4],
+    /// Its row, and 2 where no other line comes before it in its stroke of
+    /// the pen.
+    is: u8,
+}
+
+impl Stroke {
+    #[inline(always)]
+    const fn row(self) -> &'static Row {
+        &ROWS[(self.is & 1) as usize]
+    }
+
     /// Its two ends, 16ths of a pixel from the middle.
-    pub(crate) ends: [i16; 4],
-    /// How thick it is, in the same, and how long in units.
-    pub(crate) thick: u8,
-    long: u8,
-    /// No other line comes before it in its stroke of the pen.
-    first: bool,
+    #[inline(always)]
+    pub(crate) fn ends(self) -> [i32; 4] {
+        let r = self.row();
+        let [a, b, c, d] = self.at.map(|v| i32::from(v) * r.unit);
+        [a - r.left, b + r.top, c - r.left, d + r.top]
+    }
+
+    /// How thick it is, in the same.
+    #[inline(always)]
+    pub(crate) const fn thick(self) -> i32 {
+        self.row().thick
+    }
 }
 
 pub(crate) const fn count() -> usize {
@@ -109,33 +128,18 @@ pub(crate) const fn count() -> usize {
 pub(crate) static STROKES: [Stroke; count()] = strokes();
 
 pub(crate) const fn strokes() -> [Stroke; count()] {
-    let mut to = [Stroke {
-        ends: [0; 4],
-        thick: 0,
-        long: 0,
-        first: false,
-    }; count()];
+    let mut to = [Stroke { at: [0; 4], is: 0 }; count()];
     let (mut n, mut i) = (0, 0);
     while i < NAME.len() {
         let (letter, across, row) = NAME[i];
-        let row = &ROWS[row];
         let mut k = 0;
         while k < letter.len() {
             let mut j = 1;
             while j < letter[k].len() {
                 let ((a, b), (c, d)) = (letter[k][j - 1], letter[k][j]);
-                let left = across as i32 * row.unit - row.left;
-                let (x, y) = ((c - a).unsigned_abs(), (d - b).unsigned_abs());
                 to[n] = Stroke {
-                    ends: [
-                        (a as i32 * row.unit + left) as i16,
-                        (b as i32 * row.unit + row.top) as i16,
-                        (c as i32 * row.unit + left) as i16,
-                        (d as i32 * row.unit + row.top) as i16,
-                    ],
-                    thick: row.thick as u8,
-                    long: if x > y { x } else { y },
-                    first: j == 1,
+                    at: [a + across, b, c + across, d],
+                    is: row as u8 | if j == 1 { 2 } else { 0 },
                 };
                 n += 1;
                 j += 1;
@@ -152,12 +156,14 @@ pub(crate) const fn strokes() -> [Stroke; count()] {
 pub(crate) fn each(n: usize) -> Option<(i32, i32, bool)> {
     let mut left = n as i32;
     for s in &STROKES {
-        let long = i32::from(s.long);
+        let [a, b, c, d] = s.at.map(i32::from);
+        let long = (c - a).abs().max((d - b).abs());
+        let first = s.is & 2 != 0;
         // A line's first star is the last of the one before.
-        let all = long + i32::from(s.first);
+        let all = long + i32::from(first);
         if left < all {
-            let i = left + i32::from(!s.first);
-            let [a, b, c, d] = s.ends.map(i32::from);
+            let i = left + i32::from(!first);
+            let [a, b, c, d] = s.ends();
             let at = |from: i32, to: i32| from + (to - from) * i / long;
             return Some((at(a, c), at(b, d), i == 0 || i == long));
         }

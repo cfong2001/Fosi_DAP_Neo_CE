@@ -841,26 +841,32 @@ impl Run<'_, '_> {
         };
         let waves = sky.waves.as_flattened();
         let at = |u: u32, v: u32| i32::from(waves[(u >> 27 | v >> 27 << 5) as usize & 1_023]);
-        let (mut wind, mut more, mut next) = (0, 0, None);
+        let (mut wind, mut more, mut next, mut high) = (0, 0, None, 0);
+        let mut steps = PATTERN[x & 3].rotate_right(8 * (from as u32 & 3));
         if let Some(out) = self.out.get_mut(rows) {
             for (y, r) in (from as usize..).zip(out) {
-                if more == 0 || y & 7 == 0 {
+                let new = more == 0;
+                if new || y & 7 == 0 {
                     let start = y & !7;
                     let (a, b) = (next.unwrap_or_else(|| gust(start)), gust(start + 8));
                     next = Some(b);
                     more = ((b - a) >> 3) | 1;
                     wind = a + more * (y & 7) as i32;
                 }
-                let far = u32::from(sky.far[y.min(last)]);
-                let to = |d: u32, from: u32| d.wrapping_mul(far).wrapping_add(from);
-                let blown = (wind as u32) << 13;
-                let a = at(to(dx, x0).wrapping_add(blown), to(dz, z0));
-                let b = at(to(dx2, x2).wrapping_add(blown), to(dz2, z2));
-                let high = (a << 4) + (b - a) * much;
+                // The waves of every other row, and the pattern between them.
+                if new || y & 1 == 0 {
+                    let far = u32::from(sky.far[y.min(last)]);
+                    let to = |d: u32, from: u32| d.wrapping_mul(far).wrapping_add(from);
+                    let blown = (wind as u32) << 13;
+                    let a = at(to(dx, x0).wrapping_add(blown), to(dz, z0));
+                    let b = at(to(dx2, x2).wrapping_add(blown), to(dz2, z2));
+                    high = (a << 4) + (b - a) * much + (wind >> 8) - 160;
+                    wind += 2 * more;
+                }
                 let c = near.as_ref().unwrap_or(&sky.sea[y / 2]);
-                let k = (high + (wind >> 8) - 96) >> 7;
+                let k = (high + (steps as i32 & 0xFF) / 2) >> 7;
+                steps = steps.rotate_right(8);
                 r[x] = c[k.clamp(0, 7) as usize];
-                wind += more;
             }
         }
         self.done(a, lean);

@@ -42,7 +42,7 @@ pub(crate) fn shape(to: &mut Shape) {
             let py = (y as i32 - TALL as i32 / 2) * 32 + 16;
             let (mut sum, mut all, mut least) = ([0_i64; 2], 0_i64, i32::MAX);
             for s in &LINES {
-                let ([a, b, c, d], thick) = (s.ends.map(i32::from), i32::from(s.thick));
+                let ([a, b, c, d], thick) = (s.ends(), s.thick());
                 let out =
                     |v: i32, a: i32, b: i32| v < a.min(b) - 2 * thick || v > a.max(b) + 2 * thick;
                 if out(px, a, c) || out(py, b, d) {

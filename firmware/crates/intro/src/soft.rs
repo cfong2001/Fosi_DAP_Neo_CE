@@ -106,10 +106,10 @@ impl Glow {
         let (v, c) = if self.air {
             let wide = self.r / 5 + 3;
             let (r, end) = (self.r, self.r + wide);
-            if far >= end * end || far < (r - 8) * (r - 8) * i32::from(r > 8) {
+            if far >= end * end || far < (r - wide) * (r - wide) {
                 return;
             }
-            let left = (end - root(far).max(r)) * 256 / wide;
+            let left = (wide - (root(far) - r).abs()) * 256 / wide;
             // More of it on the side of the sun.
             let side = (256 - (dx + dy) * 140 / end).clamp(40, 400);
             ((((left * left) >> 8) * side) >> 8, [90, 200, 420])
@@ -226,15 +226,15 @@ impl Layer {
         hue: 0,
     };
 
-    /// The two there are after so much of the way.
-    pub(crate) fn two(travel: i32) -> [Layer; 2] {
+    /// The two there are after so much of the way, in a space so `wide`.
+    pub(crate) fn two(travel: i32, wide: i32) -> [Layer; 2] {
         let v = (travel + 9_000) * 256 / 1_100;
         let (whole, part) = (v >> 8, v & 255);
         [0, 1].map(|i| {
             let own = hash((whole + i) as u32);
             Layer {
                 at: [(own & 0x3FFF) as i32, (own >> 14 & 0x1FFF) as i32],
-                scale: ((30 << i) * (512 - part)) >> 9,
+                scale: ((30 << i) * (512 - part) * 8) / wide.max(400),
                 share: if i == 0 { 256 - part } else { part },
                 hue: (whole + i) as usize,
             }
@@ -247,6 +247,15 @@ impl Shot {
     /// nearer without an end, each in for the one before.
     #[inline(always)]
     fn nebula(&self, flow: &Flow, x: i32, y: i32, to: &mut [i32; 3]) {
+        let (dx, dy) = (x - MID[0], y - MID[1]);
+        let far = dx * dx + dy * dy;
+        let cloud = ((self.front - far) >> 5).min(self.cloud);
+        if cloud <= 0 {
+            return;
+        }
+        // As it bursts it is thicker, and shells of each colour run out.
+        let more = (self.cloud - 256).max(0) >> 2;
+        let shell = far * 768 / self.front;
         // What stirs it, every four pixels a place of the field.
         let [du, dv] = if self.stirs > 0 {
             let s = flow[(y >> 2) as usize & 31][(x >> 2) as usize & 31];
@@ -261,18 +270,21 @@ impl Shot {
             hue,
         } in &self.layers
         {
-            let thick = thick([(x - MID[0]) * scale + du, (y - MID[1]) * scale + dv], at);
+            let thick = thick([dx * scale + du, dy * scale + dv], at) + more;
             if thick <= 0 {
                 continue;
             }
             let thick = ((thick * thick / 24 + thick).min(320) * share) >> 8;
-            let c = &HUES[hue & 3];
-            for (to, c) in to.iter_mut().zip(c) {
+            // The gas bends the shells.
+            let shell = shell + ((thick * more) >> 5);
+            let [c, d] = [0, 1].map(|i| &HUES[(hue + (shell >> 8) as usize + i) & 3]);
+            for (to, (c, d)) in to.iter_mut().zip(c.iter().zip(d)) {
+                let c = c + (((d - c) * (shell & 255)) >> 8);
                 *to += (thick * c) >> 8;
             }
         }
         for to in to {
-            *to = (*to * self.cloud) >> 8;
+            *to = (*to * cloud) >> 8;
         }
     }
 
@@ -295,8 +307,9 @@ impl Shot {
             for g in self.glows.iter().filter(|g| g.strong > 0) {
                 g.light(x, y, &mut c);
             }
-            // Space is not quite black.
-            let [r, g, b] = [c[0] + 12, c[1] + 14, c[2] + 44].map(|v| (v >> 4).min(61) as u32);
+            // Space is not quite black, but for the screen it begins as.
+            let blue = (44 * self.wide) >> 12;
+            let [r, g, b] = [c[0] + 12, c[1] + 14, c[2] + blue].map(|v| (v >> 4).min(61) as u32);
             (r << 20 | g << 10 | b) << 4
         };
         // It hardly changes from frame to frame: every other place is as it

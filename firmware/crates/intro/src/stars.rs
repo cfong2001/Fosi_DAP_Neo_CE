@@ -117,6 +117,7 @@ impl Shot {
             let from = (hash(h) & 0x7FF) as i32;
             let z = (from - self.travel).rem_euclid(DEEP);
             // Half of them do not come nearer: they are behind it all.
+            let [x, y] = [x, y].map(|v| (v * self.wide) >> 12);
             let (x, y, z) = if i % 2 == 0 {
                 (x, y, z)
             } else {

@@ -295,9 +295,10 @@ fn place() {
         };
         let stack = fit(STACK as usize, 1..2) + STACK;
         put!(stack, stack);
+        // The largest first: beside MP3 they fit in no other order.
+        let lots = neo_city::maps::AREA.map(|n| fit(2 * n, 0..2));
         let plate = fit(size_of::<Plate>(), 0..2);
         let sheet = fit(size_of::<Sheet>(), 0..2);
-        let lots = neo_city::maps::AREA.map(|n| fit(2 * n, 0..2));
         let room = free[1].0;
         let rooms = free[1].1.saturating_sub(room) / size_of::<Tile>() as u32;
         let all = [stack - STACK, plate, sheet, lots[0], lots[1], lots[2]];

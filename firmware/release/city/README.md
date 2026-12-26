@@ -30,7 +30,7 @@ This is the same firmware as `../neo.img` with Music as a map of a country. You 
 
 ## When it starts
 
-The player flies through stars, past its own name and some planets, and down through the clouds of one to your map. This takes 11 seconds, and any key but Vol+ and Vol- ends it. The first time it also builds the map on the way. If you turn Animations off in Settings, the player starts on the map without the flight.
+The screen starts black with one point of light, which bursts into coloured gas and stars. The player flies through them, past its own name and some planets, and down through the clouds of one to your map. This takes 11 seconds, and any key but Vol+ and Vol- ends it. The first time it also builds the map on the way. If you turn Animations off in Settings, the player starts on the map without the flight.
 
 ## Choosing a world
 

@@ -779,6 +779,7 @@ fn mist(landed: u32) -> i32 {
 }
 
 /// A frame of the flight.
+#[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
 fn flight(
     city: &City,
     now: u32,

@@ -30,7 +30,10 @@ pub const COLS: usize = 12;
 pub type Tile = [[u16; COLS]; HEIGHT];
 
 /// The flight's parts, in ms: it stops before the name, goes on, comes to the
-/// sun, is close to the planet, where it can wait, and is in its air.
+/// sun, is close to the planet, where it can wait, and is in its air. Before
+/// all that a point of light comes out of the dark screen of the boot, and
+/// at `BANG` it bursts.
+const BANG: i32 = 240;
 pub const STOP: i32 = 2_200;
 pub const GO: i32 = 5_000;
 pub const SUN: i32 = 6_200;
@@ -83,6 +86,10 @@ pub struct Shot {
     /// How far the nebula has come, and how much of 256 there is of it.
     travel: i32,
     cloud: i32,
+    /// How wide all there is has become since the beginning, of 4,096.
+    wide: i32,
+    /// The gas has come so far, squared.
+    front: i32,
     layers: [soft::Layer; 2],
     /// The frame's number while the eye is slow, and 0 at other times.
     turn: u32,
@@ -258,6 +265,8 @@ impl Shot {
     pub const NONE: Shot = Shot {
         travel: 0,
         cloud: 0,
+        wide: 0,
+        front: 0,
         layers: [soft::Layer::NONE; 2],
         turn: 0,
         air: 0,
@@ -284,13 +293,18 @@ impl Shot {
             room.frames += 1;
             self.turn = room.frames;
         }
-        self.layers = soft::Layer::two(self.travel);
+        // All there is comes out of one point.
+        let left = 4_096 - part(ms, BANG, BANG + 960);
+        let wide = 4_096 - ((((left * left) >> 12) * left) >> 12);
+        self.wide = wide;
+        self.layers = soft::Layer::two(self.travel, wide);
         // Behind the name it is darker.
         self.cloud = 256 - ((held(ms) * 116) >> 12) - (part(ms, GO + 700, SUN + 500) >> 5);
         self.air = (part(ms, NEAR + 950, END - 500) >> 4) + (part(ms, END - 500, END) >> 4);
         self.time = ms.wrapping_add(turn);
         (self.shine, self.globes) = (0, 0);
         self.glows = [Glow::NONE; 2];
+        self.bang(ms);
         self.bubble = blown(ms);
         self.stirs = 256 - (part(ms, SUN - 500, SUN) >> 4);
         if self.stirs > 0 {
@@ -303,6 +317,21 @@ impl Shot {
         if ms > GO + 500 {
             self.suns(ms, turn);
         }
+    }
+
+    /// The beginning: a warm point, and gas in all its colours that bursts out
+    /// of it behind a round front. Nothing is white, which would dazzle.
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
+    fn bang(&mut self, ms: i32) {
+        let far = (ms - BANG).max(0) * 5 / 8;
+        self.front = far * far;
+        let left = 4_096 - part(ms, BANG, BANG + 1_000);
+        self.cloud += (left * left) / 43_000;
+        self.glows[0] = Glow::sun(
+            [MID[0] * 16, MID[1] * 16],
+            16 + ms.min(BANG + 160) / 4,
+            left >> 4,
+        );
     }
 
     /// The sun and what goes round it, as the eye comes to the planet.
@@ -392,7 +421,9 @@ impl Shot {
             }
             if self.line > 0 {
                 for s in &name::STROKES {
-                    let l = [0, 1, 2, 3].map(|i| i32::from(s.ends[i]) + MID[i & 1] * 16);
+                    let [a, b, c, d] = s.ends();
+                    let [x, y] = MID.map(|v| v * 16);
+                    let l = [a + x, b + y, c + x, d + y];
                     stars::line(l, self.line, at, out);
                 }
             }
