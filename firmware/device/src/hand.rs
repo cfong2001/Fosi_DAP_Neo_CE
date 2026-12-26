@@ -157,7 +157,11 @@ impl Hand {
                         // SAFETY: `place` found the room, core 1 reads none
                         // of it now, and its program is the one it was.
                         unsafe {
-                            copy(from.byte_add(at), (mine(to) as usize + at) as *mut u32, n);
+                            let to = (mine(to) as usize + at) as *mut u32;
+                            copy(from.byte_add(at), to, n);
+                            // `limit` is in the other RAM: what is read back
+                            // here has got there before it.
+                            to.byte_add(n - 4).read_volatile();
                         }
                     }
                     there
