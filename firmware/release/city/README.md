@@ -2,7 +2,7 @@
 
 > **This image has not run on a player yet.** Flash it only on a unit whose recovery you have already proven, as [Testing it on a player](../../README.md#testing-it-on-a-player) says.
 
-This is the same firmware as `../neo.img` with Music as a map of a country. You choose it when you flash.
+This is the same firmware as `../neo.img` with Music as a map of a country. You choose it when you flash: use the `neo.img` in this folder instead of the other one, and follow [the same steps](../../README.md#testing-it-on-a-player).
 
 ![The map, a city by genre, a song's building, the capital, and the building of Focus mode](../../crates/ui-sim/review/city.png)
 
@@ -14,13 +14,13 @@ This is the same firmware as `../neo.img` with Music as a map of a country. You 
 - **The settings are a capital.** Each setting has its own building, and the building shows how it is set: a brighter screen puts up more wind turbines, the equalizer is the pipes of a concert hall, and the menu's background changes the stone of the Capitol's dome. OK goes in, the wheel moves from building to building, and OK changes the setting. The Library, a building of its own, has your songs, artists, albums and genres as lists.
 - **Each card has its own country.** New world in the White House makes another.
 
-| On the map | |
-| --- | --- |
-| Turn | The next place |
-| OK | Go in, or play the song |
-| Hold OK for half a second | Back. From the map it goes to Home, where Music returns to the map |
-| Tap Power | Shuffle, also while a song is paused. While a song plays, go to its building, and with one more tap open Now Playing |
-| Vol+ and Vol- | Volume |
+| Key | While you choose | At the song that plays |
+| --- | --- | --- |
+| Turn | The next place | Skips to the next song, or to the one before |
+| OK | Goes closer. On a song it plays it. In the capital it changes the setting, or opens its screen | Pauses, and plays on |
+| Hold OK for half a second | Back. From the map it goes to Home, where Music returns to the map | Back to choosing, while the song plays on |
+| Tap Power | Shuffles. While a song plays it takes you to that song instead | Opens Now Playing. While paused it shuffles |
+| Vol+ and Vol- | Volume | Volume |
 
 **What you see.** In the first city the colours are genres, and in the others letters or months. The brightest building is the song that plays. While it plays, beams stand on the next song and on your favourites. As you choose, they stand on the songs of the artist.
 
@@ -52,10 +52,18 @@ The player starts on the map. Hold OK for Home.
 
 Albums, Find, Add and the player screen are as in [How you use it](../../../README.md#how-you-use-it), and so is the sound. Settings, favourites and play counts carry over. The first start after a change from one image to the other builds the index again.
 
-The decoder's processor helps to draw the city when it has time. It may use more battery while the city shows. No one has measured how much. HE-AAC and WMA leave it no memory for that, so while such a song plays each frame draws half of the picture's columns in turn.
+## How smooth it is
+
+These numbers come from an emulated player. No one has measured a real one, and it may be slower.
+
+- **Most formats** have about 50 frames a second in the strictest estimate, and 60 in the kindest. The screen itself shows 58.
+- **WMA and HE-AAC** have about 30 in the strictest. The processor that decodes also helps to draw, and these two leave it no memory for that. Each frame then draws every other column of the picture, so edges can look like a comb while the view moves. A still view is sharp.
+- **A new song** holds the picture for one longer frame, up to a seventh of a second in the strictest estimate.
+- **Sound comes first.** The decoder draws only when it has decoded far enough ahead. No format had a gap in its sound in the emulated tests.
+- **Battery.** Nothing is drawn while the screen is off. With the city on the screen the player may use more than on another screen, and no one has measured how much.
 
 `./build.sh --city` in `firmware/` builds it (`out/city.img`). Its SHA-256 is in `neo.img.sha256` and in [PINS.txt](../../PINS.txt), as `city/neo.img`. [`tests/test_city.py`](../../tests/test_city.py) runs it on the emulated player, and [`tests/test_city_formats.py`](../../tests/test_city_formats.py) plays every format in it. [The city](../../DESIGN.md#the-city) in DESIGN.md says how it works and how to add to it.
 
 ## Going back
 
-Install [`../neo.img`](../neo.img) the same way.
+Install [`../neo.img`](../neo.img) with [the same steps](../../README.md#testing-it-on-a-player).
