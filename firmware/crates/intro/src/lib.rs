@@ -224,7 +224,7 @@ fn travel(ms: i32) -> i32 {
 fn blown(ms: i32) -> Bubble {
     let go = travel(ms);
     let t = ms - STOP;
-    if t < 0 || go > 520 {
+    if t < 0 || go >= 480 {
         return Bubble::NONE;
     }
     // It comes up as a spring does, and swells and sinks a little.
@@ -352,8 +352,10 @@ impl Shot {
         ];
         let from = |p: [i32; 3]| [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
         // They come out of the dark.
-        let dawn = part(ms, GO + 500, SUN) >> 4;
-        if let Some((at, size)) = see(from(SUN_AT)) {
+        let dawn = part(ms, GO + 680, SUN) >> 4;
+        if dawn > 0
+            && let Some((at, size)) = see(from(SUN_AT))
+        {
             self.glows[0] = Glow::sun(at, (size * 120) >> 8, dawn);
         }
         // Each: how far from the sun, where in its turn, its size, its kind.

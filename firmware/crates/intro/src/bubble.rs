@@ -215,12 +215,9 @@ impl Bubble {
         let first = across >> 8;
         let ends = |row: i32, to: &mut _| self.ends(shape, flow, first, row, to);
         let mut spots = [(0, 0, 0, 0); COLS / 2];
-        // Whether all of them are too far for a bubble.
-        let mut none = true;
         let (mut rows, mut held) = ([[(0, 0); 8]; 2], i32::MIN);
-        // The gas behind it changes little: once for two rows and columns, and
-        // for four rows when the name is large.
-        let each = if self.step < 124 { 3 } else { 1 };
+        // The gas behind it changes little: once for two columns and four rows.
+        let close = 4_096 - (self.strong as i32 / 32) * 1_296;
         let (mut kept, mut have) = ([0; COLS / 2], 0_u32);
         // Within the film, away from its edges, every other row is as the one
         // before it: that one's pixels, and which of them are so.
@@ -228,7 +225,7 @@ impl Bubble {
         for (y, line) in out.iter_mut().enumerate() {
             let same = if y & 1 != 0 { inner } else { 0 };
             inner = 0;
-            if y & each == 0 {
+            if y & 3 == 0 {
                 have = 0;
             }
             let down = at(y, MID[1], TALL / 2);
@@ -243,10 +240,6 @@ impl Bubble {
                 }
                 ends(row + 1, &mut rows[(row + 1) as usize & 1]);
                 held = row;
-                none = rows.iter().flatten().all(|p| 8 * p.1 > NEAR);
-            }
-            if none {
-                continue;
             }
             // The places of this row between the two they are kept in, and
             // those it is near to the right of.
@@ -337,8 +330,9 @@ impl Bubble {
                     // Its edge, over a pixel.
                     let edge = ((((4_096 - far) >> 5) as u32).min(32) * self.strong) >> 5;
                     let p = &mut line[x.min(COLS - 1)];
-                    // Near its edge the film's colours follow close.
-                    full |= u32::from(far < 2_800) << x;
+                    // Near its edge the film's colours follow close; as it
+                    // fades one is too quick to see them.
+                    full |= u32::from(far < close) << x;
                     *p = super::pack(if edge == 32 {
                         c
                     } else {

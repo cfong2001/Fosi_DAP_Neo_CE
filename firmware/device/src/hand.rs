@@ -8,7 +8,7 @@
 //! program is still there; [`Hand::is`] says how it can tell.
 
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
-use core::sync::atomic::{AtomicU8, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering, fence};
 
 use neo_city::plate::hand::{
     ASK_AT, Ask, CODE_LOAD, HAND_AT, HAND_BYTES, Sheet, TILES, TOLD_AT, Told,
@@ -35,6 +35,8 @@ const ROOMS: u32 = 2;
 /// the code may be what stops it: after so many it is left alone.
 static TRIES: AtomicU8 = AtomicU8::new(0);
 const MOST_TRIES: u8 = 3;
+/// Whether one waited for the code a frame ago.
+static WAITED: AtomicBool = AtomicBool::new(false);
 
 macro_rules! get {
     ($block:expr, $field:ident) => {
@@ -107,12 +109,16 @@ pub struct Hand {
 }
 
 impl Hand {
-    /// Whether a program waits for the drawing code ([`place`]).
+    /// Whether a program waits for the drawing code ([`place`]). Not in the
+    /// first frame that sees it, which its start has made long.
     pub fn wanted(bus: &mut Board) -> bool {
-        runs(bus)
+        let waits = runs(bus)
             && get!(ASK, entry) == 0
             && get!(ASK, stack) == 0
-            && TRIES.load(Ordering::Relaxed) < MOST_TRIES
+            && TRIES.load(Ordering::Relaxed) < MOST_TRIES;
+        let before = WAITED.load(Ordering::Relaxed);
+        WAITED.store(waits, Ordering::Relaxed);
+        waits && before
     }
 
     /// Gives core 1 a frame. `None` when it cannot help.
