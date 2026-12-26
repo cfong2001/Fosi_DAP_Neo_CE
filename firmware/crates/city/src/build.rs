@@ -232,7 +232,11 @@ pub fn look(disk: &mut dyn Disk, plan: &Plan, at: usize) -> Option<Lot> {
     let mut b = [0; 512];
     let per = 512 / LOOK;
     let ok = (at as i32) < plan.songs && disk.read(plan.looks_at() + (at / per) as u32, &mut b);
-    ok.then(|| Lot::from_bits(half(&b, LOOK * (at % per))))
+    if ok {
+        Some(Lot::from_bits(half(&b, LOOK * (at % per))))
+    } else {
+        None
+    }
 }
 
 /// Reads a tile.
@@ -943,15 +947,22 @@ impl Build {
                 let at = self.plan.places_at(self.order) + (rank / PLACES) as u32;
                 *of = place(read.get(disk, at)?, rank).spot(&self.plan, self.order);
             }
-            let sum = |v: fn(&Spot) -> i16| of.iter().map(|s| i32::from(v(s))).sum::<i32>() / SEEN;
-            let mid = (sum(|s| s.0), sum(|s| s.1));
-            let near = |s: &Spot| {
-                let (a, b) = (i32::from(s.0) - mid.0, i32::from(s.1) - mid.1);
-                a * a + b * b
-            };
-            q.middle = of.into_iter().min_by_key(near)?;
             // Its streets and yards are as large as its houses.
-            q.across = crate::plan::root(2 * n as u32).min(255) as u8;
+            let across = crate::plan::root(2 * n as u32) as i32;
+            // The one with most of the others near it: some neighborhoods are
+            // in two parts, and between them is another.
+            let alone = |s: &Spot| -> i32 {
+                let far = |o: &Spot| {
+                    let (a, b) = (
+                        i32::from(s.0) - i32::from(o.0),
+                        i32::from(s.1) - i32::from(o.1),
+                    );
+                    (a * a + b * b).min(across * across / 2)
+                };
+                of.iter().map(far).sum()
+            };
+            q.middle = of.into_iter().min_by_key(alone)?;
+            q.across = across.min(255) as u8;
             q.pack(&mut b[QUARTER * (i % per)..][..QUARTER]);
         }
         self.i += per;

@@ -637,8 +637,13 @@ impl Page {
             &mut self.lots,
             &mut self.buffer,
         );
+        t.label();
         if t.unfenced() {
-            t.fence(&mut self.card, &mut [[0; 2]; neo_city::fence::SPOTS]);
+            t.fence(
+                &mut self.card,
+                &self.lots,
+                &mut neo_city::fence::Room::default(),
+            );
         }
         let (city, _, _) = t.scene(&self.lots);
         t.trail(&city, &mut self.plate);

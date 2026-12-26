@@ -1,16 +1,15 @@
 //! The dots on the ground round the neighborhood one is at.
 //!
-//! Its songs' lots are put on a coarse grid and blurred, so that streets and
-//! lawns between them are in it and a house far from the others is not. The
+//! Its songs' lots count for it and other buildings against it on a coarse
+//! grid, which is blurred: streets and lawns between them are in it. The
 //! line where the blur is as strong as [`EDGE`] goes round it (marching
 //! squares), and the dots stand on it, as far from each other everywhere.
 
 use crate::Disk;
 use crate::build::place;
-use crate::plan::CITIES;
-use crate::plate::{DOTS, Spot};
+use crate::plate::{DOTS, Lot, Spot};
 use crate::streets::PLACES;
-use crate::town::{At, Town};
+use crate::town::Town;
 
 /// Where each dot is, in [`PARTS`] of a lot from the middle.
 pub type Fence = [[i16; 2]; DOTS];
@@ -18,16 +17,33 @@ pub const PARTS: i32 = 32;
 
 /// The sectors of songs that are read at most, evenly over a large one.
 const SECTORS: usize = 16;
-/// Room for their lots.
-pub const SPOTS: usize = SECTORS * PLACES;
+const SPOTS: usize = SECTORS * PLACES;
+
+/// What the work needs, of any value.
+pub struct Room {
+    /// The songs' lots, from the middle.
+    spots: [Point; SPOTS],
+    /// The line's pieces, both ends of each.
+    pieces: [[Point; 2]; PIECES],
+}
+
+impl Default for Room {
+    fn default() -> Room {
+        Room {
+            spots: [[0; 2]; SPOTS],
+            pieces: [[[0; 2]; 2]; PIECES],
+        }
+    }
+}
 
 /// Cells along a neighborhood, and those of the grid, with room round it.
-const ALONG: i32 = 12;
+const ALONG: i32 = 20;
 const CELLS: usize = ALONG as usize + 5;
-/// Of 16, how much of what is round a point is the neighborhood's.
-const EDGE: i32 = 5;
+/// How much more of what is round a point is the neighborhood's, of 32. It is
+/// odd, as the blur is even: no point of the grid is on the line.
+const EDGE: i32 = 9;
 /// The pieces of the line at most.
-const PIECES: usize = 160;
+const PIECES: usize = 400;
 
 type Point = [i16; 2];
 
@@ -45,8 +61,14 @@ fn on(a: Point, b: Point, t: i32, of: i32) -> Point {
     })
 }
 
-/// The dots round `spots`, in lots; how many there are.
-pub fn round(spots: &[Point], out: &mut Fence) -> usize {
+/// The dots round `spots`, in lots; how many there are. `counts` is what a
+/// building at a lot counts for the neighborhood, or against it.
+pub fn round(
+    spots: &[Point],
+    pieces: &mut [[Point; 2]; PIECES],
+    counts: impl Fn(i32, i32) -> i32,
+    out: &mut Fence,
+) -> usize {
     let Some(&first) = spots.first() else {
         return 0;
     };
@@ -59,10 +81,18 @@ pub fn round(spots: &[Point], out: &mut Fence) -> usize {
     }
     let [w, h] = [0, 1].map(|i| i32::from(high[i]) - i32::from(low[i]) + 1);
     let cell = (w.max(h) + ALONG - 1).div_euclid(ALONG).max(2);
-    let mut own = [[0_u8; CELLS]; CELLS];
+    let mut own = [[0_i8; CELLS]; CELLS];
+    // What more of a cell is: its own, or others.
     for s in spots {
         let [x, z] = [0, 1].map(|i| ((i32::from(s[i]) - i32::from(low[i])) / cell + 2) as usize);
-        own[z][x] = 1;
+        own[z][x] = own[z][x].saturating_add(1);
+    }
+    for (z, row) in own.iter_mut().enumerate() {
+        for (x, v) in row.iter_mut().enumerate() {
+            let [x, z] = [(x, 0), (z, 1)].map(|(n, i)| i32::from(low[i]) + (n as i32 - 2) * cell);
+            let all = (0..cell * cell).map(|i| counts(x + i % cell, z + i / cell));
+            *v = (2 * i32::from(*v) + all.sum::<i32>()).signum() as i8;
+        }
     }
     let field = |x: usize, z: usize| -> i32 {
         let mut sum = 0;
@@ -80,12 +110,11 @@ pub fn round(spots: &[Point], out: &mut Fence) -> usize {
         };
         [of(0, x), of(1, z)]
     };
-    let mut pieces = [[[0_i16; 2]; 2]; PIECES];
     let mut n = 0;
-    for z in 1..CELLS - 2 {
-        for x in 1..CELLS - 2 {
+    for z in 0..CELLS - 1 {
+        for x in 0..CELLS - 1 {
             let at = [(x, z), (x + 1, z), (x + 1, z + 1), (x, z + 1)];
-            let v = at.map(|(x, z)| field(x, z) - EDGE);
+            let v = at.map(|(x, z)| 2 * field(x, z) - EDGE);
             let mut from = None;
             for i in 0..4 {
                 let j = (i + 1) % 4;
@@ -113,8 +142,8 @@ pub fn round(spots: &[Point], out: &mut Fence) -> usize {
         }
     }
     let all: i32 = pieces[..n].iter().map(|p| far(p[0], p[1])).sum();
-    // Each line may end in one more.
-    let step = (all / (DOTS as i32 - 6)).max(PARTS / 2);
+    // Each line may end in one more, and there are a few.
+    let step = (all / (DOTS as i32 - 14) + 1).max(PARTS / 2);
     let mut done = 0;
     while n > 0 {
         n -= 1;
@@ -145,14 +174,16 @@ pub fn round(spots: &[Point], out: &mut Fence) -> usize {
 }
 
 impl Town {
-    /// Whether the neighborhood one is at has no dots round it yet.
+    /// Whether the neighborhood one is at has no dots round it yet, and all
+    /// that stands there is read.
     #[inline(always)]
-    pub fn unfenced(&self) -> bool {
-        self.at == At::Above && !self.fenced && self.area < CITIES
+    pub const fn unfenced(&self) -> bool {
+        self.ready && !self.fenced
     }
 
     /// Reads where its songs are, and works out the dots.
-    pub fn fence(&mut self, disk: &mut dyn Disk, spots: &mut [Point]) {
+    pub fn fence(&mut self, disk: &mut dyn Disk, lots: &[Lot], room: &mut Room) {
+        let Room { spots, pieces } = room;
         self.fenced = true;
         self.drawn = self.last;
         self.posts = 0;
@@ -177,7 +208,17 @@ impl Town {
                 }
             }
         }
-        self.posts = round(&spots[..n], &mut self.dots);
+        let city = self.maps.city(&self.plan, lots, self.rise);
+        let counts = |x: i32, z: i32| {
+            let at = (q.middle.0 + x as i16, q.middle.1 + z as i16);
+            match city.hue(at) {
+                Some(hue) if hue != usize::from(q.hue) => -1,
+                // One of its songs that was not read.
+                Some(_) if step > 1 => 1,
+                _ => 0,
+            }
+        };
+        self.posts = round(&spots[..n], pieces, counts, &mut self.dots);
     }
 }
 
@@ -193,14 +234,15 @@ mod tests {
         // A street through it.
         spots.retain(|s| s[0] != 0);
         spots.push([18, 0]);
+        let mut room = Room::default();
         let mut out = [[0; 2]; DOTS];
-        let n = round(&spots, &mut out);
+        let n = round(&spots, &mut room.pieces, |_, _| 0, &mut out);
         assert!((40..=DOTS).contains(&n), "{n}");
         for (i, p) in out[..n].iter().enumerate() {
             let most = p.iter().map(|v| i32::from(*v).abs()).max().unwrap();
             assert!((4 * PARTS..9 * PARTS).contains(&most), "{p:?}");
             assert!(i == 0 || far(out[i - 1], *p) <= PARTS, "{p:?}");
         }
-        assert_eq!(round(&[], &mut out), 0);
+        assert_eq!(round(&[], &mut room.pieces, |_, _| 0, &mut out), 0);
     }
 }

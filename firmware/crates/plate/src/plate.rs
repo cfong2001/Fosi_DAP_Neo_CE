@@ -351,7 +351,11 @@ impl Grid<'_> {
     #[inline(always)]
     fn at(&self, x: i32, z: i32) -> Option<Lot> {
         let i = (z - i32::from(self.from.1)) * self.span + x - i32::from(self.from.0);
-        self.has(x, z).then(|| self.lots[i as usize])
+        if self.has(x, z) {
+            Some(self.lots[i as usize])
+        } else {
+            None
+        }
     }
 }
 
@@ -364,15 +368,19 @@ impl City<'_> {
 
     #[inline(always)]
     fn at(&self, (x, z): Spot) -> Lot {
-        let at = |(level, grid): (usize, &Grid)| {
+        for (level, grid) in self.grids.iter().enumerate() {
             let half = self.scale + level as u32;
-            grid.at(i32::from(x) >> half, i32::from(z) >> half)
-        };
-        self.grids
-            .iter()
-            .enumerate()
-            .find_map(at)
-            .unwrap_or(Lot::WATER)
+            if let Some(lot) = grid.at(i32::from(x) >> half, i32::from(z) >> half) {
+                return lot;
+            }
+        }
+        Lot::WATER
+    }
+
+    /// The neighborhood's colour of the building at `spot`, if one is there.
+    #[inline(always)]
+    pub fn hue(&self, spot: Spot) -> Option<usize> {
+        Some(self.at(spot)).filter(|l| l.floors() > 0).map(Lot::hue)
     }
 
     /// The height of the roof at `spot`; 0 off the world, and under a mast.

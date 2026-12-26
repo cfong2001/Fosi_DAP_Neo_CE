@@ -27,7 +27,7 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use neo_city::build::{self, Album, Build, Head, Song, Source, Step, list_stamp};
-use neo_city::fence::SPOTS;
+use neo_city::fence;
 use neo_city::maps::LOTS;
 use neo_city::plan::{self, CITIES, LISTS, Plan, ROOM, Seed};
 #[cfg(neo_hand)]
@@ -770,10 +770,11 @@ fn light<'a>(scene: &mut Scene<'a>, state: &AppState<'a>) {
             core::slice::from_raw_parts(lots.as_ptr().cast::<Lot>(), LOTS),
             &mut *plate.as_mut_ptr().cast::<Plate>(),
             &mut *work.add(SHOT_AT).cast::<Swell>(),
-            here.what.assume_init_ref(),
+            here.what.assume_init_mut(),
         )
     };
     if let What::Town(town) = what {
+        town.label();
         let mut seen = town.scene(lots);
         seen.1 = seen.1.back(mist(here.landed));
         plate.roll(&seen.2, swell);
@@ -810,7 +811,7 @@ const SHOT_AT: usize = (4 * TILE).next_multiple_of(4);
 const _: () = assert!(size_of::<Room>() <= HERE_AT && align_of::<Room>() <= 4);
 const _: () = assert!(SHOT_AT + size_of::<Shot>() <= 4 * super::WORK_WORDS);
 const _: () = assert!(SHOT_AT + size_of::<Swell>() <= 4 * super::WORK_WORDS);
-const _: () = assert!(512 * READS <= SHOT_AT && 4 * SPOTS <= SHOT_AT);
+const _: () = assert!(512 * READS <= SHOT_AT && size_of::<fence::Room>() <= SHOT_AT);
 
 /// When the last frame of the city was, in half milliseconds, and in the
 /// lowest bit which half of its columns it drew ([`frame`]).
@@ -1462,11 +1463,11 @@ fn build_capital(state: &AppState) {
     let (lots, plate) = before.split_at_mut(PLATE_AT);
     // SAFETY: called in `Stage::Town` alone; LOTS lots and a `Plate` of any
     // value, and WORK is free as in `go`.
-    let (lots, plate, spots, what) = unsafe {
+    let (lots, plate, room, what) = unsafe {
         (
             core::slice::from_raw_parts_mut(lots.as_mut_ptr().cast::<Lot>(), LOTS),
             &mut *plate.as_mut_ptr().cast::<Plate>(),
-            &mut *(*WORK.0.get()).as_mut_ptr().cast::<[[i16; 2]; SPOTS]>(),
+            &mut *(*WORK.0.get()).as_mut_ptr().cast::<fence::Room>(),
             here.what.assume_init_mut(),
         )
     };
@@ -1474,7 +1475,7 @@ fn build_capital(state: &AppState) {
         if town.unfenced()
             && let Some(mut lib) = Lib::new(None)
         {
-            town.fence(&mut lib, spots);
+            town.fence(&mut lib, lots, room);
         }
         if town.rises() {
             town.raise(&neo_ui::rooms::dials(state), lots, plate);
@@ -1511,7 +1512,7 @@ mod meter {
     const FRAMES: u32 = 32;
 
     /// Notes the moment.
-    #[inline(never)]
+    #[inline(always)]
     pub fn mark(n: usize) {
         // SAFETY: the board is there since boot, and this drops the handle.
         let left = unsafe { Board::shared() }.read(syst::CVR);

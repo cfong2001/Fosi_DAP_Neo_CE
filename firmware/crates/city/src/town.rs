@@ -264,6 +264,11 @@ pub struct Town {
     /// The dots round the one, whether they were worked out, and when.
     pub(crate) dots: Fence,
     pub(crate) posts: usize,
+    /// How far the eye still has to go, in lots.
+    far: i32,
+    /// The building it should see whole, and its floors.
+    stands: Option<(Spot, i32)>,
+    pub(crate) ready: bool,
     pub(crate) fenced: bool,
     pub(crate) drawn: u32,
     // The capital: the settings it was drawn by, whether something there still
@@ -365,6 +370,9 @@ impl Town {
             round: [(Line::EMPTY, (0, 0)); ROUND],
             dots: [[0; 2]; DOTS],
             posts: 0,
+            far: 0,
+            stands: None,
+            ready: false,
             fenced: false,
             drawn: now,
             rounds: 0,
@@ -824,7 +832,7 @@ impl Town {
         for line in &mut self.words {
             line.len = 0;
         }
-        (self.fenced, self.posts) = (false, 0);
+        (self.fenced, self.posts, self.far) = (false, 0, i32::MAX);
         if self.area < CITIES && self.at != At::Map {
             let quarter = self.read_quarter(self.area, self.q, world);
             self.quarter = quarter.unwrap_or_default();
@@ -1051,6 +1059,7 @@ impl Town {
             }
         }
         let (view, target) = self.view();
+        self.stands = target;
         self.door = target.map(|t| t.0).filter(|_| self.at == At::Room);
         let circle = matches!(self.at, At::Artist | At::Song | At::Playing);
         // High up the buildings are drawn taller, or the map would be flat;
@@ -1080,7 +1089,7 @@ impl Town {
         let was = self.eye;
         // Quick at the keys; to the next song it takes its time.
         let ease = if self.at == At::Playing { 420 } else { 200 };
-        (self.eye, _) = self.fly.go(view.over(self.lift), circle, ease, now);
+        (self.eye, self.far) = self.fly.go(view.over(self.lift), circle, ease, now);
         let went = (self.eye.x - was.x).abs() + (self.eye.z - was.z).abs();
         let went = went + (self.eye.y - was.y).abs();
         // By what a frame moves, not by speed: a player that draws slowly has
@@ -1093,15 +1102,17 @@ impl Town {
         }
         self.maps.read(disk, &self.plan, lots, buffer);
         // All of it was drawn in the frame before this one.
-        self.back &= self.maps.fresh || !self.maps.whole();
+        let whole = self.maps.whole();
+        self.back &= self.maps.fresh || !whole;
+        let there = self.at == At::Above && self.area < CITIES;
+        self.ready = there && whole && self.far < 3 && self.fast == 0;
         self.lights(ms);
         let (from, long) = if self.at == At::Above && self.posts > 0 {
-            (self.drawn, 900)
+            (self.drawn, 600)
         } else {
             (self.hop, 1_800)
         };
         self.line = (now.wrapping_sub(from).min(long) * 256 / long) as i32;
-        self.show_over();
     }
 
     /// How high the houses by the song are now: what a band does counts, more
@@ -1187,8 +1198,8 @@ impl Town {
 
     /// Works out what a frame shows over the lots: the beams, and on the map
     /// the places' names, that of the one it is at first.
-    fn show_over(&mut self) {
-        let stands = self.view().1;
+    pub fn label(&mut self) {
+        let stands = self.stands;
         let mut n = 0;
         let beams = &mut self.shown;
         let mut beam = |spot: Spot, strong: u8| {
@@ -1381,6 +1392,7 @@ fn there(head: &Head, area: usize) -> bool {
 }
 
 /// The middle of a city, or of what stands on a slot of the coast.
+#[inline(always)]
 fn middle_of(plan: &Plan, area: usize) -> Spot {
     let ((x, z), (dx, dz)) = if area < CITIES {
         (plan.corner(area), (plan.city / 2, plan.city / 2))
@@ -1672,6 +1684,7 @@ mod tests {
         let mut step = |t: &mut Town, w: &mut Home, dials: &Dials, lots: &mut [Lot], ms: u32| {
             let now = t.last.wrapping_add(ms);
             t.frame(&Now { now, levels: None }, w, lots, &mut buffer);
+            t.label();
             if t.rises() {
                 t.raise(dials, lots, &mut plate);
             }
@@ -1842,6 +1855,7 @@ mod tests {
                 });
                 let levels = t.playing.is_some().then_some(&levels);
                 t.frame(&Now { now, levels }, &mut w, &mut lots, &mut buffer);
+                t.label();
                 // No name lies over another, or over the words.
                 let signs: Vec<_> = t.signs().collect();
                 for (i, a) in signs.iter().enumerate() {
@@ -1850,7 +1864,7 @@ mod tests {
                     assert!(signs[..i].iter().all(apart), "{signs:?}");
                 }
                 if t.unfenced() {
-                    t.fence(&mut w, &mut [[0; 2]; crate::fence::SPOTS]);
+                    t.fence(&mut w, &lots, &mut crate::fence::Room::default());
                 }
                 let (city, _, _) = t.scene(&lots);
                 t.trail(&city, &mut plate);
