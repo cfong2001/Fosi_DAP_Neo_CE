@@ -265,7 +265,7 @@ const LEVEL: i32 = 10;
 /// Smooths a slanted edge in column `x` of a tile, with `over` rows above it: each
 /// pixel on it has a share of both sides, over as many rows as it crosses in
 /// a column. False without one: both sides are alike.
-#[inline(never)]
+#[inline(always)]
 pub(crate) fn smooth(out: &mut Tile, x: usize, edge: Edge, over: i32, horizon: i32) -> bool {
     let row = (edge.at + 4) >> 3;
     if row <= 0 || row >= HEIGHT {
@@ -401,6 +401,9 @@ impl Run<'_, '_> {
     #[inline(never)]
     fn shaded(&mut self, a: i32, lean: i32, c: u16, (light, more): (i32, i32)) {
         let from = ((a + 4) >> 3).max(0);
+        if from >= self.row {
+            return self.done(a, lean);
+        }
         let (s, x) = (spread(c), self.col());
         // Four rows of the pattern, the first one's lowest.
         let mut steps = PATTERN[x & 3].rotate_right(8 * (from as u32 & 3));
@@ -848,6 +851,9 @@ impl Run<'_, '_> {
         let from = ((a + 4) >> 3).max(0);
         let rows = from as usize..self.row.max(0) as usize;
         let x = self.col();
+        if rows.is_empty() {
+            return self.done(a, lean);
+        }
         let sky = &self.plate.sky;
         let near = color.map(|c| {
             let c = spread(c);
@@ -927,14 +933,14 @@ impl Run<'_, '_> {
                         break;
                     };
                     let (one, two) = (shades(y), shades(y + 2));
-                    let mut put = |i: usize, c: &[u16; 8]| {
-                        v += by + steps[i];
-                        four[i][x] = c[eighth(v)];
-                    };
-                    put(0, one);
-                    put(1, one);
-                    put(2, two);
-                    put(3, two);
+                    let a = v + by + steps[0];
+                    let b = a + by + steps[1];
+                    let c = b + by + steps[2];
+                    let d = c + by + steps[3];
+                    four[0][x] = one[eighth(a)];
+                    four[1][x] = one[eighth(b)];
+                    four[2][x] = two[eighth(c)];
+                    four[3][x] = two[eighth(d)];
                 } else {
                     for (i, step) in steps.into_iter().enumerate() {
                         v += by + step;

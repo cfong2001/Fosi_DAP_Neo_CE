@@ -18,6 +18,7 @@ watermark and data-over interrupts arrive in the order hardware raises them.
 Events go to a list shared with the caller: `cmd N ARG` for each command
 the card sees and `block r LBA` / `block w LBA` for each block moved.
 """
+import os
 import struct
 
 # Register offsets.
@@ -68,6 +69,10 @@ SEQUENTIAL_BYTES_S = 10_000_000
 # command; a multiple-block write's further blocks go at the sequential
 # rate above.
 PROGRAM_S = 2e-3
+# The internal eMMC, whose reads take time only with NEO_EMMC_US: that many
+# microseconds to the first block of a command, which no document gives for
+# this part, then blocks as fast as its 8 lines at 48 MHz bring them.
+EMMC_ACCESS_S = float(os.environ.get('NEO_EMMC_US', 0)) / 1e6
 
 
 class Timing:
@@ -310,12 +315,14 @@ class Controller:
     """One DW-MMC instance. read() and write() take register offsets. With
     `timing`, the card takes the time the figures above give it."""
 
-    def __init__(self, base, card, events, log_registers=True, timing=None):
+    def __init__(self, base, card, events, log_registers=True, timing=None,
+                 access_s=ACCESS_S, rate=SEQUENTIAL_BYTES_S, lines=4):
         self.base = base
         self.card = card
         self.events = events
         self.log_registers = log_registers
         self.timing = timing
+        self.access_s, self.rate, self.lines = access_s, rate, lines
         self.regs = {FIFOTH: 0x00FF0000, STATUS: 0}
         self.fifo = []                # words the host can read now
         self.pending = []             # words the card has still to send
@@ -339,7 +346,7 @@ class Controller:
     # Time, in core-0 cycles.
 
     def _clocks(self, n):
-        hz = CARD_HZ if getattr(self.card, 'width', 4) == 4 else INIT_HZ
+        hz = CARD_HZ if getattr(self.card, 'width', self.lines) == self.lines else INIT_HZ
         return n * self.timing.hz() / hz
 
     def _seconds(self, s):
@@ -492,10 +499,10 @@ class Controller:
         self.pending = list(struct.unpack(f'<{len(data) // 4}I', data))
         self.reading = True
         if timed:
-            period = max(self._clocks(block * 2 + BLOCK_EXTRA_CLOCKS),
-                         self._seconds(block / SEQUENTIAL_BYTES_S))
-            first = now + self._clocks(48) + self._seconds(ACCESS_S)
-            self.arrival = (first, period, self._clocks(WORD_CLOCKS), max(block // 4, 1))
+            period = max(self._clocks(block * 8 // self.lines + BLOCK_EXTRA_CLOCKS),
+                         self._seconds(block / self.rate))
+            first = now + self._clocks(48) + self._seconds(self.access_s)
+            self.arrival = (first, period, self._clocks(32 // self.lines), max(block // 4, 1))
             self.sent, self.stall = 0, 0
             self._advance()
         else:

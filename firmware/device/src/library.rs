@@ -2087,6 +2087,7 @@ impl Library {
     /// Where the city's map starts in the index file, when the card keeps
     /// one.
     #[cfg(feature = "city")]
+    #[inline(always)]
     pub fn map_at(&self) -> Option<u64> {
         self.index.map().filter(|_| idx().store == Store::File)
     }
@@ -2105,6 +2106,7 @@ impl Library {
 
     /// The arena past the play order: outside the engine lock.
     #[cfg(feature = "city")]
+    #[inline(always)]
     pub fn spare(&mut self) -> &mut [u16] {
         self.index.with_spare().1
     }

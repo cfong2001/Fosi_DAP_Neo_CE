@@ -229,6 +229,7 @@ impl Disk for Lib<'_> {
         library::write_map(self.map + 512 * u64::from(sector), block)
     }
 
+    #[inline(always)]
     fn put(&mut self, sector: u32, words: &[u16]) -> bool {
         // SAFETY: the same bytes; the core has a word's lower one first, as
         // the card does.
@@ -246,6 +247,7 @@ impl Source for Lib<'_> {
         self.library.index().albums()
     }
 
+    #[inline(always)]
     fn stamp(&self) -> u32 {
         // Another world is another map.
         let (number, warm, rain) = self.library.settings.look.world;
@@ -298,6 +300,7 @@ impl Source for Lib<'_> {
         part + 1 < marks::SECTORS
     }
 
+    #[inline(always)]
     fn list(&mut self, list: usize, out: &mut [u16]) -> usize {
         let Some(lists) = self.lists else {
             return 0;
@@ -309,6 +312,7 @@ impl Source for Lib<'_> {
 }
 
 impl World for Lib<'_> {
+    #[inline(always)]
     fn list(&mut self, list: usize, out: &mut [u16]) -> usize {
         Source::list(self, list, out)
     }
@@ -346,13 +350,15 @@ fn auto(list: u8) -> Auto {
 
 crate::overlay! {
     /// The land the cities stand on, as it is made.
-    static LAND: LandTable = "land", LandTable { open, build: earth, touch };
+    static LAND: LandTable = "land", LandTable { list, open, build: earth, touch, shuffle };
 }
 
 struct LandTable {
+    list: fn(u8),
     open: fn(u32) -> Stage,
     build: fn(u32) -> Stage,
     touch: fn(&mut City),
+    shuffle: fn(u32) -> Option<usize>,
 }
 
 /// Blows the flight's name up, for its first frame. "intro" is full.
@@ -390,6 +396,15 @@ fn next(build: &Build) -> Stage {
     } else {
         Stage::Build
     }
+}
+
+/// Keeps the list opened last as list `n`.
+fn list(n: u8) {
+    let lists = &mut parts().1.lists;
+    let songs = library::get().listed();
+    let few = songs.len().min(ROOM);
+    lists.songs[usize::from(n)][..few].copy_from_slice(&songs[..few]);
+    lists.n[usize::from(n)] = few as u8;
 }
 
 /// Looks at the card's map: whole, or what there is to build.
@@ -539,7 +554,6 @@ struct TownTable {
     follow: fn(&City, u32),
     go: Go,
     key: fn(&mut City, Key, u32) -> Act,
-    shuffle: fn(u32) -> Option<usize>,
 }
 
 crate::overlay! {
@@ -550,7 +564,6 @@ crate::overlay! {
         follow,
         go,
         key,
-        shuffle,
     };
 }
 
@@ -719,11 +732,33 @@ fn shuffle(seed: u32) -> Option<usize> {
 
 struct LightTable {
     start: fn(),
+    wait: fn(&mut Scene<'_>, bool),
 }
 
 crate::overlay! {
     /// The colours of a frame, its sky, and what hangs in it.
-    static LIGHT: LightTable = "light", LightTable { start: light };
+    static LIGHT: LightTable = "light", LightTable { start: light, wait };
+}
+
+/// The screen while there is no town yet: how far its build is, if it is
+/// `ready` to say. Its words are copied, as the overlay goes before they show.
+fn wait(scene: &mut Scene<'_>, ready: bool) {
+    // SAFETY: the caller's `ready` says a build or a town is there.
+    let part = match ready.then(|| unsafe { parts().1.what.assume_init_ref() }) {
+        Some(What::Build(build)) => build.part(),
+        _ => 0,
+    };
+    scene.push(Rect::SCREEN, Paint::Fill(0));
+    for (y, words, face, color) in [
+        (132, "Building your city", Face::Body, 0xFFFF),
+        (182, "Once for this card", Face::Small, 0x8C71),
+    ] {
+        let words = Label::Buf(Buf::format(format_args!("{words}")));
+        centred(scene, y, words, face, color);
+    }
+    scene.push(Rect::new(40, 164, 160, 6), Paint::Fill(0x2945));
+    let done = (160 * part / 256) as i16;
+    scene.push(Rect::new(40, 164, done.max(2), 6), Paint::Fill(0xFEE0));
 }
 
 /// Has the plate ready for the frame that follows.
@@ -746,6 +781,14 @@ fn light() {
         seen.1 = seen.1.back(mist(here.landed));
         plate.roll(&seen.2, swell);
         plate.start(&seen.0, &seen.1, &seen.2);
+    }
+    // What a frame takes turns with, then what some of them need.
+    let library = library::get_mut();
+    if library.ready() {
+        crate::overlay::keep(
+            &["town", "city", "light", "capital", "browse"],
+            library.spare(),
+        );
     }
 }
 
@@ -939,31 +982,7 @@ fn frame<'a>(
             }
             Some(seen)
         }
-        what => {
-            let part = match what {
-                Some(What::Build(build)) => build.part(),
-                _ => 0,
-            };
-            scene.push(Rect::SCREEN, Paint::Fill(0));
-            centred(
-                scene,
-                132,
-                Label::Str("Building your city"),
-                Face::Body,
-                0xFFFF,
-            );
-            centred(
-                scene,
-                182,
-                Label::Str("Once for this card"),
-                Face::Small,
-                0x8C71,
-            );
-            scene.push(Rect::new(40, 164, 160, 6), Paint::Fill(0x2945));
-            let done = (160 * part / 256) as i16;
-            scene.push(Rect::new(40, 164, done.max(2), 6), Paint::Fill(0xFEE0));
-            None
-        }
+        _ => None,
     };
     if mist > 0 && seen.is_some() {
         // The names are not where they will be.
@@ -1098,13 +1117,38 @@ impl Lines {
         panel.idle(bus);
     }
 
-    /// Puts the columns of `half` one after another in `to`.
+    /// Puts the columns of `half` one after another in `to`: half the screen
+    /// goes this way each frame, so four rows a turn and two pixels a word.
     #[inline(always)]
     fn of(tile: &Tile, left: usize, half: u8, to: &mut [u16]) -> Lines {
+        const ROW: usize = size_of::<[u16; COLS]>();
         let first = usize::from(half) - 1;
-        for (x, line) in to.chunks_exact_mut(ROWS).take(COLS / 2).enumerate() {
-            for (to, row) in line.iter_mut().zip(tile) {
-                *to = row[2 * x + first];
+        assert!(to.len() >= COLS / 2 * ROWS);
+        let mut out = to.as_mut_ptr().cast::<u32>();
+        for x in (first..COLS).step_by(2) {
+            let from = tile.as_ptr().cast::<u16>();
+            // SAFETY: column `x` of ROWS rows, and as much of `to`, which is
+            // of whole words.
+            unsafe {
+                core::arch::asm!(
+                    "2:",
+                    "ldrh {a}, [{from}]",
+                    "ldrh {b}, [{from}, #{row}]",
+                    "ldrh {c}, [{from}, #2 * {row}]",
+                    "ldrh {d}, [{from}, #3 * {row}]",
+                    "adds {from}, #4 * {row}",
+                    "orr {a}, {a}, {b}, lsl #16",
+                    "orr {c}, {c}, {d}, lsl #16",
+                    "strd {a}, {c}, [{out}], #8",
+                    "subs {n}, #4",
+                    "bne 2b",
+                    from = inout(reg) from.add(x) => _,
+                    out = inout(reg) out,
+                    n = inout(reg) ROWS => _,
+                    a = out(reg) _, b = out(reg) _, c = out(reg) _, d = out(reg) _,
+                    row = const ROW,
+                    options(nostack),
+                );
             }
         }
         Lines {
@@ -1311,11 +1355,7 @@ impl View {
             match city.stage {
                 Stage::Lists(n) if usize::from(n) < LISTS => {
                     library::open_list(auto(n));
-                    let lists = &mut parts().1.lists;
-                    let songs = library::get().listed();
-                    let few = songs.len().min(ROOM);
-                    lists.songs[usize::from(n)][..few].copy_from_slice(&songs[..few]);
-                    lists.n[usize::from(n)] = few as u8;
+                    LAND.call(|t| (t.list)(n));
                     city.stage = Stage::Lists(n + 1);
                     return true;
                 }
@@ -1397,7 +1437,7 @@ impl View {
                 crate::with_player(|p| start(p, library::play_list(auto(list), row.into(), seed)));
             }
             Act::Shuffle => {
-                if let Some(songs) = TOWN.call(|t| (t.shuffle)(seed)).flatten() {
+                if let Some(songs) = LAND.call(|t| (t.shuffle)(seed)).flatten() {
                     crate::with_player(|p| {
                         p.set_repeat(Repeat::All);
                         start(p, library::ordered(songs));
@@ -1495,6 +1535,8 @@ pub fn paint<'a>(
             }
         }
         LIGHT.call(|t| (t.start)());
+    } else {
+        LIGHT.call(|t| (t.wait)(scene, ready));
     }
     let drawn = CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready));
     #[cfg(neo_hand)]

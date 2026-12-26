@@ -77,7 +77,7 @@ The board is modelled only as far as the image needs:
   register poll that would find nothing new holds core 0 until the next
   change or the next millisecond, whichever comes first, as its loop
   would spin, so the tick and interrupts still come. The eMMC answers at
-  once.
+  once, unless NEO_EMMC_US says how long it takes (mmc_model.py).
 - The USB controller is tests/usb_model.py's DesignWare OTG core as a
   device, with a host behind it once a test plugs one in (`usb.plug`).
   GRF.STATUS bit 1 reads `usb_power`; the host's packets take their bus
@@ -545,8 +545,8 @@ class Board:
         self.regs = {}
         self.sd_events = []         # 'cmd N ARG' and 'block r LBA', as the card sees them
         blocks, total = card if card else (lambda lba: bytes(512), 0)
-        # The card takes the time the SD specification gives it; the eMMC
-        # answers at once (mmc_model.py, "Card timing").
+        # The card takes the time the SD specification gives it, the eMMC
+        # none or NEO_EMMC_US (mmc_model.py, "Card timing").
         timing = mmc_model.Timing(self.now, self._spin, lambda: self.core0_hz)
         self.sd = mmc_model.Controller(SDMMC, mmc_model.SdCard(blocks, total, self.sd_events),
                                        self.sd_events, log_registers=False, timing=timing)
@@ -556,7 +556,10 @@ class Board:
         source = emmc if callable(emmc) else emmc_blocks(raw) if emmc else (lambda lba: bytes(512))
         internal = mmc_model.Emmc(source, emmc_blocks_total or EMMC_BLOCKS, self.emmc_events,
                                   writable=emmc_blocks_total is not None)
-        self.emmc = mmc_model.Controller(EMMC, internal, self.emmc_events, log_registers=False)
+        access = mmc_model.EMMC_ACCESS_S
+        self.emmc = mmc_model.Controller(EMMC, internal, self.emmc_events, log_registers=False,
+                                         timing=timing if access else None, access_s=access,
+                                         rate=mmc_model.CARD_HZ, lines=8)
         for page in self.pages:
             self.uc.mmio_map(page, 0x1000, self._read_register, page, self._write_register, page)
         self.uc.mem_write(CODE_BASE, code)
