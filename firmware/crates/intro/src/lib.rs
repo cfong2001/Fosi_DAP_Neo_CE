@@ -54,7 +54,7 @@ pub struct Room {
     flow: Flow,
     work: Work,
     shape: Shape,
-    /// The gas as it was, and the frames since [`Room::make`].
+    /// The gas as it was, and the frames drawn from it.
     gas: soft::Gas,
     frames: u32,
 }
@@ -84,7 +84,7 @@ pub struct Shot {
     travel: i32,
     cloud: i32,
     layers: [soft::Layer; 2],
-    /// The frame's number while the [`Room`] is there, and 0 later.
+    /// The frame's number while the eye is slow, and 0 at other times.
     turn: u32,
     /// How much of 256 of the air's clouds are over it all, and from there to
     /// 512 how much of them is gone.
@@ -278,8 +278,9 @@ impl Shot {
     #[inline(never)]
     pub fn set(&mut self, ms: i32, turn: i32, room: &mut Room) {
         self.travel = travel(ms);
+        // Fast, the places of two frames do not go together.
         self.turn = 0;
-        if ms < ROOM {
+        if (STOP - 900..GO + 150).contains(&ms) {
             room.frames += 1;
             self.turn = room.frames;
         }
