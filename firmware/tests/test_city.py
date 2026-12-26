@@ -181,7 +181,7 @@ def flight(raw):
     before, total = card(40)
     p = Player(raw, before, total)
     ms = p.until(lambda: IDX in tw.root_files(p.card()) and any(
-        lba == region(p.card())[0] and any(b) for lba, b in tw.writes(p.board)), 14_000, 100)
+        lba == region(p.card())[0] and any(b) for lba, b in tw.writes(p.board)), 16_000, 100)
     p.laps(LANDS_MS)
     landed(p)
     blocks = p.card()

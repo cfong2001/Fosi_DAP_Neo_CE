@@ -34,13 +34,15 @@ const SHAPES: [u32; 16] = [
 /// By column, then by row: which of two shades a pixel takes, 256ths.
 const PATTERN: [u32; 4] = [0xF737C707, 0x77B74787, 0xD717E727, 0x579767A7];
 
-/// How light the land is there, 256ths of 32: in wide patches.
+/// How light the land is there, 256ths of 32: in wide patches, by three waves
+/// that go up and down in straight lines, each another way.
 #[inline(always)]
-fn tone(x: i32, z: i32) -> i32 {
-    let at = |x: i32, z: i32| (hash((x << 16 ^ (z & 0xFFFF)) as u32) & 1_023) as i32;
-    let (u, v) = (x & 7, z & 7);
-    let row = |z| at(x >> 3, z) * (8 - u) + at((x >> 3) + 1, z) * u;
-    7_000 + ((row(z >> 3) * (8 - v) + row((z >> 3) + 1) * v) >> 6)
+const fn tone(x: i32, z: i32) -> i32 {
+    // Up to 63 and back.
+    const fn wave(v: i32) -> i32 {
+        (v ^ (v << 25 >> 31)) & 63
+    }
+    7_000 + 5 * (wave(3 * x + 5 * z) + wave(7 * x - 4 * z) + wave(z * 9 + x))
 }
 
 /// How bright a building is, of 32: no two neighbours are the same.
@@ -371,7 +373,17 @@ impl Run<'_, '_> {
         // Four rows of the pattern, the first one's lowest.
         let mut steps = PATTERN[x & 3].rotate_right(8 * (from as u32 & 3));
         let mut light = light + more * (from - ((a + 4) >> 3));
-        if let Some(rows) = self.out.get_mut(from as usize..self.row.max(0) as usize) {
+        if let Some(mut rows) = self.out.get_mut(from as usize..self.row.max(0) as usize) {
+            if more == 0 && rows.len() > 4 {
+                // Four colours, over and over.
+                let [a, b, c, d] =
+                    [0, 8, 16, 24].map(|n| faint(s, (light as u32 + (steps >> n & 0xFF)) >> 8));
+                let (fours, rest) = rows.as_chunks_mut::<4>();
+                for [p, q, r, s] in fours {
+                    (p[x], q[x], r[x], s[x]) = (a, b, c, d);
+                }
+                rows = rest;
+            }
             for r in rows {
                 r[x] = faint(s, (light as u32 + (steps & 0xFF)) >> 8);
                 steps = steps.rotate_right(8);

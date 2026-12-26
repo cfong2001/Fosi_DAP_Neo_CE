@@ -179,7 +179,7 @@ impl Sheet {
             line: self.line,
             words: self.words,
         };
-        plate.draw(&city, &eye, &shine, tile as usize * COLS, out);
+        plate.draw((&city, &eye, &shine), tile as usize * COLS, out, || ());
     }
 
     /// How many lots grid `i` has.

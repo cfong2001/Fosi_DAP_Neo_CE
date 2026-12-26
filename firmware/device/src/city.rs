@@ -967,50 +967,50 @@ fn frame<'a>(
         let sheet = Sheet::new(city, eye, shine);
         Hand::lend(bus, plate, &sheet, city.grids.map(|g| g.lots))
     });
+    let misty = mist > 0 && seen.is_some();
+    let finish = |bus: &mut Board, tile: u32, pixels: &mut [u16]| {
+        if misty {
+            neo_intro::mist(tile_at(pixels, tile), mist as u32);
+        }
+        send(scene, fonts, (bus, panel), tile as usize * COLS, pixels);
+    };
     // Core 1's tiles come from the first on, core 0's from the last back.
     let (mut first, mut last) = (0, TILES);
     while first < last {
-        let pixels = &mut *tiles.0;
         #[cfg(neo_hand)]
-        let mine = match &mut hand {
-            Some(h) => {
-                if h.take(bus, first, tile_at(pixels, first)) {
-                    false
-                } else if h.leaves(last - 1) {
-                    true
-                } else {
-                    // Core 1 is at the last one.
-                    if h.lost(bus) {
-                        hand = None;
-                    }
-                    continue;
+        if let Some(h) = &mut hand {
+            if h.take(bus, first, tile_at(tiles.0, first)) {
+                finish(bus, first, tiles.0);
+                first += 1;
+                tiles = (tiles.1, tiles.0);
+                continue;
+            }
+            if !h.leaves(last - 1) {
+                // Core 1 is at the last one.
+                if h.lost(bus) {
+                    hand = None;
                 }
+                continue;
             }
-            None => true,
-        };
-        #[cfg(not(neo_hand))]
-        let mine = true;
-        let tile = if mine {
-            last -= 1;
-            if let Some((city, eye, shine)) = &seen {
-                let left = last as usize * COLS;
-                plate.draw(city, eye, shine, left, tile_at(pixels, last));
-            }
-            last
-        } else {
-            first += 1;
-            first - 1
-        };
-        if mist > 0 && seen.is_some() {
-            neo_intro::mist(tile_at(pixels, tile), mist as u32);
         }
-        send(
-            scene,
-            fonts,
-            (&mut *bus, panel),
-            tile as usize * COLS,
-            pixels,
-        );
+        last -= 1;
+        if let Some((city, eye, shine)) = &seen {
+            let left = last as usize * COLS;
+            plate.draw((city, eye, shine), left, tile_at(tiles.0, last), || {
+                // The panel does not wait for this one: what core 1 has done
+                // by now goes to it.
+                #[cfg(neo_hand)]
+                if let Some(h) = &mut hand
+                    && first < last
+                    && !panel.busy(bus)
+                    && h.take(bus, first, tile_at(tiles.1, first))
+                {
+                    finish(bus, first, tiles.1);
+                    first += 1;
+                }
+            });
+        }
+        finish(bus, last, tiles.0);
         tiles = (tiles.1, tiles.0);
     }
     panel.idle(bus);

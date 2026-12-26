@@ -815,11 +815,19 @@ impl Plate {
     }
 
     /// Draws the tile whose first column is `left`: any of them at any time.
+    /// `between` runs before each column.
     #[inline(never)]
-    pub fn draw(&self, city: &City, eye: &Eye, shine: &Shine, left: usize, out: &mut Tile) {
+    pub fn draw(
+        &self,
+        (city, eye, shine): (&City, &Eye, &Shine),
+        left: usize,
+        out: &mut Tile,
+        mut between: impl FnMut(),
+    ) {
         let mut sky = [0; COLS];
         let mut edges = [Edge::default(); COLS];
         for x in (0..COLS).step_by(1 + usize::from(shine.coarse)) {
+            between();
             (sky[x], edges[x]) = column(self, (city, eye, shine), left + x, out);
             if shine.coarse {
                 sky[x + 1] = sky[x];
@@ -873,7 +881,7 @@ impl Plate {
     pub fn picture(&self, city: &City, eye: &Eye, shine: &Shine, out: &mut [u16]) {
         let mut tile: Tile = [[0; COLS]; HEIGHT as usize];
         for left in (0..WIDTH).step_by(COLS) {
-            self.draw(city, eye, shine, left, &mut tile);
+            self.draw((city, eye, shine), left, &mut tile, || ());
             for (row, from) in out.chunks_exact_mut(WIDTH).zip(&tile) {
                 row[left..left + COLS].copy_from_slice(from);
             }
