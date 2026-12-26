@@ -667,72 +667,49 @@ impl Page {
             }
         }
         let mut s = Scene::default();
-        for (name, x, y, here) in t.signs() {
-            let face = if here { Face::Body } else { Face::Small };
-            for (by, color) in [(1, 0), (0, 0xFFFF)] {
-                s.push(
-                    Rect::new(x - 60 + by, y + by, 120, 20),
-                    Paint::Text {
-                        text: Label::Str(name),
-                        face,
-                        color,
-                        align: Align::Center,
-                        overflow: Overflow::Clip,
-                    },
-                )
+        for (name, x, y) in t.signs() {
+            let at = Rect::new(x - 60, y, 120, 20);
+            edged(&mut s, at, Label::Str(name), Face::Small, Align::Center);
+        }
+        // From the last line up.
+        let (x, mut y) = t.tag;
+        for (i, line) in t.words.iter().enumerate().rev() {
+            if !line.is_empty() {
+                let (face, rows) = if i == 0 {
+                    (Face::Body, 21)
+                } else {
+                    (Face::Small, 17)
+                };
+                y -= rows;
+                let at = Rect::new(x - 114, y, 228, 22);
+                edged(&mut s, at, Label::Str(line.as_str()), face, Align::Center);
             }
         }
-        let [a, b, c] = t.words.each_ref().map(|l| Label::Str(l.as_str()));
-        match t.at() {
-            At::Map | At::Above | At::Artist | At::Song | At::Room => {
-                line(&mut s, 256, a, Face::Body, 0xFFFF);
-                line(&mut s, 277, b, Face::Body, 0xD6BA);
-                line(&mut s, 300, c, Face::Small, 0xBDF7)
+        if t.at() == At::Playing && self.playing {
+            let song = &self.card.songs[usize::from(self.queue[self.at])];
+            let secs = if song.sound > 0 {
+                length / 1_000
+            } else {
+                song.secs
+            };
+            for (by, played, unplayed) in [(1, 0, 0), (0, 0xFFFF, 0xBDF7)] {
+                s.push(
+                    Rect::new(14 + by, 288 + by, 212, 12),
+                    Paint::Wave {
+                        fraction: (u64::from(self.since) * 1_000 / u64::from(length)).min(1_000)
+                            as u16,
+                        phase: (self.since / 40 % WAVE_PERIOD as u32) as u8,
+                        swell: if sound { 255 } else { 0 },
+                        played,
+                        unplayed,
+                    },
+                );
             }
-            At::Playing => {
-                line(&mut s, 248, a, Face::Body, 0xFFFF);
-                line(&mut s, 268, b, Face::Body, 0xD6BA);
-                if self.playing {
-                    let song = &self.card.songs[usize::from(self.queue[self.at])];
-                    let secs = if song.sound > 0 {
-                        length / 1_000
-                    } else {
-                        song.secs
-                    };
-                    s.push(
-                        Rect::new(14, 290, 212, 12),
-                        Paint::Wave {
-                            fraction: (u64::from(self.since) * 1_000 / u64::from(length)).min(1_000)
-                                as u16,
-                            phase: (self.since / 40 % WAVE_PERIOD as u32) as u8,
-                            swell: if sound { 255 } else { 0 },
-                            played: 0xFFFF,
-                            unplayed: 0x630C,
-                        },
-                    );
-                    for (n, align) in [
-                        (
-                            (u64::from(secs) * u64::from(self.since) / u64::from(length)) as u32,
-                            Align::Left,
-                        ),
-                        (secs, Align::Right),
-                    ] {
-                        s.push(
-                            Rect::new(14, 302, 212, 18),
-                            Paint::Text {
-                                text: Label::Buf(Buf::format(format_args!(
-                                    "{}:{:02}",
-                                    n / 60,
-                                    n % 60
-                                ))),
-                                face: Face::Small,
-                                color: 0xD6BA,
-                                align,
-                                overflow: Overflow::Clip,
-                            },
-                        );
-                    }
-                }
+            let part = u64::from(secs) * u64::from(self.since) / u64::from(length);
+            for (n, align) in [(part as u32, Align::Left), (secs, Align::Right)] {
+                let time = Buf::format(format_args!("{}:{:02}", n / 60, n % 60));
+                let at = Rect::new(14, 301, 212, 18);
+                edged(&mut s, at, Label::Buf(time), Face::Small, align);
             }
         }
         if t.says(now) {
@@ -769,6 +746,22 @@ impl Page {
             ]);
         }
         &self.rgba
+    }
+}
+
+/// A line of words with a dark edge, as what is behind them may be bright.
+fn edged<'a>(s: &mut Scene<'a>, at: Rect, text: Label<'a>, face: Face, align: Align) {
+    for (x, y, color) in [(-1, 0, 0), (1, 1, 0), (0, 0, 0xFFFF)] {
+        s.push(
+            Rect::new(at.x + x, at.y + y, at.w, at.h),
+            Paint::Text {
+                text,
+                face,
+                color,
+                align,
+                overflow: Overflow::Ellipsis,
+            },
+        );
     }
 }
 

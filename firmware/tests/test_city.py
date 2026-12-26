@@ -154,8 +154,8 @@ class Player(tl.Player):
         return len(set(pixels))
 
     def words(self):
-        """The places of the white of the first line over a room."""
-        return {i for i, v in enumerate(self.frame()[256 * 240:276 * 240]) if v == 0xFFFF}
+        """The places of the white of the words on a room."""
+        return {i for i, v in enumerate(self.frame()[24 * 240:236 * 240]) if v == 0xFFFF}
 
     def report(self):
         bss = bytes(self.board.uc.mem_read(self.board.bss[0], self.board.bss[1] - self.board.bss[0]))
@@ -340,7 +340,9 @@ def again(raw, blocks, total):
     assert not p.frames(), 'the city draws over the screen'
     p.do('hold ok 800\nwait 1500')
     p.shot('door_again')
-    assert p.words() == words, 'Back from a room was not to the room'
+    # The eye may be a pixel off, and the light over the room beats.
+    again = p.words()
+    assert len(again & words) > 0.8 * len(again | words) > 100, 'Back from a room was not to the room'
     p.frames()
     p.do('hold ok 800\nwait 500')
     p.do('press power')

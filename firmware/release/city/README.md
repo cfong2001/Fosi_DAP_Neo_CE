@@ -22,7 +22,7 @@ This is the same firmware as `../neo.img` with Music as a map of a country. You 
 | Tap Power | Shuffles. While a song plays it takes you to that song instead | Opens Now Playing. While paused it shuffles |
 | Vol+ and Vol- | Volume | Volume |
 
-**What you see.** In the first city the colours are genres, and in the others letters or months. Over a city, the neighborhoods the wheel goes to next have their names over them. The brightest building is the song that plays, and among the songs you choose from its line says "Playing now". Coloured beams stand on the next song and on your favourites, white ones on the songs you choose from. A white line leaps from each song you have heard to the one after it.
+**What you see.** In the first city the colours are genres, and in the others letters or months. The words stand on the place you are at: its name, how many songs it has, and which one of how many it is. Other places near it have their names alone. Under a song's title are its artist and album, and "Playing now" if it is the one that plays. It is also the brightest building. While you listen, the line at the bottom of the screen shows how far the song is. Coloured beams stand on the next song and on your favourites, white ones on the songs you choose from. A white line leaps from each song you have heard to the one after it.
 
 **To find a song by its name,** go into the Library and open Songs by name. A tap of Power there is Find, and the wheel jumps by letter.
 

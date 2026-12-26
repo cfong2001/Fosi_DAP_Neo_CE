@@ -539,10 +539,8 @@ fn read_head(lib: &mut Lib) -> Option<Head> {
     Head::read(lib).filter(|h| h.stamp == stamp && h.songs as usize == songs)
 }
 
-/// Now, the music's levels while it is heard, and what goes over the city.
-/// Says what to do next.
-type Go =
-    for<'a> fn(u32, Option<&[u8; neo_city::plate::BANDS]>, &mut Scene<'a>, &AppState<'a>) -> u8;
+/// Now, and the music's levels while it is heard. Says what to do next.
+type Go = fn(u32, Option<&[u8; neo_city::plate::BANDS]>) -> u8;
 
 /// The capital has something to put up.
 const RISES: u8 = 1;
@@ -628,13 +626,8 @@ fn follow_song(city: &City, town: &mut Town, lib: &mut Lib, now: u32) {
 }
 
 /// Moves the eye and the lights on to `now`, reads what it comes to see, and
-/// has the words there. What to do next.
-fn go<'a>(
-    now: u32,
-    levels: Option<&[u8; neo_city::plate::BANDS]>,
-    scene: &mut Scene<'a>,
-    state: &AppState<'a>,
-) -> u8 {
+/// has the words written. What to do next.
+fn go(now: u32, levels: Option<&[u8; neo_city::plate::BANDS]>) -> u8 {
     let (lots, here) = parts();
     // SAFETY: called in `Stage::Town` alone; LOTS lots of any
     // value, and WORK as bytes: no cover decodes while the city has COVER, and
@@ -647,12 +640,10 @@ fn go<'a>(
         )
     };
     if let (What::Town(town), Some(mut lib)) = (what, Lib::new(Some(&here.lists))) {
-        // The scene points to the words: they are written before it is.
         if town.asks(now) {
             return ASKS;
         }
         town.frame(&Now { now, levels }, &mut lib, lots, buffer);
-        words(scene, town, state);
         return if town.rises() { RISES } else { 0 };
     }
     0
@@ -730,7 +721,7 @@ fn shuffle(seed: u32) -> Option<usize> {
 struct LightTable {
     #[cfg(feature = "meter")]
     meter: fn(&mut Scene<'_>),
-    start: fn(),
+    start: for<'a> fn(&mut Scene<'a>, &AppState<'a>),
     wait: fn(&mut Scene<'_>, bool),
 }
 
@@ -765,8 +756,8 @@ fn wait(scene: &mut Scene<'_>, ready: bool) {
     scene.push(Rect::new(40, 164, done.max(2), 6), Paint::Fill(0xFEE0));
 }
 
-/// Has the plate ready for the frame that follows.
-fn light() {
+/// Has the plate and the words ready for the frame that follows.
+fn light<'a>(scene: &mut Scene<'a>, state: &AppState<'a>) {
     #[cfg(feature = "meter")]
     meter::mark(1);
     let (before, here) = parts();
@@ -788,6 +779,7 @@ fn light() {
         plate.roll(&seen.2, swell);
         town.trail(plate);
         plate.start(&seen.0, &seen.1, &seen.2);
+        words(scene, town, state);
     }
     // What a frame takes turns with, then what some of them need.
     let library = library::get_mut();
@@ -1243,77 +1235,68 @@ fn centred<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color
     );
 }
 
-/// "town" has this one.
+const BRIGHT: u16 = 0xFFFF;
+
+/// A line of words with a dark edge, as what is behind them may be bright.
 #[inline(never)]
-fn line<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color: u16) {
-    centred(scene, y, text, face, color);
+fn edged<'a>(scene: &mut Scene<'a>, at: Rect, text: Label<'a>, face: Face, align: Align) {
+    for (x, y, color) in [(-1, 0, 0), (1, 1, 0), (0, 0, BRIGHT)] {
+        scene.push(
+            Rect::new(at.x + x, at.y + y, at.w, at.h),
+            Paint::Text {
+                text,
+                face,
+                color,
+                align,
+                overflow: Overflow::Ellipsis,
+            },
+        );
+    }
 }
 
-/// Greys of the words.
-const BRIGHT: u16 = 0xFFFF;
-const SOFT: u16 = 0xD6BA;
-const FAINT: u16 = 0xBDF7;
-
-/// What stands over the city: the places' names on the map, where one is,
-/// and of the song playing how far it is. No string of its own, which would
-/// leave with the overlay.
+/// What stands over the city: the other places' names, the words on the one
+/// one is at, and of the song playing how far it is. No string of its own,
+/// which would leave with the overlay.
 #[inline(never)]
 fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>) {
-    for (name, x, y, here) in town.signs() {
-        let face = if here { Face::Body } else { Face::Small };
-        // Its shadow first: the land under it is bright.
-        for (by, color) in [(1, 0), (0, BRIGHT)] {
+    for (name, x, y) in town.signs() {
+        let at = Rect::new(x - 60, y, 120, 20);
+        edged(scene, at, Label::Str(name), Face::Small, Align::Center);
+    }
+    // From the last line up.
+    let (x, mut y) = town.tag;
+    for (i, line) in town.words.iter().enumerate().rev() {
+        if !line.is_empty() {
+            let (face, rows) = if i == 0 {
+                (Face::Body, 21)
+            } else {
+                (Face::Small, 17)
+            };
+            y -= rows;
+            let at = Rect::new(x - 114, y, 228, 22);
+            edged(scene, at, Label::Str(line.as_str()), face, Align::Center);
+        }
+    }
+    if let (At::Playing, Some(np)) = (town.at(), &state.playing) {
+        let all = np.duration_ms.max(1);
+        let part = np.elapsed_ms.min(all);
+        for (by, played, unplayed) in [(1, 0, 0), (0, BRIGHT, 0xBDF7)] {
             scene.push(
-                Rect::new(x - 60 + by, y + by, 120, 20),
-                Paint::Text {
-                    text: Label::Str(name),
-                    face,
-                    color,
-                    align: Align::Center,
-                    overflow: Overflow::Clip,
+                Rect::new(14 + by, 288 + by, 212, 12),
+                Paint::Wave {
+                    fraction: (u64::from(part) * 1_000 / u64::from(all)) as u16,
+                    phase: (part / 40 % WAVE_PERIOD as u32) as u8,
+                    swell: if np.playing { 255 } else { 0 },
+                    played,
+                    unplayed,
                 },
             );
         }
-    }
-    let [a, b, c] = &town.words;
-    let [a, b, c] = [a, b, c].map(|l| Label::Str(l.as_str()));
-    match town.at() {
-        At::Map | At::Above | At::Artist | At::Song | At::Room => {
-            line(scene, 256, a, Face::Body, BRIGHT);
-            line(scene, 277, b, Face::Body, SOFT);
-            line(scene, 300, c, Face::Small, FAINT);
-        }
-        At::Playing => {
-            line(scene, 248, a, Face::Body, BRIGHT);
-            line(scene, 268, b, Face::Body, SOFT);
-            if let Some(np) = &state.playing {
-                let all = np.duration_ms.max(1);
-                let part = np.elapsed_ms.min(all);
-                scene.push(
-                    Rect::new(14, 290, 212, 12),
-                    Paint::Wave {
-                        fraction: (u64::from(part) * 1_000 / u64::from(all)) as u16,
-                        phase: (part / 40 % WAVE_PERIOD as u32) as u8,
-                        swell: if np.playing { 255 } else { 0 },
-                        played: BRIGHT,
-                        unplayed: 0x630C,
-                    },
-                );
-                for (ms, align) in [(part, Align::Left), (np.duration_ms, Align::Right)] {
-                    let s = ms / 1_000;
-                    let time = Buf::format(format_args!("{}:{:02}", s / 60, s % 60));
-                    scene.push(
-                        Rect::new(14, 302, 212, 18),
-                        Paint::Text {
-                            text: Label::Buf(time),
-                            face: Face::Small,
-                            color: SOFT,
-                            align,
-                            overflow: Overflow::Clip,
-                        },
-                    );
-                }
-            }
+        for (ms, align) in [(part, Align::Left), (np.duration_ms, Align::Right)] {
+            let s = ms / 1_000;
+            let time = Buf::format(format_args!("{}:{:02}", s / 60, s % 60));
+            let at = Rect::new(14, 301, 212, 18);
+            edged(scene, at, Label::Buf(time), Face::Small, align);
         }
     }
 }
@@ -1623,7 +1606,7 @@ pub fn paint<'a>(
         meter::mark(0);
         // It asks once a frame at most.
         loop {
-            match TOWN.call(|t| (t.go)(now, heard.then_some(levels), scene, state)) {
+            match TOWN.call(|t| (t.go)(now, heard.then_some(levels))) {
                 Some(ASKS) => _ = super::BROWSE.call(|t| (t.room)(state)),
                 Some(RISES) => {
                     CAPITAL.call(|t| (t.raise)(state));
@@ -1632,7 +1615,7 @@ pub fn paint<'a>(
                 _ => break,
             }
         }
-        LIGHT.call(|t| (t.start)());
+        LIGHT.call(|t| (t.start)(scene, state));
         #[cfg(feature = "meter")]
         LIGHT.call(|t| (t.meter)(scene));
     } else {

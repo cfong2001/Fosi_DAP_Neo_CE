@@ -485,8 +485,6 @@ pub struct Shine<'a> {
     pub time: u32,
     /// How much of 256 of the line from the last song is there.
     pub line: i32,
-    /// From this row on it is dimmed, for words.
-    pub words: i32,
 }
 
 /// The bands of the music.
@@ -869,21 +867,6 @@ impl Plate {
         }
         for g in &self.glows[..self.glowing] {
             g.draw(left as i32, out);
-        }
-        // The words' ground: most of its light is taken, two pixels at once.
-        let words = shine.words.clamp(0, HEIGHT) as usize;
-        for (i, row) in out[words..].iter_mut().enumerate() {
-            for two in row.as_chunks_mut::<2>().0 {
-                let c = u32::from(two[0]) | u32::from(two[1]) << 16;
-                let half = c >> 1 & 0x7BEF_7BEF;
-                let most = half >> 1 & 0x7BEF_7BEF;
-                let c = if i < 8 {
-                    half + most
-                } else {
-                    most + (most >> 1 & 0x7BEF_7BEF)
-                };
-                *two = [c as u16, (c >> 16) as u16];
-            }
         }
     }
 
