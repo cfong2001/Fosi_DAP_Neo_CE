@@ -492,6 +492,10 @@ pub const BANDS: usize = 24;
 /// Songs back that the line goes through, and its points for each.
 pub const HOPS: usize = 7;
 pub const POINTS: usize = 20;
+/// Added to the row of a dot that a building is before.
+const BEHIND: i16 = 512;
+/// The dots round a neighborhood: one for each of the lines' points.
+pub const DOTS: usize = HOPS * POINTS;
 const GLOWS: usize = 40;
 /// Columns and rows; from or to a column of `i16::MIN` goes no line.
 pub type Points = [[i16; 2]; POINTS + 1];
@@ -558,6 +562,8 @@ pub struct Plate {
     /// how many.
     pub line: [Points; HOPS],
     pub hops: usize,
+    /// Whether those are the outline of a neighborhood.
+    pub outline: bool,
     /// One over how far the haze reaches.
     pub(crate) haze: u32,
     pub(crate) reach: i32,
@@ -630,6 +636,7 @@ impl Plate {
         glowing: 0,
         line: [[[0; 2]; POINTS + 1]; HOPS],
         hops: 0,
+        outline: false,
         haze: 0,
         reach: 0,
         from: 0,
@@ -806,7 +813,7 @@ impl Plate {
     #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     #[inline(never)]
     pub fn trail(&mut self, scale: u32, eye: &Eye, heard: &[Spot]) {
-        self.hops = 0;
+        (self.hops, self.outline) = (0, false);
         // It leaps from house to house, at the height of a usual roof: a look
         // at the lots there is 750 bytes that module 0 has not.
         for (two, line) in heard.windows(2).zip(&mut self.line) {
@@ -824,6 +831,45 @@ impl Plate {
             }
             self.hops += 1;
         }
+    }
+
+    /// Puts dots on the ground for the next frame, in place of the lines:
+    /// `dots` are in `parts` of a lot from the lot `at`. One with a building
+    /// before it is told by [`BEHIND`] more in its row.
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
+    #[inline(never)]
+    pub fn fence(&mut self, city: &City, eye: &Eye, at: Spot, dots: &[[i16; 2]], parts: i32) {
+        let near = eye.scaled(city.scale);
+        let hidden = |x: i32, z: i32| {
+            let (dx, dz) = (eye.x - x, eye.z - z);
+            let n = dx.abs().max(dz.abs()) / (LOT / 2) + 1;
+            (1..n)
+                .map(|k| (k, eye.y / n * k))
+                .take_while(|&(_, up)| up < 24 * FLOOR)
+                .any(|(k, up)| {
+                    let lot = |v: i32| v.div_euclid(LOT) as i16;
+                    let roof = city.roof((lot(x + dx / n * k), lot(z + dz / n * k)));
+                    (roof * city.rise) >> 8 > up
+                })
+        };
+        let mut dots = dots.iter();
+        for to in self.line.iter_mut().flat_map(|line| &mut line[..POINTS]) {
+            *to = [i16::MIN, 0];
+            let Some(&[x, z]) = dots.next() else {
+                continue;
+            };
+            let of = |at: i16, v: i16| i32::from(at) * LOT + i32::from(v) * LOT / parts;
+            let (x, z) = (of(at.0, x), of(at.1, z));
+            let seen = near.see((x >> city.scale, 0, z >> city.scale));
+            if let Some((column, row, _)) = seen
+                && (-4..WIDTH as i32).contains(&column)
+                && (0..HEIGHT).contains(&row)
+            {
+                let behind = if hidden(x, z) { BEHIND } else { 0 };
+                *to = [column as i16, row as i16 + behind];
+            }
+        }
+        (self.hops, self.outline) = (HOPS, true);
     }
 
     /// Draws the tile whose first column is `left`: any of them at any time.
@@ -866,11 +912,17 @@ impl Plate {
             }
         }
         for (k, hop) in self.line[..self.hops].iter().enumerate() {
-            let shown = if k == 0 { shine.line } else { 256 };
             let t = ((256 - 34 * k as i32) * shine.lamps) >> 8;
-            let part = |most: i32| ((most * t) >> 8) as u8;
-            let c = pack([part(150), part(130), part(120)]);
-            trace(hop, shown, c, left as i32, out);
+            let mut c = pack([210, 190, 170].map(|most| ((most * t) >> 8) as u8));
+            // How many of its dots are there yet.
+            let mut shown = if k == 0 { shine.line } else { 256 } * POINTS as i32 / 256;
+            if self.outline {
+                shown = shine.line * DOTS as i32 / 256 - (k * POINTS) as i32;
+                c = 0xFFFF;
+            }
+            for &[x, y] in hop.iter().take(shown.max(0) as usize) {
+                dot((x.into(), y.into()), c, eye.horizon, left as i32, out);
+            }
         }
         for b in &self.beams[..self.beaming] {
             b.draw(left as i32, out);
@@ -892,29 +944,18 @@ impl Plate {
     }
 }
 
-/// A hop's line up to `shown` of 256 of it.
+/// A dot on the ground, larger the nearer it is. One behind a building is
+/// faint.
 #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
 #[inline(never)]
-fn trace(hop: &[[i16; 2]], shown: i32, c: u16, left: i32, out: &mut Tile) {
-    let end = left + COLS as i32;
-    let most = shown as usize * POINTS / 256;
-    for two in hop[..=most.min(POINTS)].windows(2) {
-        let [(ax, ay), (bx, by)] = [two[0], two[1]].map(|[x, y]| (i32::from(x), i32::from(y)));
-        if ax == i32::from(i16::MIN)
-            || bx == i32::from(i16::MIN)
-            || ax.max(bx) < left
-            || ax.min(bx) >= end
-        {
-            continue;
-        }
-        let n = (bx - ax).abs().max((by - ay).abs()).max(1);
-        if n > 600 {
-            continue;
-        }
-        let (dx, dy) = ((bx - ax) * 65_536 / n, (by - ay) * 65_536 / n);
-        for i in 0..n {
-            let (x, y) = (ax + ((dx * i) >> 16) - left, ay + ((dy * i) >> 16));
-            if let Some(p) = out.get_mut(y as usize).and_then(|r| r.get_mut(x as usize)) {
+fn dot((x, mut y): (i32, i32), mut c: u16, horizon: i32, left: i32, out: &mut Tile) {
+    if y >= BEHIND.into() {
+        (y, c) = (y - i32::from(BEHIND), 0x630C);
+    }
+    let size = (2 + (y - horizon) / 56).clamp(2, 5);
+    for line in out.iter_mut().skip(y as usize).take(size as usize / 2 + 1) {
+        for u in 0..size {
+            if let Some(p) = line.get_mut((x + u - left) as usize) {
                 *p = add(*p, c);
             }
         }

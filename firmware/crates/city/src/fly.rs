@@ -67,7 +67,7 @@ impl View {
         } else {
             across
         };
-        View::at(spot, far * 4, far * 5 / 2, 40)
+        View::at(spot, far * 5, far * 7 / 2, 40)
     }
 
     /// Over a whole city `wide` lots wide.

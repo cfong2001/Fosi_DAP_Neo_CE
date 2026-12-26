@@ -10,13 +10,14 @@ use core::fmt::Write;
 
 use crate::build::{Head, Place as Row, Quarter, Reader, place, rank};
 use crate::capital::{ALL, Dials};
+use crate::fence::{Fence, PARTS};
 use crate::fly::{Flight, View};
 use crate::maps::Maps;
 use crate::marks::{CAPITAL, COUNT, NAMES, room};
 use crate::plan::{
     ADDED, AREAS, ARTIST, CITIES, FAMILIES, GENRE, LISTS, Plan, ROOM, SLOT, floors, grown, tower,
 };
-use crate::plate::{BANDS, Eye, FLOOR, HUES, LOT, Lot, Plate, Shine, Spot, middle};
+use crate::plate::{BANDS, DOTS, Eye, FLOOR, HUES, LOT, Lot, Plate, Shine, Spot, middle};
 use crate::streets::PLACES;
 use crate::{Disk, Rgb, WIDTH, sin};
 
@@ -201,7 +202,7 @@ pub struct Town {
     pub(crate) area: usize,
     /// The neighborhood, and which it is.
     q: usize,
-    quarter: Quarter,
+    pub(crate) quarter: Quarter,
     /// The song's place in the order, or in the list, and the places that
     /// are its artist's, or the list's.
     pub(crate) i: usize,
@@ -260,6 +261,11 @@ pub struct Town {
     /// what they are called, and where.
     round: [(Line, Spot); ROUND],
     rounds: usize,
+    /// The dots round the one, whether they were worked out, and when.
+    pub(crate) dots: Fence,
+    pub(crate) posts: usize,
+    pub(crate) fenced: bool,
+    pub(crate) drawn: u32,
     // The capital: the settings it was drawn by, whether something there still
     // grows, when it last did, and how many of its tiles are still to draw.
     pub(crate) dials: Dials,
@@ -357,6 +363,10 @@ impl Town {
             tag: (WIDTH as i16 / 2, 120),
             signed: 0,
             round: [(Line::EMPTY, (0, 0)); ROUND],
+            dots: [[0; 2]; DOTS],
+            posts: 0,
+            fenced: false,
+            drawn: now,
             rounds: 0,
             dials: Dials::default(),
             rising: false,
@@ -814,6 +824,7 @@ impl Town {
         for line in &mut self.words {
             line.len = 0;
         }
+        (self.fenced, self.posts) = (false, 0);
         if self.area < CITIES && self.at != At::Map {
             let quarter = self.read_quarter(self.area, self.q, world);
             self.quarter = quarter.unwrap_or_default();
@@ -1084,7 +1095,12 @@ impl Town {
         // All of it was drawn in the frame before this one.
         self.back &= self.maps.fresh || !self.maps.whole();
         self.lights(ms);
-        self.line = (now.wrapping_sub(self.hop).min(1_800) * 256 / 1_800) as i32;
+        let (from, long) = if self.at == At::Above && self.posts > 0 {
+            (self.drawn, 900)
+        } else {
+            (self.hop, 1_800)
+        };
+        self.line = (now.wrapping_sub(from).min(long) * 256 / long) as i32;
         self.show_over();
     }
 
@@ -1327,9 +1343,14 @@ impl Town {
         asks
     }
 
-    /// Draws the line through the songs heard.
+    /// Draws the line through the songs heard, or the dots round the
+    /// neighborhood one is at.
     #[inline(always)]
-    pub fn trail(&self, plate: &mut Plate) {
+    pub fn trail(&self, city: &crate::plate::City, plate: &mut Plate) {
+        if self.at == At::Above && self.posts > 0 {
+            let dots = &self.dots[..self.posts];
+            return plate.fence(city, &self.eye, self.quarter.middle, dots, PARTS);
+        }
         let scale = self.maps.scale;
         plate.trail(scale, &self.eye.scaled(scale), &self.heard[..self.hearing]);
     }
@@ -1828,7 +1849,11 @@ mod tests {
                         |b: &(&str, i16, i16)| (a.1 - b.1).abs() >= 84 || (a.2 - b.2).abs() >= 18;
                     assert!(signs[..i].iter().all(apart), "{signs:?}");
                 }
-                t.trail(&mut plate);
+                if t.unfenced() {
+                    t.fence(&mut w, &mut [[0; 2]; crate::fence::SPOTS]);
+                }
+                let (city, _, _) = t.scene(&lots);
+                t.trail(&city, &mut plate);
                 if t.rises() {
                     t.raise(&dials, &mut lots, &mut plate);
                 }
@@ -1849,6 +1874,7 @@ mod tests {
                 }
             }
             assert!(t.whole() && !t.rising && t.left == 0);
+            assert!(t.at != At::Above || t.area >= CITIES || t.posts > 20);
             if let Some(dir) = &shots {
                 let mut out = b"P6 240 320 255\n".to_vec();
                 for p in &px {

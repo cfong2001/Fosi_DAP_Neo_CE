@@ -27,6 +27,7 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use neo_city::build::{self, Album, Build, Head, Song, Source, Step, list_stamp};
+use neo_city::fence::SPOTS;
 use neo_city::maps::LOTS;
 use neo_city::plan::{self, CITIES, LISTS, Plan, ROOM, Seed};
 #[cfg(neo_hand)]
@@ -542,7 +543,7 @@ fn read_head(lib: &mut Lib) -> Option<Head> {
 /// Now, and the music's levels while it is heard. Says what to do next.
 type Go = fn(u32, Option<&[u8; neo_city::plate::BANDS]>) -> u8;
 
-/// The capital has something to put up.
+/// The capital has something to put up, or a neighborhood no dots round it.
 const RISES: u8 = 1;
 /// A room needs its words, which show in the next frame.
 const ASKS: u8 = 2;
@@ -646,7 +647,8 @@ fn go(now: u32, levels: Option<&[u8; neo_city::plate::BANDS]>) -> u8 {
             return ASKS;
         }
         town.frame(&Now { now, levels }, &mut lib, lots, buffer);
-        return if town.rises() { RISES } else { 0 };
+        let more = town.rises() || town.unfenced();
+        return if more { RISES } else { 0 };
     }
     0
 }
@@ -775,7 +777,7 @@ fn light<'a>(scene: &mut Scene<'a>, state: &AppState<'a>) {
         let mut seen = town.scene(lots);
         seen.1 = seen.1.back(mist(here.landed));
         plate.roll(&seen.2, swell);
-        town.trail(plate);
+        town.trail(&seen.0, plate);
         plate.start(&seen.0, &seen.1, &seen.2);
         words(scene, town, state);
     }
@@ -808,7 +810,7 @@ const SHOT_AT: usize = (4 * TILE).next_multiple_of(4);
 const _: () = assert!(size_of::<Room>() <= HERE_AT && align_of::<Room>() <= 4);
 const _: () = assert!(SHOT_AT + size_of::<Shot>() <= 4 * super::WORK_WORDS);
 const _: () = assert!(SHOT_AT + size_of::<Swell>() <= 4 * super::WORK_WORDS);
-const _: () = assert!(512 * READS <= SHOT_AT);
+const _: () = assert!(512 * READS <= SHOT_AT && 4 * SPOTS <= SHOT_AT);
 
 /// When the last frame of the city was, in half milliseconds, and in the
 /// lowest bit which half of its columns it drew ([`frame`]).
@@ -1459,16 +1461,24 @@ fn build_capital(state: &AppState) {
     let (before, here) = parts();
     let (lots, plate) = before.split_at_mut(PLATE_AT);
     // SAFETY: called in `Stage::Town` alone; LOTS lots and a `Plate` of any
-    // value.
-    let (lots, plate, what) = unsafe {
+    // value, and WORK is free as in `go`.
+    let (lots, plate, spots, what) = unsafe {
         (
             core::slice::from_raw_parts_mut(lots.as_mut_ptr().cast::<Lot>(), LOTS),
             &mut *plate.as_mut_ptr().cast::<Plate>(),
+            &mut *(*WORK.0.get()).as_mut_ptr().cast::<[[i16; 2]; SPOTS]>(),
             here.what.assume_init_mut(),
         )
     };
     if let What::Town(town) = what {
-        town.raise(&neo_ui::rooms::dials(state), lots, plate);
+        if town.unfenced()
+            && let Some(mut lib) = Lib::new(None)
+        {
+            town.fence(&mut lib, spots);
+        }
+        if town.rises() {
+            town.raise(&neo_ui::rooms::dials(state), lots, plate);
+        }
     }
 }
 

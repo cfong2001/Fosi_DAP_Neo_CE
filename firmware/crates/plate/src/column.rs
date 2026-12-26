@@ -236,8 +236,6 @@ struct Run<'o, 'l> {
     /// Rows from here down are drawn, and the edge there.
     row: i32,
     edge: Edge,
-    /// The colour of the last ground that was no street.
-    side: u16,
     plate: &'l Plate,
     city: &'l City<'l>,
     eye: &'l Eye,
@@ -335,7 +333,6 @@ pub(crate) fn column(
             lean: 0,
             under: 0,
         },
-        side: plate.coats[0][0][0].ground,
         plate,
         city,
         eye,
@@ -583,7 +580,6 @@ impl Run<'_, '_> {
                             if lot == Lot::land(Lot::SHALLOW, 0) {
                                 self.water(back, leaves, Some(coat.roof));
                             } else {
-                                self.side = ground;
                                 self.shaded(back, leaves, ground, (tone(x, z), 0));
                             }
                         }
@@ -611,7 +607,6 @@ impl Run<'_, '_> {
                     }
                     let end = horizon + under(eye.y, out);
                     if end < self.edge.at {
-                        self.side = yard;
                         self.fill(end, leaves, yard);
                     }
                 } else if lot == Lot::WATER {
@@ -646,7 +641,7 @@ impl Run<'_, '_> {
                         if lot == Lot::GROUND {
                             self.fill(end, leaves, plate.coats[0][0][k].ground);
                         } else {
-                            self.road(lot, (x, z), mid(x, z), (at, out, leaves), (lines, k));
+                            self.road(lot, (x, z), mid(x, z), (at, out, leaves), (lines, k, grass));
                         }
                     }
                 }
@@ -970,7 +965,7 @@ impl Run<'_, '_> {
 
     /// A street through the lot at `x` and `z`, which the ray is on from
     /// `at` to `out`: a strip that goes the street's way, its line, and beside
-    /// it the ground that was there before.
+    /// it grass.
     #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     #[inline(never)]
     fn road(
@@ -979,11 +974,11 @@ impl Run<'_, '_> {
         (x, z): (i32, i32),
         mid: [i32; 2],
         (at, out, leaves): (i32, i32, i32),
-        (lines, k): (bool, usize),
+        (lines, k, side): (bool, usize, u16),
     ) {
         let (eye, horizon) = (self.eye, 8 * self.eye.horizon);
         let flat = &self.plate.flats[k];
-        let (row, side) = (self.row, self.side);
+        let row = self.row;
         let to = |step: i32| horizon + under(eye.y, step.clamp(at, out).max(1));
         let end = to(out);
         if !lines {
