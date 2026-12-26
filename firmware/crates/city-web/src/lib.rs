@@ -667,18 +667,13 @@ impl Page {
             }
         }
         let mut s = Scene::default();
-        for &(area, x, y) in t.signs() {
-            let me = usize::from(area) == t.area();
-            let (face, color) = if me {
-                (Face::Body, 0xFFFF)
-            } else {
-                (Face::Small, 0xE73C)
-            };
-            for (by, color) in [(1, 0), (0, color)] {
+        for (name, x, y, here) in t.signs() {
+            let face = if here { Face::Body } else { Face::Small };
+            for (by, color) in [(1, 0), (0, 0xFFFF)] {
                 s.push(
                     Rect::new(x - 60 + by, y + by, 120, 20),
                     Paint::Text {
-                        text: Label::Str(t.names[usize::from(area)].as_str()),
+                        text: Label::Str(name),
                         face,
                         color,
                         align: Align::Center,
@@ -689,23 +684,14 @@ impl Page {
         }
         let [a, b, c] = t.words.each_ref().map(|l| Label::Str(l.as_str()));
         match t.at() {
-            At::Map | At::Above | At::Artist => {
-                line(&mut s, 264, a, Face::Body, 0xFFFF);
-                line(&mut s, 288, b, Face::Small, 0xC618)
-            }
-            At::Song => {
+            At::Map | At::Above | At::Artist | At::Song | At::Room => {
                 line(&mut s, 256, a, Face::Body, 0xFFFF);
-                line(&mut s, 277, b, Face::Body, 0xC618);
-                line(&mut s, 300, c, Face::Small, 0xAD55)
-            }
-            At::Room => {
-                line(&mut s, 256, a, Face::Body, 0xFFFF);
-                line(&mut s, 279, b, Face::Small, 0xC618);
-                line(&mut s, 300, c, Face::Small, 0xAD55)
+                line(&mut s, 277, b, Face::Body, 0xD6BA);
+                line(&mut s, 300, c, Face::Small, 0xBDF7)
             }
             At::Playing => {
                 line(&mut s, 248, a, Face::Body, 0xFFFF);
-                line(&mut s, 268, b, Face::Body, 0xC618);
+                line(&mut s, 268, b, Face::Body, 0xD6BA);
                 if self.playing {
                     let song = &self.card.songs[usize::from(self.queue[self.at])];
                     let secs = if song.sound > 0 {
@@ -740,7 +726,7 @@ impl Page {
                                     n % 60
                                 ))),
                                 face: Face::Small,
-                                color: 0xC618,
+                                color: 0xD6BA,
                                 align,
                                 overflow: Overflow::Clip,
                             },

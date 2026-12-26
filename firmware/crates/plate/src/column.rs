@@ -888,9 +888,12 @@ impl Run<'_, '_> {
         let ([dx, dz], [x0, z0]) = (d.map(up), from_eye.map(up));
         let ([dx2, dz2], [x2, z2]) = (turned(d).map(up_two), turned(from_eye).map(up_two));
         let last = HEIGHT as usize - 1;
-        // The wind comes in gusts, far larger: they are looked at every
-        // sixteen rows, and push the waves about.
-        let gust = |y: usize| sky.gust(sky.far[y.min(last)].into(), [dx, dz], [x0, z0]);
+        // The wind comes in gusts, eight waves wide: they are looked at every
+        // sixteen rows, and push the waves about. Finer ones would push each
+        // column its own way.
+        let wide = [dx, dz].map(|d| (d as i32 >> 8) as u32);
+        let from_far = [self.eye.x, self.eye.z].map(|v| (v as u32) << (28 - one));
+        let gust = |y: usize| sky.gust(sky.far[y.min(last)].into(), wide, from_far);
         let waves = sky.waves.as_flattened();
         let at = |u: u32, v: u32| i32::from(waves[(u >> 27 | v >> 27 << 5) as usize & 1_023]);
         // How high the water is there, 128 to a shade.

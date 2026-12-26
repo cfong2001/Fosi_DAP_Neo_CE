@@ -142,6 +142,8 @@ pub struct Place {
 const HEARD: usize = 24;
 const BEAMS: usize = 40;
 const BEAMS_SHOWN: usize = 48;
+/// The neighborhoods with their names over them.
+const ROUND: usize = 5;
 /// The rows of the music, each this many milliseconds.
 pub const ROWS: usize = 6;
 const ROW_MS: u32 = 60;
@@ -250,6 +252,10 @@ pub struct Town {
     showing: usize,
     signs: [(u8, i16, i16); AREAS],
     signed: usize,
+    /// Over a city, the neighborhood one is at and the ones the wheel goes
+    /// to next: what they are called, and where.
+    round: [(Line, Spot); ROUND],
+    rounds: usize,
     // The capital: the settings it was drawn by, whether something there still
     // grows, when it last did, and how many of its tiles are still to draw.
     pub(crate) dials: Dials,
@@ -345,6 +351,8 @@ impl Town {
             showing: 0,
             signs: [(0, 0, 0); AREAS],
             signed: 0,
+            round: [(Line::EMPTY, (0, 0)); ROUND],
+            rounds: 0,
             dials: Dials::default(),
             rising: false,
             raised: now,
@@ -787,8 +795,11 @@ impl Town {
                 self.beaming += 1;
             }
         }
-        if self.at == At::Playing {
-            self.go_to(song, area, world);
+        match self.at {
+            At::Playing => self.go_to(song, area, world),
+            // Its words say whether it plays.
+            At::Song => self.show(world),
+            _ => {}
         }
     }
 
@@ -831,23 +842,30 @@ impl Town {
                         n => b.set(format_args!("A {} of {n} song{}", grown(n).0, s(n))),
                     },
                 }
+                let places = |to: usize| (0..to).filter(|&a| there(&self.head, a)).count();
+                let (n, all) = (places(self.area + 1), places(AREAS));
+                c.set(format_args!("{n} of {all}"));
             }
             At::Above => {
-                let (name, n) = (
-                    usize::from(self.quarter.name),
-                    usize::from(self.quarter.count),
-                );
-                match self.area {
-                    GENRE => a.set(format_args!("{}", FAMILIES[name.min(17)])),
-                    ARTIST if name == 0 => a.set(format_args!("0 to 9")),
-                    ARTIST => a.set(format_args!("{}", char::from(64 + name as u8))),
-                    _ if name == 0 => a.set(format_args!("No date")),
-                    _ => {
-                        let month = MONTHS[(name % 16).clamp(1, 12) - 1];
-                        a.set(format_args!("{month} {}", 1980 + name / 16));
-                    }
-                }
+                let n = usize::from(self.quarter.count);
                 b.set(format_args!("{n} song{}", s(n)));
+                let all = usize::from(self.head.quarters[self.area]).max(1);
+                c.set(format_args!("{} of {all}", self.q + 1));
+                self.rounds = all.min(ROUND);
+                for (k, (name, spot)) in self.round.iter_mut().enumerate().take(all) {
+                    // Itself, one on, one back, two on and two back.
+                    let by = k.div_ceil(2);
+                    let q = self.q + if k % 2 == 1 { by } else { all - by };
+                    let quarter = match k {
+                        0 => self.quarter,
+                        _ => {
+                            Quarter::read(world, &self.plan, self.area, q % all).unwrap_or_default()
+                        }
+                    };
+                    call(self.area, quarter.name.into(), name);
+                    *spot = quarter.middle;
+                }
+                *a = self.round[0].0;
             }
             At::Artist => {
                 world.text(self.song, Text::Artist, a);
@@ -859,6 +877,9 @@ impl Town {
                 world.text(self.song, Text::Artist, b);
                 match self.area.checked_sub(CITIES) {
                     Some(_) => c.set(format_args!("{} of {}", self.i + 1, self.listed)),
+                    None if self.playing.is_some_and(|(song, _)| song == self.song) => {
+                        c.set(format_args!("Playing now"));
+                    }
                     None => world.text(self.song, Text::Album, c),
                 }
             }
@@ -876,6 +897,20 @@ impl Town {
         // The caller says what is in a room.
         if a.len == 0 && self.at != At::Room {
             a.set(format_args!("Unknown"));
+        }
+    }
+}
+
+/// What a neighborhood of a city is called.
+fn call(area: usize, name: usize, to: &mut Line) {
+    match area {
+        GENRE => to.set(format_args!("{}", FAMILIES[name.min(17)])),
+        ARTIST if name == 0 => to.set(format_args!("0 to 9")),
+        ARTIST => to.set(format_args!("{}", char::from(64 + name as u8))),
+        _ if name == 0 => to.set(format_args!("No date")),
+        _ => {
+            let month = MONTHS[(name % 16).clamp(1, 12) - 1];
+            to.set(format_args!("{month} {}", 1980 + name / 16));
         }
     }
 }
@@ -1127,7 +1162,29 @@ impl Town {
                 n += 1;
             }
         };
-        self.signed = 0;
+        let mut signed = 0;
+        // Puts a name on what stands at `spot` and goes `deep` further back:
+        // past its end, so that it hides none of it.
+        let mut sign = |a: usize, name: &Line, spot: Spot, deep: i32| {
+            let (x, z) = middle(spot);
+            if let Some((x, y, _)) = self.eye.see((x, 0, z + deep * LOT))
+                && (0..240).contains(&x)
+                && (22..246).contains(&y)
+            {
+                let y = y - 20;
+                // The whole name stays on the screen.
+                let half = 6 + name.as_str().len() as i32 * 9 / 2;
+                let x = x.clamp(half, WIDTH as i32 - half);
+                // One that would lie over another waits.
+                let apart = |&(_, u, v): &(u8, i16, i16)| {
+                    (i32::from(u) - x).abs() >= 84 || (i32::from(v) - y).abs() >= 18
+                };
+                if self.signs[..signed].iter().all(apart) {
+                    self.signs[signed] = (a as u8, x as i16, y as i16);
+                    signed += 1;
+                }
+            }
+        };
         match self.at {
             At::Map => {
                 let here = self.area;
@@ -1139,34 +1196,19 @@ impl Town {
                     }
                     let spot = middle_of(&self.plan, a);
                     beam(spot, if k == 0 { 230 } else { 70 });
-                    let (x, z) = middle(spot);
                     let deep = if a < CITIES { self.plan.city / 2 } else { 12 };
-                    if let Some((x, y, _)) = self.eye.see((x, 0, z + deep * LOT))
-                        && (0..240).contains(&x)
-                        && (14..240).contains(&y)
-                    {
-                        // The whole name stays on the screen.
-                        let half = 6 + self.names[a].as_str().len() as i32 * 9 / 2;
-                        let x = x.clamp(half, WIDTH as i32 - half);
-                        // One that would lie over another waits.
-                        let mut n = self.signed;
-                        self.signs[n] = (a as u8, x as i16, y as i16);
-                        self.signed += 1;
-                        while n > 0 {
-                            n -= 1;
-                            let (_, u, v) = self.signs[n];
-                            if (i32::from(u) - x).abs() < 84 && (i32::from(v) - y).abs() < 18 {
-                                self.signed -= 1;
-                                break;
-                            }
-                        }
-                    }
+                    sign(a, &self.names[a], spot, deep);
+                }
+            }
+            At::Above => {
+                for (k, (name, spot)) in self.round[..self.rounds].iter().enumerate() {
+                    sign(k, name, *spot, 0);
                 }
             }
             At::Artist | At::Song if self.area < CITIES => {
                 for (i, &spot) in (self.run.0..self.run.1).zip(&self.homes) {
                     let on = self.at == At::Artist || i == self.i;
-                    beam(spot, if on { 200 } else { 50 });
+                    beam(spot, if on { 201 } else { 51 });
                 }
             }
             At::Room => {
@@ -1174,14 +1216,14 @@ impl Town {
                     beam(spot, 200);
                 }
             }
-            At::Song | At::Above | At::Artist => {}
+            At::Song | At::Artist => {}
             At::Playing => {
                 for &(spot, strong) in &self.beams[..self.beaming] {
                     beam(spot, strong);
                 }
             }
         }
-        self.showing = n;
+        (self.showing, self.signed) = (n, signed);
     }
 
     /// What there is to draw: the city, the eye over it, and its lights.
@@ -1241,10 +1283,18 @@ impl Town {
         plate.trail(scale, &self.eye.scaled(scale), &self.heard[..self.hearing]);
     }
 
-    /// The places' names on the map: each area's, with the column and the
-    /// row it goes over; the one it is at first.
-    pub fn signs(&self) -> &[(u8, i16, i16)] {
-        &self.signs[..self.signed]
+    /// The names of the places on the map or the neighborhoods of a city, each
+    /// with its middle's column and its row, and whether one is at it.
+    pub fn signs(&self) -> impl Iterator<Item = (&str, i16, i16, bool)> {
+        self.signs[..self.signed].iter().map(|&(a, x, y)| {
+            let a = usize::from(a);
+            let (name, here) = if self.at == At::Map {
+                (&self.names[a], a == self.area)
+            } else {
+                (&self.round[a.min(ROUND - 1)].0, a == 0)
+            };
+            (name.as_str(), x, y, here)
+        })
     }
 
     /// Whether anything still has to be read.
@@ -1721,10 +1771,12 @@ mod tests {
                 let levels = t.playing.is_some().then_some(&levels);
                 t.frame(&Now { now, levels }, &mut w, &mut lots, &mut buffer);
                 // No name lies over another, and the one here has its own.
-                for (i, a) in t.signs().iter().enumerate() {
-                    let apart =
-                        |b: &(u8, i16, i16)| (a.1 - b.1).abs() >= 84 || (a.2 - b.2).abs() >= 18;
-                    assert!(t.signs()[..i].iter().all(apart), "{:?}", t.signs());
+                let signs: Vec<_> = t.signs().collect();
+                for (i, a) in signs.iter().enumerate() {
+                    let apart = |b: &(&str, i16, i16, bool)| {
+                        (a.1 - b.1).abs() >= 84 || (a.2 - b.2).abs() >= 18
+                    };
+                    assert!(signs[..i].iter().all(apart), "{signs:?}");
                 }
                 t.trail(&mut plate);
                 if t.rises() {

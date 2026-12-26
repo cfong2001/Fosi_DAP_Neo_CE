@@ -31,6 +31,9 @@ SECONDS = 2
 ENOUGH = 40
 FRAME_MS, START_MS = 45, 90
 START = 150                         # ms from a change of song that count as its start
+ASK = 0x0102_0300                    # neo_plate::hand::Ask: its entry first
+ASK_STACK = ASK + 11 * 4             # and the top of the stack core 1 draws on
+STACK, PAINT = 2048, 512             # its bytes, and how many of the lowest are watched
 TOLD_DONE = 0x0102_1060 + 6 * 4      # neo_plate::hand::Told::done
 NOISE = ['-f', 'lavfi', '-i', f'anoisesrc=r=44100:d={SECONDS}:c=pink:a=0.3:s=7', '-ac', '2']
 #          8.3 name       program   how ffmpeg makes it, or a vector
@@ -70,7 +73,7 @@ def song(how):
 
 
 def main():
-    started = time.monotonic()
+    started, painted, deep = time.monotonic(), 0, 0
     songs = [s for s in SONGS if s[1] in (sys.argv[1:] or [s[1]])]
     names = [name for _, name, _ in songs]
     first = songs[0][0]
@@ -94,15 +97,25 @@ def main():
             name = 'he-aac'
         got = seen[name]
         if name != last:
-            last, since = name, p.board.ms
+            last, since, painted = name, p.board.ms, 0
         got[3 if p.board.ms - since < START else 0] += p.frames()
         # Tiles core 1 has done of the frame under way.
         got[1] = max(got[1], struct.unpack('<I', p.board.highram.read(TOLD_DONE, 4))[0])
         got[2] += p.underruns() - under
+        # How much of its stack the drawing leaves as it was.
+        [entry], [top] = (struct.unpack('<I', p.board.highram.read(at, 4)) for at in (ASK, ASK_STACK))
+        if entry and painted:
+            left = p.board.highram.read(top - STACK, PAINT)
+            deep = max(deep, STACK - PAINT + len(left.lstrip(b'\xa5')))
+        elif entry:
+            p.board.highram.write(top - STACK, b'\xa5' * PAINT)
+        painted = entry
     for name, (ms, tiles, under, starts) in seen.items():
         print(f'  {name:<7} {len(ms):>3} frames, {sum(ms) / len(ms):.1f} ms each, longest {max(ms):.1f}, '
               f'{max(starts, default=0):.1f} at a start; core 1 '
               f'drew up to {tiles} of {tc.STRIPS} tiles; {under} underruns', flush=True)
+    print(f'  the drawing takes {deep} bytes of its stack of {STACK} at most')
+    assert deep < STACK - 256, 'the stack core 1 draws on is short'
     for name, (ms, tiles, under, starts) in seen.items():
         assert under == 0, f'{name}: {under} underruns'
         assert (tiles > 0) == (name in HELPED), f'{name}: core 1 drew {tiles} tiles'

@@ -316,6 +316,9 @@ class Highram:
     def read(self, address, length):
         return self.buffer.raw[address - HIGHRAM[0]:address - HIGHRAM[0] + length]
 
+    def write(self, address, data):
+        ctypes.memmove(self.at(address - HIGHRAM[0]), data, len(data))
+
 
 class Mailbox:
     """Unit 0, channel 0 in each direction. The receiver clears a status

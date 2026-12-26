@@ -476,7 +476,8 @@ pub struct Shine<'a> {
     /// a lot further to both sides, and each moment runs on down the streets,
     /// four lots at a time.
     pub wave: &'a [[u8; BANDS]],
-    /// Buildings with a beam of light over them, and how strong it is.
+    /// Buildings with a beam of light over them, and how strong it is. One
+    /// of an odd strength is white: what one chooses from, not what plays.
     pub beams: &'a [(Spot, u8)],
     /// The roads' lights, in eighths of a lot.
     pub run: u32,
@@ -747,7 +748,7 @@ impl Plate {
                 wide: (size / 6 + 1).min(11) as i16,
                 color: pack(mix(
                     [0; 3],
-                    mix(hue, [255; 3], 60),
+                    mix(hue, [255; 3], if strong & 1 == 0 { 60 } else { 220 }),
                     (i32::from(strong) * left(size)) >> 8,
                 )),
             };

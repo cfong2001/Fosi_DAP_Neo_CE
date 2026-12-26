@@ -635,16 +635,14 @@ fn go<'a>(
     scene: &mut Scene<'a>,
     state: &AppState<'a>,
 ) -> u8 {
-    let (before, here) = parts();
-    let (lots, plate) = before.split_at_mut(PLATE_AT);
-    // SAFETY: called in `Stage::Town` alone; LOTS lots and a `Plate` of any
+    let (lots, here) = parts();
+    // SAFETY: called in `Stage::Town` alone; LOTS lots of any
     // value, and WORK as bytes: no cover decodes while the city has COVER, and
     // the last frame's strips have gone.
-    let (what, lots, plate, buffer) = unsafe {
+    let (what, lots, buffer) = unsafe {
         (
             here.what.assume_init_mut(),
             core::slice::from_raw_parts_mut(lots.as_mut_ptr().cast::<Lot>(), LOTS),
-            &mut *plate.as_mut_ptr().cast::<Plate>(),
             core::slice::from_raw_parts_mut((*WORK.0.get()).as_mut_ptr().cast::<u8>(), 512 * READS),
         )
     };
@@ -655,7 +653,6 @@ fn go<'a>(
         }
         town.frame(&Now { now, levels }, &mut lib, lots, buffer);
         words(scene, town, state);
-        town.trail(plate);
         return if town.rises() { RISES } else { 0 };
     }
     0
@@ -731,13 +728,20 @@ fn shuffle(seed: u32) -> Option<usize> {
 }
 
 struct LightTable {
+    #[cfg(feature = "meter")]
+    meter: fn(&mut Scene<'_>),
     start: fn(),
     wait: fn(&mut Scene<'_>, bool),
 }
 
 crate::overlay! {
     /// The colours of a frame, its sky, and what hangs in it.
-    static LIGHT: LightTable = "light", LightTable { start: light, wait };
+    static LIGHT: LightTable = "light", LightTable {
+        #[cfg(feature = "meter")]
+        meter: meter::show,
+        start: light,
+        wait,
+    };
 }
 
 /// The screen while there is no town yet: how far its build is, if it is
@@ -763,6 +767,8 @@ fn wait(scene: &mut Scene<'_>, ready: bool) {
 
 /// Has the plate ready for the frame that follows.
 fn light() {
+    #[cfg(feature = "meter")]
+    meter::mark(1);
     let (before, here) = parts();
     let (lots, plate) = before.split_at_mut(PLATE_AT);
     // SAFETY: called in `Stage::Town` alone; LOTS lots, a `Plate` and, behind the
@@ -780,6 +786,7 @@ fn light() {
         let mut seen = town.scene(lots);
         seen.1 = seen.1.back(mist(here.landed));
         plate.roll(&seen.2, swell);
+        town.trail(plate);
         plate.start(&seen.0, &seen.1, &seen.2);
     }
     // What a frame takes turns with, then what some of them need.
@@ -1244,28 +1251,22 @@ fn line<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color: u
 
 /// Greys of the words.
 const BRIGHT: u16 = 0xFFFF;
-const SOFT: u16 = 0xAD55;
-const FAINT: u16 = 0x8410;
+const SOFT: u16 = 0xD6BA;
+const FAINT: u16 = 0xBDF7;
 
 /// What stands over the city: the places' names on the map, where one is,
 /// and of the song playing how far it is. No string of its own, which would
 /// leave with the overlay.
 #[inline(never)]
 fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>) {
-    for &(area, x, y) in town.signs() {
-        let area = usize::from(area);
-        let at = town.area() == area;
-        let (face, color) = if at {
-            (Face::Body, BRIGHT)
-        } else {
-            (Face::Small, BRIGHT)
-        };
+    for (name, x, y, here) in town.signs() {
+        let face = if here { Face::Body } else { Face::Small };
         // Its shadow first: the land under it is bright.
-        for (by, color) in [(1, 0), (0, color)] {
+        for (by, color) in [(1, 0), (0, BRIGHT)] {
             scene.push(
                 Rect::new(x - 60 + by, y + by, 120, 20),
                 Paint::Text {
-                    text: Label::Str(town.names[area].as_str()),
+                    text: Label::Str(name),
                     face,
                     color,
                     align: Align::Center,
@@ -1277,18 +1278,9 @@ fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>) {
     let [a, b, c] = &town.words;
     let [a, b, c] = [a, b, c].map(|l| Label::Str(l.as_str()));
     match town.at() {
-        At::Map | At::Above | At::Artist => {
-            line(scene, 264, a, Face::Body, BRIGHT);
-            line(scene, 288, b, Face::Small, SOFT);
-        }
-        At::Song => {
+        At::Map | At::Above | At::Artist | At::Song | At::Room => {
             line(scene, 256, a, Face::Body, BRIGHT);
             line(scene, 277, b, Face::Body, SOFT);
-            line(scene, 300, c, Face::Small, FAINT);
-        }
-        At::Room => {
-            line(scene, 256, a, Face::Body, BRIGHT);
-            line(scene, 279, b, Face::Small, SOFT);
             line(scene, 300, c, Face::Small, FAINT);
         }
         At::Playing => {
@@ -1501,6 +1493,104 @@ pub fn tell(state: &AppState) {
     town.words[1].put(value.as_str());
 }
 
+/// What the frames take, for the first runs on a player: the emulated one's
+/// times are estimates.
+#[cfg(feature = "meter")]
+mod meter {
+    use super::*;
+    use neo_hal_regs::{Bus, syst};
+
+    /// When this frame began, had its eye moved, had its light, and was drawn.
+    static AT: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+    /// The sums of FRAMES of them, and what is on the screen: a frame, its
+    /// eye, its light and its tiles in us, core 1's tiles, the longest frame.
+    static SUM: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+    static SHOWN: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    const FRAMES: u32 = 32;
+
+    /// Notes the moment, in ticks of the timer that counts the milliseconds.
+    #[inline(never)]
+    pub fn mark(n: usize) {
+        // SAFETY: the board is there since boot, and this drops the handle.
+        let mut bus = unsafe { Board::shared() };
+        let all = bus.read(syst::RVR) + 1;
+        let now = crate::board::now_ms().wrapping_add(1).wrapping_mul(all);
+        AT[n].store(now.wrapping_sub(bus.read(syst::CVR)), Ordering::Relaxed);
+    }
+
+    /// Two lines of the last FRAMES. A frame's times are known in the next.
+    pub fn show(scene: &mut Scene<'_>) {
+        static LAST: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+        let get = |a: &AtomicU32| a.load(Ordering::Relaxed);
+        let [began, eye] = [0, 1].map(|n| get(&AT[n]));
+        let [was, was_eye, was_light] = [0, 1, 2].map(|n| get(&LAST[n]));
+        let frame = began.wrapping_sub(was);
+        let now = [
+            frame,
+            was_eye,
+            was_light,
+            get(&AT[3])
+                .wrapping_sub(was)
+                .wrapping_sub(was_eye + was_light),
+            crate::hand::drew(),
+        ];
+        // SAFETY: as in `mark`.
+        let us = unsafe { Board::shared() }.read(syst::RVR) / 1_000 + 1;
+        // Away from the city for a while: that was no frame.
+        if frame / us < 500_000 {
+            for (sum, v) in SUM.iter().zip(now) {
+                sum.fetch_add(v, Ordering::Relaxed);
+            }
+            SUM[5].fetch_max(frame, Ordering::Relaxed);
+            if COUNT.fetch_add(1, Ordering::Relaxed) + 1 >= FRAMES {
+                COUNT.store(0, Ordering::Relaxed);
+                for (n, (sum, shown)) in SUM.iter().zip(&SHOWN).enumerate() {
+                    let v = sum.swap(0, Ordering::Relaxed);
+                    let v = match n {
+                        4 => v / FRAMES,
+                        5 => v / us,
+                        _ => v / FRAMES / us,
+                    };
+                    shown.store(v, Ordering::Relaxed);
+                }
+            }
+        }
+        mark(2);
+        LAST[0].store(began, Ordering::Relaxed);
+        LAST[1].store(eye.wrapping_sub(began), Ordering::Relaxed);
+        LAST[2].store(get(&AT[2]).wrapping_sub(eye), Ordering::Relaxed);
+        let ten = |n: usize| get(&SHOWN[n]) / 100;
+        let part = |n: usize| (ten(n) / 10, ten(n) % 10);
+        let [a, b, c, d, e] = [part(0), part(5), part(1), part(2), part(3)];
+        let status = if neo_hal::panel::deaf() { "deaf" } else { "ok" };
+        scene.push(Rect::new(0, 0, 240, 40), Paint::Fill(0x0841));
+        for (y, text) in [
+            (
+                2,
+                format_args!("{}.{} ms, most {}.{}, panel {status}", a.0, a.1, b.0, b.1),
+            ),
+            (
+                20,
+                format_args!(
+                    "eye {}.{} light {}.{} tiles {}.{} core 1 {}",
+                    c.0,
+                    c.1,
+                    d.0,
+                    d.1,
+                    e.0,
+                    e.1,
+                    get(&SHOWN[4])
+                ),
+            ),
+        ]
+        .map(|(y, t)| (y, Label::Buf(Buf::format(t))))
+        {
+            centred(scene, y, text, Face::Small, 0xFFFF);
+        }
+    }
+}
+
 /// A frame of the city, if one is due while it is built. False when its
 /// overlay did not load.
 #[inline(always)]
@@ -1529,6 +1619,8 @@ pub fn paint<'a>(
         Stage::Land | Stage::Streets | Stage::Build | Stage::Enter | Stage::Town
     );
     if city.stage == Stage::Town {
+        #[cfg(feature = "meter")]
+        meter::mark(0);
         // It asks once a frame at most.
         loop {
             match TOWN.call(|t| (t.go)(now, heard.then_some(levels), scene, state)) {
@@ -1541,10 +1633,14 @@ pub fn paint<'a>(
             }
         }
         LIGHT.call(|t| (t.start)());
+        #[cfg(feature = "meter")]
+        LIGHT.call(|t| (t.meter)(scene));
     } else {
         LIGHT.call(|t| (t.wait)(scene, ready));
     }
     let drawn = CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready));
+    #[cfg(feature = "meter")]
+    meter::mark(3);
     #[cfg(neo_hand)]
     if drawn == Some(true) {
         HAND.call(|t| (t.place)());
