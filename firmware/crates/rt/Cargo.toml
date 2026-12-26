@@ -1,0 +1,8 @@
+[package]
+name = "neo-rt"
+description = "Module 0's interrupt plumbing: priorities, the locks that order the thread and the handlers, and single-producer queues"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true

@@ -1,0 +1,12 @@
+--- a/libfaad/ps_dec.c
++++ b/libfaad/ps_dec.c
+@@ -1559,6 +1559,9 @@
+                     cosb = cos_betas_normal[abs_iid][ps->icc_index[env][bk]];
+                     sinb = sin_betas_normal[abs_iid][ps->icc_index[env][bk]];
+                 }
++                /* beta has the sign of the IID; the tables hold |beta| */
++                if (ps->iid_index[env][bk] < 0)
++                    sinb = -sinb;
+ 
+                 ab1 = MUL_C(cosb, cosa);
+                 ab2 = MUL_C(sinb, sina);

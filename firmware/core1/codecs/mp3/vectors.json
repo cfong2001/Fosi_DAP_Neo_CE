@@ -1,0 +1,57 @@
+{
+ "about": "MP3 vectors for harness/gen_vectors.py and scenarios for harness/check.py; codecs/mp3/gen_vectors.py makes them. Each base is an aevalsrc signal encoded by ffmpeg's libmp3lame or mp2 encoder with its 'args' (Layer I is built by gen_vectors.py, its expr giving only the channel count). Every reference is ffmpeg's float decoder (mp1float, mp2float, mp3float) at 24 bits; ffmpeg trims LAME delay and padding, so references hold exactly 'frames' frames and the decoder must match that count. min_snr_db is the reference's RMS level in dBFS plus 114 dB, rounded down: the decoder's RMS error against ffmpeg must stay below -114 dBFS (2^-19 of full scale), which a 24-bit fixed-point decoder meets and a 16-bit one does not (README.md). Silence must decode exactly. Edits: free format (every bitrate index set to 0; ffmpeg cannot decode it, so the reference is the base's), truncation mid-frame and inside a header, ID3v2 + APEv2 + ID3v1 tags, the Info frame removed, and the Info frame replaced by a VBRI header. l3_reservoir_44k1_js reaches main_data_begin 511, the MPEG-1 limit. The I/O error fails every read at byte 10000 of l3_cbr128_44k1_js: 22 audio frames end before it, so 22 * 1152 - (576 + 529) = 24239 frames play.",
+ "base": [
+  {"name": "l3_cbr128_44k1_js", "expr": "0.3*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t+1)+0.1*sin(2*PI*5000*t)+0.03*(2*random(0)-1)|0.25*sin(2*PI*554*t)+0.2*sin(2*PI*2217*t)+0.08*sin(2*PI*7040*t+2)+0.03*(2*random(1)-1)", "rate": 44100, "frames": 44100, "codec": "libmp3lame", "args": ["-b:a", "128k"], "format": "mp3", "bits": 24, "min_snr_db": 101},
+  {"name": "l3_cbr320_44k1_st", "expr": "0.7*sin(2*PI*(100*t+4000*t*t))|0.7*cos(2*PI*(100*t+4000*t*t))", "rate": 44100, "frames": 44100, "codec": "libmp3lame", "args": ["-b:a", "320k", "-joint_stereo", "0"], "format": "mp3", "bits": 24, "min_snr_db": 107},
+  {"name": "l3_vbr_v2_48k_js", "expr": "0.3*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t+1)+0.1*sin(2*PI*5000*t)+0.03*(2*random(0)-1)|0.25*sin(2*PI*554*t)+0.2*sin(2*PI*2217*t)+0.08*sin(2*PI*7040*t+2)+0.03*(2*random(1)-1)", "rate": 48000, "frames": 48000, "codec": "libmp3lame", "args": ["-q:a", "2"], "format": "mp3", "bits": 24, "min_snr_db": 101},
+  {"name": "l3_vbr_v6_32k_1ch", "expr": "0.3*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t+1)+0.1*sin(2*PI*5000*t)+0.03*(2*random(0)-1)", "rate": 32000, "frames": 24000, "codec": "libmp3lame", "args": ["-q:a", "6"], "format": "mp3", "bits": 24, "min_snr_db": 102},
+  {"name": "l3_cbr64_24k_js", "expr": "0.3*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t+1)+0.1*sin(2*PI*5000*t)+0.03*(2*random(0)-1)|0.25*sin(2*PI*554*t)+0.2*sin(2*PI*2217*t)+0.08*sin(2*PI*7040*t+2)+0.03*(2*random(1)-1)", "rate": 24000, "frames": 24000, "codec": "libmp3lame", "args": ["-b:a", "64k"], "format": "mp3", "bits": 24, "min_snr_db": 101},
+  {"name": "l3_vbr_v4_22k05_1ch", "expr": "0.3*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t+1)+0.1*sin(2*PI*5000*t)+0.03*(2*random(0)-1)", "rate": 22050, "frames": 22050, "codec": "libmp3lame", "args": ["-q:a", "4"], "format": "mp3", "bits": 24, "min_snr_db": 102},
+  {"name": "l3_cbr32_16k_1ch", "expr": "0.3*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t+1)+0.1*sin(2*PI*5000*t)+0.03*(2*random(0)-1)", "rate": 16000, "frames": 16000, "codec": "libmp3lame", "args": ["-b:a", "32k"], "format": "mp3", "bits": 24, "min_snr_db": 102},
+  {"name": "l3_cbr24_12k_js", "expr": "0.3*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t+1)+0.1*sin(2*PI*5000*t)+0.03*(2*random(0)-1)|0.25*sin(2*PI*554*t)+0.2*sin(2*PI*2217*t)+0.08*sin(2*PI*7040*t+2)+0.03*(2*random(1)-1)", "rate": 12000, "frames": 12000, "codec": "libmp3lame", "args": ["-b:a", "24k"], "format": "mp3", "bits": 24, "min_snr_db": 101},
+  {"name": "l3_cbr16_11k025_1ch", "expr": "0.3*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t+1)+0.1*sin(2*PI*5000*t)+0.03*(2*random(0)-1)", "rate": 11025, "frames": 11025, "codec": "libmp3lame", "args": ["-b:a", "16k"], "format": "mp3", "bits": 24, "min_snr_db": 101},
+  {"name": "l3_cbr8_8k_1ch", "expr": "0.3*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t+1)+0.1*sin(2*PI*5000*t)+0.03*(2*random(0)-1)", "rate": 8000, "frames": 8000, "codec": "libmp3lame", "args": ["-b:a", "8k"], "format": "mp3", "bits": 24, "min_snr_db": 102},
+  {"name": "l3_reservoir_44k1_js", "expr": "if(lt(mod(t,0.25),0.02),0.8*(2*random(0)-1),0.05*sin(2*PI*300*t))|if(lt(mod(t+0.1,0.25),0.02),0.8*(2*random(1)-1),0.05*sin(2*PI*450*t))", "rate": 44100, "frames": 44100, "codec": "libmp3lame", "args": ["-b:a", "128k"], "format": "mp3", "bits": 24, "min_snr_db": 95},
+  {"name": "l3_silence_44k1", "expr": "0|0", "rate": 44100, "frames": 22050, "codec": "libmp3lame", "args": ["-b:a", "128k"], "format": "mp3", "bits": 24},
+  {"name": "l3_fullscale_44k1", "expr": "if(gt(sin(2*PI*441*t),0),1,-1)|0.999*sin(2*PI*1000*t)", "rate": 44100, "frames": 22050, "codec": "libmp3lame", "args": ["-b:a", "192k"], "format": "mp3", "bits": 24, "min_snr_db": 112},
+  {"name": "l3_short_44k1", "expr": "0.3*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t+1)+0.1*sin(2*PI*5000*t)+0.03*(2*random(0)-1)|0.25*sin(2*PI*554*t)+0.2*sin(2*PI*2217*t)+0.08*sin(2*PI*7040*t+2)+0.03*(2*random(1)-1)", "rate": 44100, "frames": 1000, "codec": "libmp3lame", "args": ["-b:a", "128k"], "format": "mp3", "bits": 24, "min_snr_db": 101},
+  {"name": "l3_gap_1", "expr": "0.4*sin(2*PI*440*(n+0)/48000)+0.2*sin(2*PI*3000*(n+0)/48000)|0.4*sin(2*PI*660*(n+0)/48000)+0.1*sin(2*PI*9000*(n+0)/48000)", "rate": 48000, "frames": 20000, "codec": "libmp3lame", "args": ["-b:a", "160k"], "format": "mp3", "bits": 24, "min_snr_db": 103},
+  {"name": "l3_gap_2", "expr": "0.4*sin(2*PI*440*(n+20000)/48000)+0.2*sin(2*PI*3000*(n+20000)/48000)|0.4*sin(2*PI*660*(n+20000)/48000)+0.1*sin(2*PI*9000*(n+20000)/48000)", "rate": 48000, "frames": 20000, "codec": "libmp3lame", "args": ["-b:a", "160k"], "format": "mp3", "bits": 24, "min_snr_db": 103},
+  {"name": "l3_gap_3", "expr": "0.4*sin(2*PI*440*(n+40000)/48000)+0.2*sin(2*PI*3000*(n+40000)/48000)|0.4*sin(2*PI*660*(n+40000)/48000)+0.1*sin(2*PI*9000*(n+40000)/48000)", "rate": 48000, "frames": 20000, "codec": "libmp3lame", "args": ["-b:a", "160k"], "format": "mp3", "bits": 24, "min_snr_db": 103},
+  {"name": "l2_192k_48k_st", "expr": "0.3*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t+1)+0.1*sin(2*PI*5000*t)+0.03*(2*random(0)-1)|0.25*sin(2*PI*554*t)+0.2*sin(2*PI*2217*t)+0.08*sin(2*PI*7040*t+2)+0.03*(2*random(1)-1)", "rate": 48000, "frames": 46080, "codec": "mp2", "args": ["-b:a", "192k"], "format": "mp2", "bits": 24, "min_snr_db": 101},
+  {"name": "l2_64k_22k05_1ch", "expr": "0.3*sin(2*PI*440*t)+0.2*sin(2*PI*1320*t+1)+0.1*sin(2*PI*5000*t)+0.03*(2*random(0)-1)", "rate": 22050, "frames": 11520, "codec": "mp2", "args": ["-b:a", "64k"], "format": "mp2", "bits": 24, "min_snr_db": 102},
+  {"name": "l1_256k_48k_st", "expr": "0|0", "rate": 48000, "frames": 48000, "codec": "layer1", "format": "mp3", "bits": 24, "min_snr_db": 104}
+ ],
+ "edits": [
+  {"name": "l3_freeformat", "base": "l3_cbr320_44k1_st", "edit": "freeformat", "format": "mp3", "min_snr_db": 107},
+  {"name": "l3_truncated_mid", "base": "l3_cbr128_44k1_js", "edit": "truncate", "format": "mp3", "min_snr_db": 101, "frame": -4, "keep": 200},
+  {"name": "l3_truncated_header", "base": "l3_vbr_v2_48k_js", "edit": "truncate", "format": "mp3", "min_snr_db": 101, "frame": -3, "keep": 2},
+  {"name": "l3_tags", "base": "l3_cbr64_24k_js", "edit": "tags", "format": "mp3", "min_snr_db": 101},
+  {"name": "l3_no_xing", "base": "l3_vbr_v4_22k05_1ch", "edit": "no_xing", "format": "mp3", "min_snr_db": 102},
+  {"name": "l3_vbri", "base": "l3_cbr32_16k_1ch", "edit": "vbri", "format": "mp3", "min_snr_db": 101}
+ ],
+ "invalid": [
+  {"name": "bad_mp3_empty", "edit": "empty", "format": "mp3", "open": "FORMAT"},
+  {"name": "bad_mp3_noise", "edit": "noise", "format": "mp3", "open": "FORMAT"},
+  {"name": "bad_mp3_id3_only", "edit": "id3_only", "format": "mp3", "open": "FORMAT"},
+  {"name": "bad_mp3_wav", "edit": "wav", "expr": "0.5*sin(2*PI*440*t)", "rate": 44100, "codec": "pcm_s16le", "frames": 4410, "format": "wav", "open": "FORMAT"}
+ ],
+ "seeks": [
+  {"vector": "l3_cbr128_44k1_js", "at": 1000, "to": 30000},
+  {"vector": "l3_vbr_v2_48k_js", "at": 30000, "to": 100},
+  {"vector": "l3_reservoir_44k1_js", "at": 5000, "to": 20000},
+  {"vector": "l3_reservoir_44k1_js", "at": 20000, "to": 44099},
+  {"vector": "l3_cbr8_8k_1ch", "at": 4000, "to": 8000},
+  {"vector": "l3_freeformat", "at": 10000, "to": 40000},
+  {"vector": "l3_no_xing", "at": 15000, "to": 0},
+  {"vector": "l2_192k_48k_st", "at": 1000, "to": 40000},
+  {"vector": "l1_256k_48k_st", "at": 30000, "to": 385}
+ ],
+ "gapless": [
+  {"name": "gapless_mp3_chain", "vectors": ["l3_gap_1", "l3_gap_2", "l3_gap_3"]},
+  {"name": "gapless_mp3_mixed", "vectors": ["l3_short_44k1", "bad_mp3_empty", "l3_cbr8_8k_1ch", "l2_64k_22k05_1ch", "l3_freeformat"]}
+ ],
+ "io_errors": [
+  {"name": "io_error_mp3", "vector": "l3_cbr128_44k1_js", "at": 10000, "frames": 24239}
+ ]
+}

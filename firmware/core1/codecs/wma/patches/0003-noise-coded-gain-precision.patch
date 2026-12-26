@@ -1,0 +1,35 @@
+--- a/libwma/wmadeci.c
++++ b/libwma/wmadeci.c
+@@ -1130,7 +1130,8 @@
+             fixed32 *coefs, atemp;
+             fixed64 mult;
+             fixed64 mult1;
+-            fixed32 noise, temp1, temp2, mult2;
++            fixed32 noise, temp1, temp2, mult2, mult_m;
++            int mult_shift;
+             int i, j, n, n1, last_high_band, esize;
+             uint64_t exp_power[HIGH_BAND_MAX_SIZE];
+ 
+@@ -1161,6 +1162,12 @@
+                 mult = fixdiv64(pow_table[total_gain+20],Fixed32To64(s->max_exponent[ch]));
+                 mult = mult* mdct_norm;
+                 mult1 = mult;
++                /* mult with 31 significant bits: mult >> 18 alone keeps as
++                   few as 6, and the coded values lost up to 3% of their gain */
++                mult_shift = 0;
++                while ((mult >> mult_shift) > 0x7fffffff)
++                    mult_shift++;
++                mult_m = (fixed32)(mult >> mult_shift);
+ 
+                 /* very low freqs : noise */
+                 for(i = 0;i < s->coefs_start; ++i)
+@@ -1240,7 +1247,8 @@
+ 
+                            /*don't forget to renormalize the noise*/
+                            temp1 = (((int32_t)*coefs1++)<<16) + (noise>>4);
+-                           temp2 = fixmul32(exponents[i<<bsize>>esize], mult>>18);
++                           temp2 = (fixed32)(((int64_t)exponents[i<<bsize>>esize] * mult_m)
++                                             >> (16 + 18 - mult_shift));
+                            *coefs++ = fixmul32(temp1, temp2);
+                         }
+                         exponents += n<<bsize>>esize;

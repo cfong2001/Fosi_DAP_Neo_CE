@@ -1,0 +1,25 @@
+# libopus 1.6.1, the decoder half only: src/opus_decoder.c, opus.c and
+# extensions.c, the CELT and SILK sources the decoder links, their headers,
+# and include/opus.h, opus_custom.h, opus_defines.h, opus_types.h. The
+# encoder, the float and DNN code (DRED, OSCE, deep PLC), QEXT and the
+# x86, NEON and MIPS sources are left out. codec.mk builds it fixed-point
+# (FIXED_POINT, ENABLE_RES24, DISABLE_FLOAT_API).
+#
+# Patch 0001 lets the build set OPUS_FAST_INT64, which arch.h otherwise
+# derives from the host: on x86-64 it selects exact 64-bit multiplies and on
+# 32-bit ARM their 16x16 approximations, and the two give different PCM.
+# codec.mk sets it to 1 on both, so the Unicorn run matches the host run
+# byte for byte; Cortex-M3 has SMULL for those multiplies.
+#
+# Accuracy: ffmpeg's libopus decoder (float libopus) is the reference, see
+# vectors.json. SILK-only packets decode bit-exact, hybrid at about 84 dB,
+# CELT at 72 to 77 dB: libopus does not define fixed and float CELT to agree
+# below that. Each min_snr_db sits 2 to 3 dB under the SNR it measures,
+# seeks and the gapless scenario included.
+name: libopus
+url: https://github.com/xiph/opus.git
+commit: 22244de5a79bd1d6d623c32e72bf1954b56235be
+sha256: a462cad172092e2c864a3b3776b76e61696fd26f017781aa508ae5c5ee0e6a72
+licence: BSD-3-Clause
+licence_file: COPYING
+patches: 0001-celt-arch-let-the-build-set-OPUS_FAST_INT64.patch

@@ -1,0 +1,15 @@
+--- a/libfaad/specrec.c
++++ b/libfaad/specrec.c
+@@ -940,7 +940,11 @@
+ #if ( (defined(DRM) && defined(DRM_PS)) )
+     output_channels = 2;
+ #elif defined(PS_DEC)
+-    if (hDecoder->ps_used[hDecoder->fr_ch_ele])
++    /* PS can turn up in any frame of a channel with SBR: take both output
++       channels from the first one, as ffmpeg does, unless the config rules
++       PS out. Turning to two channels later would allocate them again. */
++    if (hDecoder->ps_used[hDecoder->fr_ch_ele] ||
++        (hDecoder->sbr_present_flag == 1 && hDecoder->ps_present_flag != 0))
+         output_channels = 2;
+     else
+         output_channels = 1;

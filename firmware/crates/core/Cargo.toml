@@ -1,0 +1,8 @@
+[package]
+name = "neo-core"
+description = "Pure, host-testable logic for the Fosi DAP Neo firmware"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true

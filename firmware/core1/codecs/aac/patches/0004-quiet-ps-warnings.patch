@@ -1,0 +1,14 @@
+--- a/libfaad/ps_dec.c
++++ b/libfaad/ps_dec.c
+@@ -37,6 +37,11 @@
+ #include "ps_dec.h"
+ #include "ps_tables.h"
+ 
++/* Core 1 has no stderr: the warnings about out-of-range indices go. */
++#ifdef FAAD_QUIET
++#define fprintf(...) ((void)0)
++#endif
++
+ /* constants */
+ #define NEGATE_IPD_MASK            (0x1000)
+ #define DECAY_SLOPE                FRAC_CONST(0.05)

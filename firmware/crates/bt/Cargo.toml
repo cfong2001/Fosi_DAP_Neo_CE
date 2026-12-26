@@ -1,0 +1,8 @@
+[package]
+name = "neo-bt"
+description = "The Bluetooth module's serial protocol and link state, as stock DP3_V137 drives it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true

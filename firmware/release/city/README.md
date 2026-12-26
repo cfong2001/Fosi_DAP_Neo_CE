@@ -1,0 +1,61 @@
+# The city, a choice of interface
+
+> **This image has not run on a player yet.** Flash it only on a unit whose recovery you have already proven, as [Testing it on a player](../../README.md#testing-it-on-a-player) says.
+
+This is the same firmware as `../neo.img` with Music as a map of a country. You choose it when you flash.
+
+![The map, a city by genre, a song's building, the capital, and the building of Focus mode](../../crates/ui-sim/review/city.png)
+
+- **The map** holds three cities, and each has all your songs. In one they stand by genre, in one by artist, and in one by the month you added them. Your favourites and the lists you made are villages with a house for each song, so they grow as you add to them.
+- **Streets** are not a grid. Each city has avenues, side streets and corners of its own, and every song has its own building on one of them.
+- **The wheel** moves to the next place, and **OK** goes closer: from the map to a city, to a neighborhood, to a song. OK on a song plays it. OK held goes back.
+- **A song's building** takes its shape from the song's own file, so it is always the same one. It grows as you play the song. While music plays the buildings jump with it, bass near the song and treble further out.
+- **A tap of Power** shuffles your songs, one neighborhood after another. You fly to each song, and its building lights up as it plays. The wheel then skips a song, and another tap of Power opens Now Playing. To shuffle again, pause, hold OK to go back and tap Power, or choose Shuffle all in the Library's Music.
+- **The settings are a capital.** Each setting has its own building, and the building shows how it is set: a brighter screen puts up more wind turbines, the equalizer is the pipes of a concert hall, and the menu's background changes the stone of the Capitol's dome. OK goes in, the wheel moves from building to building, and OK changes the setting. The Library, a building of its own, has your songs, artists, albums and genres as lists.
+- **Each card has its own country.** New world in the White House makes another.
+
+| On the map | |
+| --- | --- |
+| Turn | The next place |
+| OK | Go in, or play the song |
+| Hold OK for half a second | Back. From the map it goes to Home, where Music returns to the map |
+| Tap Power | Shuffle, also while a song is paused. While a song plays, go to its building, and with one more tap open Now Playing |
+| Vol+ and Vol- | Volume |
+
+**What you see.** In the first city the colours are genres, and in the others letters or months. The brightest building is the song that plays. While it plays, beams stand on the next song and on your favourites. As you choose, they stand on the songs of the artist.
+
+**To find a song by its name,** go into the Library and open Songs by name. A tap of Power there is Find, and the wheel jumps by letter.
+
+**To add a song to a list,** play it, tap Power for Now Playing, and tap Power twice more for Add. Among lists and on Now Playing every key does what it does in the standard image.
+
+## When it starts
+
+The screen starts black with one point of light, which bursts into coloured gas and stars. The player flies through them, past its own name and some planets, and down through the clouds of one to your map. This takes 11 seconds, and any key but Vol+ and Vol- ends it. The first time it also builds the map on the way. If you turn Animations off in Settings, the player starts on the map without the flight.
+
+## Choosing a world
+
+The first time it starts, the player draws the map and keeps it on the card, in `/NEOCE.IDX`. It takes 13.5 MB. A card without that much free space starts at Home and shows Music as lists.
+
+`/NEOCE.CFG` on the card can name a world, a line for each:
+
+```
+world 2026
+warmth 20
+rain -40
+```
+
+`world` is any number, and the same number gives the same country for the same songs. `world 0` is the card's own. `warmth` and `rain` go from -100 to 100, and change how much desert, forest or snow there is.
+
+## What differs from the standard image
+
+The player starts on the map. Hold OK for Home.
+
+Albums, Find, Add and the player screen are as in [How you use it](../../../README.md#how-you-use-it), and so is the sound. Settings, favourites and play counts carry over. The first start after a change from one image to the other builds the index again.
+
+The decoder's processor helps to draw the city when it has time. It may use more battery while the city shows. No one has measured how much. AAC and WMA leave it no memory for that, so while such a song plays each frame draws half of the picture's columns in turn.
+
+`./build.sh --city` in `firmware/` builds it (`out/city.img`). Its SHA-256 is in `neo.img.sha256` and in [PINS.txt](../../PINS.txt), as `city/neo.img`. [`tests/test_city.py`](../../tests/test_city.py) runs it on the emulated player, and [`tests/test_city_formats.py`](../../tests/test_city_formats.py) plays every format in it. [The city](../../DESIGN.md#the-city) in DESIGN.md says how it works and how to add to it.
+
+## Going back
+
+Install [`../neo.img`](../neo.img) the same way.

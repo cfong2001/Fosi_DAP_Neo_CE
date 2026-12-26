@@ -1,0 +1,32 @@
+# Stock DP3_V137 bt_power, recorded by firmware/tests/stock_oracle.py.
+# Lossless clocks: system core 205714285 Hz, pclk 51428571 Hz; brightness setting 2. Do not edit.
+set 0x40160000 0x80000001  GPIO0.DR
+set 0x40170000 0x80000001  GPIO1.DR
+set 0x50030000 0x80000001  GPIO2.DR
+set 0x40160004 0x80000001  GPIO0.DDR
+set 0x40170004 0x80000001  GPIO1.DDR
+set 0x50030004 0x80000001  GPIO2.DDR
+case banner on poll 3
+pin mux 2.7 0
+pin dir 2.7 1
+pin level 2.7 1
+d 1 x2
+rx 43563135 'CV15'
+d 10
+return 4998 saveinfo+0x2d4 1 gate 5 polls 3
+case no banner
+pin mux 2.7 0
+pin dir 2.7 1
+pin level 2.7 1
+d 1 x5000
+pin mux 2.7 0
+pin dir 2.7 1
+pin level 2.7 0
+pin mux 2.17 0
+pin dir 2.17 1
+pin level 2.17 0
+pin mux 2.16 0
+pin dir 2.16 1
+pin level 2.16 0
+d 10
+return 0 saveinfo+0x2d4 0 gate 0 polls 5000

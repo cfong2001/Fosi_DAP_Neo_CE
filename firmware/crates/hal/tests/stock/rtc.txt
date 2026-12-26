@@ -1,0 +1,28 @@
+# Stock DP3_V137 rtc, recorded by firmware/tests/stock_oracle.py.
+# Lossless clocks: system core 205714285 Hz, pclk 51428571 Hz; brightness setting 2. Do not edit.
+set 0x40160000 0x80000001  GPIO0.DR
+set 0x40170000 0x80000001  GPIO1.DR
+set 0x50030000 0x80000001  GPIO2.DR
+set 0x40160004 0x80000001  GPIO0.DDR
+set 0x40170004 0x80000001  GPIO1.DDR
+set 0x50030004 0x80000001  GPIO2.DDR
+case read: 2026-12-04 15:42:07 in the chip
+i2c select 0xa2 200
+i2c r 0xa2 0x02 074215040512268080
+time 2026-12-04 15:42:07
+case read with the high bits set
+i2c select 0xa2 200
+i2c r 0xa2 0x02 87c2d5c4fd92260000
+time 2026-12-04 15:42:07
+case start (control 1 = 0)
+i2c select 0xa2 200
+i2c w 0xa2 0x00 00
+case set: the BCD record at 0x030230fc, 2027-01-31 23:59:58, a Sunday
+i2c select 0xa2 200
+i2c w 0xa2 0x02 58592331000127
+case boot check on a cleared chip
+i2c select 0xa2 200
+i2c r 0xa2 0x02 000000000000000000
+i2c select 0xa2 200
+i2c w 0xa2 0x02 00001226010626
+time 2026-06-26 12:00:00 record 00001226010626

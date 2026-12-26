@@ -1,0 +1,26 @@
+Subject: layer12: scale signed samples by multiplying, not shifting
+
+I_sample and II_samples shifted negative samples left, which C leaves
+undefined and the host harness (UBSan) rejects. Multiplying by the same
+power of two gives the same value on two's complement targets.
+
+--- a/src/layer12.c
++++ b/src/layer12.c
+@@ -84,7 +84,7 @@
+   sample ^= 1 << (nb - 1);
+   sample |= -(sample & (1 << (nb - 1)));
+ 
+-  sample <<= MAD_F_FRACBITS - (nb - 1);
++  sample *= (mad_fixed_t) 1 << (MAD_F_FRACBITS - (nb - 1));
+ 
+   /* requantize the sample */
+ 
+@@ -361,7 +361,7 @@
+     requantized  = sample[s] ^ (1 << (nb - 1));
+     requantized |= -(requantized & (1 << (nb - 1)));
+ 
+-    requantized <<= MAD_F_FRACBITS - (nb - 1);
++    requantized *= (mad_fixed_t) 1 << (MAD_F_FRACBITS - (nb - 1));
+ 
+     /* requantize the sample */
+ 

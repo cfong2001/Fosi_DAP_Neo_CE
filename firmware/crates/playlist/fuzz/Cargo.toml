@@ -1,0 +1,23 @@
+# Fuzzing only: `cargo +nightly fuzz run import`. libfuzzer-sys is the
+# harness itself and never reaches the firmware.
+[package]
+name = "neo-playlist-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+neo-playlist = { path = ".." }
+
+[[bin]]
+name = "import"
+path = "fuzz_targets/import.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

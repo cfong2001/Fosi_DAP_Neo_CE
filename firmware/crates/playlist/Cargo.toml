@@ -1,0 +1,8 @@
+[package]
+name = "neo-playlist"
+description = "M3U and M3U8 playlist import with CE's resolution rules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true

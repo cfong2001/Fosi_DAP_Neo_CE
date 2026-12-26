@@ -1,0 +1,27 @@
+[package]
+name = "neo-ui"
+description = "The interface: widgets, input, screens and the drawing they share, over an RGB565 framebuffer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["grid", "shelf"]
+# How albums show: a grid of covers, a shelf of them (src/shelf.rs), or with
+# both, what the state asks for. An image for a player has one.
+grid = []
+shelf = []
+# The library as a city, which Music opens (crates/city).
+city = ["dep:neo-city"]
+# Frames 8 ms apart, for a panel at 119 Hz (src/ui.rs, FRAME_MS).
+panel-119hz = []
+
+[dependencies]
+neo-city = { path = "../city", optional = true }
+neo-core = { path = "../core" }
+neo-eq = { path = "../eq" }
+neo-playlist = { path = "../playlist" }
+neo-theater = { path = "../theater" }
+neo-ui-assets = { path = "../ui-assets" }

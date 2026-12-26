@@ -1,0 +1,95 @@
+--- a/libwma/wmadata.h
++++ b/libwma/wmadata.h
+@@ -1580,7 +1580,7 @@
+ 
+ /* table of exp noise values multiplied by 16 in order to reduce rounding error,
+  * note that that first value (0x5) is used as a magic number in the init code*/
+-fixed32 noisetable_exp[] =
++const fixed32 noisetable_exp[] =
+ {
+     0x5, 0xfffffa2e, 0xc2c, 0xb47, 0xffffaebe, 0xfffffa63, 0xfffff7ff, 0x16bd,
+     0xffffe704, 0xffffe34e, 0x71ee, 0x396e, 0xffff8bfd, 0x3b4, 0x562f, 0xffffc362,
+--- a/libwma/wmadec.h
++++ b/libwma/wmadec.h
+@@ -154,7 +154,8 @@
+     uint8_t last_superframe[MAX_CODED_SUPERFRAME_SIZE + 4] MEM_ALIGN_ATTR; /* padding added */
+     int last_bitoffset;
+     int last_superframe_len;
+-    fixed32 *noise_table;
++    const fixed32 *noise_table;
++    int noise_scale; /* 1, or 2 with LSP exponents */
+     int noise_index;
+     fixed32 noise_mult; /* XXX: suppress that and integrate it in the noise array */
+     /* lsp_to_curve tables */
+--- a/libwma/wmadeci.c
++++ b/libwma/wmadeci.c
+@@ -489,28 +489,19 @@
+ 
+     if (s->use_noise_coding) /* init the noise generator */
+     {
+-        /* LSP values are simply 2x the EXP values */
++        /* LSP values are simply 2x the EXP values. The table stays
++           constant: its values are scaled where they are read. */
+         if (s->use_exp_vlc)
+         {
+             s->noise_mult = 0x51f;
+-            /*unlikely, but we may have previoiusly used this table for LSP,
+-            so halve the values if needed*/
+-            if(noisetable_exp[0] == 0x0a) {
+-                for (i=0;i<NOISE_TAB_SIZE;++i)
+-                    noisetable_exp[i] >>= 1;  
+-            }
+-            s->noise_table = noisetable_exp;
++            s->noise_scale = 1;
+         }
+         else
+         {
+             s->noise_mult = 0xa3d;
+-            /*check that we haven't already doubled this table*/
+-            if(noisetable_exp[0] == 0x5) { 
+-                for (i=0;i<NOISE_TAB_SIZE;++i)
+-                    noisetable_exp[i] <<= 1;
+-            }
+-            s->noise_table = noisetable_exp;
++            s->noise_scale = 2;
+         }
++        s->noise_table = noisetable_exp;
+ #if 0
+ /*TODO:  Rockbox has a dither function.  Consider using it for noise coding*/
+ 
+@@ -1173,7 +1164,7 @@
+                 /* very low freqs : noise */
+                 for(i = 0;i < s->coefs_start; ++i)
+                 {
+-                    *coefs++ = fixmul32( (fixmul32(s->noise_table[s->noise_index],
++                    *coefs++ = fixmul32( (fixmul32(s->noise_table[s->noise_index] * s->noise_scale,
+                             exponents[i<<bsize>>esize])>>4),(fixed32)(mult1>>16)) >>2;
+                     s->noise_index = (s->noise_index + 1) & (NOISE_TAB_SIZE - 1);
+                 }
+@@ -1230,7 +1221,7 @@
+ 
+                         for(i = 0;i < n; ++i)
+                         {
+-                            noise = s->noise_table[s->noise_index];
++                            noise = s->noise_table[s->noise_index] * s->noise_scale;
+                             s->noise_index = (s->noise_index + 1) & (NOISE_TAB_SIZE - 1);
+                             *coefs++ = fixmul32((fixmul32(exponents[i<<bsize>>esize],noise)>>4),
+                                     gain) >>2;
+@@ -1243,7 +1234,7 @@
+                         /* coded values + small noise */
+                         for(i = 0;i < n; ++i)
+                         {
+-                            noise = s->noise_table[s->noise_index];
++                            noise = s->noise_table[s->noise_index] * s->noise_scale;
+                             s->noise_index = (s->noise_index + 1) & (NOISE_TAB_SIZE - 1);
+ 
+                            /*don't forget to renormalize the noise*/
+@@ -1261,7 +1252,7 @@
+                 for (i = 0; i < n; ++i)
+                 {
+                     /*renormalize the noise product and then reduce to 14.18 precison*/
+-                    *coefs++ = fixmul32(s->noise_table[s->noise_index],mult2) >>6;
++                    *coefs++ = fixmul32(s->noise_table[s->noise_index] * s->noise_scale,mult2) >>6;
+ 
+                     s->noise_index = (s->noise_index + 1) & (NOISE_TAB_SIZE - 1);
+                 }

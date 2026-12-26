@@ -1,0 +1,57 @@
+{
+  "about": "WMA vectors for harness/gen_vectors.py (made by codecs/wma/gen_vectors.py) and scenarios for harness/check.py. Each base is an aevalsrc signal of source_frames frames encoded by ffmpeg's wmav1 or wmav2 encoder at the given bitrate into ASF (3200-byte packets, objects split across them). Its reference is ffmpeg's s24le decode, `frames` frames long: ffmpeg's encoder writes one superframe of one frame per frame_len input samples (2048 from 32 kHz up, 1024 at 22.05 kHz and for v1 at 32 kHz, 512 below), padding the last, and its decoder drops the first two frames' output and plays the overlap half at the end, (superframes - 1) * frame_len frames in all; the codec plays the same count. ffmpeg's encoders write neither a bit reservoir nor variable block sizes, so no vector covers them. min_snr_db is the SNR measured against ffmpeg less 3 dB, rounded down. libwma decodes in fixed point and ffmpeg in float; after patches 0002 to 0004 the two differ by rounding noise 96 to 115 dB under the signal, while a decoding or timing error, or a seek one sample off, falls under 20 dB. wma1_voice_32k_1ch_48k, WMA v1 with 1024-sample frames, reaches 79 dB: its MDCT norm 1/sqrt(512) is held in 16.16 (patch 0004). Its seek reaches 57 dB because that stream is noise coded and a seek restarts libwma's noise table, which a decode from the start reads from a point set by every frame before. Edits rewrite a base's packets through codecs/wma/asf.py, and the four that only move bytes must decode in ffmpeg exactly as their base: single_payload (one payload a 512-byte packet, objects over two packets, no error correction data), compressed (compressed payloads, 96-byte objects 32 ms apart), other_stream (an undeclared stream 2 between the audio objects) and preroll (presentation times and preroll 3100 ms later). wma2_truncated cuts the file inside a packet: ffmpeg rejects the object left incomplete and so does the codec. wma2_tiny has one superframe and plays no frames. The invalid files are a base with its codec id set to WMA Pro, Lossless or Voice, six channels, the encrypted flag, audio spread over 4 packets, a video stream type, no ASF header GUID, or a header cut at byte 200. The I/O error hits byte 10500 of wma2_tones_44k1_2ch_128k, inside a payload of packet 3, when the codec has played 20480 frames; byte 10000 would not do, as it is padding at the end of packet 2, which the codec skips.",
+  "base": [
+    {"name": "wma2_tones_44k1_2ch_128k", "expr": "0.5*sin(2*PI*997*t)+0.2*sin(2*PI*3001*t)|0.4*sin(2*PI*1499*t)+0.1*sin(2*PI*6007*t)", "rate": 44100, "source_frames": 44100, "frames": 43008, "codec": "wmav2", "bitrate": "128k", "format": "wma", "bits": 24, "min_snr_db": 95},
+    {"name": "wma1_tones_44k1_2ch_128k", "expr": "0.5*sin(2*PI*997*t)+0.2*sin(2*PI*3001*t)|0.4*sin(2*PI*1499*t)+0.1*sin(2*PI*6007*t)", "rate": 44100, "source_frames": 44100, "frames": 43008, "codec": "wmav1", "bitrate": "128k", "format": "wma", "bits": 24, "min_snr_db": 94},
+    {"name": "wma2_sweep_48k_2ch_192k", "expr": "0.7*sin(2*PI*(20*t+11000*t*t))|0.6*cos(2*PI*(20*t+11000*t*t))", "rate": 48000, "source_frames": 48000, "frames": 47104, "codec": "wmav2", "bitrate": "192k", "format": "wma", "bits": 24, "min_snr_db": 96},
+    {"name": "wma2_noise_44k1_2ch_320k", "expr": "0.6*random(2)-0.3|0.6*random(3)-0.3", "rate": 44100, "source_frames": 22050, "frames": 20480, "codec": "wmav2", "bitrate": "320k", "format": "wma", "bits": 24, "min_snr_db": 95},
+    {"name": "wma2_mix_44k1_2ch_32k", "expr": "0.3*sin(2*PI*220*t)+0.2*sin(2*PI*3300*t)+0.05*(2*random(4)-1)|0.3*sin(2*PI*330*t)+0.2*sin(2*PI*5100*t)", "rate": 44100, "source_frames": 44100, "frames": 43008, "codec": "wmav2", "bitrate": "32k", "format": "wma", "bits": 24, "min_snr_db": 105},
+    {"name": "wma2_voice_22k05_1ch_32k", "expr": "0.3*sin(2*PI*150*t)*(1+sin(2*PI*4*t))+0.15*sin(2*PI*300*t)+0.1*sin(2*PI*450*t)", "rate": 22050, "source_frames": 22050, "frames": 21504, "codec": "wmav2", "bitrate": "32k", "format": "wma", "bits": 24, "min_snr_db": 97},
+    {"name": "wma2_tones_32k_2ch_64k", "expr": "0.5*sin(2*PI*997*t)+0.2*sin(2*PI*3001*t)|0.4*sin(2*PI*1499*t)+0.1*sin(2*PI*6007*t)", "rate": 32000, "source_frames": 32000, "frames": 30720, "codec": "wmav2", "bitrate": "64k", "format": "wma", "bits": 24, "min_snr_db": 93},
+    {"name": "wma1_voice_32k_1ch_48k", "expr": "0.3*sin(2*PI*150*t)*(1+sin(2*PI*4*t))+0.15*sin(2*PI*300*t)+0.1*sin(2*PI*450*t)", "rate": 32000, "source_frames": 32000, "frames": 31744, "codec": "wmav1", "bitrate": "48k", "format": "wma", "bits": 24, "min_snr_db": 76},
+    {"name": "wma1_voice_16k_1ch_24k", "expr": "0.3*sin(2*PI*150*t)*(1+sin(2*PI*4*t))+0.15*sin(2*PI*300*t)+0.1*sin(2*PI*450*t)", "rate": 16000, "source_frames": 16000, "frames": 15872, "codec": "wmav1", "bitrate": "24k", "format": "wma", "bits": 24, "min_snr_db": 100},
+    {"name": "wma2_voice_11k025_1ch_24k", "expr": "0.3*sin(2*PI*150*t)*(1+sin(2*PI*4*t))+0.15*sin(2*PI*300*t)+0.1*sin(2*PI*450*t)", "rate": 11025, "source_frames": 11025, "frames": 10752, "codec": "wmav2", "bitrate": "24k", "format": "wma", "bits": 24, "min_snr_db": 112},
+    {"name": "wma2_voice_8k_1ch_24k", "expr": "0.3*sin(2*PI*150*t)*(1+sin(2*PI*4*t))+0.15*sin(2*PI*300*t)+0.1*sin(2*PI*450*t)", "rate": 8000, "source_frames": 8000, "frames": 7680, "codec": "wmav2", "bitrate": "24k", "format": "wma", "bits": 24, "min_snr_db": 98},
+    {"name": "wma2_silence_44k1_2ch_128k", "expr": "0|0", "rate": 44100, "source_frames": 20000, "frames": 18432, "codec": "wmav2", "bitrate": "128k", "format": "wma", "bits": 24},
+    {"name": "wma2_square_48k_2ch_256k", "expr": "if(lt(mod(t*480,1),0.5),0.99,-0.99)|if(lt(mod(t*480,1),0.5),-0.99,0.99)", "rate": 48000, "source_frames": 9600, "frames": 8192, "codec": "wmav2", "bitrate": "256k", "format": "wma", "bits": 24, "min_snr_db": 108},
+    {"name": "wma2_short_44k1_2ch_128k", "expr": "0.5*sin(2*PI*997*t)+0.2*sin(2*PI*3001*t)|0.4*sin(2*PI*1499*t)+0.1*sin(2*PI*6007*t)", "rate": 44100, "source_frames": 3000, "frames": 2048, "codec": "wmav2", "bitrate": "128k", "format": "wma", "bits": 24, "min_snr_db": 93},
+    {"name": "wma2_tiny_44k1_2ch_128k", "expr": "0.5*sin(2*PI*997*t)+0.2*sin(2*PI*3001*t)|0.4*sin(2*PI*1499*t)+0.1*sin(2*PI*6007*t)", "rate": 44100, "source_frames": 1000, "frames": 0, "codec": "wmav2", "bitrate": "128k", "format": "wma", "bits": 24}
+  ],
+  "edits": [
+    {"name": "wma2_single_payload", "base": "wma2_tones_44k1_2ch_128k", "edit": "single_payload", "packet_size": 512, "format": "wma", "min_snr_db": 95},
+    {"name": "wma1_compressed", "base": "wma1_voice_16k_1ch_24k", "edit": "compressed", "format": "wma", "min_snr_db": 100},
+    {"name": "wma2_other_stream", "base": "wma2_tones_32k_2ch_64k", "edit": "other_stream", "format": "wma", "min_snr_db": 93},
+    {"name": "wma2_preroll", "base": "wma2_tones_44k1_2ch_128k", "edit": "preroll", "preroll": 3100, "format": "wma", "min_snr_db": 95},
+    {"name": "wma2_truncated", "base": "wma2_sweep_48k_2ch_192k", "edit": "truncated", "keep": 20000, "format": "wma", "min_snr_db": 96}
+  ],
+  "invalid": [
+    {"name": "wma_bad_pro", "base": "wma2_short_44k1_2ch_128k", "edit": "codec", "codec_id": 354, "format": "wma", "open": "UNSUPPORTED"},
+    {"name": "wma_bad_lossless", "base": "wma2_short_44k1_2ch_128k", "edit": "codec", "codec_id": 355, "format": "wma", "open": "UNSUPPORTED"},
+    {"name": "wma_bad_voice", "base": "wma2_short_44k1_2ch_128k", "edit": "codec", "codec_id": 10, "format": "wma", "open": "UNSUPPORTED"},
+    {"name": "wma_bad_6ch", "base": "wma2_short_44k1_2ch_128k", "edit": "channels", "channels": 6, "format": "wma", "open": "UNSUPPORTED"},
+    {"name": "wma_bad_encrypted", "base": "wma2_short_44k1_2ch_128k", "edit": "encrypted", "format": "wma", "open": "UNSUPPORTED"},
+    {"name": "wma_bad_spread", "base": "wma2_short_44k1_2ch_128k", "edit": "spread", "span": 4, "format": "wma", "open": "UNSUPPORTED"},
+    {"name": "wma_bad_video_only", "base": "wma2_short_44k1_2ch_128k", "edit": "video", "format": "wma", "open": "UNSUPPORTED"},
+    {"name": "wma_bad_not_asf", "base": "wma2_short_44k1_2ch_128k", "edit": "not_asf", "format": "wma", "open": "FORMAT"},
+    {"name": "wma_bad_cut_header", "base": "wma2_short_44k1_2ch_128k", "edit": "cut_header", "keep": 200, "format": "wma", "open": "FORMAT"}
+  ],
+  "seeks": [
+    {"vector": "wma2_tones_44k1_2ch_128k", "at": 1000, "to": 30000},
+    {"vector": "wma2_tones_44k1_2ch_128k", "at": 30000, "to": 100},
+    {"vector": "wma2_tones_44k1_2ch_128k", "at": 5000, "to": 0},
+    {"vector": "wma2_tones_44k1_2ch_128k", "at": 100, "to": 42000},
+    {"vector": "wma2_tones_44k1_2ch_128k", "at": 2000, "to": 43008},
+    {"vector": "wma1_tones_44k1_2ch_128k", "at": 20000, "to": 4097},
+    {"vector": "wma2_mix_44k1_2ch_32k", "at": 1000, "to": 20000},
+    {"vector": "wma1_voice_32k_1ch_48k", "at": 2000, "to": 15000, "min_snr_db": 54},
+    {"vector": "wma1_compressed", "at": 1000, "to": 9000},
+    {"vector": "wma2_single_payload", "at": 3000, "to": 25000},
+    {"vector": "wma2_preroll", "at": 3000, "to": 25000}
+  ],
+  "gapless": [
+    {"name": "wma_gapless_chain", "vectors": ["wma2_tones_44k1_2ch_128k", "wma2_short_44k1_2ch_128k", "wma2_tiny_44k1_2ch_128k", "wma_bad_pro", "wma2_silence_44k1_2ch_128k", "wma1_tones_44k1_2ch_128k", "wma2_voice_22k05_1ch_32k"]}
+  ],
+  "io_errors": [
+    {"name": "wma_io_error", "vector": "wma2_tones_44k1_2ch_128k", "at": 10500, "frames": 20480}
+  ]
+}

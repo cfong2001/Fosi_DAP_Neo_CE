@@ -1,0 +1,13 @@
+--- a/libfaad/decoder.c
++++ b/libfaad/decoder.c
+@@ -578,6 +578,10 @@
+     if (hDecoder)
+     {
+         hDecoder->postSeekResetFlag = 1;
++        /* Restart the noise generator, so that the noise substituted after a
++           seek does not depend on how many frames were decoded before it. */
++        hDecoder->__r1 = 0x2bb431ea;
++        hDecoder->__r2 = 0x206155b7;
+ 
+         if (frame != -1)
+             hDecoder->frame = frame;
