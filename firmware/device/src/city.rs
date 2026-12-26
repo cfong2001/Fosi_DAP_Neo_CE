@@ -127,24 +127,22 @@ impl City {
 
     /// Makes it anew: the world is another one.
     pub fn again(&mut self) {
-        *self = City::OFF;
+        *self = City::new();
+        self.flight.set(OVER);
     }
 
-    pub const OFF: City = City {
-        stage: Stage::Off,
-        song: None,
-        within: None,
-        grows: None,
-        told: 0,
-        flight: Cell::new(OVER),
-        waited: Cell::new(0),
-    };
-
     /// As the player starts.
-    pub const START: City = City {
-        flight: Cell::new(READY),
-        ..City::OFF
-    };
+    pub const fn new() -> City {
+        City {
+            stage: Stage::Off,
+            song: None,
+            within: None,
+            grows: None,
+            told: 0,
+            flight: Cell::new(READY),
+            waited: Cell::new(0),
+        }
+    }
 
     /// Another card, or another index: the map is opened again.
     pub fn forget(&mut self) {
@@ -343,13 +341,22 @@ fn auto(list: u8) -> Auto {
 
 crate::overlay! {
     /// The land the cities stand on, as it is made.
-    static LAND: LandTable = "land", LandTable { open, build: earth, touch };
+    static LAND: LandTable = "land", LandTable { open, build: earth, touch, name };
 }
 
 struct LandTable {
     open: fn(u32) -> Stage,
     build: fn(u32) -> Stage,
     touch: fn(&mut City),
+    /// For the flight: "intro" is full.
+    name: fn(),
+}
+
+/// Blows the flight's name up.
+fn name() {
+    // SAFETY: COVER before `Here`, of any bytes, and aligned as a `Room` is.
+    let room = unsafe { &mut *parts().0.as_mut_ptr().cast::<Room>() };
+    room.make();
 }
 
 crate::overlay! {
@@ -791,7 +798,6 @@ fn flight(
     // `follow_city` has no build there before `ROOM`.
     let room = unsafe { &mut *parts().0.as_mut_ptr().cast::<Room>() };
     if was == READY {
-        room.make();
         city.flight.set(now.max(HOME + 1));
     }
     // It waits before the planet until there is a city to come down to.
@@ -848,10 +854,11 @@ fn flight(
         )
     };
     shot.set(ms, waited as i32, room);
+    let mut edges = neo_intro::NO_EDGES;
     let mut tiles = pixels.split_at_mut(TILE);
     for tile in 0..TILES {
         let left = tile as usize * COLS;
-        shot.draw(room, left, tile_at(tiles.0, tile));
+        shot.draw(room, &mut edges, left, tile_at(tiles.0, tile));
         put(scene, fonts, (&mut *bus, panel), left, tiles.0);
         tiles = (tiles.1, tiles.0);
     }
@@ -1351,6 +1358,9 @@ pub fn paint<'a>(
     out: (&mut Board, &neo_hal::panel::Panel),
 ) -> bool {
     if city.flies() {
+        if city.flight.get() == READY {
+            LAND.call(|t| (t.name)());
+        }
         if INTRO
             .call(|t| (t.fly)(city, now, fonts, scene, out))
             .is_none()

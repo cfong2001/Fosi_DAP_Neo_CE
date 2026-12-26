@@ -1545,7 +1545,7 @@ mod tests {
             let mut plate = Box::new(Plate::EMPTY);
             let mut px = vec![0_u16; WIDTH * HEIGHT as usize];
             let (city, eye, shine) = t.scene(lots);
-            plate.roll(&shine, &mut Swell::CALM);
+            plate.roll(&shine, &mut Swell::calm());
             plate.start(
                 &city,
                 &eye,
@@ -1715,7 +1715,7 @@ mod tests {
                     continue;
                 }
                 let (city, eye, shine) = t.scene(&lots);
-                plate.roll(&shine, &mut Swell::CALM);
+                plate.roll(&shine, &mut Swell::calm());
                 plate.start(&city, &eye, &shine);
                 plate.picture(&city, &eye, &shine, &mut px);
                 // Core 1 draws the same from what it gets.

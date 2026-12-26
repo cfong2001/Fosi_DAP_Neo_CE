@@ -93,7 +93,7 @@ pub(crate) struct Stroke {
     first: bool,
 }
 
-const fn count() -> usize {
+pub(crate) const fn count() -> usize {
     let (mut n, mut i) = (0, 0);
     while i < NAME.len() {
         let mut k = 0;
@@ -106,7 +106,9 @@ const fn count() -> usize {
     n
 }
 
-pub(crate) static STROKES: [Stroke; count()] = {
+pub(crate) static STROKES: [Stroke; count()] = strokes();
+
+pub(crate) const fn strokes() -> [Stroke; count()] {
     let mut to = [Stroke {
         ends: [0; 4],
         thick: 0,
@@ -143,7 +145,7 @@ pub(crate) static STROKES: [Stroke; count()] = {
         i += 1;
     }
     to
-};
+}
 
 /// Star `n` of it, 16ths of a pixel from the middle, and whether it is on a
 /// corner.

@@ -2,7 +2,8 @@
 //! and the clouds in it. It is worked out every four pixels, and runs on
 //! between those places in 16ths of its own steps.
 
-use super::{COLS, HEIGHT, MID, Room, SPREAD, Shot, Tile, blend, hash, pack, root, spread};
+use super::flow::Flow;
+use super::{COLS, HEIGHT, MID, Room, SPREAD, Shot, Tile, WIDTH, blend, hash, pack, root, spread};
 
 /// The city's air from high up: `neo_city::town`.
 pub(crate) const AIR: u16 = 0x7D5A;
@@ -49,8 +50,12 @@ pub(crate) fn look(u: i32, v: i32) -> i32 {
     let (fu, fv) = (u & 255, v & 255);
     let (a, b) = (&NOISE[y & 31], &NOISE[y.wrapping_add(1) & 31]);
     let [x, z] = [x & 63, x.wrapping_add(1) & 63];
-    let two = |r: &[u8; 64]| i32::from(r[x]) * (256 - fu) + i32::from(r[z]) * fu;
-    (two(a) * (256 - fv) + two(b) * fv) >> 16
+    let two = |r: &[u8; 64]| {
+        let (a, b) = (i32::from(r[x]), i32::from(r[z]));
+        (a << 8) + (b - a) * fu
+    };
+    let (a, b) = (two(a), two(b));
+    ((a << 8) + (b - a) * fv) >> 16
 }
 
 /// Light round a place.
@@ -91,10 +96,10 @@ impl Glow {
     }
 
     /// Adds its light at a place: red, green and blue, of 1,023.
-    #[inline(always)]
+    #[inline(never)]
     fn light(&self, x: i32, y: i32, to: &mut [i32; 3]) {
         let (dx, dy) = (x - (self.at[0] >> 4), y - (self.at[1] >> 4));
-        if self.strong == 0 || dx.abs().max(dy.abs()) > 700 {
+        if dx.abs().max(dy.abs()) > 700 {
             return;
         }
         let far = dx * dx + dy * dy;
@@ -132,11 +137,31 @@ const fn steps() -> [[u32; 4]; 4] {
 }
 static STEPS: [[u32; 4]; 4] = steps();
 
+/// The places on a tile's right side, which are the next one's left.
+pub(crate) type Edge = [u32; HEIGHT / 4 + 1];
+
+/// The gas at every place of the screen, while there is room for it.
+pub(crate) type Gas = [[u32; WIDTH / 4 + 1]; HEIGHT / 4 + 1];
+
 /// Runs `corner` every four pixels and `each` for every one between.
 #[inline(always)]
-fn over(left: usize, corner: impl Fn(i32, i32) -> u32, mut each: impl FnMut(usize, usize, u32)) {
-    let row = |y: usize| -> [u32; COLS / 4 + 1] {
-        core::array::from_fn(|i| corner((left + 4 * i) as i32, y as i32))
+fn over(
+    left: usize,
+    edge: &mut Edge,
+    mut corner: impl FnMut(i32, i32) -> u32,
+    mut each: impl FnMut(usize, usize, u32),
+) {
+    let mut row = |y: usize| -> [u32; COLS / 4 + 1] {
+        let edge = &mut edge[y / 4];
+        let to = core::array::from_fn(|i| {
+            if i == 0 && left > 0 {
+                *edge
+            } else {
+                corner((left + 4 * i) as i32, y as i32)
+            }
+        });
+        *edge = to[COLS / 4];
+        to
     };
     let mut above = row(0);
     for y in (0..HEIGHT).step_by(4) {
@@ -173,34 +198,73 @@ const fn left_of(air: i32) -> i32 {
     if air < 256 { 256 } else { 512 - air }
 }
 
+/// How thick the gas is there.
+#[inline(never)]
+fn thick([u, v]: [i32; 2], at: [i32; 2]) -> i32 {
+    let big = look(u + at[0], v + at[1]);
+    big + look(u * 3 - v + at[1], v * 3 + u - at[0]) / 2 - 172
+}
+
+/// A layer of the nebula.
+#[derive(Clone, Copy)]
+pub(crate) struct Layer {
+    /// Where in the noise it is, and how much of it a pixel is.
+    at: [i32; 2],
+    scale: i32,
+    /// How much of 256 one sees of it, and its colour.
+    share: i32,
+    hue: usize,
+}
+
+impl Layer {
+    pub(crate) const NONE: Layer = Layer {
+        at: [0; 2],
+        scale: 0,
+        share: 0,
+        hue: 0,
+    };
+
+    /// The two there are after so much of the way.
+    pub(crate) fn two(travel: i32) -> [Layer; 2] {
+        let v = (travel + 9_000) * 256 / 1_100;
+        let (whole, part) = (v >> 8, v & 255);
+        [0, 1].map(|i| {
+            let own = hash((whole + i) as u32);
+            Layer {
+                at: [(own & 0x3FFF) as i32, (own >> 14 & 0x1FFF) as i32],
+                scale: ((30 << i) * (512 - part)) >> 9,
+                share: if i == 0 { 256 - part } else { part },
+                hue: (whole + i) as usize,
+            }
+        })
+    }
+}
+
 impl Shot {
     /// The nebula, thick where two waves of the noise meet: layers that come
     /// nearer without an end, each in for the one before.
     #[inline(always)]
-    fn nebula(&self, room: &Room, x: i32, y: i32, to: &mut [i32; 3]) {
+    fn nebula(&self, flow: &Flow, x: i32, y: i32, to: &mut [i32; 3]) {
         // What stirs it, every four pixels a place of the field.
         let [du, dv] = if self.stirs > 0 {
-            let s = room.flow[(y >> 2) as usize & 31][(x >> 2) as usize & 31];
+            let s = flow[(y >> 2) as usize & 31][(x >> 2) as usize & 31];
             s.map(|v| (i32::from(v) * self.stirs) >> 7)
         } else {
             [0; 2]
         };
-        let v = (self.travel + 9_000) * 256 / 1_100;
-        let (whole, part) = (v >> 8, v & 255);
-        for i in 0..2 {
-            let own = hash((whole + i) as u32);
-            let scale = ((30 << i) * (512 - part)) >> 9;
-            let (u, v) = ((x - MID[0]) * scale + du, (y - MID[1]) * scale + dv);
-            let at = [(own & 0x3FFF) as i32, (own >> 14 & 0x1FFF) as i32];
-            let big = look(u + at[0], v + at[1]);
-            let small = look(u * 3 - v + at[1], v * 3 + u - at[0]);
-            let thick = big + small / 2 - 172;
+        for &Layer {
+            at,
+            scale,
+            share,
+            hue,
+        } in &self.layers
+        {
+            let thick = thick([(x - MID[0]) * scale + du, (y - MID[1]) * scale + dv], at);
             if thick <= 0 {
                 continue;
             }
-            let share = if i == 0 { 256 - part } else { part };
             let thick = ((thick * thick / 24 + thick).min(320) * share) >> 8;
-            let c = &HUES[(whole + i) as usize & 3];
+            let c = &HUES[hue & 3];
             for (to, c) in to.iter_mut().zip(c) {
                 *to += (thick * c) >> 8;
             }
@@ -211,48 +275,63 @@ impl Shot {
     }
 
     #[inline(always)]
-    pub(crate) fn soft(&self, room: &Room, left: usize, out: &mut Tile) {
-        let corner = |x: i32, y: i32| {
+    pub(crate) fn soft(&self, room: &mut Room, left: usize, edge: &mut Edge, out: &mut Tile) {
+        let Room {
+            flow, shape, gas, ..
+        } = room;
+        let new = |x: i32, y: i32| {
             let mut c = [0; 3];
             if self.cloud > 0 {
-                self.nebula(room, x, y, &mut c);
+                self.nebula(flow, x, y, &mut c);
             }
             if self.bubble.strong > 0 {
-                let v = (self.bubble.glow(&room.shape, x, y) * self.bubble.strong as i32) >> 5;
+                let v = (self.bubble.glow(shape, x, y) * self.bubble.strong as i32) >> 5;
                 for (to, by) in c.iter_mut().zip([1, 2, 4]) {
                     *to += v * by;
                 }
             }
-            for g in &self.glows {
+            for g in self.glows.iter().filter(|g| g.strong > 0) {
                 g.light(x, y, &mut c);
             }
             // Space is not quite black.
             let [r, g, b] = [c[0] + 12, c[1] + 14, c[2] + 44].map(|v| (v >> 4).min(61) as u32);
             (r << 20 | g << 10 | b) << 4
         };
-        over(left, corner, |x, y, v| {
+        // It hardly changes from frame to frame: every other place is as it
+        // was, those that were new the last time.
+        let turn = self.turn;
+        let corner = |x: i32, y: i32| {
+            if turn == 0 {
+                return new(x, y);
+            }
+            let kept = &mut gas[y as usize / 4][x as usize / 4];
+            if turn == 1 || (x / 4 + y / 4) as u32 & 1 == turn & 1 {
+                *kept = new(x, y);
+            }
+            *kept
+        };
+        over(left, edge, corner, |x, y, v| {
             let w = v + STEPS[y & 3][x & 3];
             out[y][x] = (w >> 14 & 0xF800 | w >> 9 & 0x07E0 | w >> 5 & 0x1F) as u16;
         });
     }
 
     /// The clouds the eye falls through, until there is air alone.
-    #[inline(always)]
-    pub(crate) fn clouds(&self, left: usize, out: &mut Tile) {
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
+    #[inline(never)]
+    pub(crate) fn clouds(&self, left: usize, edge: &mut Edge, out: &mut Tile) {
         // They come nearer as one falls.
         let scale = 14 + left_of(self.air) / 6;
         let (air, white) = (spread(AIR), SPREAD);
         let corner = |x: i32, y: i32| {
             let (dx, dy) = (x - MID[0], y - MID[1]);
-            let v = look(dx * scale + 3_000, dy * scale + 900);
-            let w = look((dx * 3 - dy) * scale, (dy * 3 + dx) * scale);
-            let n = (v + w) / 2;
+            let n = (thick([dx * scale, dy * scale], [3_000, 900]) + 172) * 2 / 3;
             // How much of 32 it hides, and how white it is.
             let over = (((self.air * 3 + n * 2 - 330).max(0) * self.air) >> 11).min(32);
             let bright = (((n - 84).clamp(0, 110) * left_of(self.air)) >> 9).min(32);
             ((over as u32) << 16 | bright as u32) << 4
         };
-        over(left, corner, |x, y, v| {
+        over(left, edge, corner, |x, y, v| {
             let (hides, bright) = (v >> 20, v >> 4 & 63);
             let p = &mut out[y][x];
             *p = pack(blend(blend(white, air, bright), spread(*p), hides));

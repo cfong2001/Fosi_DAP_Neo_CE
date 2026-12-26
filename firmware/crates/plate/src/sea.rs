@@ -108,10 +108,12 @@ const ROWS: usize = 2 * MOST as usize + 1;
 const NEXT: u32 = 0x5EA0;
 
 impl Swell {
-    pub const CALM: Swell = Swell {
-        rows: [[[0; 2]; SIDE]; ROWS],
-        next: 0,
-    };
+    pub const fn calm() -> Swell {
+        Swell {
+            rows: [[[0; 2]; SIDE]; ROWS],
+            next: 0,
+        }
+    }
 
     /// Goes on with the waves, which are those of a moment ago once they are
     /// in `to`: the first time at once.
@@ -213,7 +215,7 @@ mod tests {
         let mut was = FLAT;
         for time in 0..400 {
             let mut waves = FLAT;
-            Swell::CALM.roll(time * 70, &mut waves);
+            Swell::calm().roll(time * 70, &mut waves);
             let flat = waves.as_flattened();
             let (low, high) = (flat.iter().min().unwrap(), flat.iter().max().unwrap());
             assert!(*high - *low > 20, "{time}: {low} to {high}");
@@ -227,13 +229,13 @@ mod tests {
 
     #[test]
     fn a_third_a_frame_is_as_good_as_all_at_once() {
-        let (mut swell, mut waves, mut whole) = (Swell::CALM, FLAT, FLAT);
+        let (mut swell, mut waves, mut whole) = (Swell::calm(), FLAT, FLAT);
         swell.roll(0, &mut waves);
         for time in 1..50 {
             swell.roll(time * 48, &mut waves);
             swell.roll(time * 48 + 16, &mut waves);
             swell.roll(time * 48 + 32, &mut waves);
-            Swell::CALM.roll(time * 48, &mut whole);
+            Swell::calm().roll(time * 48, &mut whole);
             assert_eq!(waves, whole, "{time}");
         }
     }

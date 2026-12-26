@@ -457,7 +457,7 @@ that returns 0. The code does one piece of work, a tile of the city, and
 returns, so core 1 looks at its rings again within a millisecond at 480 MHz.
 At boot the program writes three words at `0x01021060`: where its image ends,
 and the bounds of its program RAM that nothing uses. Core 0 puts the code at
-`0x0001D000` and what it draws from below that, or in that RAM. Core 1 writes
+`0x0001C000` and what it draws from below that, or in that RAM. Core 1 writes
 in that RAM only. The words of both sides are `Ask` and `Told` in
 `crates/plate/src/hand.rs`, and `device/src/hand.rs` is core 0's side.
 

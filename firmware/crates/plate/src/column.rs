@@ -754,48 +754,58 @@ impl Run<'_, '_> {
         // Two of the field, each on its own way and half as fine as the one
         // before it: as the eye goes up, one comes in as the other goes, and
         // where one begins anew the other does not. A place of the first is
-        // half a lot.
-        let d = self.ray.d.map(|d| d >> 5);
-        let (u, v) = (self.eye.x << 9, self.eye.z << 9);
-        let place = |y: usize| {
-            let far = i32::from(sky.far[y.min(HEIGHT as usize - 1)]);
-            let to = |d: i32, from: i32| d.wrapping_mul(far).wrapping_add(from);
-            (to(d[0], u), to(d[1], v))
-        };
+        // half a lot. The top five bits are the place, so a sum that runs
+        // over begins the field anew by itself.
         let ([one, two], much) = sky.swell;
+        let d = self.ray.d.map(|d| (d >> 5) as u32);
+        let from_eye = [self.eye.x, self.eye.z].map(|v| (v as u32) << 9);
+        // 26 and 19 of 32 are a turn by 36 degrees.
+        let turned = |[u, v]: [u32; 2]| {
+            let by = |a: u32, b: u32| a.wrapping_mul(26).wrapping_add(b.wrapping_mul(19));
+            [by(u, v.wrapping_neg()), by(v, u)]
+        };
+        let up = |v: u32| v << (27 - one);
+        let up_two = |v: u32| {
+            if two < 22 {
+                v << (22 - two)
+            } else {
+                v >> (two - 22)
+            }
+        };
+        let ([dx, dz], [x0, z0]) = (d.map(up), from_eye.map(up));
+        let ([dx2, dz2], [x2, z2]) = (turned(d).map(up_two), turned(from_eye).map(up_two));
+        let last = HEIGHT as usize - 1;
         // The wind comes in gusts, far larger: they are looked at every eight
         // rows, and push the waves about.
         let gust = |y: usize| {
-            let (u, v) = place(y);
-            let (u, v) = (
-                ((u >> 2) + (v >> 3)) >> (one - 7),
-                ((v >> 2) - (u >> 3)) >> (one - 7),
-            );
+            let far = u32::from(sky.far[y.min(last)]);
+            let to = |d: u32, from: u32| (d.wrapping_mul(far).wrapping_add(from) >> 12) as i32;
+            let (u, v) = (to(dx, x0), to(dz, z0));
+            let (u, v) = ((u >> 2) + (v >> 3), (v >> 2) - (u >> 3));
             let (a, b) = (u >> 8, v >> 8);
             let at = |x: i32, z: i32| i32::from(sky.waves[z as usize & 31][x as usize & 31]);
             let (fu, fv) = (u & 255, v & 255);
             let row = |z| at(a, z) * (256 - fu) + at(a + 1, z) * fu;
             (row(b) * (256 - fv) + row(b + 1) * fv) >> 6
         };
-        let (mut wind, mut more) = (0, 0);
+        let waves = sky.waves.as_flattened();
+        let at = |u: u32, v: u32| i32::from(waves[(u >> 27 | v >> 27 << 5) as usize & 1_023]);
+        let (mut wind, mut more, mut next) = (0, 0, None);
         if let Some(out) = self.out.get_mut(rows) {
             for (y, r) in (from as usize..).zip(out) {
                 if more == 0 || y & 7 == 0 {
                     let start = y & !7;
-                    let (a, b) = (gust(start), gust(start + 8));
+                    let (a, b) = (next.unwrap_or_else(|| gust(start)), gust(start + 8));
+                    next = Some(b);
                     more = ((b - a) >> 3) | 1;
                     wind = a + more * (y & 7) as i32;
                 }
-                let (u, v) = place(y);
-                let u = u.wrapping_add(wind << (one - 14));
-                let (s, t) = (
-                    (u - (u >> 3) - (u >> 4)) - ((v >> 1) + (v >> 4) + (v >> 5)),
-                    (v - (v >> 3) - (v >> 4)) + ((u >> 1) + (u >> 4) + (u >> 5)),
-                );
-                let at = |u: i32, v: i32, by: u32| {
-                    i32::from(sky.waves[(v >> by) as usize & 31][(u >> by) as usize & 31])
-                };
-                let high = at(u, v, one) * (16 - much) + at(s, t, two) * much;
+                let far = u32::from(sky.far[y.min(last)]);
+                let to = |d: u32, from: u32| d.wrapping_mul(far).wrapping_add(from);
+                let blown = (wind as u32) << 13;
+                let a = at(to(dx, x0).wrapping_add(blown), to(dz, z0));
+                let b = at(to(dx2, x2).wrapping_add(blown), to(dz2, z2));
+                let high = (a << 4) + (b - a) * much;
                 let c = near.as_ref().unwrap_or(&sky.sea[y / 2]);
                 let k = (high + (wind >> 8) - 96) >> 7;
                 r[x] = c[k.clamp(0, 7) as usize];

@@ -53,6 +53,7 @@ kbd{font:inherit;font-weight:600}
 <label>Warmth <input id="warm" type="range" min="-100" max="100" step="10" value="0"></label>
 <label>Rain <input id="rain" type="range" min="-100" max="100" step="10" value="0"></label>
 <button id="another" type="button">New world</button>
+<button id="fly" type="button">Fly in again</button>
 <p class="note">The player keeps these three lines in <b>NEOCE.CFG</b>:</p><pre id="cfg"></pre></form>
 </section>
 <div id="neo"><canvas id="lcd" width="240" height="320" role="img" aria-label="The player's screen: a city of songs under a blue sky"></canvas>
@@ -74,7 +75,7 @@ const $=i=>document.getElementById(i),get=(u,k)=>fetch(window.files?.[u]||u).the
 const [wasm,songs,credits]=await Promise.all([get('world.wasm','arrayBuffer'),get('songs.txt','arrayBuffer'),get('credits.json','json')]);
 const x=(await WebAssembly.instantiate(wasm,{})).instance.exports;
 const give=(...parts)=>{let n=parts.reduce((a,b)=>a+b.byteLength,0),to=x.buffer(n);for(const b of parts){new Uint8Array(x.memory.buffer,to,b.byteLength).set(new Uint8Array(b));to+=b.byteLength}};
-const now=()=>performance.now()|0;give(songs);x.load(now());
+const now=()=>performance.now()|0;give(songs);x.load(now());const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;if(!calm)x.fly(now());
 const g=$('lcd').getContext('2d'),air=$('air').getContext('2d');
 let last=0,n=0,touched=false;addEventListener('pointerdown',()=>touched=true,{capture:true});addEventListener('keydown',()=>touched=true,{capture:true});
 const draw=t=>{requestAnimationFrame(draw);if(t-last<38)return;last=t;
@@ -119,7 +120,7 @@ const key=(k,on)=>{if(on===!!down[k])return;if(on){const first=!ac&&k===0&&x.at(
 keys.forEach((b,k)=>{b.onpointerdown=e=>{e.stopPropagation();b.setPointerCapture(e.pointerId);key(k,true)};b.onpointerup=b.onpointercancel=()=>key(k,false);b.oncontextmenu=e=>e.preventDefault();
   b.onkeydown=e=>{if(!e.repeat&&(e.key==='Enter'||e.key===' ')){e.preventDefault();e.stopPropagation();key(k,true)}};b.onkeyup=e=>{if(e.key==='Enter'||e.key===' ')key(k,false)}});
 addEventListener('blur',()=>keys.forEach((_,k)=>key(k,false)));
-const says={0:'Wheel: move. OK: open. Hold OK: back. Power: Find, then Add, then About.',1:'Wheel: next place. OK: go in. Power: shuffle.',2:'Wheel: next song. OK: pause. Power: Now Playing. Hold OK: back.',3:'Wheel: next. OK: go in. Hold OK: back. Power: shuffle.'};
+const says={0:'Wheel: move. OK: open. Hold OK: back. Power: Find, then Add, then About.',1:'Wheel: next place. OK: go in. Power: shuffle.',2:'Wheel: next song. OK: pause. Power: Now Playing. Hold OK: back.',3:'Wheel: next. OK: go in. Hold OK: back. Power: shuffle.',4:'Any key: skip the flight.'};
 const tell=()=>{const at=x.at(),p=x.playing()>=0&&!x.paused();name('how',(ac?'':'Press a key to hear it. ')+(p&&at&1?says[at].replace('shuffle','the song playing'):says[at]))};
 // The dial: a click each 20 degrees, as it turns under the finger.
 let from=null,sum=0;const angle=e=>{const r=$('dial').getBoundingClientRect();return Math.atan2(e.clientY-r.y-r.height/2,e.clientX-r.x-r.width/2)*57.3};
@@ -134,7 +135,7 @@ addEventListener('keyup',e=>{if(e.key in named)key(named[e.key],false)});
 const value=i=>+$(i).value||0,say=()=>$('cfg').textContent=['world '+value('number'),'warmth '+value('warm'),'rain '+value('rain')].join('\n');
 const grow=()=>{say();x.world(value('number'),value('warm'),value('rain'),now());};
 for(const i of ['number','warm','rain'])$(i).onchange=grow;for(const i of ['warm','rain'])$(i).oninput=say;
-$('another').onclick=()=>{$('number').value=1+Math.floor(Math.random()*999999);grow()};$('world').onsubmit=e=>{e.preventDefault();grow()};say();
+$('fly').onclick=()=>x.fly(now());$('another').onclick=()=>{$('number').value=1+Math.floor(Math.random()*999999);grow()};$('world').onsubmit=e=>{e.preventDefault();grow()};say();
 // The reader's own songs: a library of their tags.
 $('files').onchange=async e=>{const all=[];for(const f of e.target.files){$('own').textContent=`Reading ${all.length+1} of ${e.target.files.length}`;try{give(await f.arrayBuffer())}catch{continue}
     const n=x.tags(),t=new TextDecoder().decode(new Uint8Array(x.memory.buffer,x.held(),n)).split('\t'),[,a,b]=f.name.replace(/\.\w+$/,'').replace(/\t/g,' ').match(/^(?:(.+?) - )?(.+)$/s)||[];
@@ -147,5 +148,5 @@ for(const e of document.querySelectorAll(credits.length?'.bare':'.heard'))e.remo
 if(credits.length)for(const c of credits){const li=document.createElement('li'),a=document.createElement('a'),b=document.createElement('a');a.href=c.at;a.textContent=c.title;b.href=c.by;b.textContent=c.by.includes('zero')?'CC0 1.0':'CC BY '+c.by.match(/by\/([\d.]+)/)[1];a.target=b.target='_blank';a.rel=b.rel='noopener';li.append(a,` by ${c.artist}, `,b);$('credits').append(li)}
 // A button that was clicked gives the keys back to the player.
 $('neo').addEventListener('click',e=>{if(e.detail)document.activeElement.blur()});
-window.world={x,now};requestAnimationFrame(draw);setTimeout(()=>{if(x.playing()<0&&!touched)x.shuffle(now())},2400);
+window.world={x,now};requestAnimationFrame(draw);setTimeout(()=>{if(x.playing()<0&&!touched)x.shuffle(now())},calm?2400:13500);
 </script></body></html>

@@ -15,6 +15,7 @@ use neo_city::plan::{self, CITIES, LISTS, Plan, ROOM, Seed};
 use neo_city::plate::*;
 use neo_city::town::{self, Act, At, Key, Line, Now, Text, Town, World};
 use neo_city::{Disk, HEIGHT, WIDTH};
+use neo_intro::{Room as Tables, Shot};
 use neo_tags::Tags;
 use neo_ui::input::{Button, Raw};
 use neo_ui::rooms::{INSIDE, Room};
@@ -28,6 +29,8 @@ use std::cell::RefCell;
 
 /// Milliseconds a song without a sound of its own gets.
 const EXCERPT: u32 = 16_000;
+/// How long the map takes to come out of the air, as on the player.
+const MIST_MS: u32 = 960;
 
 /// The player's keys, by their number for the page.
 const KEYS: [Button; 4] = [Button::Ok, Button::Power, Button::VolUp, Button::VolDown];
@@ -198,6 +201,9 @@ pub struct Page {
     menus: Run<'static>,
     /// The song as the menus were last told.
     told: Option<usize>,
+    /// The flight at the start: since when, and what it draws with.
+    flight: Option<(u32, Box<(Tables, Shot)>)>,
+    landed: u32,
 }
 
 impl Page {
@@ -228,12 +234,14 @@ impl Page {
             lots: vec![Lot::GROUND; neo_city::maps::LOTS],
             buffer: vec![0; 512 * 12],
             plate: Box::new(Plate::EMPTY),
-            swell: Box::new(Swell::CALM),
+            swell: Box::new(Swell::calm()),
             px: vec![0; WIDTH * HEIGHT as usize],
             rgba: vec![255; 4 * WIDTH * HEIGHT as usize],
             fonts,
             menus: Run::new(fonts),
             told: None,
+            flight: None,
+            landed: 0,
         }
     }
     fn dice(&mut self, n: usize) -> usize {
@@ -420,9 +428,11 @@ impl Page {
         }
         self.follow(now);
     }
-    /// Where one is: a menu, the map, the song playing, or elsewhere.
+    /// Where one is: a menu, the map, the song playing, elsewhere, or on the
+    /// flight at the start.
     pub fn at(&self) -> i32 {
         match &self.town {
+            _ if self.flight.is_some() => 4,
             _ if self.menu() => 0,
             Some(t) if t.at() == At::Map => 1,
             Some(t) if t.at() == At::Playing => 2,
@@ -506,6 +516,12 @@ impl Page {
         let at = (self.at as i32 + n).rem_euclid(self.queue.len() as i32) as usize;
         self.play(self.queue.clone(), at, now);
     }
+    /// The flight at the start, to the map.
+    pub fn fly(&mut self, now: u32) {
+        let mut with = Box::new((Tables::NONE, Shot::NONE));
+        with.0.make();
+        self.flight = Some((now, with));
+    }
     /// The wheel by `n` detents.
     pub fn wheel(&mut self, n: i32, now: u32) {
         self.raw(Raw::Wheel(n.clamp(-60, 60) as i8), now)
@@ -517,6 +533,11 @@ impl Page {
     }
     /// To the player's interface, which has the city's keys too.
     fn raw(&mut self, raw: Raw, now: u32) {
+        // Any key ends the flight.
+        if self.flight.take().is_some() {
+            self.landed = now;
+            return;
+        }
         self.tell();
         self.menus.feed(raw);
         self.asked(now);
@@ -583,6 +604,17 @@ impl Page {
         self.menus.sim.spectrum = self.levels;
         self.menus.advance(self.menus.now + ms);
         self.asked(now);
+        if let Some((since, with)) = &mut self.flight {
+            let ms = now.wrapping_sub(*since) as i32;
+            if ms < neo_intro::END {
+                let (room, shot) = &mut **with;
+                *shot = Shot::NONE;
+                shot.set(ms, 0, room);
+                shot.picture(room, &mut self.px);
+                return self.show();
+            }
+            (self.flight, self.landed) = (None, now);
+        }
         if self.menu() {
             self.px.copy_from_slice(self.menus.frame());
             return self.show();
@@ -614,9 +646,26 @@ impl Page {
             );
         }
         let (city, eye, shine) = t.scene(&self.lots);
+        // The map comes out of the air.
+        let air = MIST_MS
+            .saturating_sub(now.wrapping_sub(self.landed))
+            .div_ceil(MIST_MS / 32);
+        let eye = eye.back(air as i32);
         self.plate.roll(&shine, &mut self.swell);
         self.plate.start(&city, &eye, &shine);
         self.plate.picture(&city, &eye, &shine, &mut self.px);
+        if air > 0 {
+            let mut tile = [[0; neo_intro::COLS]; neo_intro::HEIGHT];
+            for left in (0..WIDTH).step_by(neo_intro::COLS) {
+                for (to, row) in tile.iter_mut().zip(self.px.chunks_exact(WIDTH)) {
+                    to.copy_from_slice(&row[left..left + neo_intro::COLS]);
+                }
+                neo_intro::mist(&mut tile, air);
+                for (from, row) in tile.iter().zip(self.px.chunks_exact_mut(WIDTH)) {
+                    row[left..left + neo_intro::COLS].copy_from_slice(from);
+                }
+            }
+        }
         let mut s = Scene::default();
         for &(area, x, y) in t.signs() {
             let me = usize::from(area) == t.area();
@@ -792,6 +841,7 @@ give! {
     wheel(n: i32, now: u32) = |p| p.wheel(n, now);
     press(key: usize, down: i32, now: u32) = |p| p.press(key, down != 0, now);
     shuffle(now: u32) = |p| p.shuffle(now);
+    fly(now: u32) = |p| p.fly(now);
     volume() -> i32 = |p| p.menus.sim.volume.into();
     world(number: u32, warm: i32, rain: i32, now: u32) = |p| p.world(number, warm, rain, now);
     number() -> u32 = |p| p.seed.number;

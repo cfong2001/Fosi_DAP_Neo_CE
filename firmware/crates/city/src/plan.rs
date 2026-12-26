@@ -101,6 +101,7 @@ pub(crate) fn root(n: u32) -> u32 {
 pub const SECTORS: u32 = 26_300;
 
 /// The bits of `v` with a gap after each.
+#[inline(always)]
 const fn apart_by_one(v: u32) -> u32 {
     let v = (v | v << 4) & 0x0F0F;
     let v = (v | v << 2) & 0x3333;

@@ -54,6 +54,9 @@ pub struct Room {
     flow: Flow,
     work: Work,
     shape: Shape,
+    /// The gas as it was, and the frames since [`Room::make`].
+    gas: soft::Gas,
+    frames: u32,
 }
 
 impl Room {
@@ -61,18 +64,28 @@ impl Room {
         flow: [[[0; 2]; 32]; 32],
         work: [[0; 2]; 32 * 32],
         shape: [[[0; 3]; bubble::WIDE]; bubble::TALL],
+        gas: [[0; WIDTH / 4 + 1]; HEIGHT / 4 + 1],
+        frames: 0,
     };
 
     /// Once, before the first moment.
     pub fn make(&mut self) {
         bubble::shape(&mut self.shape);
+        self.frames = 0;
     }
 }
+
+/// The gas's and the clouds' places on the right side of a tile.
+pub type Edges = [soft::Edge; 2];
+pub const NO_EDGES: Edges = [[0; HEIGHT / 4 + 1]; 2];
 
 pub struct Shot {
     /// How far the nebula has come, and how much of 256 there is of it.
     travel: i32,
     cloud: i32,
+    layers: [soft::Layer; 2],
+    /// The frame's number while the [`Room`] is there, and 0 later.
+    turn: u32,
     /// How much of 256 of the air's clouds are over it all, and from there to
     /// 512 how much of them is gone.
     air: i32,
@@ -174,6 +187,7 @@ const fn add(a: u16, s: u32) -> u16 {
 
 /// A place in space on the screen, 16ths of a pixel, and how many of those a
 /// unit is there, 256ths. None behind the eye.
+#[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
 fn see([x, y, z]: [i32; 3]) -> Option<([i32; 2], i32)> {
     if z < 8 {
         return None;
@@ -244,6 +258,8 @@ impl Shot {
     pub const NONE: Shot = Shot {
         travel: 0,
         cloud: 0,
+        layers: [soft::Layer::NONE; 2],
+        turn: 0,
         air: 0,
         time: 0,
         stars: [Star::NONE; STARS],
@@ -258,9 +274,16 @@ impl Shot {
 
     /// The moment `ms` of the flight. `turn` goes on while it waits before
     /// the planet.
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     #[inline(never)]
     pub fn set(&mut self, ms: i32, turn: i32, room: &mut Room) {
         self.travel = travel(ms);
+        self.turn = 0;
+        if ms < ROOM {
+            room.frames += 1;
+            self.turn = room.frames;
+        }
+        self.layers = soft::Layer::two(self.travel);
         // Behind the name it is darker.
         self.cloud = 256 - ((held(ms) * 116) >> 12) - (part(ms, GO + 700, SUN + 500) >> 5);
         self.air = (part(ms, NEAR + 950, END - 500) >> 4) + (part(ms, END - 500, END) >> 4);
@@ -282,6 +305,7 @@ impl Shot {
     }
 
     /// The sun and what goes round it, as the eye comes to the planet.
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     fn suns(&mut self, ms: i32, turn: i32) {
         /// Where the sun is, and the planet the eye goes to.
         const SUN_AT: [i32; 3] = [-700, -300, 2_600];
@@ -334,6 +358,7 @@ impl Shot {
         }
     }
 
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     fn orb(&mut self, at: [i32; 3], size: i32, kind: i32, dawn: i32) {
         if let (Some((p, unit)), Some(to)) = (see(at), self.orbs.get_mut(self.globes)) {
             let r = (unit * size) >> 8;
@@ -345,15 +370,20 @@ impl Shot {
         }
     }
 
-    /// Draws the tile whose first column is `left`.
+    /// Draws the tile whose first column is `left`, after the one before it,
+    /// which leaves the places on its right side in `edges`. The `room` is
+    /// there until [`ROOM`], and is not looked at later.
     #[inline(never)]
-    pub fn draw(&self, room: &Room, left: usize, out: &mut Tile) {
-        self.soft(room, left, out);
+    pub fn draw(&self, room: &mut Room, edges: &mut Edges, left: usize, out: &mut Tile) {
         let at = left as i32 * 16;
-        if self.bubble.strong > 0 {
-            self.bubble.draw(&room.shape, &room.flow, left, out);
-        }
-        if self.air < 256 {
+        // What a planet hides, or the clouds, need not be drawn.
+        let orbs = &self.orbs[..self.globes];
+        let hidden = self.air >= 256 || orbs.last().is_some_and(|o| o.fills(at));
+        if !hidden {
+            self.soft(room, left, &mut edges[0], out);
+            if self.bubble.strong > 0 {
+                self.bubble.draw(&room.shape, &room.flow, left, out);
+            }
             for s in &self.stars[..self.shine] {
                 s.draw(at, out);
             }
@@ -363,20 +393,22 @@ impl Shot {
                     stars::line(l, self.line, at, out);
                 }
             }
-            for o in &self.orbs[..self.globes] {
+        }
+        if self.air < 256 {
+            for o in orbs.iter().skip(if hidden { orbs.len() - 1 } else { 0 }) {
                 o.draw(at, out);
             }
         }
         if self.air > 0 {
-            self.clouds(left, out);
+            self.clouds(left, &mut edges[1], out);
         }
     }
 
     /// The whole picture, for a machine with room.
-    pub fn picture(&self, room: &Room, out: &mut [u16]) {
-        let mut tile = [[0; COLS]; HEIGHT];
+    pub fn picture(&self, room: &mut Room, out: &mut [u16]) {
+        let (mut tile, mut edges) = ([[0; COLS]; HEIGHT], NO_EDGES);
         for left in (0..WIDTH).step_by(COLS) {
-            self.draw(room, left, &mut tile);
+            self.draw(room, &mut edges, left, &mut tile);
             for (row, from) in out.chunks_exact_mut(WIDTH).zip(&tile) {
                 row[left..left + COLS].copy_from_slice(from);
             }
@@ -395,12 +427,13 @@ mod tests {
         room.make();
         let mut px = vec![0; WIDTH * HEIGHT];
         let dir = std::env::var("INTRO_SHOTS").ok();
-        let step = if dir.is_some() { 100 } else { 97 };
+        // The gas comes from two frames: as far apart as on the player.
+        let step = if dir.is_some() { 20 } else { 97 };
         for ms in (0..=END).step_by(step) {
             shot.set(ms, 0, &mut room);
             assert!(shot.shine < STARS);
-            shot.picture(&room, &mut px);
-            if let Some(dir) = &dir {
+            shot.picture(&mut room, &mut px);
+            if let Some(dir) = dir.as_ref().filter(|_| ms % 100 == 0) {
                 let mut out = b"P6 240 320 255\n".to_vec();
                 for p in &px {
                     let p = u32::from(*p);

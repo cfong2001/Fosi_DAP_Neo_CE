@@ -45,6 +45,7 @@ fn split(lots: &mut [Lot]) -> [&mut [Lot]; GRIDS] {
     [a, b, c]
 }
 
+#[inline(always)]
 const fn bit(g: usize, x: i32, z: i32) -> u64 {
     1 << (z * TILES[g] + x)
 }

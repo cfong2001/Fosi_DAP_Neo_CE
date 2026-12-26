@@ -87,6 +87,7 @@ const ROUND: u32 = 120;
 
 impl Shot {
     /// `at` in 16ths of a pixel, `light` of 256 of `color`.
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     pub(crate) fn star(&mut self, at: [i32; 2], light: i32, rays: i32, color: [i32; 3]) {
         let [x, y] = at;
         let on = (-60..WIDTH as i32 * 16 + 60).contains(&x)
@@ -105,6 +106,7 @@ impl Shot {
     }
 
     /// The stars one flies by.
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     pub(crate) fn sky(&mut self, ms: i32) {
         // How far one comes in a frame: fast, they have a tail.
         let fast = self.travel - travel(ms - 16);
@@ -149,6 +151,7 @@ impl Shot {
 
     /// The name. Each star of it is as far off as it likes: from the one
     /// place where the eye stops, they stand in line.
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     pub(crate) fn write(&mut self, ms: i32) {
         let near = part(ms, 300, STOP - 500) >> 4;
         let gone = 256 - (part(ms, GO + 500, SUN) >> 4);

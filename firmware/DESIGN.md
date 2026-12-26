@@ -13,7 +13,7 @@ An image must be one that the stock installer and boot path accept, in the same 
 That is the template the image is packed from, and it has been flashed and booted on hardware.
 
 - **Package.** The pre-flash audit (`ref/tools/prepare_flash.py`) must pass: 82 modules, an aligned and matching header mirror, the trailer CRC, the stock 13 MiB transfer and no segment outside it. `validate_grown` must also pass.
-- **Everything outside module 0 is stock.** Every byte except module 0's code and data, its record, the header date, their mirror copies and the CRC equals the template. The boot validator (module 1), the installer (module 8) and every resource are therefore the code that already flashed. The decoders in modules 71 to 80, the overlays in module 39 and the asset blob in module 61 are the other exceptions the gate checks.
+- **Everything outside module 0 is stock.** Every byte except module 0's code and data, its record, the header date, their mirror copies and the CRC equals the template. The boot validator (module 1), the installer (module 8) and every resource are therefore the code that already flashed. The decoders in modules 71 to 80, the overlays in module 39 and the asset blob in module 61 are the other exceptions the gate checks. The city's overlays also use the ends of module 61 and of the decoders, and module 33's data ("Where they are stored").
 - **Boot contract.** Code at 0x03050000 within the stock length, the 8-byte entry vector at 0x03004000 with SP 0x03004000 and a reset address inside the code, and .bss inside SYSRAM0 (up to 0x03050000).
 
 The gate does not test behaviour.
@@ -321,11 +321,12 @@ The first two are checked at build time; the third is the caller's to keep (a `D
 ### Where they are stored
 
 `tools/pack.py` takes the final ELF's `.overlay.<name>` sections and writes them into stock module 39's code bytes (`tools/overlays.py`): a header with the window address and the CRC-32 of the module 0 code they were linked with, a directory of name, offset, length and CRC-32, then the code.
-An overlay that does not fit goes after the interface's assets in module 61, which has 41 KB free. Its offset still counts from module 39's first code byte.
-The directory is format version 2, which lists up to 24 overlays (version 1 listed 8).
+An overlay that does not fit goes after the interface's assets in module 61, which has 41 KB free, then after the decoders, which leave 63 KB, then into stock module 33's data, 74,912 bytes. Its offset still counts from module 39's first code byte.
+Module 33 holds the tables of stock module 0's decoders. This firmware replaces module 0, and neither boot nor the update loads module 33. Its bytes that no overlay covers stay stock.
+The directory is format version 2, which lists up to 24 overlays (version 1 listed 8). The city has all 24.
 The loader refuses any other version, so an older blob does not load; the flash gate refuses it too.
 Module 39 holds stock's ASCII case-folding helpers for stock module 0, which this firmware replaces, so nothing calls it; module 1 loads only modules 2 and 4 and module 8 loads none, and its 138,928 bytes are the largest such region.
-The flash gate's rule 6 accepts module 39 stock, or that blob from its first byte and zeros after it, each overlay in the blob or after module 61's assets, inside the window and matching its CRC-32, and the blob's module 0 CRC equal to the image's module 0; its record and data stay stock.
+The flash gate's rule 6 accepts module 39 stock, or that blob from its first byte and zeros after it, each overlay in the blob or in one of the other three places, inside the window and matching its CRC-32, and the blob's module 0 CRC equal to the image's module 0; its record and data stay stock.
 At boot `overlay::open` reads the directory from the package the image booted from, the one whose module 0 is the running code (`package::find_booted`); `load` reads an overlay into the window, checks its CRC-32 and runs it after a barrier.
 
 ### What runs as an overlay
@@ -538,11 +539,21 @@ The layout needs no library, so it is done while the land is, and stays when son
 
 **The drawing.** `neo_city::maps` holds three windows of tiles around the eye, each at a scale twice as wide as the one inside it. `neo_plate` draws them in upright tiles of 12 columns, each column from the bottom of the screen up, and has no frame buffer. What lies behind something drawn costs nothing. A building near the eye gets a shape of 4 by 4 parts from its seed as a ray meets it. Buildings and streets turn in steps of 11.25 degrees (`WAYS`), and a street is a strip across the plots it passes, with its lane line and moving lights. Walls are lighter toward the sun. While a song plays, each building's height follows one band of the spectrum, bass near the song and treble further out.
 
+**Smooth edges.** `column.rs` knows where each edge crosses a column, to an eighth of a row. Where an edge slants, the pixel it crosses gets both colours by how much of it each covers. Level and upright edges stay as they are, so nothing is blurred. The eye's flights leave this out.
+
+**The sea.** `sea.rs` gives each wave of a field of 32 by 32 places a height, a speed and a direction near the wind's, and an inverse FFT of rows, then columns, adds them up. It does a third of that in each of three frames. `Column::water` lays two such fields over each other, turned and at sizes that share no measure, and gusts darken some of it, so no pattern repeats. The waves grow with the eye's height, or from above they would be smaller than a pixel.
+
 **Core 1 draws too.** A decoder sleeps most of the time, so the programs of this build draw a tile of the city where they would sleep (`core1/hand`, `neo_plate::hand`, and "Work lent by core 0" in `core1/ABI.md`). Core 0 copies the frame into the RAM that the program leaves, puts the words over the tiles that come back and sends them to the panel. It draws from the other end meanwhile, and draws all of them when the program leaves no room (Vorbis, Opus, WMA and AAC) or core 1 does not go on. The panel's bus takes 10.45 ms for a frame at 205.7 MHz and 22.4 ms at the 96 MHz of a paused player.
 
 **Frames in each format.** On the emulated player a frame of the city takes 12.6 to 13.8 ms with core 1 drawing, and 18.3 to 18.9 ms for the four formats that core 0 draws alone. A new song costs one longer frame, since its program is loaded and its sound buffered before the picture goes on: 14 to 50 ms, and 78 ms before a Vorbis song. `tests/test_city_formats.py` plays all ten and checks that none has an underrun.
 
-**Overlays.** `land` (12,692 bytes) makes the land and says where a song that was played has its buildings, `streets` (7,912) lays out the cities, `map` (10,768) writes the map, `town` (17,219) moves the eye, reads the tiles and has the words, `capital` (7,320) puts up the settings' buildings, `city` (17,420) draws a frame, and `hand` (12,236) holds core 1's code and puts it in place. Every frame loads `town` and `city`, and one in the capital `capital` too. In a room `browse` writes the words before the frame, for a new room and every 512 ms.
+**The start.** The player starts with a flight of 10.7 s through space to its own map (`neo_intro`, overlay `intro`). Six things follow each other: stars and gas, the name, the way through its letters, the sun with its planets, one planet, and its clouds. Any key ends it. With Animations off there is none, and without a card or songs it ends at Home.
+
+- **The gas** is noise bent by a flow without sources, which `flow.rs` makes with an inverse FFT of 32 by 32 places. It is worked out on every fourth pixel each way, and the pixels between are blended.
+- **The letters** are lines. `bubble.rs` works out once, on a grid of 120 by 88, how far each place is from the lines near it and which way they lie. That is the shape of a bubble round every letter. Each pixel then gets the gas behind it as glass would bend it, the colours of a soap film by its thickness, and the lights on it.
+- **The map is built on the way** if it has to be: the build has less of each frame, and none until the letters are gone, since both need COVER. If the map takes longer, the flight waits before the planet and says what it waits for.
+
+**Overlays.** `land` (12,692 bytes) makes the land and says where a song that was played has its buildings, `streets` (7,912) lays out the cities, `map` (10,768) writes the map, `town` (17,219) moves the eye, reads the tiles and has the words, `capital` (7,320) puts up the settings' buildings, `city` (17,420) draws a frame, and `hand` (12,236) holds core 1's code and puts it in place. `light` works out a frame's light, sky and sea, and `intro` draws the start. Every frame loads `town`, `light` and `city`, and one in the capital `capital` too. In a room `browse` writes the words before the frame, for a new room and every 512 ms.
 
 **Where one stood.** Another screen has the town's memory while it shows, so `City::within` keeps a `Place`: the level, the place on the map, the neighborhood, the song or the room, and the capital's numbers. `Town::resume` goes back there, `Town::follow` then finds the song playing, and `Town::arrive` has the eye come down over that place. A list that no longer has that song gives way to the genres' city.
 

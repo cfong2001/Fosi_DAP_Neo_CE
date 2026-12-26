@@ -1111,7 +1111,7 @@ impl View {
                 serial: 0,
                 tiles: grid::Tiles::OFF,
                 #[cfg(feature = "city")]
-                city: city::City::START,
+                city: city::City::new(),
                 // SAFETY: made once, with the view; this is its only reference.
                 window: unsafe { &mut *WINDOW_RAM.0.get() },
                 changes: 0,

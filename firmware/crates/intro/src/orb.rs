@@ -50,6 +50,13 @@ struct Place {
     rim: i32,
 }
 
+/// How high the ground is there.
+#[inline(never)]
+fn high_at(u: i32, v: i32) -> i32 {
+    let (u, v) = (u >> 8, v >> 8);
+    look(u, v) * 3 + look(u * 5 + v, v * 5 - u)
+}
+
 impl Orb {
     pub(crate) const NONE: Orb = Orb {
         at: [0; 2],
@@ -67,6 +74,15 @@ impl Orb {
             turn: time / 5 + kind as i32 * 3_000,
             dawn,
         }
+    }
+
+    /// Whether it hides the whole of the tile from `left` on.
+    pub(crate) fn fills(&self, left: i32) -> bool {
+        let far = |v: i32, at: i32, end: i32| (v - at).abs().max((v + end - at).abs());
+        let dx = far(left, self.at[0], COLS as i32 * 16);
+        let dy = far(0, self.at[1], HEIGHT as i32 * 16);
+        let r = self.r - 32;
+        r > dx && dx * dx + dy * dy < r * r
     }
 
     /// The place `dx` and `dy` from its middle, 4,096ths of its size.
@@ -103,8 +119,18 @@ impl Orb {
         } else {
             2
         };
+        // From close by its ground is as even: worked out every few rows.
+        let every = if r > 150 * 16 {
+            4
+        } else if r > 60 * 16 {
+            2
+        } else {
+            1
+        };
         let colours = &COLOURS[self.kind];
         let air = spread(if self.kind == 0 { 0x8E1F } else { 0xFFFF });
+        // It runs down each column.
+        #[allow(clippy::needless_range_loop)]
         for x in 0..COLS {
             let dx = left + x as i32 * 16 + 8 - self.at[0];
             let half = |dx: i32| {
@@ -128,6 +154,12 @@ impl Orb {
                 continue;
             }
             let mut from = place(y);
+            let mut then = if every > 1 {
+                high_at(from.u, from.v)
+            } else {
+                0
+            };
+            let mut ground = then;
             while y < end {
                 let to = place(y + hop);
                 let by = |a: i32, b: i32| (b - a) / hop;
@@ -137,10 +169,20 @@ impl Orb {
                     light: by(from.light, to.light),
                     rim: by(from.rim, to.rim),
                 };
-                for y in y..(y + hop).min(end) {
-                    let (u, v) = (from.u >> 8, from.v >> 8);
-                    let high_at = look(u, v) * 3 + look(u * 5 + v, v * 5 - u);
-                    let c = spread(colours[((high_at - 270) >> 5).clamp(0, 15) as usize]);
+                let mut rise = 0;
+                for (i, y) in (y..(y + hop).min(end)).enumerate() {
+                    if i & (every - 1) == 0 {
+                        if every == 1 {
+                            ground = high_at(from.u, from.v);
+                        } else {
+                            let n = every as i32;
+                            let next = high_at(from.u + more.u * n, from.v + more.v * n);
+                            (ground, rise) = (then, (next - then) / n);
+                            then = next;
+                        }
+                    }
+                    let c = spread(colours[((ground - 270) >> 5).clamp(0, 15) as usize]);
+                    ground += rise;
                     let c = (c * (from.light >> 17).clamp(0, 32) as u32) >> 5 & super::SPREAD;
                     let c = blend(air, c, (from.rim >> 20).clamp(0, 24) as u32);
                     let p = &mut out[y as usize][x];

@@ -55,7 +55,8 @@ MAP_BYTES = 512 * 26_300             # crates/playback library.rs
 # The parts of the flight at the start, and when a picture is taken of each.
 FLIGHT = [('stars', 1_500), ('name', 2_450), ('bubbles', 4_000), ('through', 5_500), ('sun', 7_000),
           ('planet', 8_700), ('fall', 9_700), ('clouds', 10_400)]
-FLIGHT_MS = 60
+FLIGHT_MS = 50
+LANDS_MS = 2_600                    # from the planet to the map
 STRIPS = 20                         # tiles of a frame, each a DMA run
 CONFIG = (b'neo-settings 1\ntaught on\npower-off 0\nscreen-off 0\nrepeat all\nlast /M00/S000.FLA\n')
 
@@ -83,6 +84,9 @@ def region(blocks):
     return lbas[end - MAP_BYTES // 512:end]
 
 
+START = 4_000_000                   # instructions, less than up to the first frame
+
+
 class Player(tl.Player):
     """Goes by the clock, not from one rest to the next: the city draws one
     frame after another."""
@@ -90,7 +94,16 @@ class Player(tl.Player):
     pace = 1
 
     def __init__(self, raw, blocks, total):
-        super().__init__(raw, blocks, total)
+        # Not `test_boot.boot`: the thread does not rest while it flies.
+        self.before = dict(blocks)
+        self.board = machine.Board(raw, card=(lambda lba: self.before.get(lba, bytes(512)), total), core1=True)
+        self.board.pins = {tu.POWER_KEY: 0, tu.OK_KEY: 1, tu.WHEEL_A: 0, tu.WHEEL_B: 0}
+        self.mirror = tu.Wheel()
+        self.mirror.poll(0, 0)
+        try:
+            self.board.start(None, START)
+        except machine.NoWfi:
+            pass
         [entry] = [a & ~1 for name, a in symbols(ELF).items() if name.endswith('4View5frame')]
         self.entries = []           # (core-0 time, DMA runs before it) per View::frame
         uc, board = self.board.uc, self.board
@@ -98,9 +111,12 @@ class Player(tl.Player):
                     begin=entry, end=entry)
         uc.ctl_remove_cache(entry, entry + 2)
 
-    def home(self):
+    def home(self, flies=True):
         """Any key ends the flight at the start, in the city; Back is Home."""
-        self.do('wheel 1\nwait 60\nhold ok 800\nwait 60')
+        self.until(self.frames, 3_000)
+        if flies:
+            self.do('wheel 1\nwait 60')
+        self.do('hold ok 800\nwait 60')
 
     def lap(self):
         self.board.run_for(self.pace)
@@ -160,39 +176,51 @@ class Player(tl.Player):
 
 
 def flight(raw):
-    """The flight at the start, over a card whose map is still to be built."""
+    """The flight at the start: over a new card, whose map is built on the
+    way, and over that card again, as on every later start."""
     before, total = card(40)
     p = Player(raw, before, total)
-    p.until(lambda: p.frames(), 3_000)
+    ms = p.until(lambda: IDX in tw.root_files(p.card()) and any(
+        lba == region(p.card())[0] and any(b) for lba, b in tw.writes(p.board)), 14_000, 100)
+    p.laps(LANDS_MS)
+    landed(p)
+    blocks = p.card()
+    print(f'flight: the map of a new card was there {ms} ms after the start', flush=True)
+    p = Player(raw, blocks, total)
+    p.until(p.frames, 3_000)
     start = p.board.ms
     for name, end in FLIGHT:
-        ms = []
+        ms, since = [], p.board.ms
         while p.board.ms - start < end:
             p.laps(20)
             ms += p.frames()
+        rate = 1_000 * len(ms) / (p.board.ms - since)
         got = p.shot(f'flight {name}')
-        print(f'  {name:<14} {len(ms):>3} frames, {sum(ms) / len(ms):.1f} ms each, longest {max(ms):.1f}; '
-              f'{got} colours', flush=True)
+        print(f'  {name:<14} {len(ms):>3} frames, {rate:.0f} a second, {sum(ms) / len(ms):.1f} ms each, '
+              f'longest {max(ms):.1f}; {got} colours', flush=True)
         assert max(ms) < FLIGHT_MS, f'{name}: {[round(v, 1) for v in ms]}'
-    p.walk('landed', 'wait 1500')
-    log = [lba for lba, _ in tw.writes(p.board)]
-    assert region(p.card())[0] in log, 'the map was not built on the way'
-    p.home()
+    p.laps(500)
+    landed(p)
+
+
+def landed(p):
+    p.frames()
+    p.walk('landed', 'wait 1200')
+    p.home(flies=False)
     p.frames()
     p.laps(300)
     assert not p.frames(), 'Back from the map is not Home'
     assert p.underruns() == 0
     used = p.board.stack_used()
     assert used < 16_384 - SPARE, f'the stack took {used} of 16384 bytes'
-    print(f'flight: over a card with no map, to its map; stack {used} of 16384 bytes', flush=True)
 
 
 def first_time(raw):
     before, total = card()
     p = Player(raw, before, total)
+    p.home()
     p.until(lambda: IDX in tw.root_files(p.card()) and p.report()[0] == 1, 9_000, 100)
     p.laps(300)
-    p.home()
     p.do('press ok\npress ok\nhold ok 800\nwheel 1')    # paused, and Home's Music
     p.shot('home')
     built, made = p.card(), len(tw.writes(p.board))
@@ -235,8 +263,8 @@ def first_time(raw):
 
 def again(raw, blocks, total):
     p = Player(raw, blocks, total)
-    p.until(lambda: p.report()[0] == 1, 9_000)
     p.home()
+    p.until(lambda: p.report()[0] == 1, 9_000)
     p.do('press ok\npress ok\nhold ok 800\nwheel 1')
     made = len(tw.writes(p.board))
     p.frames()
@@ -293,10 +321,10 @@ def crowded(raw):
     room = MAP_BYTES // 512
     before, total = card(10, [('FILLER  BIN', bytes((tp.CLUSTERS - used - room) * 512))])
     p = Player(raw, before, total)
+    p.home()
     p.until(lambda: IDX in tw.root_files(p.card()) and p.report()[0] == 1, 9_000, 100)
     size = tw.root_files(p.card())[IDX][1]
     assert size < MAP_BYTES, size
-    p.home()
     p.do('press ok\npress ok\nhold ok 800\nwheel 1\nwait 300')
     p.shot('crowded home')
     home = p.frame()

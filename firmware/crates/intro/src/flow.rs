@@ -44,6 +44,7 @@ static KINDS: [(i16, i16); (MOST * MOST) as usize + 1] = {
 /// The inverse transform of the 32 numbers from `at` on, `step` apart: real
 /// and imaginary part.
 #[inline(never)]
+#[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
 fn turn_back(all: &mut Work, at: usize, step: usize) {
     for i in 0..SIDE {
         let j = i.reverse_bits() >> (usize::BITS - BITS);
@@ -71,6 +72,7 @@ fn turn_back(all: &mut Work, at: usize, step: usize) {
 }
 
 /// The field at `time`, in ms.
+#[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
 #[inline(never)]
 pub(crate) fn stir(time: i32, all: &mut Work, to: &mut Flow) {
     all.fill([0; 2]);

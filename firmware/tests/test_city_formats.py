@@ -69,8 +69,8 @@ def main():
     config = tc.CONFIG.replace(b'/M00/S000.FLA', b'/01WAV.WAV')
     blocks, total = tw.card([(tc.CFG, config.ljust(4096, b'\n'))] + [(n, song(how)) for n, _, how in SONGS])
     p = tc.Player(tc.IMAGE.read_bytes(), blocks, total)
-    p.until(lambda: tc.IDX in tw.root_files(p.card()) and p.report()[0] == 1, 9_000, 100)
     p.home()
+    p.until(lambda: tc.IDX in tw.root_files(p.card()) and p.report()[0] == 1, 9_000, 100)
     p.do('press ok\nhold ok 800\nwheel 1\npress ok')
     p.until(lambda: p.frames(), 6_000, 10)
     # The songs follow each other, round and round, until each has been on

@@ -28,9 +28,13 @@ This is the same firmware as `../neo.img` with Music as a map of a country. You 
 
 **To add a song to a list,** play it, tap Power for Now Playing, and tap Power twice more for Add. Among lists and on Now Playing every key does what it does in the standard image.
 
+## When it starts
+
+The player flies through stars, past its own name and some planets, and down through the clouds of one to your map. This takes 11 seconds, and any key ends it. The first time it also builds the map on the way. If you turn Animations off in Settings, the player starts on the map without the flight.
+
 ## Choosing a world
 
-The first time you open Music, the player draws the map and keeps it on the card, in `/NEOCE.IDX`. It takes 13.5 MB. A card without that much free space shows Music as lists.
+The first time it starts, the player draws the map and keeps it on the card, in `/NEOCE.IDX`. It takes 13.5 MB. A card without that much free space starts at Home and shows Music as lists.
 
 `/NEOCE.CFG` on the card can name a world, a line for each:
 
@@ -43,6 +47,8 @@ rain -40
 `world` is any number, and the same number gives the same country for the same songs. `world 0` is the card's own. `warmth` and `rain` go from -100 to 100, and change how much desert, forest or snow there is.
 
 ## What differs from the standard image
+
+The player starts on the map. Hold OK for Home.
 
 Albums, Find, Add and the player screen are as in [How you use it](../../../README.md#how-you-use-it), and so is the sound. Settings, favourites and play counts carry over. The first start after a change from one image to the other builds the index again.
 
