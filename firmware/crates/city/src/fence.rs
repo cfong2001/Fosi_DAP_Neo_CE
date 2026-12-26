@@ -40,8 +40,12 @@ impl Default for Room {
 const ALONG: i32 = 20;
 const CELLS: usize = ALONG as usize + 5;
 /// How much more of what is round a point is the neighborhood's, of 32. It is
-/// odd, as the blur is even: no point of the grid is on the line.
+/// odd, as the blur is even: no point of the grid is on the line. One of a few
+/// songs has less, or its houses would get no dots, as those far off in a
+/// large one do not.
 const EDGE: i32 = 9;
+const LOW_EDGE: i32 = 1;
+const FEW: usize = 40;
 /// The pieces of the line at most.
 const PIECES: usize = 400;
 
@@ -110,11 +114,12 @@ pub fn round(
         };
         [of(0, x), of(1, z)]
     };
+    let edge = if spots.len() < FEW { LOW_EDGE } else { EDGE };
     let mut n = 0;
     for z in 0..CELLS - 1 {
         for x in 0..CELLS - 1 {
             let at = [(x, z), (x + 1, z), (x + 1, z + 1), (x, z + 1)];
-            let v = at.map(|(x, z)| 2 * field(x, z) - EDGE);
+            let v = at.map(|(x, z)| 2 * field(x, z) - edge);
             let mut from = None;
             for i in 0..4 {
                 let j = (i + 1) % 4;
@@ -243,6 +248,7 @@ mod tests {
             assert!((4 * PARTS..9 * PARTS).contains(&most), "{p:?}");
             assert!(i == 0 || far(out[i - 1], *p) <= PARTS, "{p:?}");
         }
+        assert!(round(&spots[..1], &mut room.pieces, |_, _| 0, &mut out) > 8);
         assert_eq!(round(&[], &mut room.pieces, |_, _| 0, &mut out), 0);
     }
 }
