@@ -1019,7 +1019,9 @@ impl Town {
         (self.eye, _) = self.fly.go(view.over(self.lift), circle, ease, now);
         let went = (self.eye.x - was.x).abs() + (self.eye.z - was.z).abs();
         let went = went + (self.eye.y - was.y).abs();
-        let fast = went > (self.eye.y / 14 + 90) * ms.max(1) as i32 / 40;
+        // By what a frame moves, not by speed: a player that draws slowly has
+        // the coarse picture sooner, and with it frames in less time.
+        let fast = went > (self.eye.y / 14 + 90) * 2 / 5;
         self.fast = if fast { 3 } else { self.fast.saturating_sub(1) };
         self.maps.aim(&self.plan, &self.eye, lots);
         if core::mem::take(&mut self.maps.fresh) {

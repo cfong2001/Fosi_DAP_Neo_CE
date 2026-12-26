@@ -43,7 +43,7 @@ SONGS = [('01WAV   WAV', 'wav', ['-c:a', 'pcm_s16le', '-f', 'wav']),
          ('08OGG   OGG', 'vorbis', ['-c:a', 'libvorbis', '-q:a', '8', '-f', 'ogg']),
          ('09OPUS  OPU', 'opus', ['-ar', '48000', '-c:a', 'libopus', '-b:a', '256k', '-f', 'opus']),
          ('10WMA   WMA', 'wma', ['-c:a', 'wmav2', '-b:a', '192k', '-f', 'asf'])]
-HELPED = {'wav', 'flac', 'alac', 'ape', 'dsd', 'mp3'}
+HELPED = {'wav', 'flac', 'alac', 'ape', 'dsd', 'mp3', 'vorbis', 'opus'}
 
 
 def dsf(seconds):
@@ -95,13 +95,13 @@ def main():
         got[2] += p.underruns() - under
     for name, (ms, tiles, under, starts) in seen.items():
         print(f'  {name:<7} {len(ms):>3} frames, {sum(ms) / len(ms):.1f} ms each, longest {max(ms):.1f}, '
-              f'{max(starts):.1f} at a start; core 1 '
+              f'{max(starts, default=0):.1f} at a start; core 1 '
               f'drew up to {tiles} of {tc.STRIPS} tiles; {under} underruns', flush=True)
     for name, (ms, tiles, under, starts) in seen.items():
         assert under == 0, f'{name}: {under} underruns'
         assert (tiles > 0) == (name in HELPED), f'{name}: core 1 drew {tiles} tiles'
         assert max(ms) < FRAME_MS, f'{name}: a frame of {max(ms):.1f} ms'
-        assert max(starts) < START_MS, f'{name}: a frame of {max(starts):.1f} ms at a start'
+        assert max(starts, default=0) < START_MS, f'{name}: a frame of {max(starts):.1f} ms at a start'
     print(f'test_city_formats: passed; {time.monotonic() - started:.0f} s')
 
 

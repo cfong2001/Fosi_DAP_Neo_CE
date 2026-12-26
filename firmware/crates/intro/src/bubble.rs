@@ -218,7 +218,9 @@ impl Bubble {
         // Whether all of them are too far for a bubble.
         let mut none = true;
         let (mut rows, mut held) = ([[(0, 0); 8]; 2], i32::MIN);
-        // The gas behind it changes little: once for two rows and columns.
+        // The gas behind it changes little: once for two rows and columns, and
+        // for four rows when the name is large.
+        let each = if self.step < 124 { 3 } else { 1 };
         let (mut kept, mut have) = ([0; COLS / 2], 0_u32);
         // Within the film, away from its edges, every other row is as the one
         // before it: that one's pixels, and which of them are so.
@@ -226,7 +228,7 @@ impl Bubble {
         for (y, line) in out.iter_mut().enumerate() {
             let same = if y & 1 != 0 { inner } else { 0 };
             inner = 0;
-            if y & 1 == 0 {
+            if y & each == 0 {
                 have = 0;
             }
             let down = at(y, MID[1], TALL / 2);
