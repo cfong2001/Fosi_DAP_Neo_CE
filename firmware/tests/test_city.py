@@ -61,7 +61,7 @@ STRIPS = 20                         # tiles of a frame, each a DMA run
 CONFIG = (b'neo-settings 1\ntaught on\npower-off 0\nscreen-off 0\nrepeat all\nlast /M00/S000.FLA\n')
 
 
-def card(songs=SONGS, more=()):
+def card(songs=SONGS, more=(), config=CONFIG):
     tracks = []
     for n in range(songs):
         artist = n * 7 % 60
@@ -70,7 +70,7 @@ def card(songs=SONGS, more=()):
         data = tu.flac(tu.LONG, tags) if n % 10 == 0 else test_library.minimal_flac(tags)
         tracks.append((f'S{n:03}    FLA', data))
     folders = [(f'M{k:02}        ', tracks[k * 100:(k + 1) * 100]) for k in range(-(-songs // 100))]
-    return tw.card([(CFG, CONFIG.ljust(4096, b'\n')), *more] + folders)
+    return tw.card([(CFG, config.ljust(4096, b'\n')), *more] + folders)
 
 
 def region(blocks):
@@ -201,6 +201,13 @@ def flight(raw):
         assert max(ms) < FLIGHT_MS, f'{name}: {[round(v, 1) for v in ms]}'
     p.laps(500)
     landed(p)
+    # Without animations there is none, not even while the card is read: a
+    # line of words over nothing.
+    p = Player(raw, *card(40, config=CONFIG + b'motion off\n'))
+    p.until(p.frames, 3_000)
+    p.laps(600)
+    got = p.shot('no flight')
+    assert got < 200, f'it flies with {got} colours, without animations'
 
 
 def landed(p):

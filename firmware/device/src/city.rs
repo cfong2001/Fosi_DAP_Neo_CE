@@ -105,6 +105,9 @@ pub struct City {
     flight: Cell<u32>,
     /// For how long it has waited before the planet.
     waited: Cell<u32>,
+    /// A frame of it was past [`neo_intro::ROOM`]: no later one needs that
+    /// memory, whatever the clock says by then.
+    past: Cell<bool>,
 }
 
 /// It is over, it is to begin, a key ended it, and there is no city to fly to.
@@ -141,6 +144,7 @@ impl City {
             told: 0,
             flight: Cell::new(READY),
             waited: Cell::new(0),
+            past: Cell::new(false),
         }
     }
 
@@ -787,7 +791,7 @@ fn flight(
     let next = if !library.ready() && !library.coming_up() {
         // No card.
         HOME
-    } else if was == LEFT || library.ready() && !library.settings.look.motion {
+    } else if was == LEFT || !library.settings.look.motion {
         OVER
     } else {
         was.max(HOME + 1)
@@ -855,6 +859,7 @@ fn flight(
             &mut *shot,
         )
     };
+    city.past.set(ms >= neo_intro::ROOM);
     shot.set(ms, waited as i32, room);
     let mut edges = neo_intro::NO_EDGES;
     let mut tiles = pixels.split_at_mut(TILE);
@@ -975,6 +980,7 @@ fn frame<'a>(
         send(scene, fonts, (bus, panel), tile as usize * COLS, pixels);
     };
     // Core 1's tiles come from the first on, core 0's from the last back.
+    #[cfg_attr(not(neo_hand), allow(unused_mut))]
     let (mut first, mut last) = (0, TILES);
     while first < last {
         #[cfg(neo_hand)]
@@ -1219,14 +1225,13 @@ impl View {
             // The way there takes its time: a build has less of each pass until
             // the flight waits for it, and none while the flight's name is
             // where it has its tables.
-            let flown = now.wrapping_sub(flight);
             let slice = if flight > HOME && city.waited.get() == 0 {
                 now.wrapping_sub(LESS_MS)
             } else {
                 now
             };
             if flight > HOME
-                && flown < neo_intro::ROOM as u32
+                && !city.past.get()
                 && matches!(stage, Stage::Land | Stage::Streets | Stage::Build)
             {
                 return true;

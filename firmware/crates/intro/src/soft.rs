@@ -139,6 +139,8 @@ static STEPS: [[u32; 4]; 4] = steps();
 
 /// The places on a tile's right side, which are the next one's left.
 pub(crate) type Edge = [u32; HEIGHT / 4 + 1];
+/// A place that was not worked out, as its tile was hidden. No colour is this.
+pub(crate) const UNKNOWN: u32 = u32::MAX;
 
 /// The gas at every place of the screen, while there is room for it.
 pub(crate) type Gas = [[u32; WIDTH / 4 + 1]; HEIGHT / 4 + 1];
@@ -154,7 +156,7 @@ fn over(
     let mut row = |y: usize| -> [u32; COLS / 4 + 1] {
         let edge = &mut edge[y / 4];
         let to = core::array::from_fn(|i| {
-            if i == 0 && left > 0 {
+            if i == 0 && left > 0 && *edge != UNKNOWN {
                 *edge
             } else {
                 corner((left + 4 * i) as i32, y as i32)

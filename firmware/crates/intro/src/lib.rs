@@ -380,7 +380,9 @@ impl Shot {
         // What a planet hides, or the clouds, need not be drawn.
         let orbs = &self.orbs[..self.globes];
         let hidden = self.air >= 256 || orbs.last().is_some_and(|o| o.fills(at));
-        if !hidden {
+        if hidden {
+            edges[0] = [soft::UNKNOWN; HEIGHT / 4 + 1];
+        } else {
             self.soft(room, left, &mut edges[0], out);
             if self.bubble.strong > 0 {
                 self.bubble.draw(&room.shape, &room.flow, left, out);
