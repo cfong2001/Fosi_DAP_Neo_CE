@@ -10,7 +10,6 @@ This is the same firmware as `../neo.img` with Music as a map of a country. You 
 - **Streets** are not a grid. Each city has avenues, side streets and corners of its own, and every song has its own building on one of them.
 - **The wheel** moves to the next place, and **OK** goes closer: from the map to a city, to a neighborhood, to a song. OK on a song plays it. OK held goes back.
 - **A song's building** takes its shape from the song's own file, so it is always the same one. It grows as you play the song. While music plays the buildings jump with it, bass near the song and treble further out.
-- **Dots on the ground** go round the neighborhood you are at, so you see where it ends. Dots in the air join the songs you heard last.
 - **A tap of Power** shuffles your songs, one neighborhood after another. You fly to each song, and its building lights up as it plays. The wheel then skips a song, and another tap of Power opens Now Playing. To shuffle again, pause, hold OK to go back and tap Power, or choose Shuffle all in the Library's Music. The songs in Up next stay there and play first.
 - **The settings are a capital.** Each setting has its own building, and the building shows how it is set: a brighter screen puts up more wind turbines, the equalizer is the pipes of a concert hall, and the menu's background changes the stone of the Capitol's dome. OK goes in, the wheel moves from building to building, and OK changes the setting. The Library, a building of its own, has your songs, artists, albums and genres as lists.
 - **Each card has its own country.** New world in the White House makes another.
@@ -23,7 +22,7 @@ This is the same firmware as `../neo.img` with Music as a map of a country. You 
 | Tap Power | Shuffles. While a song plays it takes you to that song instead | Opens Now Playing. While paused it shuffles |
 | Vol+ and Vol- | Volume | Volume |
 
-**What you see.** In the first city the colours are genres, and in the others letters or months. The words stand on the place you are at: its name, how many songs it has, and which one of how many it is. Other places near it have their names alone. Under a song's title are its artist and album, and "Playing now" if it is the one that plays. It is also the brightest building. While you listen, the line at the bottom of the screen shows how far the song is. Coloured beams stand on the next song and on your favourites, white ones on the songs you choose from. A white line leaps from each song you have heard to the one after it.
+**What you see.** In the first city the colours are genres, and in the others letters or months. The words stand on the place you are at: its name, how many songs it has, and which one of how many it is. Other places near it have their names alone. Over a neighborhood, dots on the ground go round it, so you see where it ends. Under a song's title are its artist and album, and "Playing now" if it is the one that plays. It is also the brightest building. While you listen, the line at the bottom of the screen shows how far the song is. Coloured beams stand on the next song and on your favourites, white ones on the songs you choose from. White dots arch from each song you have heard to the one after it.
 
 **To find a song by its name,** go into the Library and open Songs by name. A tap of Power there is Find, and the wheel jumps by letter.
 

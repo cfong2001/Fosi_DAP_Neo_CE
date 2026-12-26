@@ -299,6 +299,14 @@ def kept(p):
     print(f'  {HOT} overlays have copies in RAM; spoiled, they were read again with {again} commands to the eMMC')
 
 
+def same(a, b):
+    """Whether two sets of `words` are the same ones. The eye drifts, so they
+    may be two pixels apart each way, and the light over the room beats."""
+    shifts = ({i + x + 240 * y for i in b} for y in range(-2, 3) for x in range(-2, 3))
+    both, s = max(((len(a & s), s) for s in shifts), key=lambda v: v[0])
+    return both > 0.8 * len(a | s) > 100
+
+
 def again(raw, blocks, total):
     p = Player(raw, blocks, total)
     p.home()
@@ -340,9 +348,7 @@ def again(raw, blocks, total):
     assert not p.frames(), 'the city draws over the screen'
     p.do('hold ok 800\nwait 1500')
     p.shot('door_again')
-    # The eye may be a pixel off, and the light over the room beats.
-    again = p.words()
-    assert len(again & words) > 0.8 * len(again | words) > 100, 'Back from a room was not to the room'
+    assert same(words, p.words()), 'Back from a room was not to the room'
     p.frames()
     p.do('hold ok 800\nwait 500')
     p.do('press power')
