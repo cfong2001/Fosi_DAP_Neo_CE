@@ -72,7 +72,9 @@ jobs:
           cargo test --locked -p neo-hal --no-default-features
 
       - name: Host tests (with the ui-sim goldens)
-        run: cargo test --locked
+        run: |
+          cargo test --locked
+          cargo test --locked -p neo-playback --features map --test player
 
       - name: Interface assets match a fresh render
         run: |

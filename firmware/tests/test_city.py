@@ -12,6 +12,7 @@ The card has SONGS songs of ten kinds by sixty artists; a few have sound.
 2. Booted again on that card: the city is up at once, and the map's only
    blocks written are those of a song that was played. In the capital, OK in
    a room changes its setting and what stands there, and Back from a room's screen is to the room.
+   A frame reads no code from the eMMC, unless its copies in RAM were spoiled.
 
 Every frame takes under FRAME_MS, but for the one in which a setting goes to
 the card: the code's two halves are loaded for each and
@@ -85,6 +86,7 @@ def region(blocks):
     return lbas[end - MAP_BYTES // 512:end]
 
 
+HOT = 5                             # overlays of the city's frames, with copies in RAM
 START = 4_000_000                   # instructions, less than up to the first frame
 
 
@@ -272,6 +274,31 @@ def first_time(raw):
     return after, total
 
 
+def kept(p):
+    """A frame's code comes from its copies in RAM, or from the eMMC once
+    something else has used that RAM (device/src/overlay.rs, `KEPT`)."""
+    [at] = [a for name, a in symbols(ELF).items() if name.endswith('7overlay4KEPT')]
+
+    def copies():
+        return [a for a in struct.unpack('<48I', p.board.uc.mem_read(at, 192))[::2] if a]
+
+    def reads():
+        seen = len(p.board.emmc_events)
+        p.frames()
+        p.laps(150)
+        ms = p.frames()
+        assert ms and max(ms) < FRAME_MS, f'frames of {[round(v, 1) for v in ms]} ms'
+        return sum('cmd' in e for e in p.board.emmc_events[seen:])
+
+    whole = copies()
+    assert len(whole) == HOT and reads() == 0, f'{len(whole)} copies, and the eMMC was read'
+    for a in whole:
+        p.board.uc.mem_write(a + 1024, bytes(b ^ 0x55 for b in p.board.uc.mem_read(a + 1024, 1)))
+    again = reads()
+    assert again and copies() == whole and reads() == 0, f'{again} reads after the copies were spoiled'
+    print(f'  {HOT} overlays have copies in RAM; spoiled, they were read again with {again} commands to the eMMC')
+
+
 def again(raw, blocks, total):
     p = Player(raw, blocks, total)
     p.home()
@@ -284,6 +311,7 @@ def again(raw, blocks, total):
     p.until(lambda: p.frames(), 700)
     ms = p.board.ms - start
     p.walk('again', 'wait 600')
+    kept(p)
     own = set(region(blocks))
     log = {lba for lba, _ in tw.writes(p.board, made)} & own
     assert not log, f'the map was written again: {len(log)} blocks'

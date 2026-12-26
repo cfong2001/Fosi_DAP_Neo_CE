@@ -52,7 +52,7 @@ The player starts on the map. Hold OK for Home.
 
 Albums, Find, Add and the player screen are as in [How you use it](../../../README.md#how-you-use-it), and so is the sound. Settings, favourites and play counts carry over. The first start after a change from one image to the other builds the index again.
 
-The decoder's processor helps to draw the city when it has time. It may use more battery while the city shows. No one has measured how much. AAC and WMA leave it no memory for that, so while such a song plays each frame draws half of the picture's columns in turn.
+The decoder's processor helps to draw the city when it has time. It may use more battery while the city shows. No one has measured how much. HE-AAC and WMA leave it no memory for that, so while such a song plays each frame draws half of the picture's columns in turn.
 
 `./build.sh --city` in `firmware/` builds it (`out/city.img`). Its SHA-256 is in `neo.img.sha256` and in [PINS.txt](../../PINS.txt), as `city/neo.img`. [`tests/test_city.py`](../../tests/test_city.py) runs it on the emulated player, and [`tests/test_city_formats.py`](../../tests/test_city_formats.py) plays every format in it. [The city](../../DESIGN.md#the-city) in DESIGN.md says how it works and how to add to it.
 

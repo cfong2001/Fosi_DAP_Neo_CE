@@ -27,6 +27,9 @@
 #include "ce_codec.h"
 #include "mp4demux.h"
 #include "neaacdec.h"
+#ifdef CE_HAND
+#include "hand.h"
+#endif
 
 #define FRAME 1024       /* AAC core samples a packet */
 #define FRAME_MAX 2048   /* with SBR */
@@ -57,6 +60,10 @@ static struct {
 	int sbr;            /* SBR expected: a seek starts a new decoder */
 	uint32_t pool_mark; /* the pool before the decoder */
 	uint32_t held_index;
+#ifdef CE_HAND
+	int lent;    /* core 0 has the SBR code's room and the pool past LC_POOL */
+	int sbr_met; /* a stream has SBR meanwhile */
+#endif
 } aac;
 
 /* FAAD2's malloc and free are these on both builds (codec.mk renames
@@ -117,6 +124,39 @@ void qsort(void *base, size_t count, size_t size, int (*compare)(const void *, c
 		memcpy(items + j * size, held, size);
 	}
 }
+#endif
+
+#ifdef CE_HAND
+/* An AAC-LC stream needs neither the SBR and PS code, which mp4.ld.S puts
+ * last, nor most of the pool: the first one lends both to core 0 for good
+ * (hand.h). A stream with SBR then needs the program loaded again, and its
+ * OPEN says CE_ERR_STATE. One whose SBR comes after the first packet,
+ * unannounced, plays its AAC core. */
+#define LC_POOL (40 * 1024)
+extern uint8_t __ce_last[];
+int aac_sbr_there(void);
+
+/* fill_element asks before it touches SBR (patch 0009). */
+int aac_sbr_there(void)
+{
+	aac.sbr_met = aac.lent;
+	return !aac.lent;
+}
+
+static void lend(void)
+{
+	if (aac.lent || mp4_pool_mark() > LC_POOL)
+		return;
+	aac.lent = 1;
+	mp4_pool_limit(LC_POOL);
+	CE_TOLD[0] = (uint32_t)__ce_last;
+	CE_TOLD[1] = (uint32_t)(pool + LC_POOL);
+	__asm__ volatile("dmb" ::: "memory");
+	CE_TOLD[2] = (uint32_t)(pool + POOL_BYTES);
+}
+#define POOL_NOW (aac.lent ? LC_POOL : POOL_BYTES)
+#else
+#define POOL_NOW POOL_BYTES
 #endif
 
 /* What the AudioSpecificConfig says, from FAAD2's own parser. CE_OK when
@@ -239,6 +279,10 @@ static ce_status open_decoder(ce_format *format)
 	format->channels = aac.channels;
 	format->bits = 16;
 	format->total_frames = mp4_total_frames(t);
+#ifdef CE_HAND
+	if (!sbr && info.sbr == NO_SBR && !aac.sbr_met)
+		lend();
+#endif
 	return CE_OK;
 }
 
@@ -247,9 +291,16 @@ static ce_status aac_open(ce_format *format)
 	aac.decoder = NULL;
 	aac.pcm_held = 0;
 	aac.unwound = 0;
-	ce_status status = mp4_open(&aac.track, MP4_FORMAT_MP4A, WINDOW, pool, sizeof pool);
+#ifdef CE_HAND
+	aac.sbr_met = 0;
+#endif
+	ce_status status = mp4_open(&aac.track, MP4_FORMAT_MP4A, WINDOW, pool, POOL_NOW);
 	if (status == CE_OK)
 		status = FAAD_TRY(out_of_pool) ? open_decoder(format) : CE_ERR_UNSUPPORTED;
+#ifdef CE_HAND
+	if (aac.lent && (status != CE_OK || aac.sbr_met))
+		status = CE_ERR_STATE;
+#endif
 	if (status != CE_OK)
 		aac_close();
 	return status;

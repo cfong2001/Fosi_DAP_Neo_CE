@@ -54,6 +54,11 @@ uint32_t mp4_pool_mark(void)
 	return pool_used;
 }
 
+void mp4_pool_limit(uint32_t bytes)
+{
+	pool_size = bytes;
+}
+
 void mp4_pool_release(uint32_t mark)
 {
 	if (mark <= pool_used)

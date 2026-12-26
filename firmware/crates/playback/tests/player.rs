@@ -66,6 +66,9 @@ struct Fake {
     loaded: Option<u32>,
     ready: bool,
     booting: bool,
+    /// Whether a stream was open since the program was loaded: then those
+    /// whose `open` is `State` need it loaded again.
+    used: bool,
     pending: Option<Cmd>,
     events: VecDeque<Event>,
     ring: VecDeque<(Tag, Format, Vec<u8>)>,
@@ -162,7 +165,12 @@ impl Core1 for Fake {
                     self.ring.clear();
                 }
                 let status = if self.carries(codec) {
-                    t.open
+                    let fresh = !core::mem::replace(&mut self.used, true);
+                    if fresh && t.open == Status::State {
+                        Status::Ok
+                    } else {
+                        t.open
+                    }
                 } else {
                     Status::Unsupported
                 };
@@ -602,6 +610,37 @@ fn a_queue_where_nothing_plays_ends() {
     let notices = run(&mut p);
     assert_eq!(notices.last(), Some(&Notice::QueueEnded));
     assert!(p.sink().played.is_empty());
+}
+
+/// Core 1's program can say that it needs loading again before it plays a
+/// stream (core1/ABI.md, `CE_ERR_STATE`): the track plays, after the one
+/// before it and from a place in it.
+#[cfg(feature = "map")]
+#[test]
+fn a_program_that_lent_its_room_is_loaded_again() {
+    let a = track(1, Codec::Aac, F44, 3000);
+    let mut b = track(2, Codec::Aac, F44, 3000);
+    b.open = Status::State;
+    let mut p = player(vec![Some(a), Some(b), Some(a)]);
+    let notices = run(&mut p);
+    assert!(
+        !notices.iter().any(|n| matches!(n, Notice::TrackFailed(..))),
+        "{notices:?}"
+    );
+    assert_eq!(p.core1_mut().loads, [Codec::Aac; 2]);
+    let whole = [a, b, a].map(|t| pcm(&t, 0..3000)).concat();
+    assert_eq!(p.sink().played, whole);
+
+    let mut p = player(vec![Some(a), Some(b)]);
+    let mut notices = Vec::new();
+    p.play();
+    run_until(&mut p, &mut notices, |p| p.position().1 >= 1000);
+    let before = p.sink().played.len();
+    p.jump(1);
+    p.seek(2000);
+    run_until(&mut p, &mut notices, |_| false);
+    assert_eq!(p.core1_mut().loads, [Codec::Aac; 2]);
+    assert!(p.sink().played[before..].ends_with(&pcm(&b, 2000..3000)));
 }
 
 #[test]

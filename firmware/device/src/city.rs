@@ -945,6 +945,10 @@ crate::overlay! {
     static CITY: CityTable = "city", CityTable { frame };
 }
 
+/// The last tiles of a frame, which core 0 leaves to core 1.
+#[cfg(neo_hand)]
+const NEAR: u32 = 3;
+
 #[inline(never)]
 fn frame<'a>(
     ui: &Ui,
@@ -1040,8 +1044,10 @@ fn frame<'a>(
                 tiles = (tiles.1, tiles.0);
                 continue;
             }
-            if !h.leaves(last - 1) {
-                // Core 1 is at the last one.
+            // Core 1 is quicker at the last few than core 0 would be, unless
+            // its decoder keeps it.
+            let near = last - first <= NEAR && !h.slow();
+            if near || !h.leaves(last - 1) {
                 if h.lost(bus) {
                     hand = None;
                 }

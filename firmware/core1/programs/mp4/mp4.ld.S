@@ -18,4 +18,10 @@
 #define CE_STACK_SIZE 0xD000
 #define CE_ARENA_SIZE 0
 #define CE_LIM_FRAMES 128
+#ifdef CE_HAND
+/* SBR and PS last, and nothing for core 0 until an AAC-LC stream lends what
+ * only they use (aac.c, lend). */
+#define CE_LAST_FILES *ps_dec.o *ps_syntax.o *sbr_*.o
+#define CE_TOLD_TO 0
+#endif
 #include "core1.ld.S"

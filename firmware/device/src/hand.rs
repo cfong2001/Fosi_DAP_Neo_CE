@@ -27,6 +27,8 @@ const PIECE: usize = 8 * 1024;
 /// A tile takes core 1 about half a millisecond, or a few when it runs
 /// slowly.
 const PATIENCE_MS: u32 = 16;
+/// Without a tile for so long, its decoder is at work.
+const SLOW_MS: u32 = 2;
 /// Its stack while it draws, and the fewest buffers that are worth it.
 const STACK: u32 = 2 * 1024;
 const ROOMS: u32 = 2;
@@ -246,6 +248,12 @@ impl Hand {
             self.since = now_ms();
         }
         took
+    }
+
+    /// Whether it has given no tile for longer than one takes it.
+    #[inline(always)]
+    pub fn slow(&self) -> bool {
+        now_ms().wrapping_sub(self.since) > SLOW_MS
     }
 
     /// Whether to give it up: its program has gone, or it does not go on.
