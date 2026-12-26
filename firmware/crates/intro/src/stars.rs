@@ -59,6 +59,7 @@ impl Star {
 }
 
 /// A line between two places, 16ths of a pixel, as bright as `light` of 32.
+#[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
 pub(crate) fn line([ax, ay, bx, by]: [i32; 4], light: u32, left: i32, out: &mut Tile) {
     let (ax, bx) = (ax - left, bx - left);
     if ax.max(bx) < -16 || ax.min(bx) > 16 * COLS as i32 + 16 {

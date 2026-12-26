@@ -147,6 +147,13 @@ impl Orb {
             let wide = (high - low).max(16);
             let top = (self.at[1] - high) >> 4;
             let end = ((self.at[1] + high + 15) >> 4).min(HEIGHT as i32);
+            // Falling, two columns are as one.
+            if r > 150 * 16 && x & 1 != 0 {
+                for row in &mut out[top.max(0) as usize..end.max(0) as usize] {
+                    row[x] = row[x - 1];
+                }
+                continue;
+            }
             let across = scale(dx);
             let place = |y: i32| self.place(across, scale(y * 16 + 8 - self.at[1]));
             let mut y = top.max(0);

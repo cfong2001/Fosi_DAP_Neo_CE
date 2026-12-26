@@ -836,13 +836,18 @@ impl Plate {
         self.sky.fill(&sky, left, out);
         if !shine.coarse {
             for (x, edge) in edges.into_iter().enumerate() {
-                smooth(out, x, edge, sky[x]);
+                smooth(out, x, edge, sky[x], eye.horizon);
             }
         }
         if shine.coarse {
             let all = sky.iter().copied().min().unwrap_or(0) as usize;
-            for two in out[all..].as_flattened_mut().chunks_exact_mut(2) {
-                two[1] = two[0];
+            for row in &mut out[all..] {
+                for two in row.as_chunks_mut::<2>().0 {
+                    // Both at once.
+                    let c = u32::from(two[0]) | u32::from(two[1]) << 16;
+                    let c = c & 0xFFFF | c << 16;
+                    *two = [c as u16, (c >> 16) as u16];
+                }
             }
         }
         for (k, hop) in self.line[..self.hops].iter().enumerate() {

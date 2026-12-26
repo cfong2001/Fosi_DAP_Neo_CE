@@ -10,10 +10,13 @@ starts: its program is loaded and its sound buffered first.
 
 Needs: ./build.sh --city, ffmpeg, and the core-1 vectors.
 
-Usage: python3 firmware/tests/test_city_formats.py
+Usage: python3 firmware/tests/test_city_formats.py [PROGRAM ...]
+With some of the programs' names, two or more, it plays theirs alone: halves
+of it can run side by side.
 """
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -66,8 +69,10 @@ def song(how):
 
 def main():
     started = time.monotonic()
-    config = tc.CONFIG.replace(b'/M00/S000.FLA', b'/01WAV.WAV')
-    blocks, total = tw.card([(tc.CFG, config.ljust(4096, b'\n'))] + [(n, song(how)) for n, _, how in SONGS])
+    songs = [s for s in SONGS if s[1] in (sys.argv[1:] or [s[1]])]
+    first = songs[0][0]
+    config = tc.CONFIG.replace(b'/M00/S000.FLA', f'/{first[:8].strip()}.{first[8:].strip()}'.encode())
+    blocks, total = tw.card([(tc.CFG, config.ljust(4096, b'\n'))] + [(n, song(how)) for n, _, how in songs])
     p = tc.Player(tc.IMAGE.read_bytes(), blocks, total)
     p.home()
     p.until(lambda: tc.IDX in tw.root_files(p.card()) and p.report()[0] == 1, 9_000, 100)
@@ -75,7 +80,7 @@ def main():
     p.until(lambda: p.frames(), 6_000, 10)
     # The songs follow each other, round and round, until each has been on
     # show for ENOUGH frames.
-    seen = {name: [[], 0, 0, []] for _, name, _ in SONGS}
+    seen = {name: [[], 0, 0, []] for _, name, _ in songs}
     last, since = None, p.board.ms
     while any(len(got[0]) < ENOUGH for got in seen.values()):
         assert p.board.ms < 90_000, f'too few frames: { {n: len(v[0]) for n, v in seen.items()} }'

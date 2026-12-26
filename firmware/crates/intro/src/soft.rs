@@ -96,6 +96,7 @@ impl Glow {
     }
 
     /// Adds its light at a place: red, green and blue, of 1,023.
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     #[inline(never)]
     fn light(&self, x: i32, y: i32, to: &mut [i32; 3]) {
         let (dx, dy) = (x - (self.at[0] >> 4), y - (self.at[1] >> 4));
@@ -130,7 +131,7 @@ const fn steps() -> [[u32; 4]; 4] {
     let mut i = 0;
     while i < 16 {
         let v: u32 = of[i / 4][i % 4];
-        to[i / 4][i % 4] = v << 21 | v << 10 | v << 1;
+        to[i / 4][i % 4] = v << 22 | v << 12 | v << 1;
         i += 1;
     }
     to
@@ -145,13 +146,16 @@ pub(crate) const UNKNOWN: u32 = u32::MAX;
 /// The gas at every place of the screen, while there is room for it.
 pub(crate) type Gas = [[u32; WIDTH / 4 + 1]; HEIGHT / 4 + 1];
 
-/// Runs `corner` every four pixels and `each` for every one between.
+/// Runs `corner` every four pixels and `each` for every row of four between:
+/// for its row, its four, its first value and what each has more than the one
+/// before. Values are whole 16ths. They may have a part in every bit, so a
+/// difference is of the fourths, not a fourth of the difference.
 #[inline(always)]
 fn over(
     left: usize,
     edge: &mut Edge,
     mut corner: impl FnMut(i32, i32) -> u32,
-    mut each: impl FnMut(usize, usize, u32),
+    mut each: impl FnMut(usize, usize, u32, u32),
 ) {
     let mut row = |y: usize| -> [u32; COLS / 4 + 1] {
         let edge = &mut edge[y / 4];
@@ -170,15 +174,11 @@ fn over(
         let below = row(y + 4);
         for i in 0..COLS / 4 {
             let (mut a, mut b) = (above[i], above[i + 1]);
-            // All are whole 16ths: a fourth of a fourth is whole as well.
-            let by = |to: u32, from: u32| (to.wrapping_sub(from) as i32 >> 2) as u32;
+            // A fourth of a fourth is whole as well.
+            let by = |to: u32, from: u32| (to >> 2).wrapping_sub(from >> 2);
             let (da, db) = (by(below[i], a), by(below[i + 1], b));
             for y in y..y + 4 {
-                let (mut v, dv) = (a, by(b, a));
-                for x in 4 * i..4 * i + 4 {
-                    each(x, y, v);
-                    v = v.wrapping_add(dv);
-                }
+                each(y, i, a, by(b, a));
                 a = a.wrapping_add(da);
                 b = b.wrapping_add(db);
             }
@@ -310,7 +310,9 @@ impl Shot {
             // Space is not quite black, but for the screen it begins as.
             let blue = (44 * self.wide) >> 12;
             let [r, g, b] = [c[0] + 12, c[1] + 14, c[2] + blue].map(|v| (v >> 4).min(61) as u32);
-            (r << 20 | g << 10 | b) << 4
+            // With room for 16ths under each, and the panel's shades of them all
+            // in one place: five of red's and blue's bits, six of green's.
+            (g << 22 | r << 11 | b) << 4
         };
         // It hardly changes from frame to frame: every other place is as it
         // was, those that were new the last time.
@@ -325,9 +327,14 @@ impl Shot {
             }
             *kept
         };
-        over(left, edge, corner, |x, y, v| {
-            let w = v + STEPS[y & 3][x & 3];
-            out[y][x] = (w >> 14 & 0xF800 | w >> 9 & 0x07E0 | w >> 5 & 0x1F) as u16;
+        over(left, edge, corner, |y, i, mut v, more| {
+            for (p, step) in out[y].as_chunks_mut::<4>().0[i]
+                .iter_mut()
+                .zip(&STEPS[y & 3])
+            {
+                *p = pack((v + step) >> 5 & SPREAD);
+                v = v.wrapping_add(more);
+            }
         });
     }
 
@@ -346,10 +353,12 @@ impl Shot {
             let bright = (((n - 84).clamp(0, 110) * left_of(self.air)) >> 9).min(32);
             ((over as u32) << 16 | bright as u32) << 4
         };
-        over(left, edge, corner, |x, y, v| {
-            let (hides, bright) = (v >> 20, v >> 4 & 63);
-            let p = &mut out[y][x];
-            *p = pack(blend(blend(white, air, bright), spread(*p), hides));
+        over(left, edge, corner, |y, i, mut v, more| {
+            for p in &mut out[y].as_chunks_mut::<4>().0[i] {
+                let (hides, bright) = (v >> 20, v >> 4 & 63);
+                *p = pack(blend(blend(white, air, bright), spread(*p), hides));
+                v = v.wrapping_add(more);
+            }
         });
     }
 }

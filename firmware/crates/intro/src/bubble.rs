@@ -188,11 +188,11 @@ impl Bubble {
     /// they are.
     #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     #[inline(never)]
-    fn ends(&self, shape: &Shape, flow: &Flow, first: i32, row: i32) -> [(u32, u32); 8] {
+    fn ends(&self, shape: &Shape, flow: &Flow, first: i32, row: i32, to: &mut [(u32, u32); 8]) {
         let stir = &flow[(row + (self.time >> 6)) as usize & 31];
         let places = &shape[row as usize];
-        let mut to = [((LIFT << 16) | (LIFT + 127 * 8), 127); 8];
-        for (i, to) in (first..).zip(&mut to) {
+        for (i, to) in (first..).zip(to) {
+            *to = ((LIFT << 16) | (LIFT + 127 * 8), 127);
             let Some(&[x, y, far]) = places.get(i as usize) else {
                 continue;
             };
@@ -203,7 +203,6 @@ impl Bubble {
             };
             *to = (way(x, s[0]) << 16 | way(y, s[1]), far as u32);
         }
-        to
     }
 
     #[inline(never)]
@@ -214,13 +213,19 @@ impl Bubble {
         };
         let across = at(left, MID[0], WIDE / 2);
         let first = across >> 8;
-        let ends = |row: i32| self.ends(shape, flow, first, row);
+        let ends = |row: i32, to: &mut _| self.ends(shape, flow, first, row, to);
+        let mut spots = [(0, 0, 0, 0); COLS / 2];
         // Whether all of them are too far for a bubble.
         let mut none = true;
-        let (mut above, mut below, mut held) = ([(0, 0); 8], [(0, 0); 8], i32::MIN);
+        let (mut rows, mut held) = ([[(0, 0); 8]; 2], i32::MIN);
         // The gas behind it changes little: once for two rows and columns.
         let (mut kept, mut have) = ([0; COLS / 2], 0_u32);
+        // Within the film, away from its edges, every other row is as the one
+        // before it: that one's pixels, and which of them are so.
+        let (mut last, mut inner) = ([0; COLS], 0_u32);
         for (y, line) in out.iter_mut().enumerate() {
+            let same = if y & 1 != 0 { inner } else { 0 };
+            inner = 0;
             if y & 1 == 0 {
                 have = 0;
             }
@@ -230,10 +235,13 @@ impl Bubble {
                 continue;
             }
             if row != held {
-                above = if row == held + 1 { below } else { ends(row) };
-                below = ends(row + 1);
+                // Each is in the place of its number, odd or even.
+                if row != held + 1 {
+                    ends(row, &mut rows[row as usize & 1]);
+                }
+                ends(row + 1, &mut rows[(row + 1) as usize & 1]);
                 held = row;
-                none = above.iter().chain(&below).all(|p| 8 * p.1 > NEAR);
+                none = rows.iter().flatten().all(|p| 8 * p.1 > NEAR);
             }
             if none {
                 continue;
@@ -243,6 +251,7 @@ impl Bubble {
             let mut fars = [0; 8];
             let mut ways = [0; 8];
             let mut cells = 0_u32;
+            let (above, below) = (&rows[row as usize & 1], &rows[(row + 1) as usize & 1]);
             for n in 0..8 {
                 let ((a, f), (b, g)) = (above[n], below[n]);
                 fars[n] = f * (8 - part) + g * part;
@@ -256,9 +265,18 @@ impl Bubble {
             }
             // Every other pixel is worked out. One between two that are all
             // film is as they are, and the rest follow.
-            let mut todo = 0x555 << (y & 1) & 0xFFF_u32;
-            let mut full = 0_u32;
+            for (x, (p, c)) in line.iter_mut().zip(last).enumerate() {
+                if same >> x & 1 != 0 {
+                    *p = c;
+                }
+            }
+            let mut todo = 0x555 << (y & 1) & 0xFFF & !same;
+            let mut full = same;
             for pass in 0..2 {
+                // Where there is film, and how it stands there: apart from
+                // its colours, so that each loop has few enough values for
+                // the registers.
+                let mut count = 0;
                 while todo != 0 {
                     let x = todo.trailing_zeros() as usize;
                     todo &= todo - 1;
@@ -280,7 +298,13 @@ impl Bubble {
                     if far >= 4_096 {
                         continue;
                     }
-                    let k = x / 2 % kept.len();
+                    if let Some(to) = spots.get_mut(count) {
+                        *to = (x, nx, ny, far);
+                        count += 1;
+                    }
+                }
+                for &(x, nx, ny, far) in spots.iter().take(count) {
+                    let k = (x / 2).min(COLS / 2 - 1);
                     if have >> k & 1 == 0 {
                         have |= 1 << k;
                         let px = (left + x) as i32;
@@ -310,18 +334,19 @@ impl Bubble {
                     };
                     // Its edge, over a pixel.
                     let edge = ((((4_096 - far) >> 5) as u32).min(32) * self.strong) >> 5;
-                    let p = &mut line[x % COLS];
+                    let p = &mut line[x.min(COLS - 1)];
+                    // Near its edge the film's colours follow close.
+                    full |= u32::from(far < 2_800) << x;
                     *p = super::pack(if edge == 32 {
-                        // Near its edge the film's colours follow close.
-                        full |= u32::from(far < 2_800) << x;
                         c
                     } else {
                         blend(c, spread(*p), edge)
                     });
                 }
                 if pass == 0 {
-                    let rest = 0xAAA >> (y & 1);
+                    let rest = 0xAAA >> (y & 1) & !same;
                     let same = rest & full << 1 & full >> 1;
+                    inner = full | same;
                     todo = rest & !same;
                     for x in 1..COLS - 1 {
                         if same >> x & 1 != 0 {
@@ -330,6 +355,9 @@ impl Bubble {
                         }
                     }
                 }
+            }
+            if y & 1 == 0 {
+                last = *line;
             }
         }
     }

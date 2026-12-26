@@ -10,8 +10,9 @@ ends at its wfi.
 
 The board is modelled only as far as the image needs:
 
-- Each core runs one instruction per cycle (an assumption; no cycle model
-  yet) of the clock the CRU words describe at that moment (TRM chapter 3):
+- Each core runs one instruction per cycle (an assumption; NEO_TIMING sets
+  m3_timing.py's instead) of the clock the CRU words describe at that
+  moment (TRM chapter 3):
   core 0 the system core's clock, core 1 the calculation core's. Until
   the image writes them the words read the TRM's reset values, which put
   the PLL off and core 0 on the crystal / 2 (12 MHz), core 1 on the
@@ -129,6 +130,7 @@ sys.path.insert(0, str(FIRMWARE / 'tests'))
 sys.path.insert(0, str(FIRMWARE / 'core1' / 'harness'))
 from rknano_image import Image  # noqa: E402
 from stock_oracle import register_names  # noqa: E402
+import m3_timing  # noqa: E402
 import mmc_model  # noqa: E402
 import usb_model  # noqa: E402
 
@@ -351,8 +353,9 @@ class Core1:
         self.lim = 0
         self.lim_code = ()
         self.cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
-        self.block_sizes = {}
+        self.block_sizes, self.block_cycles, self.block_end = {}, {}, 0
         self.wait = None
+        self.slow_ram = 0           # 1 while its RAM takes the extra cycle
         self.skip_at = None
         self.used = self.budget = 0
         self.pc = 0
@@ -420,9 +423,11 @@ class Core1:
         key = (address, size)
         count = self.block_sizes.get(key)
         if count is None:
-            count = len(list(self.cs.disasm(bytes(uc.mem_read(address, size)), address)))
-            self.block_sizes[key] = count
-        self.used += count
+            code = list(self.cs.disasm(bytes(uc.mem_read(address, size)), address))
+            count = self.block_sizes[key] = len(code)
+            self.block_cycles[key] = m3_timing.cycles(code)
+        self.used += self.block_cycles[key][self.slow_ram] + (address != self.block_end) * m3_timing.JUMP[self.slow_ram]
+        self.block_end = address + size
         if any(lo <= address < hi for lo, hi in self.eq_code):
             self.eq += count
         elif any(lo <= address < hi for lo, hi in self.lim_code):
@@ -440,7 +445,7 @@ class Core1:
         self.wake_enabled, self.wake_clocks = False, None
         self.eq_code = tuple((a & ~1, (a & ~1) + n) for a, n, f in eq_functions(elf)) if elf.exists() else ()
         self.lim_code = tuple((a & ~1, (a & ~1) + n) for a, n, f in eq_functions(elf, LIM)) if elf.exists() else ()
-        self.block_sizes = {}
+        self.block_sizes, self.block_cycles, self.block_end = {}, {}, 0
         self.u = self._engine()
         sp, reset = struct.unpack('<II', self.highram.read(HIGHRAM[0], 8))
         self.u.reg_write(UC_ARM_REG_SP, sp)
@@ -641,7 +646,8 @@ class Board:
         self.traps = []             # (ms, vector, pc) per fault taken
         self.redirect = {}          # vector -> address its entry runs instead (a test's hang)
         self.cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
-        self.block_sizes = {}
+        self.block_sizes, self.block_cycles, self.block_end = {}, {}, 0
+        self.slow_ram = 0           # as Core1's
         self.wfi_hooked, self.new_wfi = set(), None   # wfi addresses in the overlay window
         self.uc.hook_add(UC_HOOK_BLOCK, self._on_block)
         self.uc.hook_add(UC_HOOK_INTR, self._on_intr)
@@ -693,20 +699,24 @@ class Board:
                 uc.emu_stop()
                 return
             count = len(code)
+            self.block_cycles[key] = m3_timing.cycles(code)
             if len(code) == 1 and code[0].mnemonic == 'b' and code[0].op_str == f'#{address:#x}':
                 count = SPIN   # a branch to itself
             self.block_sizes[key] = count
         if count is SPIN:
             # A `b .` does nothing until an interrupt: run it to the end
             # of this millisecond, or of the budget, in one go.
-            count = max(1, min(self.per_ms - self.cycles, self.budget - self.steps))
+            count = cost = max(1, min(self.per_ms - self.cycles, self.budget - self.steps))
+        else:
+            cost = self.block_cycles[key][self.slow_ram] + (address != self.block_end) * m3_timing.JUMP[self.slow_ram]
+        self.block_end = address + size
         self.steps += count
         self.total += count
         if not self.active:
             self.thread_total += count
         if self.watch[0] <= address < self.watch[1]:
             self.watched += count
-        self.cycles += count
+        self.cycles += cost
         while self.cycles >= self.per_ms:
             self.cycles -= self.per_ms
             self._tick()
@@ -979,6 +989,9 @@ class Board:
         self.core0_hz, self.stclk_hz, self.core1_hz = clocks
         self.per_ms = self.core0_hz // 1000
         cycles = self.word(GRF_INTER_CON0)
+        self.slow_ram = int(cycles & SYSTEM_RAM_CYCLE == SYSTEM_RAM_CYCLE)
+        if self.core1:
+            self.core1.slow_ram = int(cycles & HIGHRAM_CYCLE == HIGHRAM_CYCLE)
         for hz, need, bits, what in ((self.core0_hz, SYSTEM_RAM_HZ, SYSTEM_RAM_CYCLE, 'the system core'),
                                      (self.core1_hz, HIGHRAM_HZ, HIGHRAM_CYCLE, 'core 1')):
             if hz >= need and cycles & bits != bits:

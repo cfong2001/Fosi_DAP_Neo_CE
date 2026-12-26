@@ -193,6 +193,18 @@ impl Sky {
         }
     }
 
+    /// The wind over the sea as far off as `far`: `d` is where that is for
+    /// each step of it, from `from`.
+    #[inline(never)]
+    pub(crate) fn gust(&self, far: u32, d: [u32; 2], from: [u32; 2]) -> i32 {
+        let [u, v] = [0, 1].map(|i| (d[i].wrapping_mul(far).wrapping_add(from[i]) >> 12) as i32);
+        let (u, v) = ((u >> 2) + (v >> 3), (v >> 2) - (u >> 3));
+        let (fu, fv) = (u & 255, v & 255);
+        let at = |x: i32, z: i32| i32::from(self.waves[z as usize & 31][x as usize & 31]);
+        let row = |z| at(u >> 8, z) * (256 - fu) + at((u >> 8) + 1, z) * fu;
+        (row(v >> 8) * (256 - fv) + row((v >> 8) + 1) * fv) >> 6
+    }
+
     /// Fills each column of the tile from `left` on down to its row in
     /// `ends`.
     #[inline(always)]

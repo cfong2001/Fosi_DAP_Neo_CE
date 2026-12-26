@@ -206,10 +206,32 @@ const fn blend(a: u32, b: u32, t: u32) -> u16 {
     faint(((a * t + b * (32 - t)) >> 5) & SPREAD, 32)
 }
 
+/// `v` in 128ths, from 0 to 7: an instruction on the player.
+#[inline(always)]
+fn eighth(v: i32) -> usize {
+    #[cfg(target_arch = "arm")]
+    {
+        let to: usize;
+        // SAFETY: from register to register, and what it does to the flag Q
+        // no one reads.
+        unsafe {
+            core::arch::asm!("usat {to}, #3, {v}, asr #7", v = in(reg) v, to = lateout(reg) to,
+                options(pure, nomem, nostack, preserves_flags));
+            // SAFETY: three bits.
+            core::hint::assert_unchecked(to < 8);
+        }
+        to
+    }
+    #[cfg(not(target_arch = "arm"))]
+    {
+        (v >> 7).clamp(0, 7) as usize
+    }
+}
+
 /// What a column is drawn with.
 struct Run<'o, 'l> {
     out: &'o mut Tile,
-    /// The screen's column.
+    /// The tile's column.
     x: usize,
     /// Rows from here down are drawn, and the edge there.
     row: i32,
@@ -229,13 +251,14 @@ struct Run<'o, 'l> {
 pub(crate) struct Edge {
     /// Eighths of a row.
     pub(crate) at: i32,
-    /// 256ths of a row that it goes down or up to the next column.
+    /// 4,096ths of its rows from the horizon that it goes down or up to the
+    /// next column: see [`lean`].
     lean: i32,
     /// The rows of what is under it.
     under: i32,
 }
 
-/// An edge that goes less than so much to the next column is level: it stays
+/// An edge that goes less than so much, 256ths of a row, to the next column is level: it stays
 /// sharp, as the upright ones do.
 const LEVEL: i32 = 10;
 
@@ -243,8 +266,7 @@ const LEVEL: i32 = 10;
 /// pixel on it has a share of both sides, over as many rows as it crosses in
 /// a column. False without one: both sides are alike.
 #[inline(never)]
-pub(crate) fn smooth(out: &mut Tile, x: usize, edge: Edge, over: i32) -> bool {
-    let lean = edge.lean.abs();
+pub(crate) fn smooth(out: &mut Tile, x: usize, edge: Edge, over: i32, horizon: i32) -> bool {
     let row = (edge.at + 4) >> 3;
     if row <= 0 || row >= HEIGHT {
         return true;
@@ -253,6 +275,8 @@ pub(crate) fn smooth(out: &mut Tile, x: usize, edge: Edge, over: i32) -> bool {
     if a == b {
         return false;
     }
+    // In 256ths of a row.
+    let lean = ((((edge.at >> 3) - horizon).clamp(-512, 512) * edge.lean) >> 4).abs();
     if lean < LEVEL {
         return true;
     }
@@ -304,7 +328,7 @@ pub(crate) fn column(
     let ray = Ray::new(plate.turn, x as i32);
     let mut run = Run {
         out,
-        x,
+        x: x % COLS,
         row: HEIGHT,
         edge: Edge {
             at: 8 * HEIGHT,
@@ -355,6 +379,14 @@ pub(crate) fn column(
 }
 
 impl Run<'_, '_> {
+    /// The tile's column, which no index into a row has to be checked for.
+    #[inline(always)]
+    fn col(&self) -> usize {
+        // SAFETY: `column` made it a remainder of COLS, and nothing sets it.
+        unsafe { core::hint::assert_unchecked(self.x < COLS) };
+        self.x
+    }
+
     /// Paints from row `a` up to the last one drawn, and is there.
     #[inline(never)]
     fn fill(&mut self, a: i32, lean: i32, c: u16) {
@@ -369,7 +401,7 @@ impl Run<'_, '_> {
     #[inline(never)]
     fn shaded(&mut self, a: i32, lean: i32, c: u16, (light, more): (i32, i32)) {
         let from = ((a + 4) >> 3).max(0);
-        let (s, x) = (spread(c), self.x % COLS);
+        let (s, x) = (spread(c), self.col());
         // Four rows of the pattern, the first one's lowest.
         let mut steps = PATTERN[x & 3].rotate_right(8 * (from as u32 & 3));
         let mut light = light + more * (from - ((a + 4) >> 3));
@@ -405,9 +437,9 @@ impl Run<'_, '_> {
     fn done(&mut self, a: i32, lean: i32) {
         let row = (a + 4) >> 3;
         let rows = self.row - row;
-        let lean = (((a >> 3) - self.eye.horizon).clamp(-512, 512) * lean) >> 4;
         if rows > 0 {
-            let new = self.shine.coarse || smooth(self.out, self.x % COLS, self.edge, rows);
+            let new = self.shine.coarse
+                || smooth(self.out, self.col(), self.edge, rows, self.eye.horizon);
             self.edge.under = if new { rows } else { self.edge.under + rows };
         }
         (self.edge.at, self.edge.lean) = (a, lean);
@@ -416,7 +448,7 @@ impl Run<'_, '_> {
 
     #[inline(always)]
     fn paint(&mut self, a: i32, b: i32, c: u16) {
-        let x = self.x % COLS;
+        let x = self.col();
         if let Some(rows) = self.out.get_mut(a as usize..b as usize) {
             for r in rows {
                 r[x] = c;
@@ -469,7 +501,7 @@ impl Run<'_, '_> {
             [of(x, eye.x), of(z, eye.z)]
         };
         loop {
-            let out = ex.min(ez).max(at + 1);
+            let mut out = ex.min(ez).max(at + 1);
             let lot = lots[i as usize];
             let mut tall = plate.talls[lot.up() as usize & 63];
             let (mut up, mut playing) = (0, false);
@@ -579,12 +611,36 @@ impl Run<'_, '_> {
                         self.side = yard;
                         self.fill(end, leaves, yard);
                     }
+                } else if lot == Lot::WATER {
+                    // As much of the sea as follows, at once.
+                    while !soon && out < limit {
+                        let along = ex < ez;
+                        let (more, off) = if along {
+                            (on[0], (x + on[0] - ox) as u32 >= wide as u32)
+                        } else {
+                            (next, (z + on[1] - oz) as u32 >= long as u32)
+                        };
+                        if off || lots[(i + more) as usize] != Lot::WATER {
+                            break;
+                        }
+                        i += more;
+                        if along {
+                            x += on[0];
+                            ex += lx;
+                        } else {
+                            z += on[1];
+                            ez += lz;
+                        }
+                        out = ex.min(ez).max(out + 1);
+                    }
+                    let end = horizon + under(eye.y, out);
+                    if end < self.edge.at {
+                        self.water(end, leans[usize::from(ex >= ez)], None);
+                    }
                 } else {
                     let end = horizon + under(eye.y, out);
                     if end < self.edge.at {
-                        if lot == Lot::WATER {
-                            self.water(end, leaves, None);
-                        } else if lot == Lot::GROUND {
+                        if lot == Lot::GROUND {
                             self.fill(end, leaves, plate.coats[0][0][k].ground);
                         } else {
                             self.road(lot, (x, z), mid(x, z), (at, out, leaves), (lines, k));
@@ -791,7 +847,7 @@ impl Run<'_, '_> {
     fn water(&mut self, a: i32, lean: i32, color: Option<u16>) {
         let from = ((a + 4) >> 3).max(0);
         let rows = from as usize..self.row.max(0) as usize;
-        let x = self.x % COLS;
+        let x = self.col();
         let sky = &self.plate.sky;
         let near = color.map(|c| {
             let c = spread(c);
@@ -826,48 +882,79 @@ impl Run<'_, '_> {
         let ([dx, dz], [x0, z0]) = (d.map(up), from_eye.map(up));
         let ([dx2, dz2], [x2, z2]) = (turned(d).map(up_two), turned(from_eye).map(up_two));
         let last = HEIGHT as usize - 1;
-        // The wind comes in gusts, far larger: they are looked at every eight
-        // rows, and push the waves about.
-        let gust = |y: usize| {
-            let far = u32::from(sky.far[y.min(last)]);
-            let to = |d: u32, from: u32| (d.wrapping_mul(far).wrapping_add(from) >> 12) as i32;
-            let (u, v) = (to(dx, x0), to(dz, z0));
-            let (u, v) = ((u >> 2) + (v >> 3), (v >> 2) - (u >> 3));
-            let (a, b) = (u >> 8, v >> 8);
-            let at = |x: i32, z: i32| i32::from(sky.waves[z as usize & 31][x as usize & 31]);
-            let (fu, fv) = (u & 255, v & 255);
-            let row = |z| at(a, z) * (256 - fu) + at(a + 1, z) * fu;
-            (row(b) * (256 - fv) + row(b + 1) * fv) >> 6
-        };
+        // The wind comes in gusts, far larger: they are looked at every
+        // sixteen rows, and push the waves about.
+        let gust = |y: usize| sky.gust(sky.far[y.min(last)].into(), [dx, dz], [x0, z0]);
         let waves = sky.waves.as_flattened();
         let at = |u: u32, v: u32| i32::from(waves[(u >> 27 | v >> 27 << 5) as usize & 1_023]);
-        let (mut wind, mut more, mut next, mut high) = (0, 0, None, 0);
-        let mut steps = PATTERN[x & 3].rotate_right(8 * (from as u32 & 3));
-        if let Some(out) = self.out.get_mut(rows) {
-            for (y, r) in (from as usize..).zip(out) {
-                let new = more == 0;
-                if new || y & 7 == 0 {
-                    let start = y & !7;
-                    let (a, b) = (next.unwrap_or_else(|| gust(start)), gust(start + 8));
-                    next = Some(b);
-                    more = ((b - a) >> 3) | 1;
-                    wind = a + more * (y & 7) as i32;
+        // How high the water is there, 128 to a shade.
+        let high = |y: usize, wind: i32| {
+            let far = u32::from(sky.far[y.min(last)]);
+            let to = |d: u32, from: u32| d.wrapping_mul(far).wrapping_add(from);
+            let blown = (wind as u32) << 13;
+            let a = at(to(dx, x0).wrapping_add(blown), to(dz, z0));
+            let b = at(to(dx2, x2).wrapping_add(blown), to(dz2, z2));
+            (a << 4) + (b - a) * much + (wind >> 8) - 96
+        };
+        // The pattern, as what a row has more than the one before it.
+        let steps = PATTERN[x & 3];
+        let step = |n: usize| (steps >> (8 * (n & 3)) & 0xFF) as i32 / 2 - 64;
+        let steps = [
+            step(0) - step(3),
+            step(1) - step(0),
+            step(2) - step(1),
+            step(3) - step(2),
+        ];
+        // The waves of every fourth row, and straight on between them.
+        let start = from as usize & !3;
+        let mut wind = gust(start & !15);
+        let mut next = gust((start & !15) + 16);
+        let mut more = (next - wind) >> 2;
+        wind += more * (start as i32 >> 2 & 3);
+        let (mut end, mut now) = (start, 0);
+        loop {
+            let then = high(end, wind);
+            if end > start {
+                let y = end - 4;
+                let by = (then - now) >> 2;
+                let mut v = now + step(3);
+                let shades = |y: usize| {
+                    near.as_ref()
+                        .unwrap_or(&sky.sea[y / 2 % (HEIGHT as usize / 2)])
+                };
+                if y >= rows.start && end <= rows.end {
+                    let Some(four) = self.out[y..].first_chunk_mut::<4>() else {
+                        break;
+                    };
+                    let (one, two) = (shades(y), shades(y + 2));
+                    let mut put = |i: usize, c: &[u16; 8]| {
+                        v += by + steps[i];
+                        four[i][x] = c[eighth(v)];
+                    };
+                    put(0, one);
+                    put(1, one);
+                    put(2, two);
+                    put(3, two);
+                } else {
+                    for (i, step) in steps.into_iter().enumerate() {
+                        v += by + step;
+                        if rows.contains(&(y + i)) {
+                            self.out[y + i][x] = shades(y + i)[eighth(v)];
+                        }
+                    }
                 }
-                // The waves of every other row, and the pattern between them.
-                if new || y & 1 == 0 {
-                    let far = u32::from(sky.far[y.min(last)]);
-                    let to = |d: u32, from: u32| d.wrapping_mul(far).wrapping_add(from);
-                    let blown = (wind as u32) << 13;
-                    let a = at(to(dx, x0).wrapping_add(blown), to(dz, z0));
-                    let b = at(to(dx2, x2).wrapping_add(blown), to(dz2, z2));
-                    high = (a << 4) + (b - a) * much + (wind >> 8) - 160;
-                    wind += 2 * more;
+                if end >= rows.end {
+                    break;
                 }
-                let c = near.as_ref().unwrap_or(&sky.sea[y / 2]);
-                let k = (high + (steps as i32 & 0xFF) / 2) >> 7;
-                steps = steps.rotate_right(8);
-                r[x] = c[k.clamp(0, 7) as usize];
+                if end & 15 == 0 {
+                    wind = next;
+                    next = gust(end + 16);
+                    more = (next - wind) >> 2;
+                }
             }
+            now = then;
+            wind += more;
+            end += 4;
         }
         self.done(a, lean);
     }
@@ -1004,7 +1091,7 @@ impl Run<'_, '_> {
             (window, until) = turn(high);
         }
         let s = spread(c);
-        let x = self.x % COLS;
+        let x = self.col();
         // The lowest row's step first.
         let mut steps = PATTERN[x & 3].rotate_left(8 * (3 - (y as u32 & 3)));
         let rows = brow.max(0) as usize..foot as usize;
@@ -1032,7 +1119,7 @@ impl Run<'_, '_> {
         let (d, low) = (of.d, of.low);
         let (mut last, mut c) = (64, c);
         let from = ((a + 4) >> 3).max(0);
-        let x = self.x % COLS;
+        let x = self.col();
         let rows = from as usize..self.row as usize;
         let over = over * 32;
         for (y, r) in (from - self.eye.horizon..).zip(self.out.get_mut(rows).unwrap_or_default()) {
