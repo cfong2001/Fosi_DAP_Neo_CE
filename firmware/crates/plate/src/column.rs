@@ -1013,6 +1013,7 @@ impl Run<'_, '_> {
 
     /// A wall up to its `brow`: darker toward its foot, and with its
     /// windows.
+    #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     #[inline(never)]
     fn wall(&mut self, face: &Face, top: i32, lean: i32) {
         let (foot, brow) = (self.row, (top + 4) >> 3);

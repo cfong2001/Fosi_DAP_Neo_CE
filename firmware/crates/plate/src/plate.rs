@@ -456,6 +456,9 @@ pub struct Shine<'a> {
     pub light: &'a [u8; HUES],
     /// Half the columns, each twice as wide: for a flight, too fast to see.
     pub coarse: bool,
+    /// Every other column, for a panel that still shows the ones between: the
+    /// even ones for 1, the odd ones for 2. All of them for 0.
+    pub half: u8,
     /// How much of 256 the ones alight have, and the roads.
     pub lamps: i32,
     /// How much of 256 the land has by the moon.
@@ -826,12 +829,15 @@ impl Plate {
     ) {
         let mut sky = [0; COLS];
         let mut edges = [Edge::default(); COLS];
-        for x in (0..COLS).step_by(1 + usize::from(shine.coarse)) {
+        let two = shine.coarse || shine.half > 0;
+        let mut x = usize::from(shine.half == 2);
+        while x < COLS {
             between();
             (sky[x], edges[x]) = column(self, (city, eye, shine), left + x, out);
-            if shine.coarse {
-                sky[x + 1] = sky[x];
+            if two {
+                sky[x ^ 1] = sky[x];
             }
+            x += 1 + usize::from(two);
         }
         self.sky.fill(&sky, left, out);
         if !shine.coarse {
@@ -852,11 +858,9 @@ impl Plate {
         }
         for (k, hop) in self.line[..self.hops].iter().enumerate() {
             let shown = if k == 0 { shine.line } else { 256 };
-            let c = pack(mix(
-                [0; 3],
-                [150, 130, 120],
-                ((256 - 34 * k as i32) * shine.lamps) >> 8,
-            ));
+            let t = ((256 - 34 * k as i32) * shine.lamps) >> 8;
+            let part = |most: i32| ((most * t) >> 8) as u8;
+            let c = pack([part(150), part(130), part(120)]);
             trace(hop, shown, c, left as i32, out);
         }
         for b in &self.beams[..self.beaming] {

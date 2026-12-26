@@ -1148,8 +1148,18 @@ impl Town {
                         // The whole name stays on the screen.
                         let half = 6 + self.names[a].as_str().len() as i32 * 9 / 2;
                         let x = x.clamp(half, WIDTH as i32 - half);
-                        self.signs[self.signed] = (a as u8, x as i16, y as i16);
+                        // One that would lie over another waits.
+                        let mut n = self.signed;
+                        self.signs[n] = (a as u8, x as i16, y as i16);
                         self.signed += 1;
+                        while n > 0 {
+                            n -= 1;
+                            let (_, u, v) = self.signs[n];
+                            if (i32::from(u) - x).abs() < 84 && (i32::from(v) - y).abs() < 18 {
+                                self.signed -= 1;
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -1182,6 +1192,7 @@ impl Town {
             hues: &COLOURS,
             light: &self.glow,
             coarse: self.fast > 0,
+            half: 0,
             lamps: 256,
             // Brighter from high up, where it is the map.
             moon: (self.eye.y / 500).clamp(200, 240),
@@ -1709,6 +1720,12 @@ mod tests {
                 });
                 let levels = t.playing.is_some().then_some(&levels);
                 t.frame(&Now { now, levels }, &mut w, &mut lots, &mut buffer);
+                // No name lies over another, and the one here has its own.
+                for (i, a) in t.signs().iter().enumerate() {
+                    let apart =
+                        |b: &(u8, i16, i16)| (a.1 - b.1).abs() >= 84 || (a.2 - b.2).abs() >= 18;
+                    assert!(t.signs()[..i].iter().all(apart), "{:?}", t.signs());
+                }
                 t.trail(&mut plate);
                 if t.rises() {
                     t.raise(&dials, &mut lots, &mut plate);
