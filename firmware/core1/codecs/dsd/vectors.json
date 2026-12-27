@@ -1,0 +1,48 @@
+{
+  "about": "DSD vectors for harness/gen_vectors.py and scenarios for harness/check.py. codecs/dsd/gen_vectors.py writes each DSF or DSDIFF file from a base entry's \"expr\", rendered by ffmpeg at \"dsd_rate\" and encoded by its 5th-order sigma-delta modulator (\"modulator\": \"random\" uses random bits where only the load matters, \"square\" a full-scale square wave that drives the output into clipping). \"rate\" and \"frames\" are the PCM the decoder makes: DSD64 and DSD128 at fs/32, DSD256 at fs/64. The file holds frames * 32 (or 64) DSD samples plus \"extra_bits\". The reference is an integer model of the decoder's filters, checked to within 1 LSB of a float model with the same taps; entries with \"snr\" must also reach \"min_db\" of in-band (30 Hz to 20 kHz) SNR for each channel's sine, which makes exactly \"cycles\" cycles in the 16384 output frames measured. Edits rewrite a base's bits into another container: DSF with an ID3 chunk, MSB-first DSF, DSDIFF with extra chunks, DSF cut after two block groups. Invalid files must fail OPEN with the named status. The I/O error cuts dsd64_dsf_2ch at byte 30000, in the right channel's block of block group 3 (bytes 28764 to 32860), so block groups 0 to 2 play: 12288 bytes per channel after 32 bytes of lead silence. Frame f needs bytes up to 4 * (f + 15) + 3, so (32 + 12288) / 4 - 15 = 3065 frames play.",
+  "base": [
+    {"name": "dsd64_dsf_2ch", "expr": "0.5*sin(2*PI*185*88200/16384*t)|0.5*sin(2*PI*557*88200/16384*t)", "dsd_rate": 2822400, "rate": 88200, "frames": 22050, "bits": 24, "codec": "dsd", "format": "dsf", "snr": {"cycles": [185, 557], "min_db": 100}},
+    {"name": "dsd128_dsf_1ch_sine", "expr": "0.5*sin(2*PI*187*176400/16384*t)", "dsd_rate": 5644800, "rate": 176400, "frames": 17640, "bits": 24, "codec": "dsd", "format": "dsf", "snr": {"cycles": [187], "min_db": 130}},
+    {"name": "dsd256_dff_1ch_sine", "expr": "0.5*sin(2*PI*93*176400/16384*t)", "dsd_rate": 11289600, "rate": 176400, "frames": 17640, "bits": 24, "codec": "dsd", "format": "dff", "snr": {"cycles": [93], "min_db": 138}},
+    {"name": "dsd128_dsf_2ch_load", "expr": "0|0", "modulator": "random", "dsd_rate": 5644800, "rate": 176400, "frames": 35280, "bits": 24, "codec": "dsd", "format": "dsf"},
+    {"name": "dsd256_dsf_2ch_load", "expr": "0|0", "modulator": "random", "dsd_rate": 11289600, "rate": 176400, "frames": 35280, "bits": 24, "codec": "dsd", "format": "dsf"},
+    {"name": "dsd64_dff_2ch_odd", "expr": "0.4*sin(2*PI*440*t)|0.3*sin(2*PI*660*t)", "dsd_rate": 2822400, "rate": 88200, "frames": 5000, "extra_bits": 13, "bits": 24, "codec": "dsd", "format": "dff"},
+    {"name": "dsd64_dsf_1ch_msb_odd", "expr": "0.5*sin(2*PI*5000*t)", "dsd_rate": 2822400, "rate": 88200, "frames": 3000, "extra_bits": 7, "order": "msb", "bits": 24, "codec": "dsd", "format": "dsf"},
+    {"name": "dsd64_dsf_1ch_silence", "expr": "0", "dsd_rate": 2822400, "rate": 88200, "frames": 4410, "bits": 24, "codec": "dsd", "format": "dsf"},
+    {"name": "dsd48_dsf_1ch", "expr": "0", "modulator": "random", "dsd_rate": 3072000, "rate": 96000, "frames": 4800, "bits": 24, "codec": "dsd", "format": "dsf"},
+    {"name": "dsd64_dsf_2ch_square", "expr": "0|0", "modulator": "square", "dsd_rate": 2822400, "rate": 88200, "frames": 2000, "bits": 24, "codec": "dsd", "format": "dsf"}
+  ],
+  "edits": [
+    {"name": "dsd64_dsf_id3", "base": "dsd64_dsf_2ch", "edit": "dsf_id3", "format": "dsf"},
+    {"name": "dsd64_dsf_msb", "base": "dsd64_dsf_2ch", "edit": "dsf_msb", "format": "dsf"},
+    {"name": "dsd64_dff", "base": "dsd64_dsf_2ch", "edit": "dff", "format": "dff"},
+    {"name": "dsd64_dff_chunks", "base": "dsd64_dsf_2ch", "edit": "dff_chunks", "format": "dff"},
+    {"name": "dsd64_dsf_truncated", "base": "dsd64_dsf_2ch", "edit": "dsf_truncated", "format": "dsf"}
+  ],
+  "invalid": [
+    {"name": "bad_dff_dst", "base": "dsd64_dff_2ch_odd", "edit": "dff_dst", "format": "dff", "open": "UNSUPPORTED"},
+    {"name": "bad_dff_no_prop", "base": "dsd64_dff_2ch_odd", "edit": "dff_no_prop", "format": "dff", "open": "FORMAT"},
+    {"name": "bad_dsd512", "base": "dsd64_dsf_1ch_silence", "edit": "dsd512", "format": "dsf", "open": "UNSUPPORTED"},
+    {"name": "bad_dsf_6ch", "base": "dsd64_dsf_1ch_silence", "edit": "dsf_6ch", "format": "dsf", "open": "UNSUPPORTED"},
+    {"name": "bad_dsf_format", "base": "dsd64_dsf_1ch_silence", "edit": "dsf_format", "format": "dsf", "open": "UNSUPPORTED"},
+    {"name": "bad_dsf_short", "base": "dsd64_dsf_1ch_silence", "edit": "dsf_short", "format": "dsf", "open": "FORMAT"},
+    {"name": "bad_dsd_not_dsd", "edit": "not_dsd", "format": "dsf", "open": "FORMAT"},
+    {"name": "bad_dsd_empty", "edit": "empty", "format": "dsf", "open": "FORMAT"}
+  ],
+  "seeks": [
+    {"vector": "dsd64_dsf_2ch", "at": 1000, "to": 15000},
+    {"vector": "dsd64_dsf_2ch", "at": 20000, "to": 100},
+    {"vector": "dsd64_dsf_2ch", "at": 5, "to": 22050},
+    {"vector": "dsd64_dsf_2ch", "at": 10000, "to": 0},
+    {"vector": "dsd256_dsf_2ch_load", "at": 30000, "to": 1234},
+    {"vector": "dsd64_dff", "at": 100, "to": 21000},
+    {"vector": "dsd64_dff_2ch_odd", "at": 4000, "to": 4999}
+  ],
+  "gapless": [
+    {"name": "gapless_dsd_same_format", "vectors": ["dsd64_dsf_2ch", "dsd64_dsf_id3", "dsd64_dff"]},
+    {"name": "gapless_dsd_mixed", "vectors": ["dsd64_dsf_1ch_silence", "bad_dff_dst", "dsd256_dff_1ch_sine", "bad_dsd_empty", "dsd64_dsf_1ch_msb_odd", "dsd48_dsf_1ch"]}
+  ],
+  "io_errors": [
+    {"name": "io_error_dsd", "vector": "dsd64_dsf_2ch", "at": 30000, "frames": 3065}
+  ]
+}

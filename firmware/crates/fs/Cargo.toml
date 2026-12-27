@@ -1,0 +1,8 @@
+[package]
+name = "neo-fs"
+description = "FAT12, FAT16, FAT32 and exFAT over a block device, with root-file writes on FAT16 and FAT32"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true

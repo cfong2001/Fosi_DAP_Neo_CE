@@ -1,0 +1,79 @@
+# Find on Now Playing. A song with words shows them: the line playing is
+# centred and lit, its neighbours dimmed with their distance, and the lines
+# scroll one line on in 300 ms when the next starts; the wheel steps by
+# line. One without shows the time, which the wheel moves.
+focus off
+lrc 0 skyline.lrc
+lrc 1 tide.txt
+lrc 5 vremya.lrc
+lrc 6 tokyo.lrc
+play 0
+elapsed 5
+press ok                    # Now Playing, the cover
+press power                 # Find: its words fill the screen
+shot lyrics_before          # before the first line: it waits below
+wait 1600
+elapsed 13
+wait 100
+shot lyrics_scroll_in       # the first line scrolling up to the centre
+wait 400
+shot lyrics_first
+elapsed 21
+wait 60
+shot lyrics_scroll_early
+wait 90
+shot lyrics_scroll_mid
+wait 400
+elapsed 37
+wait 400
+shot lyrics_long_dwell      # too wide: it waits, then scrolls
+wait 3000
+shot lyrics_long_scrolled
+elapsed 45
+wait 400
+shot lyrics_word_tags       # enhanced LRC's word tags left out
+elapsed 101
+wait 400
+shot lyrics_repeat_stamp    # a line with two time tags, the second time
+elapsed 12
+wait 20
+shot lyrics_seek_back       # a jump back scrolls one line's worth
+wait 400
+wheel 1                     # the wheel steps by line
+wait 400
+shot lyrics_wheel_on
+wheel -2
+wait 400
+shot lyrics_wheel_back
+theme light
+elapsed 21
+wait 400
+shot lyrics_light
+theme dark
+theater off
+wait 100
+shot lyrics_theater_off
+theater on
+wait 26000                  # words that play are followed: Find stays
+shot lyrics_stays
+play 1
+elapsed 120
+wait 400
+shot lyrics_plain           # plain text: halfway through the track
+play 5
+elapsed 16
+wait 400
+shot lyrics_utf16           # UTF-16 with a byte order mark, from Font B
+play 6
+elapsed 10
+wait 400
+shot lyrics_cjk
+play 2                      # no words: Find had timed out
+wait 100
+press power
+shot find_time              # no words: the place in the track, large
+wheel 3
+shot find_time_sought
+press ok                    # OK ends Find
+wait 100
+shot lyrics_none

@@ -1,0 +1,66 @@
+# Stock DP3_V137 bt_poll, recorded by firmware/tests/stock_oracle.py.
+# Lossless clocks: system core 205714285 Hz, pclk 51428571 Hz; brightness setting 2. Do not edit.
+set 0x40160000 0x80000001  GPIO0.DR
+set 0x40170000 0x80000001  GPIO1.DR
+set 0x50030000 0x80000001  GPIO2.DR
+set 0x40160004 0x80000001  GPIO0.DDR
+set 0x40170004 0x80000001  GPIO1.DDR
+set 0x50030004 0x80000001  GPIO2.DDR
+case after a power cycle: SAVEINFO+0x1c7 holds the last device 112233445566
+tick +100
+tick +200
+tick +300
+tick +400
+tx 434c3036112233445566 'CL06."3DUf'
+flag 0x1b4
+tick +500
+flag 0x1b8
+saveinfo+0x2d2 1 status 2
+case reply connected
+tx 4351303000 'CQ00.'
+saveinfo+0x2d3 1 +0x1c7 112233445566 +0x2b1 'Headphones'
+case reply connected, lowercase
+saveinfo+0x2d3 1 +0x1c7 112233445566 +0x2b1 'Headphones'
+case reply disconnected T
+saveinfo+0x2d3 0 +0x1c7 112233445566 +0x2b1 'Headphones'
+case reply connected again
+flag 0x1b8
+saveinfo+0x2d3 1 +0x1c7 112233445566 +0x2b1 'Headphones'
+case reply status S
+tx 4351303000 'CQ00.'
+saveinfo+0x2d3 0 +0x1c7 112233445566 +0x2b1 'Headphones'
+case reply status L
+flag 0x1b8
+saveinfo+0x2d3 0 +0x1c7 112233445566 +0x2b1 'Headphones'
+case reply status I
+tx 4351303000 'CQ00.'
+saveinfo+0x2d3 0 +0x1c7 112233445566 +0x2b1 'Headphones'
+case reply next A
+flag 0x1b8
+saveinfo+0x2d3 0 +0x1c7 112233445566 +0x2b1 'Headphones'
+case reply previous B
+tx 4351303000 'CQ00.'
+saveinfo+0x2d3 0 +0x1c7 112233445566 +0x2b1 'Headphones'
+case reply play P
+flag 0x1b8
+saveinfo+0x2d3 0 +0x1c7 112233445566 +0x2b1 'Headphones'
+case reply C
+tx 4351303000 'CQ00.'
+saveinfo+0x2d3 0 +0x1c7 112233445566 +0x2b1 'Headphones'
+case connected: queries every 500 ticks
+tick +100
+flag 0x1b8
+tick +200
+tx 4351303000 'CQ00.'
+tick +300
+tick +400
+tick +500
+tick +600
+tick +700
+flag 0x1b8
+tick +800
+tx 4351303000 'CQ00.'
+tick +900
+tick +1000
+tick +1100
+tick +1200

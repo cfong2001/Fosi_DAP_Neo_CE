@@ -1,0 +1,22 @@
+# Code-size probe: `./check.sh` links every screen, the renderer and the
+# assets into a bare thumbv7m image and fails past the stated budget.
+[package]
+name = "neo-ui-size"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+neo-ui = { path = ".." }
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = "s"
+debug = false
+panic = "abort"
+
+[profile.dev]
+panic = "abort"
+
+[workspace]

@@ -1,0 +1,23 @@
+# Fuzzing only: `cargo +nightly fuzz run volume`. libfuzzer-sys is the
+# harness itself and never reaches the firmware.
+[package]
+name = "neo-fs-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+neo-fs = { path = ".." }
+
+[[bin]]
+name = "volume"
+path = "fuzz_targets/volume.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

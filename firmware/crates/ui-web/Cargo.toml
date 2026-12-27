@@ -1,0 +1,16 @@
+[package]
+name = "neo-ui-web"
+description = "The simulated player as a WebAssembly module, for the web page in docs/"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+neo-ui = { path = "../ui" }
+neo-ui-assets = { path = "../ui-assets" }
+neo-ui-sim = { path = "../ui-sim" }

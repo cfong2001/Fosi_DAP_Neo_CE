@@ -1,0 +1,25 @@
+# libdemac, the Monkey's Audio decoder of Rockbox (lib/rbcodec/codecs/demac).
+# sha256 is that of `git archive --format=tar <commit> lib/rbcodec/codecs/demac`.
+# upstream/ holds these files of lib/rbcodec/codecs/demac/libdemac unchanged,
+# each "GPL-2.0-or-later" by its own header (Dave Chapman 2007, vector math
+# by Jens Arnold 2008-2010): decoder.c decoder.h demac.h demac_config.h
+# entropy.c entropy.h filter.c filter.h filter_16_11.c filter_32_10.c
+# filter_64_11.c filter_256_13.c filter_1280_15.c parser.h predictor.c
+# predictor.h vector_math_generic.h vector_math16_mmx.h (host only). The
+# range decoder in entropy.c derives from Michael Schindler's rangecod.c,
+# GPL-2.0-or-later as quoted there. COPYING is demac/COPYING (GPL-2.0 text).
+# parser.c and the ARM and ColdFire assembly are not vendored; ape.c parses
+# the header itself.
+#
+# Test vectors only (not linked into any image): Monkey's Audio SDK 13.43,
+# https://monkeysaudio.com/files/MAC_1343_SDK.zip, sha256
+# 3fd1c60f994daba536902f30b1bebc2235099c8b8a039d8b37d9d27d4827e0ca (the
+# FreeBSD audio/mac port pins the same hash), BSD-3-Clause per its
+# License.txt. codec.mk downloads it and builds its `mac` tool.
+name: libdemac (Rockbox)
+url: https://github.com/Rockbox/rockbox.git
+commit: cb8d42cf9ca222472bcf464a662899bf5f4eb12b
+sha256: ace211e89f303575b45a75b0129e30f66a706318e62f11cfbb3db9a58abf15de
+licence: GPL-2.0-or-later
+licence_file: COPYING
+patches: none

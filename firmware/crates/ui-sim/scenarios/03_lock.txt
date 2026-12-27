@@ -1,0 +1,15 @@
+# The lock screen: title and time over the player's ground.
+play 0
+elapsed 72
+press ok
+hold power 800
+shot lock_playing
+press ok                    # pauses while closed
+shot lock_paused
+stop
+shot lock_idle
+theme light
+play 1
+shot lock_light
+press power
+shot unlocked

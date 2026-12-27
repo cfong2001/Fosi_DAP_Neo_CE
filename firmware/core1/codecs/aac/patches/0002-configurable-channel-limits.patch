@@ -1,0 +1,15 @@
+--- a/libfaad/structs.h
++++ b/libfaad/structs.h
+@@ -40,8 +40,12 @@
+ #include "sbr_dec.h"
+ #endif
+ 
++#ifndef MAX_CHANNELS
+ #define MAX_CHANNELS        64
++#endif
++#ifndef MAX_SYNTAX_ELEMENTS
+ #define MAX_SYNTAX_ELEMENTS 48
++#endif
+ #define MAX_WINDOW_GROUPS    8
+ #define MAX_SFB             51
+ #define MAX_LTP_SFB         40

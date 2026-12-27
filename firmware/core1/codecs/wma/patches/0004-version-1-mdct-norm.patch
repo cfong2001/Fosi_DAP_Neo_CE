@@ -1,0 +1,17 @@
+--- a/libwma/wmadeci.c
++++ b/libwma/wmadeci.c
+@@ -1115,7 +1115,13 @@
+ 
+         if (s->version == 1)
+         {
+-             mdct_norm *= fixtoi32(fixsqrt32(itofix32(n4)));
++            /* 1/sqrt(n4) in 16.16, rounded: an integer sqrt(n4) made the
++               norm 3% too small for blocks of 256 and 1024 */
++            uint32_t x = 1u << (32 - (s->block_len_bits - 1));
++            uint32_t r = (uint32_t)fixsqrt32((fixed32)x) >> (PRECISION / 2);
++            if (r * r + r < x)
++                r++;
++            mdct_norm = (fixed32)r;
+         }
+     }
+ 

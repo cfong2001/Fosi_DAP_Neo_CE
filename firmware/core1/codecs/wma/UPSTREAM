@@ -1,0 +1,31 @@
+# libwma, Rockbox's fixed-point WMA v1 and v2 decoder (lib/rbcodec/codecs/libwma),
+# with the parts of its codec library (lib/rbcodec/codecs/lib) it uses.
+# sha256 is that of `git archive --format=tar <commit> lib/rbcodec/codecs/libwma
+# lib/rbcodec/codecs/lib`, the commit libdemac (codecs/ape) is pinned at.
+# upstream/libwma/ holds types.h wmadata.h wmadec.h wmadeci.c wmafixed.c
+# wmafixed.h; upstream/lib/ holds asm_arm.h asm_mcf5249.h codeclib_misc.h
+# ffmpeg_bitstream.c ffmpeg_bswap.h ffmpeg_get_bits.h ffmpeg_intreadwrite.h
+# ffmpeg_put_bits.h fft-ffmpeg.c fft-ffmpeg_arm.h fft-ffmpeg_cf.h fft.h mdct.c
+# mdct.h mdct_lookup.c mdct_lookup.h. Licences, by each file's own header:
+# - LGPL-2.0-or-later ("version 2 of the License, or (at your option) any
+#   later version" of the Lesser GPL): wmadeci.c wmadec.h mdct.c mdct.h fft.h,
+#   from FFmpeg (c) 2002 The FFmpeg Project.
+# - LGPL-2.1-or-later: wmadata.h ffmpeg_bitstream.c ffmpeg_get_bits.h
+#   ffmpeg_intreadwrite.h ffmpeg_put_bits.h fft-ffmpeg.c, from FFmpeg.
+# - GPL-2.0-or-later (Rockbox): wmafixed.c wmafixed.h mdct_lookup.c
+#   asm_mcf5249.h fft-ffmpeg_arm.h fft-ffmpeg_cf.h.
+# - BSD-3-Clause (Xiph.Org Tremor): codeclib_misc.h asm_arm.h mdct_lookup.h.
+# - No header: types.h (two defines) and ffmpeg_bswap.h (FFmpeg's bswap.h,
+#   LGPL-2.1-or-later there).
+# The ARM and ColdFire headers are included unconditionally and built with
+# neither CPU_ARM nor CPU_COLDFIRE, so only their C fallbacks compile: core 1
+# and the host run the same code. COPYING is Rockbox's docs/COPYING (the
+# GPL-2.0 text). compat/ is not Rockbox's: it holds the few Rockbox headers
+# the vendored files include, written for this firmware.
+name: libwma (Rockbox)
+url: https://github.com/Rockbox/rockbox.git
+commit: cb8d42cf9ca222472bcf464a662899bf5f4eb12b
+sha256: 1492ab3def1e3940e810e3ff438bae869d1cee8a8a238b13144684434ccf68eb
+licence: LGPL-2.0-or-later AND LGPL-2.1-or-later AND GPL-2.0-or-later AND BSD-3-Clause
+licence_file: COPYING
+patches: patches/0001-constant-noise-table.patch patches/0002-high-band-start-in-64-bits.patch patches/0003-noise-coded-gain-precision.patch patches/0004-version-1-mdct-norm.patch

@@ -1,0 +1,16 @@
+[package]
+name = "neo-hand"
+description = "The city's drawing as core 1 runs it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "neo-hand"
+test = false
+bench = false
+
+[dependencies]
+neo-plate = { path = "../../crates/plate" }

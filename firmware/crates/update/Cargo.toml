@@ -1,0 +1,12 @@
+[package]
+name = "neo-update"
+description = "The stock update path: find RKNANOFW.IMG or DP3_Vnnn.IMG on DAP Sys and run stock module 8 to install it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+neo-fs = { path = "../fs" }
+neo-hal = { path = "../hal" }

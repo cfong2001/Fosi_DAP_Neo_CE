@@ -1,0 +1,15 @@
+# The USB screen while a computer has the card: waiting for the
+# computer, connected with amounts moved, on the light menus, and the
+# read-only build's. Unplugged, the interface is back as it was.
+play 0
+usb waiting
+shot usb_waiting
+usb connected 12800 5222
+shot usb_connected
+menu light
+shot usb_light
+menu dark
+usb read-only 2048
+shot usb_read_only
+usb off
+shot usb_unplugged

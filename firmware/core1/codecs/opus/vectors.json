@@ -1,0 +1,43 @@
+{
+  "about": "Ogg Opus vectors for harness/gen_vectors.py (made by codecs/opus/gen_vectors.py through codecs/ogg/oggvectors.py) and scenarios for harness/check.py. Each base is an aevalsrc signal at 48 kHz encoded by ffmpeg's libopus with the given arguments; its reference is ffmpeg's decode to s16 through libopus (-c:a libopus before -i: the reference decoder of RFC 6716; ffmpeg's native decoder reimplements SILK in float and lands 22 to 25 dB from libopus on SILK and hybrid packets), which trims the pre-skip and the end from the granule positions, so the reference holds exactly `frames` frames. Opus is lossy and libopus's fixed-point decoder differs from ffmpeg's float one, so each vector has an SNR floor 2 to 3 dB under the SNR it and its scenarios measure (codecs/opus/UPSTREAM gives the figures); digital silence has floor 0, which only an exact match passes. Pages are 1 s long (ffmpeg's default) except where -page_duration says otherwise; the 320 kbps vector's first page (33 KB) is larger than the 32 KiB packet window. The damaged vectors break a page inside the signal's silent gap (0.35 to 0.9 s), so loss concealment matches the reference there. The I/O error hits byte 10000 of opus_gap_64k_2ch, inside its page 9; page 8 ends at granule 33600, so with the 312-sample pre-skip the first 33288 frames play.",
+  "base": [
+    {"name": "opus_tones_128k_2ch", "expr": "0.4*sin(2*PI*997*t)+0.2*sin(2*PI*3001*t)|0.4*sin(2*PI*1499*t)+0.1*sin(2*PI*6007*t)", "rate": 48000, "frames": 36000, "codec": "libopus", "ref_decoder": "libopus", "format": "opus", "bits": 16, "args": ["-b:a", "128k"], "min_snr_db": 72},
+    {"name": "opus_sweep_64k_2ch", "expr": "0.7*sin(2*PI*(20*t+6000*t*t))|0.6*cos(2*PI*(20*t+6000*t*t))", "rate": 48000, "frames": 28807, "codec": "libopus", "ref_decoder": "libopus", "format": "opus", "bits": 16, "args": ["-b:a", "64k"], "min_snr_db": 70},
+    {"name": "opus_voice_12k_1ch", "expr": "0.3*sin(2*PI*150*t)*(1+sin(2*PI*4*t))+0.15*sin(2*PI*300*t)+0.1*sin(2*PI*450*t)", "rate": 48000, "frames": 24000, "codec": "libopus", "ref_decoder": "libopus", "format": "opus", "bits": 16, "args": ["-b:a", "12k", "-application", "voip"], "min_snr_db": 90},
+    {"name": "opus_hybrid_24k_2ch", "expr": "0.3*sin(2*PI*220*t)*(1+0.5*sin(2*PI*3*t))+0.1*random(0)|0.3*sin(2*PI*330*t)+0.1*random(1)", "rate": 48000, "frames": 24000, "codec": "libopus", "ref_decoder": "libopus", "format": "opus", "bits": 16, "args": ["-b:a", "24k"], "min_snr_db": 81},
+    {"name": "opus_noise_320k_2ch", "expr": "0.6*random(2)-0.3|0.6*random(3)-0.3", "rate": 48000, "frames": 57600, "codec": "libopus", "ref_decoder": "libopus", "format": "opus", "bits": 16, "args": ["-b:a", "320k"], "min_snr_db": 70},
+    {"name": "opus_frame60_32k_1ch", "expr": "0.5*sin(2*PI*440*t)+0.2*sin(2*PI*2200*t)", "rate": 48000, "frames": 24001, "codec": "libopus", "ref_decoder": "libopus", "format": "opus", "bits": 16, "args": ["-b:a", "32k", "-frame_duration", "60"], "min_snr_db": 72},
+    {"name": "opus_frame120_96k_2ch", "expr": "0.5*sin(2*PI*523*t)|0.5*sin(2*PI*784*t)", "rate": 48000, "frames": 28801, "codec": "libopus", "ref_decoder": "libopus", "format": "opus", "bits": 16, "args": ["-b:a", "96k", "-frame_duration", "120"], "min_snr_db": 72},
+    {"name": "opus_short_1ch", "expr": "0.5*sin(2*PI*1000*t)", "rate": 48000, "frames": 100, "codec": "libopus", "ref_decoder": "libopus", "format": "opus", "bits": 16, "args": ["-b:a", "64k"], "min_snr_db": 70},
+    {"name": "opus_silence_1ch", "expr": "0", "rate": 48000, "frames": 12000, "codec": "libopus", "ref_decoder": "libopus", "format": "opus", "bits": 16, "args": ["-b:a", "32k"], "min_snr_db": 0},
+    {"name": "opus_gap_64k_2ch", "expr": "if(between(t,0.35,0.9),0,0.5*sin(2*PI*660*t))|if(between(t,0.35,0.9),0,0.4*sin(2*PI*990*t))", "rate": 48000, "frames": 52800, "codec": "libopus", "ref_decoder": "libopus", "format": "opus", "bits": 16, "args": ["-b:a", "64k", "-page_duration", "100000"], "min_snr_db": 72}
+  ],
+  "edits": [
+    {"name": "opus_damaged_body", "base": "opus_gap_64k_2ch", "edit": "damage_body", "page": 8, "format": "opus", "min_snr_db": 72},
+    {"name": "opus_damaged_header", "base": "opus_gap_64k_2ch", "edit": "damage_header", "page": 7, "format": "opus", "min_snr_db": 72},
+    {"name": "opus_truncated", "base": "opus_noise_320k_2ch", "edit": "truncate", "page": 3, "format": "opus", "min_snr_db": 70},
+    {"name": "opus_chain", "base": "opus_sweep_64k_2ch", "bases": ["opus_sweep_64k_2ch", "opus_hybrid_24k_2ch"], "edit": "chain", "format": "opus", "min_snr_db": 70}
+  ],
+  "invalid": [
+    {"name": "opus_bad_not_ogg", "edit": "not_ogg", "format": "opus", "open": "FORMAT"},
+    {"name": "opus_bad_empty", "edit": "empty", "format": "opus", "open": "FORMAT"},
+    {"name": "opus_bad_version", "base": "opus_short_1ch", "edit": "set_byte", "byte": 8, "value": 16, "format": "opus", "open": "UNSUPPORTED"},
+    {"name": "opus_bad_head", "base": "opus_short_1ch", "edit": "set_byte", "byte": 4, "value": 0, "format": "opus", "open": "UNSUPPORTED"},
+    {"name": "opus_bad_3ch", "expr": "0.1*sin(2*PI*100*t)|0.1|0.2", "rate": 48000, "layout": "3.0", "frames": 4800, "codec": "libopus", "format": "opus", "open": "UNSUPPORTED"},
+    {"name": "opus_bad_vorbis", "expr": "0.1*sin(2*PI*100*t)", "rate": 48000, "frames": 4800, "codec": "libvorbis", "format": "ogg", "open": "UNSUPPORTED"}
+  ],
+  "seeks": [
+    {"vector": "opus_gap_64k_2ch", "at": 1000, "to": 45000},
+    {"vector": "opus_tones_128k_2ch", "at": 9000, "to": 30000},
+    {"vector": "opus_sweep_64k_2ch", "at": 20000, "to": 1000},
+    {"vector": "opus_noise_320k_2ch", "at": 2000, "to": 50001},
+    {"vector": "opus_frame120_96k_2ch", "at": 5000, "to": 28801},
+    {"vector": "opus_chain", "at": 1000, "to": 40000}
+  ],
+  "gapless": [
+    {"name": "opus_gapless", "vectors": ["opus_sweep_64k_2ch", "opus_short_1ch", "opus_bad_not_ogg", "opus_frame60_32k_1ch"]}
+  ],
+  "io_errors": [
+    {"name": "opus_io_error", "vector": "opus_gap_64k_2ch", "at": 10000, "frames": 33288}
+  ]
+}

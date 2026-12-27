@@ -1,0 +1,8 @@
+[package]
+name = "neo-plate"
+description = "Draws a city at night, a strip at a time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true

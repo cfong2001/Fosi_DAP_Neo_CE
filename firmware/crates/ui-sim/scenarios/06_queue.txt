@@ -1,0 +1,60 @@
+# Find and Add in a list, and the queue. Power tapped steps to Find, where
+# the wheel jumps by initial, then to Add, where OK puts the row where the
+# panel says. (The demo's root tracks all play Untitled.wav.)
+play 0
+wheel 1
+press ok                    # Music
+wheel 4
+press ok                    # Folders
+press power                 # Find
+wheel 4                     # Kind of Blue, Café, Dvořák, then Naïve
+shot letter_overlay
+press ok                    # stays there
+shot letter_landed
+press power
+wheel -2                    # back to C
+shot letter_back
+press ok
+wheel 1                     # Dvořák
+press power
+press power                 # Add
+shot queue_play_next
+press ok
+shot queue_play_next_in
+press volup                 # Up next
+wheel 1                     # Naïve Melody
+press ok
+shot queue_added
+press power                 # Play
+wait 2500
+hold ok 800
+hold ok 800                 # Home
+wheel -1
+press ok                    # Now Playing
+press power
+press power                 # Add, the track playing
+shot queue_np_add
+press ok
+press power                 # About
+press power                 # back to the player
+hold ok 800                 # Home
+wheel 3
+press ok                    # Up next
+wait 500
+shot queue_view
+wheel 1
+press power                 # Find
+press power                 # Add: a queued track can come out
+shot queue_take_out
+press ok                    # take the second out
+wait 500
+shot queue_removed
+wheel -1
+press ok
+press ok
+wait 500
+shot queue_empty
+wheel 2
+press ok                    # plays it
+wait 500
+shot queue_ahead

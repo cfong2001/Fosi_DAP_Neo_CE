@@ -1,0 +1,27 @@
+--- a/libfaad/syntax.c
++++ b/libfaad/syntax.c
+@@ -53,6 +53,9 @@
+ #endif
+ #include "mp4.h"
+ 
++#ifdef FAAD_SBR_THERE
++int FAAD_SBR_THERE(void);
++#endif
+ 
+ /* static function declarations */
+ static void decode_sce_lfe(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo, bitfile *ld,
+@@ -1137,8 +1140,13 @@
+ #ifdef SBR_DEC
+         bs_extension_type = (uint8_t)faad_showbits(ld, 4);
+ 
+-        if ((bs_extension_type == EXT_SBR_DATA) ||
++        if (((bs_extension_type == EXT_SBR_DATA) ||
+             (bs_extension_type == EXT_SBR_DATA_CRC))
++#ifdef FAAD_SBR_THERE
++            /* without room for SBR its data is skipped */
++            && FAAD_SBR_THERE()
++#endif
++            )
+         {
+             if (sbr_ele == INVALID_SBR_ELEMENT)
+                 return 24;

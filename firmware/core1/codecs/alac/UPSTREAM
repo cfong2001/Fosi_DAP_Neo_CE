@@ -1,0 +1,13 @@
+# Apple's ALAC encoder and decoder, the last commit of macosforge/alac.
+# upstream/ holds LICENSE and the decoder half of codec/: the C files
+# alac/codec.mk builds with their headers, and ALACDecoder.cpp and .h, which
+# alac.c translates to C and which are not built. Every vendored file carries
+# the Apache-2.0 header. codec/APPLE_LICENSE.txt (APSL 2.0) covers none of
+# them and is not copied.
+name: alac
+url: https://github.com/macosforge/alac
+commit: c38887c5c5e64a4b31108733bd79ca9b2496d987
+sha256: ff47fd79fc68e50095f548cb9f69a04eddeb0bf050a9f71e0d439cd1b0d655f5
+licence: Apache-2.0
+licence_file: LICENSE
+patches: patches/0001-count-leading-zeros-with-clz.patch
