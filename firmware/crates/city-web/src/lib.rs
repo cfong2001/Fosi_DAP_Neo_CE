@@ -781,7 +781,7 @@ impl Page {
 
 /// A line of words with a dark edge, as what is behind them may be bright.
 fn edged<'a>(s: &mut Scene<'a>, at: Rect, text: Label<'a>, face: Face, align: Align) {
-    for (x, y, color) in [(-1, 0, 0), (1, 1, 0), (0, 0, 0xFFFF)] {
+    for (x, y, color) in [(-1, -1, 0), (1, 0, 0), (0, 1, 0), (0, 0, 0xFFFF)] {
         s.push(
             Rect::new(at.x + x, at.y + y, at.w, at.h),
             Paint::Text {

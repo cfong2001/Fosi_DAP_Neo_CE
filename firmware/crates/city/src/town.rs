@@ -15,7 +15,7 @@ use crate::fly::{Flight, View};
 use crate::maps::Maps;
 use crate::marks::{CAPITAL, COUNT, NAMES, room};
 use crate::plan::{
-    ADDED, AREAS, ARTIST, CITIES, FAMILIES, GENRE, LISTS, Plan, ROOM, SLOT, floors, grown, tower,
+    ADDED, AREAS, ARTIST, CITIES, FAMILIES, GENRE, LISTS, Plan, ROOM, SLOT, floors, tower,
 };
 use crate::plate::{BANDS, DOTS, Eye, FLOOR, HUES, LOT, Lot, Plate, Shine, Spot, middle};
 use crate::streets::PLACES;
@@ -863,7 +863,7 @@ impl Town {
                     }
                     Some(list) => match usize::from(self.head.towers[list]) {
                         0 => b.set(format_args!("No songs yet")),
-                        n => b.set(format_args!("A {} of {n} song{}", grown(n).0, s(n))),
+                        n => b.set(format_args!("{n} song{}", s(n))),
                     },
                 }
                 let places = |to: usize| (0..to).filter(|&a| there(&self.head, a)).count();

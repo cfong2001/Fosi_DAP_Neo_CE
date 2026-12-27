@@ -349,13 +349,12 @@ pub fn tower(n: usize) -> (i32, i32) {
     (SLOT / 2 + x * STEP / 2, SLOT / 2 + z * STEP)
 }
 
-/// What a village with so many songs is by now, and how high it builds, of
-/// 256.
-pub const fn grown(count: usize) -> (&'static str, i32) {
+/// How high a village with so many songs builds, of 256.
+const fn grown(count: usize) -> i32 {
     match count {
-        0..=9 => ("village", 130),
-        10..=29 => ("town", 190),
-        _ => ("city", 256),
+        0..=9 => 130,
+        10..=29 => 190,
+        _ => 256,
     }
 }
 
@@ -363,7 +362,7 @@ pub const fn grown(count: usize) -> (&'static str, i32) {
 #[inline(always)]
 pub fn floors(look: Lot, count: usize) -> i32 {
     let tall = 8 + (look.seed() % 7) as i32 + look.floors();
-    tall.min(Lot::MOST) * grown(count).1 / 256
+    tall.min(Lot::MOST) * grown(count) / 256
 }
 
 /// The lot at `x` and `z` of a slot whose village has towers for `looks`.

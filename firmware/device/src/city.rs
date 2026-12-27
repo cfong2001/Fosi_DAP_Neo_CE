@@ -1243,7 +1243,8 @@ const BRIGHT: u16 = 0xFFFF;
 /// A line of words with a dark edge, as what is behind them may be bright.
 #[inline(never)]
 fn edged<'a>(scene: &mut Scene<'a>, at: Rect, text: Label<'a>, face: Face, align: Align) {
-    for (x, y, color) in [(-1, 0, 0), (1, 1, 0), (0, 0, BRIGHT)] {
+    // The three dark ones are on every side of the bright one.
+    for (x, y, color) in [(-1, -1, 0), (1, 0, 0), (0, 1, 0), (0, 0, BRIGHT)] {
         scene.push(
             Rect::new(at.x + x, at.y + y, at.w, at.h),
             Paint::Text {
@@ -1288,7 +1289,10 @@ fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>) {
         }
     }
     if town.at() == At::Playing && state.playing.as_ref().is_some_and(|np| !np.playing) {
-        say(x, y - 38, "Paused", Face::Small, 10);
+        // Copied, as this overlay goes before the words show.
+        let text = Label::Buf(Buf::format(format_args!("Paused")));
+        let at = around(x, y - 38, "Paused", 10);
+        edged(scene, at, text, Face::Small, Align::Center);
     }
     if let Some(time) = neo_ui::screens::clock(state) {
         let at = Rect::new(12, 6, 80, 18);
