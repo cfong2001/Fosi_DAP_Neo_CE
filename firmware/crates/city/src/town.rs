@@ -17,7 +17,7 @@ use crate::marks::{CAPITAL, COUNT, NAMES, room};
 use crate::plan::{
     ADDED, AREAS, ARTIST, CITIES, FAMILIES, GENRE, LISTS, Plan, ROOM, SLOT, floors, tower,
 };
-use crate::plate::{BANDS, DOTS, Eye, FLOOR, HUES, LOT, Lot, Plate, Shine, Spot, middle};
+use crate::plate::{BANDS, DOTS, Eye, FLOOR, HUES, LOT, Lot, Plate, SKY, Shine, Spot, middle};
 use crate::streets::PLACES;
 use crate::{Disk, Rgb, WIDTH, sin};
 
@@ -255,8 +255,6 @@ pub struct Town {
     showing: usize,
     signs: [(u8, i16, i16); AREAS],
     signed: usize,
-    /// Where the words are: their middle's column, and the row they end at.
-    pub tag: (i16, i16),
     /// Over a city, the neighborhood one is at and the ones nearest to it:
     /// what they are called, and where.
     round: [(Line, Spot); ROUND],
@@ -365,7 +363,6 @@ impl Town {
             shown: [((0, 0), 0); BEAMS_SHOWN],
             showing: 0,
             signs: [(0, 0, 0); AREAS],
-            tag: (WIDTH as i16 / 2, 120),
             signed: 0,
             round: [(Line::EMPTY, (0, 0)); ROUND],
             dots: [[0; 2]; DOTS],
@@ -1204,7 +1201,6 @@ impl Town {
     /// Works out what a frame shows over the lots: the beams, and on the map
     /// the places' names, that of the one it is at first.
     pub fn label(&mut self) {
-        let stands = self.stands;
         let mut n = 0;
         let beams = &mut self.shown;
         let mut beam = |spot: Spot, strong: u8| {
@@ -1213,21 +1209,8 @@ impl Town {
                 n += 1;
             }
         };
-        // The words stand on what one is at: how high, in floors, and how many
-        // lots behind its middle.
+        // How many lots the edge of a place is behind its middle.
         let deep = |a: usize| if a < CITIES { self.plan.city / 2 } else { 12 };
-        let of = match (self.at, stands) {
-            (At::Map, _) => Some((middle_of(&self.plan, self.area), 0, deep(self.area))),
-            (At::Above, _) => Some((self.round[0].1, 12, 0)),
-            (At::Artist, _) => Some((self.mid, 12, 0)),
-            // The song that plays is drawn higher than it is, and jumps.
-            (At::Playing | At::Song, Some((spot, _))) if self.here == Some(spot) => {
-                Some((spot, self.tall * 3 / 2 + 12, 0))
-            }
-            // The capital's fill their site.
-            (At::Room, Some((spot, _))) if self.area == CAPITAL => Some((spot, 16, 0)),
-            (_, at) => at.map(|(spot, tall)| (spot, tall + 2, 0)),
-        };
         let see = |(spot, tall, deep): (Spot, i32, i32)| {
             let (x, z) = middle(spot);
             self.eye.see((x, tall * FLOOR, z + deep * LOT))
@@ -1235,18 +1218,8 @@ impl Town {
         // All of a name stays on the screen.
         let inside = |x: i32, letters: usize| {
             let half = (6 + letters as i32 * 9 / 2).min(WIDTH as i32 / 2);
-            (x.clamp(half, WIDTH as i32 - half), half)
+            x.clamp(half, WIDTH as i32 - half)
         };
-        let longest = self.words.iter().map(|l| l.as_str().len()).max();
-        let (mut tag, mut half) = (self.tag, 0);
-        if let Some((x, y, _)) = of.and_then(see) {
-            (tag.0, half) = {
-                let (x, half) = inside(x, longest.unwrap_or(0));
-                (x as i16, half)
-            };
-            // Clear of the clock.
-            tag.1 = (y - 3).clamp(80, 236) as i16;
-        }
         let mut signed = 0;
         // Some of a neighborhood shows though its middle is out of sight, to a
         // side or below.
@@ -1255,21 +1228,19 @@ impl Town {
         } else {
             (0, 300)
         };
-        // Puts a name on another place, where it hides neither the words nor
-        // the one before it.
+        // Puts a name on another place, where it hides neither the words above
+        // nor the name before it.
         let mut sign = |a: usize, name: &Line, spot: Spot, deep: i32| {
             if let Some((x, y, _)) = see((spot, 0, deep))
                 && (-out..240 + out).contains(&x)
-                && (44..low).contains(&y)
+                && (SKY + 20..low).contains(&y)
             {
                 let y = y.min(300) - 20;
-                let (x, own) = inside(x, name.as_str().len());
-                let (u, v) = (i32::from(tag.0), i32::from(tag.1));
-                let free = (u - x).abs() >= half + own || y >= v || y < v - 60;
+                let x = inside(x, name.as_str().len());
                 let apart = |&(_, u, v): &(u8, i16, i16)| {
                     (i32::from(u) - x).abs() >= 84 || (i32::from(v) - y).abs() >= 18
                 };
-                if free && self.signs[..signed].iter().all(apart) {
+                if self.signs[..signed].iter().all(apart) {
                     self.signs[signed] = (a as u8, x as i16, y as i16);
                     signed += 1;
                 }
@@ -1308,7 +1279,7 @@ impl Town {
                 }
             }
         }
-        (self.showing, self.signed, self.tag) = (n, signed, tag);
+        (self.showing, self.signed) = (n, signed);
     }
 
     /// What there is to draw: the city, the eye over it, and its lights.
@@ -1370,13 +1341,27 @@ impl Town {
     pub fn trail(&self, city: &crate::plate::City, plate: &mut Plate) {
         if self.at == At::Above && self.posts > 0 {
             let dots = &self.dots[..self.posts];
-            let long = self.words.iter().map(|l| l.as_str().len()).max();
-            let half = long.unwrap_or(0) as i32 * 15 / 4 + 3;
-            let words = [self.tag.0.into(), half, self.tag.1.into()];
-            return plate.fence((city, &self.eye), words, self.quarter.middle, dots, PARTS);
+            return plate.fence((city, &self.eye), self.quarter.middle, dots, PARTS);
         }
         let scale = self.maps.scale;
         plate.trail(scale, &self.eye.scaled(scale), &self.heard[..self.hearing]);
+    }
+
+    /// What the sky says: each line, the row it starts at, and whether it is
+    /// the name, in large letters if it has room and the
+    /// letters.
+    pub fn sky(&self) -> impl Iterator<Item = (&str, i16, bool)> {
+        let mut at = 52;
+        (self.words.iter().map(Line::as_str).enumerate()).filter_map(move |(i, line)| {
+            if i == 0 {
+                // The large face has these letters alone: gen_ui_assets.py.
+                let has = |b: u8| b.is_ascii_alphanumeric() || b" !&'(),-./:?".contains(&b);
+                return Some((line, 26, line.len() <= 20 && line.bytes().all(has)));
+            }
+            let y = at;
+            at += if line.is_empty() { 0 } else { 17 };
+            (y != at).then_some((line, y, false))
+        })
     }
 
     /// The names of the other places on the map, or of the neighborhoods near

@@ -507,6 +507,9 @@ pub const HOPS: usize = 7;
 pub const POINTS: usize = 20;
 /// Added to the row of a dot that a building is before.
 const BEHIND: i16 = 512;
+/// The rows from the top that are the words': nothing is marked there.
+pub const SKY: i32 = 88;
+
 /// The dots round a neighborhood: one for each of the lines' points.
 pub const DOTS: usize = HOPS * POINTS;
 const GLOWS: usize = 40;
@@ -870,17 +873,9 @@ impl Plate {
     /// Puts dots on the ground for the next frame, in place of the lines:
     /// `dots` are in `parts` of a lot from the lot `at`. One with a building
     /// before it is told by [`BEHIND`] more in its row, and none is on the
-    /// `words`: their middle, half their width and the row they end at.
     #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     #[inline(never)]
-    pub fn fence(
-        &mut self,
-        (city, eye): (&City, &Eye),
-        words: [i32; 3],
-        at: Spot,
-        dots: &[[i16; 2]],
-        parts: i32,
-    ) {
+    pub fn fence(&mut self, (city, eye): (&City, &Eye), at: Spot, dots: &[[i16; 2]], parts: i32) {
         let near = eye.scaled(city.scale);
         let hidden = |x: i32, z: i32| {
             let (dx, dz) = (eye.x - x, eye.z - z);
@@ -905,8 +900,7 @@ impl Plate {
             let seen = near.see((x >> city.scale, 0, z >> city.scale));
             if let Some((column, row, _)) = seen
                 && (-4..WIDTH as i32).contains(&column)
-                && (0..HEIGHT).contains(&row)
-                && ((column - words[0]).abs() > words[1] || !(-42..2).contains(&(row - words[2])))
+                && (SKY..HEIGHT).contains(&row)
             {
                 let behind = if hidden(x, z) { BEHIND } else { 0 };
                 *to = [column as i16, row as i16 + behind];

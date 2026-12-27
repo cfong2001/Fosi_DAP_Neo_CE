@@ -32,6 +32,7 @@ ENOUGH = 40
 # Vorbis has the longest start: 44 to 90 ms, as it makes its tables first.
 FRAME_MS, START_MS = 45, 100
 START = 150                         # ms from a change of song that count as its start
+CHANGE = 60                         # ms before one that a frame of the new song may end
 ASK = 0x0102_0300                    # neo_plate::hand::Ask: its entry first
 ASK_STACK = ASK + 11 * 4             # and the top of the stack core 1 draws on
 STACK, PAINT = 2048, 512             # its bytes, and how many of the lowest are watched
@@ -88,7 +89,7 @@ def main():
     # The songs follow each other, round and round, until each has been on
     # show for ENOUGH frames.
     seen = {name: [[], 0, 0, []] for _, name, _ in songs}
-    last, since = None, p.board.ms
+    last, since, late = None, p.board.ms, []
     while any(len(got[0]) < ENOUGH for got in seen.values()):
         assert p.board.ms < 90_000, f'too few frames: { {n: len(v[0]) for n, v in seen.items()} }'
         under = p.underruns()
@@ -98,8 +99,16 @@ def main():
             name = 'he-aac'
         got = seen[name]
         if name != last:
-            last, since, painted = name, p.board.ms, 0
-        got[3 if p.board.ms - since < START else 0] += p.frames()
+            # The frame under way as the change came is of the new song's start.
+            for ms, at in late:
+                if p.board.ms - at < CHANGE:
+                    seen[last][0].remove(ms)
+                    got[3].append(ms)
+            last, since, painted, late = name, p.board.ms, 0, []
+        new = p.frames()
+        got[3 if p.board.ms - since < START else 0] += new
+        if p.board.ms - since >= START:
+            late = [(ms, at) for ms, at in late if p.board.ms - at < CHANGE] + [(ms, p.board.ms) for ms in new]
         # Tiles core 1 has done of the frame under way.
         got[1] = max(got[1], struct.unpack('<I', p.board.highram.read(TOLD_DONE, 4))[0])
         got[2] += p.underruns() - under

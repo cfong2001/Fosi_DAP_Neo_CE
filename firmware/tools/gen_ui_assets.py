@@ -52,6 +52,11 @@ TITLE = sorted({ord(c) for t in TITLES for c in t})
 # (name, size, code points): the line height is the face's ascent + descent.
 FONTS = [('SMALL', 12, LATIN), ('BODY', 16, LATIN), ('LARGE', 34, LARGE), ('TITLE', 22, TITLE)]
 
+# The city writes the names of songs and artists in it, so its own blob has
+# the letters most names are made of, smaller to fit the room, on the same
+# line. neo_city::town::Town::sky knows them.
+CITY = (20, [ord(c) for c in " !&'(),-./0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"])
+
 KEY = 0xF800
 GREY = 0x4A69  # the ground CE pre-blended its keyed transport edges toward
 STATUS = 0x2945  # the status icons' own ground
@@ -418,8 +423,15 @@ def render():
               f'pub const SHADOW: u8 = {SHADOW};', f'pub const SHADOW_DROP: u8 = {SHADOW_DROP};',
               f'pub const SHADOW_RADIUS: u8 = {SHADOW_R};']
     files['data/ui.blob'] = blob(faces, bytes(icon_data))
+    line, height, _, _ = faces[-1]
+    ascent, _, glyphs, data = font(SOURCES['barlow'][0], *CITY)
+    lower = [(code, advance, left, top + line - ascent, w, h, offset)
+             for code, advance, left, top, w, h, offset in glyphs]
+    files['data/city.blob'] = blob([*faces[:-1], (line, height, lower, data)], bytes(icon_data))
     lines += ['/// Bytes of the blob, for the room the device keeps for it.',
-              f'pub const BLOB_LEN: usize = {len(files["data/ui.blob"])};']
+              f'pub const BLOB_LEN: usize = {len(files["data/ui.blob"])};',
+              '/// And of the one the city has.',
+              f'pub const CITY_BLOB_LEN: usize = {len(files["data/city.blob"])};']
     lines.append('')
     files['src/generated.rs'] = '\n'.join(lines).encode()
     return files

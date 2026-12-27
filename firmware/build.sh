@@ -20,6 +20,7 @@ target_dir=${CARGO_TARGET_DIR:-target}
 features=()
 programs=core1                  # their directory: one for each set of flags
 core1=()
+assets=()
 for arg in "$@"; do
   case "$arg" in
     --check) check=true ;;
@@ -36,6 +37,7 @@ for arg in "$@"; do
       features=(--features city)
       programs=core1-hand
       core1=(HAND=1)
+      assets=(--assets crates/ui-assets/data/city.blob)
       ;;
     --city-meter)
       name=city-meter
@@ -44,6 +46,7 @@ for arg in "$@"; do
       features=(--features meter)
       programs=core1-hand
       core1=(HAND=1)
+      assets=(--assets crates/ui-assets/data/city.blob)
       ;;
     --test-119hz)
       name=test-119hz/neo.img
@@ -67,7 +70,7 @@ fi
 # Module 0, with the pinned nightly and its flags.
 tools/build-device.sh "${features[@]}"
 python3 tools/pack.py --elf "$target_dir/thumbv7m-none-eabi/release/neo-device" \
-  --core1 "$core1_build" --out "$out"
+  --core1 "$core1_build" "${assets[@]}" --out "$out"
 
 sha=$(sha256sum "$out" | cut -d' ' -f1)
 echo "$out sha256 $sha"
