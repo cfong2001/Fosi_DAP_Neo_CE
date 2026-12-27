@@ -27,7 +27,8 @@ button:hover{background:#ffffff28}button:focus-visible,#dial:focus-visible{outli
 #world{margin-top:20px;display:grid;gap:10px;max-width:330px}h2{font-size:22px;margin:18px 0 12px;font-weight:600}#world h2{margin:0}#world label{display:grid;grid-template-columns:76px 1fr;align-items:center;gap:12px;min-height:36px}#world p,#world pre{margin:0}#world .note{margin-top:4px}.pick span{background:#f4f1ee;color:#15131a}.pick:hover span{background:#fff}
 input{font:inherit;color:inherit;accent-color:#fff}input[type=number]{background:#ffffff17;border:0;border-radius:12px;height:40px;padding:0 12px;width:100%}input:focus-visible{outline:3px solid #fff;outline-offset:2px}
 pre{font:500 15px/1.5 ui-monospace,monospace;background:#0006;border-radius:12px;padding:10px 14px}ul{margin:-4px 0 14px;padding-left:20px;max-width:36ch}li{margin:3px 0;text-shadow:0 1px 8px #0008}a{color:inherit}
-dl{margin:0;display:grid;gap:14px}dt{font-size:22px;line-height:1.2;font-weight:600}dd{margin:2px 0 0;max-width:30ch}
+dl{margin:0 0 18px;display:grid;gap:11px}dl div{display:grid;grid-template-columns:40px 1fr;column-gap:14px}dl svg{width:40px;height:32px;grid-row:span 2}dt{font-weight:600;line-height:1.25}dd{margin:0;font-size:16px;line-height:1.35;max-width:32ch;text-shadow:0 1px 8px #0008}
+@media(min-width:901px){main{grid-template-rows:auto 1fr}#neo,#key{grid-row:1/span 2}#neo{grid-column:2}#key{grid-column:3}}#key>h2:first-child{margin-top:6px}#about>h2{margin-top:0}h3{font-size:17px;font-weight:600;margin:0 0 8px}#genres{list-style:none;padding:0;margin:0 0 14px;max-width:none;display:grid;grid-template-columns:1fr 1fr;gap:2px 12px;font-size:16px}#genres li{margin:0}#genres li::before{content:"";display:inline-block;width:10px;height:14px;margin-right:9px;vertical-align:-1px;background:linear-gradient(#fff6 0 3px,transparent 3px) var(--c)}
 .pick{display:block;margin:0 0 6px;max-width:330px;position:relative}.pick span{display:grid;place-items:center}.pick input{position:absolute;inset:0;opacity:0;cursor:pointer}.pick:focus-within span{outline:2px solid #fff;outline-offset:2px}summary{cursor:pointer;margin-bottom:10px}#credits{padding-left:18px}
 kbd{font:inherit;font-weight:600}
 @media(max-width:900px){main{grid-template-columns:minmax(0,1fr);justify-items:center;padding-top:18px}main>*{width:100%;max-width:440px}#neo{order:-1;width:min(320px,calc(100vw - 100px));position:relative;top:0;margin:0 0 76px 44px}}
@@ -39,16 +40,6 @@ kbd{font:inherit;font-weight:600}
 <h2>Use your own songs</h2>
 <p>Choose some audio files, and the page makes a world of them. The buildings jump to your music. The files stay in this browser.</p>
 <label class="pick"><input id="files" type="file" accept="audio/*,.flac,.opus,.ape,.m4a" multiple><span id="own">Choose songs</span></label>
-<h2>What is on the map</h2>
-<ul><li><b>Three cities</b> each hold every song, by genre, by artist or by the date you added it.</li>
-<li><b>Playlists are villages.</b> Add a song from Now Playing and a house goes up.</li>
-<li><b>The settings are a capital city</b>, with a building for each one that shows how it is set. A brighter screen puts up more wind turbines. Go in, turn to one and press OK to change it.</li></ul>
-<p>Every song is a building. Its shape comes from the song's file, and it gains a floor each time you play it. The houses jump with the music: bass near the song playing, treble further out.</p>
-<h2>What you see</h2>
-<ul><li><b>Colours</b> are genres in the first city, and letters or months in the others.</li>
-<li><b>Dots on the ground</b> go round the neighborhood you are at. Press OK on a city to go down to its neighborhoods.</li>
-<li><b>The brightest building</b> is the song you choose or the one playing, and dots in the air join the songs you heard last.</li>
-<li><b>Beams</b> stand on the next song and your favourites while one plays, and on an artist's songs as you choose.</li></ul>
 <form id="world"><h2>Grow another world</h2>
 <label>World <input id="number" type="number" min="1" max="999999" value="2026" inputmode="numeric"></label>
 <label>Warmth <input id="warm" type="range" min="-100" max="100" step="10" value="0"></label>
@@ -61,11 +52,24 @@ kbd{font:inherit;font-weight:600}
 <div id="dial" role="slider" tabindex="0" aria-label="Wheel" aria-valuemin="0" aria-valuemax="99" aria-valuenow="0"><button id="ok" tabindex="-1">OK</button></div>
 <button class="side" id="power" aria-label="Power"></button><button class="side" id="plus" aria-label="Volume up"></button><button class="side" id="minus" aria-label="Volume down"></button>
 <p id="how" role="status"></p></div>
-<section><dl>
-<dt>One number</dt><dd>makes the coast, hills, rivers, roads and cities. Each memory card has its own number, so your world stays the same until you ask for another. This one is 1,024 plots across. The player makes it once and keeps it on the card.</dd>
-<dt>12 landscapes</dt><dd>are mixed from 14 small tiles by warmth, rain and height.</dd>
-<dt>8,684 songs</dt><dd>with their real names, tags and lengths, by 1,391 artists. They come from the <a href="https://github.com/mdeff/fma" target="_blank" rel="noopener">FMA dataset</a> (CC BY 4.0).</dd>
-</dl><p style="margin-top:18px">The map, the flight and the drawing are the firmware's own code. It has not run on a real player yet. An emulated player draws a frame of the streets in 13 to 15 ms while a song plays, and the decoder's processor draws part of it.</p>
+<section id="key"><h2>Map key</h2>
+<dl>
+<div><svg viewBox="0 0 40 32" aria-hidden="true"><path fill="#f55ad7" d="M4 14h7v16h-7z"/><path fill="#fff6" d="M4 14h7v3h-7z"/><path fill="#28d7c8" d="M13 6h7v24h-7z"/><path fill="#fff6" d="M13 6h7v3h-7z"/><path fill="#46d75f" d="M22 11h7v19h-7z"/><path fill="#fff6" d="M22 11h7v3h-7z"/><path fill="#a555eb" d="M31 16h6v14h-6z"/><path fill="#fff6" d="M31 16h6v3h-6z"/></svg><dt>City</dt><dd>Every song you have. The three cities sort them by genre, by artist and by the date you added them.</dd></div>
+<div><svg viewBox="0 0 40 32" aria-hidden="true"><path fill="#f55ad7" d="M9 18h8v12h-8z"/><path fill="#fff6" d="M9 18h8v3h-8z"/><path fill="#28d7c8" d="M22 20h8v10h-8z"/><path fill="#fff6" d="M22 20h8v3h-8z"/></svg><dt>Village</dt><dd>A playlist, with a house for each song. Add a song from Now Playing and a house goes up.</dd></div>
+<div><svg viewBox="0 0 40 32" aria-hidden="true"><path stroke="#f4f1ee" stroke-width="2" stroke-linecap="round" d="M20 30V13M20 13V3M20 13l9 5M20 13l-9 5"/></svg><dt>Capital</dt><dd>The settings. A brighter screen puts up more wind turbines.</dd></div>
+<div><svg viewBox="0 0 40 32" aria-hidden="true"><path fill="#f55ad7" d="M17 8h7v22h-7z"/><path fill="#fff6" d="M17 8h7v3h-7z"/></svg><dt>Building</dt><dd>One song. Its shape comes from the song's file, and it gains a floor each time you play it.</dd></div>
+<div><svg viewBox="0 0 40 32" aria-hidden="true"><path fill="#fff" d="M16 6h8v24h-8z"/><path fill="#fff6" d="M16 6h8v3h-8z"/></svg><dt>White building</dt><dd>The song you choose, or the one playing.</dd></div>
+<div><svg viewBox="0 0 40 32" aria-hidden="true"><path stroke="#fff" stroke-width="3" opacity=".75" d="M20 1V18"/><path fill="#a555eb" d="M16 18h8v12h-8z"/><path fill="#fff6" d="M16 18h8v3h-8z"/></svg><dt>Beam</dt><dd>The next song, your favourites, or the songs of the artist you choose.</dd></div>
+<div><svg viewBox="0 0 40 32" aria-hidden="true"><circle cx="6" cy="18" r="1.6" fill="#fff"/><circle cx="10" cy="12" r="1.6" fill="#fff"/><circle cx="17" cy="9" r="1.6" fill="#fff"/><circle cx="24" cy="9" r="1.6" fill="#fff"/><circle cx="31" cy="12" r="1.6" fill="#fff"/><circle cx="35" cy="18" r="1.6" fill="#fff"/><circle cx="31" cy="24" r="1.6" fill="#fff"/><circle cx="24" cy="27" r="1.6" fill="#fff"/><circle cx="17" cy="27" r="1.6" fill="#fff"/><circle cx="10" cy="24" r="1.6" fill="#fff"/></svg><dt>Dots on the ground</dt><dd>The edge of the neighborhood you are at.</dd></div>
+<div><svg viewBox="0 0 40 32" aria-hidden="true"><circle cx="5" cy="26" r="1.6" fill="#fff"/><circle cx="8" cy="18" r="1.6" fill="#fff"/><circle cx="13" cy="11" r="1.6" fill="#fff"/><circle cx="20" cy="8" r="1.6" fill="#fff"/><circle cx="27" cy="11" r="1.6" fill="#fff"/><circle cx="32" cy="18" r="1.6" fill="#fff"/><circle cx="35" cy="26" r="1.6" fill="#fff"/></svg><dt>Dots in the air</dt><dd>The way from one song you heard to the next.</dd></div>
+</dl>
+<h3>Colours in the genre city</h3>
+<ul id="genres"><li style="--c:#466eff">Blues</li><li style="--c:#ffd678">Classical</li><li style="--c:#f0963c">Country</li><li style="--c:#7d8296">Easy listening</li><li style="--c:#28d7c8">Electronic</li><li style="--c:#a555eb">Experimental</li><li style="--c:#e6aa32">Folk</li><li style="--c:#ff7828">Hip-hop</li><li style="--c:#5a82fa">Instrumental</li><li style="--c:#46d75f">International</li><li style="--c:#ff55af">Jazz</li><li style="--c:#bea082">Metal</li><li style="--c:#f55ad7">Pop</li><li style="--c:#f02d50">Rock</li><li style="--c:#ff8c6e">Soul</li><li style="--c:#eef0f6">Spoken</li></ul>
+<p>The houses jump with the music: bass near the song playing, treble further out.</p>
+</section>
+<section id="about"><h2>About this page</h2>
+<p>It runs the firmware's own code for the map, the flight and the drawing. The firmware has not run on a real player yet.</p>
+<p>The 8,684 songs have their real names, tags and lengths. They come from the <a href="https://github.com/mdeff/fma" target="_blank" rel="noopener">FMA dataset</a> (CC BY 4.0).</p>
 <p class="bare">The page has these songs' names and not their sound, so each gets a made-up tune of 16 seconds. For real music, choose your own songs.</p>
 <p class="heard">You hear 28 of the songs here, 30 seconds of each. Shuffle plays those first, and they are the Red playlist. Any other song gets a made-up tune of 16 seconds.</p>
 <details class="heard"><summary>Who made the 28 songs</summary><ul id="credits"></ul><p>The clips are cut from the FMA dataset, set to one loudness and packed smaller.</p></details>
