@@ -721,6 +721,27 @@ impl Page {
                 edged(&mut s, at, Label::Buf(time), Face::Small, align);
             }
         }
+        let state = self.menus.sim.state();
+        if let Some(time) = neo_ui::screens::clock(&state) {
+            let at = Rect::new(12, 6, 80, 18);
+            edged(&mut s, at, Label::Buf(time), Face::Small, Align::Left);
+        }
+        if let Some(b) = state.battery {
+            for (by, ink) in [(1, 0), (0, 0xFFFF)] {
+                s.push(
+                    Rect::new(201 + by, 8 + by, 27, 13),
+                    Paint::Battery {
+                        percent: b.percent,
+                        charging: b.charging,
+                        ink,
+                    },
+                );
+            }
+        }
+        if t.at() == At::Playing && !sound {
+            let at = Rect::new(x - 114, y - 17, 228, 22);
+            edged(&mut s, at, Label::Str("Paused"), Face::Small, Align::Center);
+        }
         if t.says(now) {
             s.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
             line(

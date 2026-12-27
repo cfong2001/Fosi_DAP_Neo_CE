@@ -475,6 +475,11 @@ pub struct Shine<'a> {
     pub air: Rgb,
     /// The song playing, and the music's levels.
     pub now: Option<Spot>,
+    /// The building that stands out, higher and white: the one that plays, or
+    /// the one that is chosen.
+    pub pick: Option<Spot>,
+    /// One is choosing: those heard are no brighter than the others.
+    pub calm: bool,
     pub levels: &'a [u8],
     /// The songs heard, the last one first: they glow, and a line runs
     /// through the last few.
@@ -505,6 +510,8 @@ const BEHIND: i16 = 512;
 /// The dots round a neighborhood: one for each of the lines' points.
 pub const DOTS: usize = HOPS * POINTS;
 const GLOWS: usize = 40;
+/// No line goes between two songs nearer than this.
+const BESIDE: i32 = 8 * LOT;
 /// Columns and rows; from or to a column of `i16::MIN` goes no line.
 pub type Points = [[i16; 2]; POINTS + 1];
 
@@ -577,6 +584,8 @@ pub struct Plate {
     pub(crate) reach: i32,
     /// Where the rays begin, and the eye's turn: its sine and cosine.
     pub(crate) from: i32,
+    /// The lot of the building that stands out.
+    pub(crate) pick: [i32; 2],
     pub(crate) turn: [i32; 2],
 }
 
@@ -648,6 +657,7 @@ impl Plate {
         haze: 0,
         reach: 0,
         from: 0,
+        pick: [0; 2],
         turn: [0; 2],
     };
 
@@ -670,6 +680,7 @@ impl Plate {
         // work. The light goes in steps too small to see.
         let [r, g, b] = shine.air.map(u32::from);
         let key = MADE ^ (r << 24 | g << 16 | b << 8) ^ lamps << 9 ^ shine.moon as u32;
+        let key = if shine.calm { !key } else { key };
         let all = self.key != key;
         self.key = key;
         for (h, &rgb) in shine.hues.iter().enumerate() {
@@ -695,12 +706,17 @@ impl Plate {
                     5,
                 );
             }
+            self.panes[h] = hue.to(Wide::new([255, 220, 160]), 70).pack();
+            if shine.calm {
+                // Their lamps alone tell them.
+                self.coats[ALIGHT][h] = self.coats[0][h];
+                continue;
+            }
             // Alight it hardly fades, and the roof is nearly white.
             let white = Wide::new([255, 250, 240]);
             let [roof, wall] = [110, 56].map(|v| hue.to(white, v).dim(lamps));
             let of = [roof, wall, hue.dim((170 * lamps) >> 8), ground];
             shades(&mut self.coats[ALIGHT][h], of, air, 2);
-            self.panes[h] = hue.to(Wide::new([255, 220, 160]), 70).pack();
         }
         if all {
             let of = [
@@ -725,6 +741,9 @@ impl Plate {
                 * 256
                 / (HEIGHT - eye.horizon).max(1);
         self.from = from.max(200);
+        self.pick = shine
+            .pick
+            .map_or([i32::MIN / 2; 2], |(x, z)| [x.into(), z.into()]);
         self.turn = [sin(eye.yaw) >> 4, cos(eye.yaw) >> 4];
         for (up, tall) in self.talls.iter_mut().enumerate() {
             // From 32 on it is a mast's.
@@ -769,8 +788,8 @@ impl Plate {
         }
         self.beaming = n;
         let mut n = 0;
-        for &spot in shine.heard {
-            let now = shine.now == Some(spot);
+        for spot in shine.pick.into_iter().chain(shine.heard.iter().copied()) {
+            let now = shine.pick == Some(spot);
             let (x, z) = middle(spot);
             let Some((x, y, size)) = see(x, (city.roof(spot) * 3 / 4 * city.rise) >> 8, z) else {
                 continue;
@@ -803,7 +822,8 @@ impl Plate {
             let color = if now {
                 mix(hue, [255; 3], 100)
             } else {
-                mix([0; 3], hue, (190 * left(size) / over) >> 8)
+                let most = if shine.calm { 70 } else { 190 };
+                mix([0; 3], hue, (most * left(size) / over) >> 8)
             };
             self.glows[n] = Glow {
                 x: x as i16,
@@ -827,7 +847,14 @@ impl Plate {
         for (two, line) in heard.windows(2).zip(&mut self.line) {
             let ((tx, tz), (fx, fz)) = (middle(two[0]), middle(two[1]));
             let (dx, dz) = (tx - fx, tz - fz);
-            let high = (dx.abs().max(dz.abs()) / 5).min(9 * LOT);
+            let far = dx.abs().max(dz.abs());
+            self.hops += 1;
+            // Next door the dots would lie on each other.
+            if far < BESIDE {
+                line.fill([i16::MIN, 0]);
+                continue;
+            }
+            let high = (far / 5).min(9 * LOT);
             for (i, p) in line.iter_mut().enumerate() {
                 let i = i as i32;
                 let n = POINTS as i32;
@@ -837,16 +864,23 @@ impl Plate {
                     .see(at.into())
                     .map_or([i16::MIN, 0], |(x, y, _)| [x as i16, y as i16]);
             }
-            self.hops += 1;
         }
     }
 
     /// Puts dots on the ground for the next frame, in place of the lines:
     /// `dots` are in `parts` of a lot from the lot `at`. One with a building
-    /// before it is told by [`BEHIND`] more in its row.
+    /// before it is told by [`BEHIND`] more in its row, and none is on the
+    /// `words`: their middle, half their width and the row they end at.
     #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     #[inline(never)]
-    pub fn fence(&mut self, city: &City, eye: &Eye, at: Spot, dots: &[[i16; 2]], parts: i32) {
+    pub fn fence(
+        &mut self,
+        (city, eye): (&City, &Eye),
+        words: [i32; 3],
+        at: Spot,
+        dots: &[[i16; 2]],
+        parts: i32,
+    ) {
         let near = eye.scaled(city.scale);
         let hidden = |x: i32, z: i32| {
             let (dx, dz) = (eye.x - x, eye.z - z);
@@ -872,6 +906,7 @@ impl Plate {
             if let Some((column, row, _)) = seen
                 && (-4..WIDTH as i32).contains(&column)
                 && (0..HEIGHT).contains(&row)
+                && ((column - words[0]).abs() > words[1] || !(-42..2).contains(&(row - words[2])))
             {
                 let behind = if hidden(x, z) { BEHIND } else { 0 };
                 *to = [column as i16, row as i16 + behind];

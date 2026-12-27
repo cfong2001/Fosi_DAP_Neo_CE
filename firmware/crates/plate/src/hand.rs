@@ -170,6 +170,8 @@ impl Sheet {
             coarse: self.coarse != 0,
             half: 0,
             lamps: self.lamps,
+            pick: None,
+            calm: false,
             now: (self.now[0] != 0).then_some((self.now[1] as i16, self.now[2] as i16)),
             levels: &self.levels,
             wave: &self.wave[..self.waves as usize],

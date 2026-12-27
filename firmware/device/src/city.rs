@@ -1287,6 +1287,25 @@ fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>) {
             say(x, y, line.as_str(), Face::Small, 10);
         }
     }
+    if town.at() == At::Playing && state.playing.as_ref().is_some_and(|np| !np.playing) {
+        say(x, y - 38, "Paused", Face::Small, 10);
+    }
+    if let Some(time) = neo_ui::screens::clock(state) {
+        let at = Rect::new(12, 6, 80, 18);
+        edged(scene, at, Label::Buf(time), Face::Small, Align::Left);
+    }
+    if let Some(b) = state.battery {
+        for (by, ink) in [(1, 0), (0, BRIGHT)] {
+            scene.push(
+                Rect::new(201 + by, 8 + by, 27, 13),
+                Paint::Battery {
+                    percent: b.percent,
+                    charging: b.charging,
+                    ink,
+                },
+            );
+        }
+    }
     if let (At::Playing, Some(np)) = (town.at(), &state.playing) {
         let all = np.duration_ms.max(1);
         let part = np.elapsed_ms.min(all);

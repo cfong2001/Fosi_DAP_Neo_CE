@@ -1072,6 +1072,10 @@ impl Town {
         if let Some((spot, tall)) = target {
             let city = self.maps.city(&self.plan, lots, self.rise);
             let (tx, tz) = middle(spot);
+            if self.at == At::Song && self.here.is_none_or(|h| h.0 != spot.0 || h.1 != spot.1) {
+                // It is drawn half as high again.
+                self.stands = Some((spot, (city.roof(spot) / FLOOR).max(6) * 3 / 2));
+            }
             let mark = tall * 60;
             for k in 2..=16 {
                 let x = tx + (self.eye.x - tx) / 16 * k;
@@ -1178,6 +1182,7 @@ impl Town {
         for (h, (light, glow)) in self.light.iter_mut().zip(&mut self.glow).enumerate() {
             let mine = h == hue && !isle;
             let to = match self.at {
+                At::Playing if !self.plays => 20,
                 At::Map => 165,
                 At::Above if mine => 205,
                 At::Above => 84,
@@ -1239,7 +1244,8 @@ impl Town {
                 let (x, half) = inside(x, longest.unwrap_or(0));
                 (x as i16, half)
             };
-            tag.1 = (y - 3).clamp(64, 236) as i16;
+            // Clear of the clock.
+            tag.1 = (y - 3).clamp(80, 236) as i16;
         }
         let mut signed = 0;
         // Some of a neighborhood shows though its middle is out of sight, to a
@@ -1254,7 +1260,7 @@ impl Town {
         let mut sign = |a: usize, name: &Line, spot: Spot, deep: i32| {
             if let Some((x, y, _)) = see((spot, 0, deep))
                 && (-out..240 + out).contains(&x)
-                && (22..low).contains(&y)
+                && (44..low).contains(&y)
             {
                 let y = y.min(300) - 20;
                 let (x, own) = inside(x, name.as_str().len());
@@ -1309,6 +1315,9 @@ impl Town {
     #[inline(always)]
     pub fn scene<'a>(&'a self, lots: &'a [Lot]) -> (crate::plate::City<'a>, Eye, Shine<'a>) {
         let city = self.maps.city(&self.plan, lots, self.rise);
+        // The capital's buildings stay as they are set.
+        let own = self.area == CAPITAL && self.at == At::Room;
+        let now = self.door.or(self.here).filter(|_| !own);
         let shine = Shine {
             hues: &COLOURS,
             light: &self.glow,
@@ -1318,12 +1327,13 @@ impl Town {
             // Brighter from high up, where it is the map.
             moon: (self.eye.y / 500).clamp(200, 240),
             air: self.air,
-            // The capital's buildings stay as they are set.
-            now: if self.area == CAPITAL && self.at == At::Room {
-                None
-            } else {
-                self.door.or(self.here)
+            now,
+            pick: match self.at {
+                At::Artist => None,
+                At::Song => self.stands.map(|s| s.0),
+                _ => now,
             },
+            calm: matches!(self.at, At::Artist | At::Song),
             // A room's windows are all lit.
             levels: if self.door.is_some() {
                 &[255; BANDS]
@@ -1360,7 +1370,10 @@ impl Town {
     pub fn trail(&self, city: &crate::plate::City, plate: &mut Plate) {
         if self.at == At::Above && self.posts > 0 {
             let dots = &self.dots[..self.posts];
-            return plate.fence(city, &self.eye, self.quarter.middle, dots, PARTS);
+            let long = self.words.iter().map(|l| l.as_str().len()).max();
+            let half = long.unwrap_or(0) as i32 * 15 / 4 + 3;
+            let words = [self.tag.0.into(), half, self.tag.1.into()];
+            return plate.fence((city, &self.eye), words, self.quarter.middle, dots, PARTS);
         }
         let scale = self.maps.scale;
         plate.trail(scale, &self.eye.scaled(scale), &self.heard[..self.hearing]);
