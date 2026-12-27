@@ -24,10 +24,10 @@ button:hover{background:#ffffff28}button:focus-visible,#dial:focus-visible{outli
 .side::after{content:"";position:absolute;inset:-3px -8px -3px -18px}.side::before{position:absolute;right:15px;top:0;line-height:44px;font-size:14px;text-shadow:0 1px 6px #000}
 #power{top:12%}#plus{top:25%}#minus{top:calc(25% + 52px)}#power::before{content:"Power"}#plus::before{content:"Vol+"}#minus::before{content:"Vol-"}.side:hover{background:#8a8993}
 #how{position:absolute;top:100%;left:0;right:0;margin:16px 0 0;max-width:none;text-align:center;font-size:16px;line-height:1.4}
-#world{margin-top:20px;display:grid;gap:10px;max-width:330px}h2{font-size:22px;margin:18px 0 12px;font-weight:600}#world h2{margin:0}#world label{display:grid;grid-template-columns:76px 1fr;align-items:center;gap:12px;min-height:36px}#world p,#world pre{margin:0}#world .note{margin-top:4px}
+#world{margin-top:20px;display:grid;gap:10px;max-width:330px}h2{font-size:22px;margin:18px 0 12px;font-weight:600}#world h2{margin:0}#world label{display:grid;grid-template-columns:76px 1fr;align-items:center;gap:12px;min-height:36px}#world p,#world pre{margin:0}#world .note{margin-top:4px}.pick span{background:#f4f1ee;color:#15131a}.pick:hover span{background:#fff}
 input{font:inherit;color:inherit;accent-color:#fff}input[type=number]{background:#ffffff17;border:0;border-radius:12px;height:40px;padding:0 12px;width:100%}input:focus-visible{outline:3px solid #fff;outline-offset:2px}
 pre{font:500 15px/1.5 ui-monospace,monospace;background:#0006;border-radius:12px;padding:10px 14px}ul{margin:-4px 0 14px;padding-left:20px;max-width:36ch}li{margin:3px 0;text-shadow:0 1px 8px #0008}a{color:inherit}
-dl{margin:0;display:grid;gap:14px}dt{font-size:34px;line-height:1.1;font-weight:600}dd{margin:2px 0 0;max-width:30ch}
+dl{margin:0;display:grid;gap:14px}dt{font-size:22px;line-height:1.2;font-weight:600}dd{margin:2px 0 0;max-width:30ch}
 .pick{display:block;margin:0 0 6px;max-width:330px;position:relative}.pick span{display:grid;place-items:center}.pick input{position:absolute;inset:0;opacity:0;cursor:pointer}.pick:focus-within span{outline:2px solid #fff;outline-offset:2px}summary{cursor:pointer;margin-bottom:10px}#credits{padding-left:18px}
 kbd{font:inherit;font-weight:600}
 @media(max-width:900px){main{grid-template-columns:minmax(0,1fr);justify-items:center;padding-top:18px}main>*{width:100%;max-width:440px}#neo{order:-1;width:min(320px,calc(100vw - 100px));position:relative;top:0;margin:0 0 76px 44px}}
@@ -63,7 +63,7 @@ kbd{font:inherit;font-weight:600}
 <p id="how" role="status"></p></div>
 <section><dl>
 <dt>One number</dt><dd>makes the coast, hills, rivers, roads and cities. Each memory card has its own number, so your world stays the same until you ask for another. This one is 1,024 plots across. The player makes it once and keeps it on the card.</dd>
-<dt>12 landscapes</dt><dd>are mixed from 14 small tiles by warmth, rain and height. The tiles are drawn in letters in the source, so a new one takes a few lines.</dd>
+<dt>12 landscapes</dt><dd>are mixed from 14 small tiles by warmth, rain and height.</dd>
 <dt>8,684 songs</dt><dd>with their real names, tags and lengths, by 1,391 artists. They come from the <a href="https://github.com/mdeff/fma" target="_blank" rel="noopener">FMA dataset</a> (CC BY 4.0).</dd>
 </dl><p style="margin-top:18px">The map, the flight and the drawing are the firmware's own code. It has not run on a real player yet. An emulated player draws a frame of the streets in 13 to 15 ms while a song plays, and the decoder's processor draws part of it.</p>
 <p class="bare">The page has these songs' names and not their sound, so each gets a made-up tune of 16 seconds. For real music, choose your own songs.</p>
