@@ -1134,6 +1134,16 @@ where
                 let Stage::Opening(track, flush) = stage else {
                     return;
                 };
+                // The program has lent the city's drawing what this stream
+                // needs (core1/ABI.md, `CE_ERR_STATE`): loaded again it has it.
+                #[cfg(feature = "map")]
+                if status == Status::State
+                    && let Some(p) = self.prepare(track)
+                {
+                    self.stage = Stage::Reloading(p.track);
+                    self.prepared = Some(p);
+                    return;
+                }
                 self.notices
                     .push(Notice::TrackFailed(track, Error::Decode(status)));
                 self.failures += 1;

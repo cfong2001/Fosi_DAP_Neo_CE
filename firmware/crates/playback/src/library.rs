@@ -380,6 +380,7 @@ pub fn entry_key_from<D: BlockDevice>(
 
 /// A UTF-8 name's natural sort key (`neo_core::sort::key`), cut at `n`
 /// key units: the build sorts on these, so a binary search must too.
+#[cfg_attr(feature = "map", inline(always))]
 pub(crate) fn sort_key<'b>(text: &[u8], n: usize, out: &'b mut [u16; UNITS]) -> &'b [u16] {
     let text = match core::str::from_utf8(text) {
         Ok(t) => t,
@@ -626,6 +627,7 @@ impl<'a> Index<'a> {
 
     /// The index, and the arena past its play order, which no one uses
     /// between two calls.
+    #[cfg_attr(feature = "map", inline(always))]
     pub fn with_spare(&mut self) -> (Index<'_>, &mut [u16]) {
         let (h, order) = (self.h, self.order);
         let (a, spare) = self.a.split_at_mut(h.fixed() + order);

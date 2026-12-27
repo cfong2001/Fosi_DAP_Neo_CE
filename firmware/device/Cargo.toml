@@ -39,7 +39,10 @@ default = ["grid"]
 grid = ["neo-ui/grid"]
 shelf = ["neo-ui/shelf"]
 # The library as a city, which Music opens (build.sh --city).
-city = ["dep:neo-city", "dep:neo-intro", "neo-ui/city", "neo-playback/map"]
+city = ["dep:neo-city", "dep:neo-intro", "neo-ui/city", "neo-playback/map", "neo-hal/city"]
+# What the city's frames take, on the screen: for the first runs on a player
+# (build.sh --city-meter).
+meter = ["city"]
 # Compiles every card write out: the settings and the index file are only
 # read, and an index that is not on the card lives in RAM.
 read-only = []

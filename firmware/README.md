@@ -140,6 +140,7 @@ Limits: the controller runs at full speed in DAC mode. The high-speed descriptor
    - Does a progressive JPEG cover show? Do the covers of your Ogg Vorbis and Opus files, on Now Playing and in the album grid?
    - Under Music, are your artists, albums and genres right? How long does a screen of nine covers take the first time, and is it at once the second time? Does the grid scroll without stutter while a track plays?
    - Does the battery figure look right, and does it show charging on USB?
+   - For the city, build `./build.sh --city-meter` and flash `out/city-meter.img` in the same way. Two lines at the top say what the last 32 frames took in ms: a frame, the longest one, then the parts of it that move the eye, light the frame and draw its tiles, and how many of the 20 tiles core 1 drew. "panel ok" says that `VOP.STATUS` works as the manual says, and "panel deaf" that it does not. Write them down for the map, a city, a song that plays, and a song in each format.
    - Does Bluetooth find, pair with and play to your headphones, and do their keys pause and skip? Does the wired output come back when you switch Bluetooth off?
    - Does the clock keep the time you set across a power off, and how far is it off after a day?
    - On a computer, does the player ask for USB disk or USB DAC? As a disk, does the card appear, copy files both ways, and pass a disk check after an eject? Does a charger leave the player playing?
@@ -217,7 +218,7 @@ python3 tests/test_eq.py
 cargo run -p neo-ui-sim -- --check
 ```
 
-`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree. `./build.sh --city` builds the image of `release/city` into `out/city.img`, `./build.sh --shelf` the one of `release/shelf` into `out/shelf.img`, and `./build.sh --test-119hz` the one of `release/test-119hz` into `out/test-119hz.img`. Their pins move with them the same way.
+`build.sh` prints the image's SHA-256 and the free RAM, and fails when a RAM region keeps less than its reserve. `out/neo.img.ram-map.txt` holds the map. With `--check` it fails unless the hash matches `PINS.txt`. Update `PINS.txt` and copy `out/neo.img` to `release/neo.img` in the same commit as any change to the image. `tests/test_release_image.py` fails when they disagree. `./build.sh --city` builds the image of `release/city` into `out/city.img`, `./build.sh --city-meter` the same with its frame times on the screen, which has no pin, `./build.sh --shelf` the one of `release/shelf` into `out/shelf.img`, and `./build.sh --test-119hz` the one of `release/test-119hz` into `out/test-119hz.img`. Their pins move with them the same way.
 
 ## How it works
 

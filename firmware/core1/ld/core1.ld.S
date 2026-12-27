@@ -6,6 +6,10 @@
  *   CE_STACK_SIZE, CE_ARENA_SIZE          parts of program RAM
  *   CE_LIM_FRAMES                         the limiter's line, CE_LIM_FRAMES_MAX
  *                                         unless the program says less
+ *   CE_LAST_FILES, CE_TOLD_TO             objects whose code comes last, and
+ *                                         what the program's data RAM ends at
+ *                                         for core 0, 0 for nothing yet; both
+ *                                         optional (runtime/hand.h)
  * The Makefile runs it through the C preprocessor so the addresses come from
  * ce_core1_abi.h.
  *
@@ -46,13 +50,22 @@ SECTIONS
 		KEEP(*(.ce_vectors))
 		. = CE_IMAGE_HEADER_OFFSET;
 		KEEP(*(.ce_header))
+#ifdef CE_LAST_FILES
+		*(EXCLUDE_FILE(CE_LAST_FILES) .text EXCLUDE_FILE(CE_LAST_FILES) .text.*)
+		*(EXCLUDE_FILE(CE_LAST_FILES) .rodata EXCLUDE_FILE(CE_LAST_FILES) .rodata.*)
+#else
 		*(.text .text.*)
 		*(.rodata .rodata.*)
+#endif
 		. = ALIGN(4);
 		/* The program's codec table: every registered entry, then NULL. */
 		ce_program_codecs = .;
 		KEEP(*(ce_codecs))
 		LONG(0)
+#ifdef CE_LAST_FILES
+		__ce_last = .;
+		*(.text .text.* .rodata .rodata.*)
+#endif
 	} > CODE
 
 	.data :
@@ -85,6 +98,11 @@ SECTIONS
 
 	__ce_stack_top = CE_PROGRAM_RAM + CE_RAM_BYTES;
 	__ce_stack_bottom = __ce_stack_top - CE_STACK_SIZE;
+#ifdef CE_TOLD_TO
+	__ce_told_to = CE_TOLD_TO;
+#else
+	__ce_told_to = __ce_stack_bottom;
+#endif
 
 	.ARM.attributes 0 : { KEEP(*(.ARM.attributes)) }
 	.comment 0 : { *(.comment) }

@@ -120,5 +120,7 @@ void *mp4_alloc(uint32_t bytes);
 /* The pool's fill level, and a return to it that frees what came after. */
 uint32_t mp4_pool_mark(void);
 void mp4_pool_release(uint32_t mark);
+/* The pool ends after `bytes` from now on. */
+void mp4_pool_limit(uint32_t bytes);
 
 #endif /* MP4DEMUX_H */

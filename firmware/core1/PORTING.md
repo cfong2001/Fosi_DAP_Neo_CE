@@ -259,6 +259,9 @@ the vectors and runs these checks.
 2. The emulated harness self-test proves that a stray access stops the run.
 3. The emulated harness runs the built image under Unicorn. Its output and
    stream reports must match the host harness byte for byte.
+4. `check-lend` builds the programs of the city image and writes over the
+   memory that the MP4 program lends to the drawing. Its output must stay the
+   same.
 
 The emulated run prints instructions per second of audio for each vector.
 It is a first CPU-load figure from emulation, not a measurement. Unicorn

@@ -22,6 +22,7 @@ pub mod biomes;
 pub mod build;
 pub mod capital;
 pub mod curve;
+pub mod fence;
 pub mod fly;
 pub mod land;
 pub mod maps;

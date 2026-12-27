@@ -236,8 +236,6 @@ struct Run<'o, 'l> {
     /// Rows from here down are drawn, and the edge there.
     row: i32,
     edge: Edge,
-    /// The colour of the last ground that was no street.
-    side: u16,
     plate: &'l Plate,
     city: &'l City<'l>,
     eye: &'l Eye,
@@ -265,7 +263,7 @@ const LEVEL: i32 = 10;
 /// Smooths a slanted edge in column `x` of a tile, with `over` rows above it: each
 /// pixel on it has a share of both sides, over as many rows as it crosses in
 /// a column. False without one: both sides are alike.
-#[inline(never)]
+#[inline(always)]
 pub(crate) fn smooth(out: &mut Tile, x: usize, edge: Edge, over: i32, horizon: i32) -> bool {
     let row = (edge.at + 4) >> 3;
     if row <= 0 || row >= HEIGHT {
@@ -335,7 +333,6 @@ pub(crate) fn column(
             lean: 0,
             under: 0,
         },
-        side: plate.coats[0][0][0].ground,
         plate,
         city,
         eye,
@@ -401,6 +398,9 @@ impl Run<'_, '_> {
     #[inline(never)]
     fn shaded(&mut self, a: i32, lean: i32, c: u16, (light, more): (i32, i32)) {
         let from = ((a + 4) >> 3).max(0);
+        if from >= self.row {
+            return self.done(a, lean);
+        }
         let (s, x) = (spread(c), self.col());
         // Four rows of the pattern, the first one's lowest.
         let mut steps = PATTERN[x & 3].rotate_right(8 * (from as u32 & 3));
@@ -580,7 +580,6 @@ impl Run<'_, '_> {
                             if lot == Lot::land(Lot::SHALLOW, 0) {
                                 self.water(back, leaves, Some(coat.roof));
                             } else {
-                                self.side = ground;
                                 self.shaded(back, leaves, ground, (tone(x, z), 0));
                             }
                         }
@@ -608,7 +607,6 @@ impl Run<'_, '_> {
                     }
                     let end = horizon + under(eye.y, out);
                     if end < self.edge.at {
-                        self.side = yard;
                         self.fill(end, leaves, yard);
                     }
                 } else if lot == Lot::WATER {
@@ -643,7 +641,7 @@ impl Run<'_, '_> {
                         if lot == Lot::GROUND {
                             self.fill(end, leaves, plate.coats[0][0][k].ground);
                         } else {
-                            self.road(lot, (x, z), mid(x, z), (at, out, leaves), (lines, k));
+                            self.road(lot, (x, z), mid(x, z), (at, out, leaves), (lines, k, grass));
                         }
                     }
                 }
@@ -848,6 +846,9 @@ impl Run<'_, '_> {
         let from = ((a + 4) >> 3).max(0);
         let rows = from as usize..self.row.max(0) as usize;
         let x = self.col();
+        if rows.is_empty() {
+            return self.done(a, lean);
+        }
         let sky = &self.plate.sky;
         let near = color.map(|c| {
             let c = spread(c);
@@ -882,9 +883,12 @@ impl Run<'_, '_> {
         let ([dx, dz], [x0, z0]) = (d.map(up), from_eye.map(up));
         let ([dx2, dz2], [x2, z2]) = (turned(d).map(up_two), turned(from_eye).map(up_two));
         let last = HEIGHT as usize - 1;
-        // The wind comes in gusts, far larger: they are looked at every
-        // sixteen rows, and push the waves about.
-        let gust = |y: usize| sky.gust(sky.far[y.min(last)].into(), [dx, dz], [x0, z0]);
+        // The wind comes in gusts, eight waves wide: they are looked at every
+        // sixteen rows, and push the waves about. Finer ones would push each
+        // column its own way.
+        let wide = [dx, dz].map(|d| (d as i32 >> 8) as u32);
+        let from_far = [self.eye.x, self.eye.z].map(|v| (v as u32) << (28 - one));
+        let gust = |y: usize| sky.gust(sky.far[y.min(last)].into(), wide, from_far);
         let waves = sky.waves.as_flattened();
         let at = |u: u32, v: u32| i32::from(waves[(u >> 27 | v >> 27 << 5) as usize & 1_023]);
         // How high the water is there, 128 to a shade.
@@ -927,14 +931,14 @@ impl Run<'_, '_> {
                         break;
                     };
                     let (one, two) = (shades(y), shades(y + 2));
-                    let mut put = |i: usize, c: &[u16; 8]| {
-                        v += by + steps[i];
-                        four[i][x] = c[eighth(v)];
-                    };
-                    put(0, one);
-                    put(1, one);
-                    put(2, two);
-                    put(3, two);
+                    let a = v + by + steps[0];
+                    let b = a + by + steps[1];
+                    let c = b + by + steps[2];
+                    let d = c + by + steps[3];
+                    four[0][x] = one[eighth(a)];
+                    four[1][x] = one[eighth(b)];
+                    four[2][x] = two[eighth(c)];
+                    four[3][x] = two[eighth(d)];
                 } else {
                     for (i, step) in steps.into_iter().enumerate() {
                         v += by + step;
@@ -961,7 +965,7 @@ impl Run<'_, '_> {
 
     /// A street through the lot at `x` and `z`, which the ray is on from
     /// `at` to `out`: a strip that goes the street's way, its line, and beside
-    /// it the ground that was there before.
+    /// it grass.
     #[cfg_attr(all(target_os = "none", not(clippy)), optimize(size))]
     #[inline(never)]
     fn road(
@@ -970,11 +974,11 @@ impl Run<'_, '_> {
         (x, z): (i32, i32),
         mid: [i32; 2],
         (at, out, leaves): (i32, i32, i32),
-        (lines, k): (bool, usize),
+        (lines, k, side): (bool, usize, u16),
     ) {
         let (eye, horizon) = (self.eye, 8 * self.eye.horizon);
         let flat = &self.plate.flats[k];
-        let (row, side) = (self.row, self.side);
+        let row = self.row;
         let to = |step: i32| horizon + under(eye.y, step.clamp(at, out).max(1));
         let end = to(out);
         if !lines {

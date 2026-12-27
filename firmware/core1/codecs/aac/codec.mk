@@ -26,6 +26,9 @@ codec_cflags := -DFIXED_POINT -DLC_ONLY_DECODER -DFAAD_PORTABLE_MUL -DMAX_SYNTAX
 codec_cflags.$(faad) := -DPACKAGE_VERSION='"2.11.4"' -DNDEBUG -DFAAD_QUIET -Dmalloc=aac_malloc -Dfree=aac_free -fwrapv -fsigned-char -Wno-undef -Wno-unused-parameter \
 	-Wno-unused-function -Wno-unused-variable -Wno-implicit-fallthrough \
 	-Wno-old-style-declaration -Wno-missing-field-initializers -Wno-type-limits -Wno-maybe-uninitialized
+ifeq ($(HAND),1)
+codec_cflags.$(faad) += -DFAAD_SBR_THERE=aac_sbr_there
+endif
 codec_programs := mp4
 
 # The HE-AAC vectors need an HE-AAC encoder, which ffmpeg lacks: the rules

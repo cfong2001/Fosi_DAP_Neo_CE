@@ -23,6 +23,8 @@
 //! lock, a piece at a time, since the engine reads core-1 programs from it.
 
 use core::cell::UnsafeCell;
+#[cfg(feature = "city")]
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use neo_hal::package::{Device3, Package, Segment};
 use neo_link::image::Crc32;
@@ -107,6 +109,9 @@ struct Directory {
 }
 
 static DIRECTORY: Slot<Option<Directory>> = Slot::new();
+/// Their copies in RAM ([`keep`]): where, or 0, and the sum of the words.
+#[cfg(feature = "city")]
+static KEPT: [[AtomicU32; 2]; MAX] = [const { [const { AtomicU32::new(0) }; 2] }; MAX];
 
 /// Reads the overlay directory from the package this image booted from.
 /// Call once, before any overlay; without it no overlay loads.
@@ -170,6 +175,7 @@ fn window_len() -> usize {
     &raw const __overlay_window_end as usize - window_start()
 }
 
+#[inline(always)]
 fn named(entry: &Entry, name: &str) -> bool {
     let n = entry.name.iter().position(|&b| b == 0).unwrap_or(NAME);
     &entry.name[..n] == name.as_bytes()
@@ -205,6 +211,22 @@ fn load(name: &str) -> bool {
     let window = unsafe {
         core::slice::from_raw_parts_mut(window_start() as *mut u8, entry.segment.len as usize)
     };
+    // The sum tells a whole copy from one whose RAM another has used since.
+    #[cfg(feature = "city")]
+    {
+        let [from, sum] = &KEPT[index];
+        let at = from.swap(0, Relaxed);
+        // SAFETY: `keep` put it there, by words, in RAM that stays.
+        if at != 0
+            && sum.load(Relaxed)
+                == unsafe { copy(at as *const u32, window.as_mut_ptr().cast(), window.len()) }
+        {
+            from.store(at, Relaxed);
+            neo_hal_regs::mmio::barrier();
+            directory.loaded = Some(index);
+            return true;
+        }
+    }
     // The engine loads core-1 programs from the same eMMC in its own
     // context: each piece, up to four sectors, is read inside its lock, so
     // the two never share the host, and the engine waits a tenth of a
@@ -236,4 +258,100 @@ fn load(name: &str) -> bool {
     neo_hal_regs::mmio::barrier();
     directory.loaded = Some(index);
     true
+}
+
+/// Copies `bytes`, rounded up to whole words, and returns the words' sum.
+///
+/// # Safety
+///
+/// Both are word-aligned and good for that many bytes.
+#[cfg(feature = "city")]
+#[inline(always)]
+unsafe fn copy(from: *const u32, to: *mut u32, bytes: usize) -> u32 {
+    let mut sum = 0;
+    // SAFETY: the caller's.
+    unsafe {
+        core::arch::asm!(
+            "b 2f",
+            "1:",
+            "ldmia {from}!, {{r3, r4, r5, r8, r9, r10, r11, r12}}",
+            "stmia {to}!, {{r3, r4, r5, r8, r9, r10, r11, r12}}",
+            "add {sum}, r3",
+            "add {sum}, r4",
+            "add {sum}, r5",
+            "add {sum}, r8",
+            "add {sum}, r9",
+            "add {sum}, r10",
+            "add {sum}, r11",
+            "add {sum}, r12",
+            "2:",
+            "subs {n}, #32",
+            "bge 1b",
+            "adds {n}, #32",
+            "b 4f",
+            "3:",
+            "ldr r3, [{from}], #4",
+            "str r3, [{to}], #4",
+            "add {sum}, r3",
+            "subs {n}, #4",
+            "4:",
+            "bgt 3b",
+            from = inout(reg) from => _,
+            to = inout(reg) to => _,
+            n = inout(reg) bytes => _,
+            sum = inout(reg) sum,
+            out("r3") _, out("r4") _, out("r5") _, out("r8") _,
+            out("r9") _, out("r10") _, out("r11") _, out("r12") _,
+            options(nostack),
+        );
+    }
+    sum
+}
+
+/// Reads the first of the overlays `names` that has no copy in `spare` into
+/// it, for [`load`] to take from there: a hundredth of the time, and no
+/// read of the eMMC. They lie one before the other from its end back, as many
+/// as fit. Whoever uses `spare` later need not say so: the sum tells.
+#[cfg(feature = "city")]
+#[inline(always)]
+pub fn keep(names: &[&str], spare: &mut [u16]) {
+    // SAFETY: as in `load`. The caller runs in an overlay, not in `load`.
+    let Some(directory) = (unsafe { DIRECTORY.get() }) else {
+        return;
+    };
+    let (start, end) = (spare.as_ptr() as usize, spare.as_ptr_range().end as usize);
+    let mut at = end & !3;
+    for name in names {
+        let mut all = directory.entries.iter().flatten().zip(0..);
+        let Some((entry, index)) = all.find(|(e, _)| named(e, name)) else {
+            continue;
+        };
+        let len = entry.segment.len as usize;
+        at -= len.next_multiple_of(4);
+        if at < start {
+            return;
+        }
+        let kept = &KEPT[index];
+        if kept[0].load(Relaxed) != 0 || entry.crc.is_some() {
+            continue;
+        }
+        let from = at - start;
+        // SAFETY: inside `spare`, as bytes.
+        let to = unsafe {
+            core::slice::from_raw_parts_mut(spare.as_mut_ptr().cast::<u8>().add(from), len)
+        };
+        let dev = directory.dev.get_mut();
+        for (n, piece) in to.chunks_mut(PIECE).enumerate() {
+            let at = entry.segment.start + (n * PIECE) as u64;
+            if neo_rt::engine(|| dev.read(at, piece)).is_err() {
+                return;
+            }
+        }
+        // SAFETY: those bytes, up to a whole word that `spare` still has.
+        let words = unsafe { core::slice::from_raw_parts(at as *const u32, len.div_ceil(4)) };
+        let sum = words.iter().fold(0, |sum: u32, w| sum.wrapping_add(*w));
+        kept[1].store(sum, Relaxed);
+        kept[0].store(at as u32, Relaxed);
+        return;
+    }
 }

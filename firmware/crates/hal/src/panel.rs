@@ -24,6 +24,9 @@
 //! (`VOP.STATUS` bit 0 clear); every entry point here that starts a bus
 //! sequence waits for that first ([`Panel::idle`]). Stock does not wait.
 
+#[cfg(feature = "city")]
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use neo_hal_regs::{Bus, dmac, vop};
 
 use crate::board::{PANEL_READ, PANEL_RESET, PANEL_SELECT};
@@ -269,6 +272,19 @@ pub const MAX_WORDS: u32 = crate::dma::MAX_BLOCK_WORDS;
 /// Polls of [`Panel::idle`]: at a few cycles each, over 10 ms even at
 /// 200 MHz, against 1.2 ms for the largest transfer at the slowest timing.
 pub const IDLE_POLLS: u32 = 200_000;
+/// Polls after the channel when the status tells nothing: about 5 us at
+/// 200 MHz, and 64 bytes take the bus 4.4 us.
+#[cfg(feature = "city")]
+const REST_POLLS: u32 = 200;
+/// Whether `VOP.STATUS` was found to tell nothing.
+#[cfg(feature = "city")]
+static DEAF: AtomicBool = AtomicBool::new(false);
+
+/// Whether [`Panel::idle`] gave up on `VOP.STATUS`: worth to know of a player.
+#[cfg(feature = "city")]
+pub fn deaf() -> bool {
+    DEAF.load(Ordering::Relaxed)
+}
 
 /// The panel after [`Panel::start`]. Copied only so that the guard
 /// (device `guard`) can put it to sleep before a reset.
@@ -330,11 +346,26 @@ impl Panel {
     /// Waits until DMA channel 0 and the VOP have finished. Stock never
     /// reads `VOP.STATUS`, so in case the hardware's differs from the TRM's
     /// the wait gives up after [`IDLE_POLLS`] and goes on as stock would.
+    ///
+    /// With `city` it gives up once. If the channel had finished by then, the
+    /// status means something else on this player and is not asked again: each
+    /// wait then ends [`REST_POLLS`] after the channel, by when the VOP has
+    /// put its last words on the bus.
     pub fn idle(&self, bus: &mut impl Bus) {
         for _ in 0..IDLE_POLLS {
             if !self.busy(bus) {
+                #[cfg(feature = "city")]
+                if DEAF.load(Ordering::Relaxed) {
+                    for _ in 0..REST_POLLS {
+                        bus.read(vop::STATUS);
+                    }
+                }
                 return;
             }
+        }
+        #[cfg(feature = "city")]
+        if bus.read(dmac::CH_EN) & CHANNEL == 0 {
+            DEAF.store(true, Ordering::Relaxed);
         }
     }
 
@@ -348,6 +379,10 @@ impl Panel {
     /// Whether a transfer is still moving: the channel enabled, or the VOP
     /// still putting bytes on the bus.
     pub fn busy(&self, bus: &mut impl Bus) -> bool {
+        #[cfg(feature = "city")]
+        if DEAF.load(Ordering::Relaxed) {
+            return bus.read(dmac::CH_EN) & CHANNEL != 0;
+        }
         bus.read(dmac::CH_EN) & CHANNEL != 0
             || bus.read(vop::STATUS) & vop::STATUS_WORKING.mask() != 0
     }
@@ -411,7 +446,10 @@ impl Panel {
         self.open(bus, x, y, width, height);
         split(bus, SPLIT_FOUR);
         // The pixels' stores come before the channel's start.
+        #[cfg(not(feature = "city"))]
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        #[cfg(feature = "city")]
+        core::sync::atomic::fence(Ordering::SeqCst);
         start_dma(bus, address, count / 2);
     }
 

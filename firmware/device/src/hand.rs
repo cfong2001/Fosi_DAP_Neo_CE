@@ -27,12 +27,14 @@ const PIECE: usize = 8 * 1024;
 /// A tile takes core 1 about half a millisecond, or a few when it runs
 /// slowly.
 const PATIENCE_MS: u32 = 16;
+/// Without a tile for so long, its decoder is at work.
+const SLOW_MS: u32 = 2;
 /// Its stack while it draws, and the fewest buffers that are worth it.
 const STACK: u32 = 2 * 1024;
 const ROOMS: u32 = 2;
 
-/// Programs given the code since core 1 last drew a tile. If it never does,
-/// the code may be what stops it: after so many it is left alone.
+/// Frames that core 1 began a tile of and never finished, since it last drew
+/// one. The code may be what stops it: after so many it is left alone.
 static TRIES: AtomicU8 = AtomicU8::new(0);
 const MOST_TRIES: u8 = 3;
 /// Whether one waited for the code a frame ago.
@@ -128,7 +130,7 @@ impl Hand {
         sheet: &Sheet,
         lots: [&[Lot]; GRIDS],
     ) -> Option<Hand> {
-        if !runs(bus) || get!(ASK, entry) == 0 {
+        if !runs(bus) || get!(ASK, entry) == 0 || TRIES.load(Ordering::Relaxed) >= MOST_TRIES {
             return None;
         }
         put!(limit, 0);
@@ -136,7 +138,11 @@ impl Hand {
         // At most a tile that both drew.
         let start = now_ms();
         while get!(TOLD, busy) != 0 {
-            if now_ms().wrapping_sub(start) > PATIENCE_MS || !runs(bus) {
+            if !runs(bus) {
+                return None;
+            }
+            if now_ms().wrapping_sub(start) > PATIENCE_MS {
+                TRIES.fetch_add(1, Ordering::Relaxed);
                 return None;
             }
         }
@@ -155,7 +161,11 @@ impl Hand {
                         // SAFETY: `place` found the room, core 1 reads none
                         // of it now, and its program is the one it was.
                         unsafe {
-                            copy(from.byte_add(at), (mine(to) as usize + at) as *mut u32, n);
+                            let to = (mine(to) as usize + at) as *mut u32;
+                            copy(from.byte_add(at), to, n);
+                            // `limit` is in the other RAM: what is read back
+                            // here has got there before it.
+                            to.byte_add(n - 4).read_volatile();
                         }
                     }
                     there
@@ -192,6 +202,8 @@ impl Hand {
 
     /// Wakes core 1 if it sleeps, as `Link::kick` does.
     fn kick(&self, bus: &mut Board) {
+        // What it is to see has left this core first.
+        fence(Ordering::SeqCst);
         bus.write(mbox::A2B_CMD0, 1);
         bus.write(mbox::A2B_DAT0, 0);
     }
@@ -222,6 +234,7 @@ impl Hand {
         if self.told().1 <= tile {
             return false;
         }
+        fence(Ordering::Acquire);
         let rooms = get!(ASK, rooms).max(1);
         let from = get!(ASK, room) + tile % rooms * size_of::<Tile>() as u32;
         let took = neo_rt::engine(|| {
@@ -248,10 +261,30 @@ impl Hand {
         took
     }
 
+    /// Whether it has given no tile for longer than one takes it.
+    #[inline(always)]
+    pub fn slow(&self) -> bool {
+        now_ms().wrapping_sub(self.since) > SLOW_MS
+    }
+
     /// Whether to give it up: its program has gone, or it does not go on.
     pub fn lost(&self, bus: &mut Board) -> bool {
-        !self.is(bus) || now_ms().wrapping_sub(self.since) > PATIENCE_MS
+        if !self.is(bus) {
+            return true;
+        }
+        let late = now_ms().wrapping_sub(self.since) > PATIENCE_MS;
+        let (taken, done) = self.told();
+        if late && taken > done {
+            TRIES.fetch_add(1, Ordering::Relaxed);
+        }
+        late
     }
+}
+
+/// How many tiles core 1 has done of the last frame it was given.
+#[cfg(feature = "meter")]
+pub fn drew() -> u32 {
+    get!(TOLD, done)
 }
 
 /// The drawing code (core1/hand), in the overlay that puts it in place.
@@ -332,7 +365,6 @@ fn place() {
         if !there {
             return;
         }
-        TRIES.fetch_add(1, Ordering::Relaxed);
         fence(Ordering::SeqCst);
         put!(entry, HAND_AT | 1);
     });

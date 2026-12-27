@@ -27,6 +27,7 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use neo_city::build::{self, Album, Build, Head, Song, Source, Step, list_stamp};
+use neo_city::fence;
 use neo_city::maps::LOTS;
 use neo_city::plan::{self, CITIES, LISTS, Plan, ROOM, Seed};
 #[cfg(neo_hand)]
@@ -229,6 +230,7 @@ impl Disk for Lib<'_> {
         library::write_map(self.map + 512 * u64::from(sector), block)
     }
 
+    #[inline(always)]
     fn put(&mut self, sector: u32, words: &[u16]) -> bool {
         // SAFETY: the same bytes; the core has a word's lower one first, as
         // the card does.
@@ -246,6 +248,7 @@ impl Source for Lib<'_> {
         self.library.index().albums()
     }
 
+    #[inline(always)]
     fn stamp(&self) -> u32 {
         // Another world is another map.
         let (number, warm, rain) = self.library.settings.look.world;
@@ -298,6 +301,7 @@ impl Source for Lib<'_> {
         part + 1 < marks::SECTORS
     }
 
+    #[inline(always)]
     fn list(&mut self, list: usize, out: &mut [u16]) -> usize {
         let Some(lists) = self.lists else {
             return 0;
@@ -309,6 +313,7 @@ impl Source for Lib<'_> {
 }
 
 impl World for Lib<'_> {
+    #[inline(always)]
     fn list(&mut self, list: usize, out: &mut [u16]) -> usize {
         Source::list(self, list, out)
     }
@@ -346,13 +351,15 @@ fn auto(list: u8) -> Auto {
 
 crate::overlay! {
     /// The land the cities stand on, as it is made.
-    static LAND: LandTable = "land", LandTable { open, build: earth, touch };
+    static LAND: LandTable = "land", LandTable { list, open, build: earth, touch, shuffle };
 }
 
 struct LandTable {
+    list: fn(u8),
     open: fn(u32) -> Stage,
     build: fn(u32) -> Stage,
     touch: fn(&mut City),
+    shuffle: fn(u32) -> Option<usize>,
 }
 
 /// Blows the flight's name up, for its first frame. "intro" is full.
@@ -390,6 +397,15 @@ fn next(build: &Build) -> Stage {
     } else {
         Stage::Build
     }
+}
+
+/// Keeps the list opened last as list `n`.
+fn list(n: u8) {
+    let lists = &mut parts().1.lists;
+    let songs = library::get().listed();
+    let few = songs.len().min(ROOM);
+    lists.songs[usize::from(n)][..few].copy_from_slice(&songs[..few]);
+    lists.n[usize::from(n)] = few as u8;
 }
 
 /// Looks at the card's map: whole, or what there is to build.
@@ -524,12 +540,10 @@ fn read_head(lib: &mut Lib) -> Option<Head> {
     Head::read(lib).filter(|h| h.stamp == stamp && h.songs as usize == songs)
 }
 
-/// Now, the music's levels while it is heard, and what goes over the city.
-/// Says what to do next.
-type Go =
-    for<'a> fn(u32, Option<&[u8; neo_city::plate::BANDS]>, &mut Scene<'a>, &AppState<'a>) -> u8;
+/// Now, and the music's levels while it is heard. Says what to do next.
+type Go = fn(u32, Option<&[u8; neo_city::plate::BANDS]>) -> u8;
 
-/// The capital has something to put up.
+/// The capital has something to put up, or a neighborhood no dots round it.
 const RISES: u8 = 1;
 /// A room needs its words, which show in the next frame.
 const ASKS: u8 = 2;
@@ -539,7 +553,6 @@ struct TownTable {
     follow: fn(&City, u32),
     go: Go,
     key: fn(&mut City, Key, u32) -> Act,
-    shuffle: fn(u32) -> Option<usize>,
 }
 
 crate::overlay! {
@@ -550,7 +563,6 @@ crate::overlay! {
         follow,
         go,
         key,
-        shuffle,
     };
 }
 
@@ -615,35 +627,28 @@ fn follow_song(city: &City, town: &mut Town, lib: &mut Lib, now: u32) {
 }
 
 /// Moves the eye and the lights on to `now`, reads what it comes to see, and
-/// has the words there. What to do next.
-fn go<'a>(
-    now: u32,
-    levels: Option<&[u8; neo_city::plate::BANDS]>,
-    scene: &mut Scene<'a>,
-    state: &AppState<'a>,
-) -> u8 {
-    let (before, here) = parts();
-    let (lots, plate) = before.split_at_mut(PLATE_AT);
-    // SAFETY: called in `Stage::Town` alone; LOTS lots and a `Plate` of any
+/// has the words written. What to do next.
+fn go(now: u32, levels: Option<&[u8; neo_city::plate::BANDS]>) -> u8 {
+    #[cfg(feature = "meter")]
+    meter::mark(0);
+    let (lots, here) = parts();
+    // SAFETY: called in `Stage::Town` alone; LOTS lots of any
     // value, and WORK as bytes: no cover decodes while the city has COVER, and
     // the last frame's strips have gone.
-    let (what, lots, plate, buffer) = unsafe {
+    let (what, lots, buffer) = unsafe {
         (
             here.what.assume_init_mut(),
             core::slice::from_raw_parts_mut(lots.as_mut_ptr().cast::<Lot>(), LOTS),
-            &mut *plate.as_mut_ptr().cast::<Plate>(),
             core::slice::from_raw_parts_mut((*WORK.0.get()).as_mut_ptr().cast::<u8>(), 512 * READS),
         )
     };
     if let (What::Town(town), Some(mut lib)) = (what, Lib::new(Some(&here.lists))) {
-        // The scene points to the words: they are written before it is.
         if town.asks(now) {
             return ASKS;
         }
         town.frame(&Now { now, levels }, &mut lib, lots, buffer);
-        words(scene, town, state);
-        town.trail(plate);
-        return if town.rises() { RISES } else { 0 };
+        let more = town.rises() || town.unfenced();
+        return if more { RISES } else { 0 };
     }
     0
 }
@@ -718,16 +723,43 @@ fn shuffle(seed: u32) -> Option<usize> {
 }
 
 struct LightTable {
-    start: fn(),
+    start: for<'a> fn(&mut Scene<'a>, &AppState<'a>),
+    wait: fn(&mut Scene<'_>, bool),
 }
 
 crate::overlay! {
     /// The colours of a frame, its sky, and what hangs in it.
-    static LIGHT: LightTable = "light", LightTable { start: light };
+    static LIGHT: LightTable = "light", LightTable {
+        start: light,
+        wait,
+    };
 }
 
-/// Has the plate ready for the frame that follows.
-fn light() {
+/// The screen while there is no town yet: how far its build is, if it is
+/// `ready` to say. Its words are copied, as the overlay goes before they show.
+fn wait(scene: &mut Scene<'_>, ready: bool) {
+    // SAFETY: the caller's `ready` says a build or a town is there.
+    let part = match ready.then(|| unsafe { parts().1.what.assume_init_ref() }) {
+        Some(What::Build(build)) => build.part(),
+        _ => 0,
+    };
+    scene.push(Rect::SCREEN, Paint::Fill(0));
+    for (y, words, face, color) in [
+        (132, "Building your city", Face::Body, 0xFFFF),
+        (182, "Once for this card", Face::Small, 0x8C71),
+    ] {
+        let words = Label::Buf(Buf::format(format_args!("{words}")));
+        centred(scene, y, words, face, color);
+    }
+    scene.push(Rect::new(40, 164, 160, 6), Paint::Fill(0x2945));
+    let done = (160 * part / 256) as i16;
+    scene.push(Rect::new(40, 164, done.max(2), 6), Paint::Fill(0xFEE0));
+}
+
+/// Has the plate and the words ready for the frame that follows.
+fn light<'a>(scene: &mut Scene<'a>, state: &AppState<'a>) {
+    #[cfg(feature = "meter")]
+    meter::mark(1);
     let (before, here) = parts();
     let (lots, plate) = before.split_at_mut(PLATE_AT);
     // SAFETY: called in `Stage::Town` alone; LOTS lots, a `Plate` and, behind the
@@ -738,15 +770,28 @@ fn light() {
             core::slice::from_raw_parts(lots.as_ptr().cast::<Lot>(), LOTS),
             &mut *plate.as_mut_ptr().cast::<Plate>(),
             &mut *work.add(SHOT_AT).cast::<Swell>(),
-            here.what.assume_init_ref(),
+            here.what.assume_init_mut(),
         )
     };
     if let What::Town(town) = what {
+        town.label();
         let mut seen = town.scene(lots);
         seen.1 = seen.1.back(mist(here.landed));
         plate.roll(&seen.2, swell);
+        town.trail(&seen.0, plate);
         plate.start(&seen.0, &seen.1, &seen.2);
+        words(scene, town, state);
     }
+    // What a frame takes turns with, then what some of them need.
+    let library = library::get_mut();
+    if library.ready() {
+        crate::overlay::keep(
+            &["town", "city", "light", "capital", "browse"],
+            library.spare(),
+        );
+    }
+    #[cfg(feature = "meter")]
+    meter::show(scene);
 }
 
 struct IntroTable {
@@ -766,7 +811,7 @@ const SHOT_AT: usize = (4 * TILE).next_multiple_of(4);
 const _: () = assert!(size_of::<Room>() <= HERE_AT && align_of::<Room>() <= 4);
 const _: () = assert!(SHOT_AT + size_of::<Shot>() <= 4 * super::WORK_WORDS);
 const _: () = assert!(SHOT_AT + size_of::<Swell>() <= 4 * super::WORK_WORDS);
-const _: () = assert!(512 * READS <= SHOT_AT);
+const _: () = assert!(512 * READS <= SHOT_AT && size_of::<fence::Room>() <= SHOT_AT);
 
 /// When the last frame of the city was, in half milliseconds, and in the
 /// lowest bit which half of its columns it drew ([`frame`]).
@@ -902,6 +947,10 @@ crate::overlay! {
     static CITY: CityTable = "city", CityTable { frame };
 }
 
+/// The last tiles of a frame, which core 0 leaves to core 1.
+#[cfg(neo_hand)]
+const NEAR: u32 = 3;
+
 #[inline(never)]
 fn frame<'a>(
     ui: &Ui,
@@ -939,31 +988,7 @@ fn frame<'a>(
             }
             Some(seen)
         }
-        what => {
-            let part = match what {
-                Some(What::Build(build)) => build.part(),
-                _ => 0,
-            };
-            scene.push(Rect::SCREEN, Paint::Fill(0));
-            centred(
-                scene,
-                132,
-                Label::Str("Building your city"),
-                Face::Body,
-                0xFFFF,
-            );
-            centred(
-                scene,
-                182,
-                Label::Str("Once for this card"),
-                Face::Small,
-                0x8C71,
-            );
-            scene.push(Rect::new(40, 164, 160, 6), Paint::Fill(0x2945));
-            let done = (160 * part / 256) as i16;
-            scene.push(Rect::new(40, 164, done.max(2), 6), Paint::Fill(0xFEE0));
-            None
-        }
+        _ => None,
     };
     if mist > 0 && seen.is_some() {
         // The names are not where they will be.
@@ -1021,8 +1046,10 @@ fn frame<'a>(
                 tiles = (tiles.1, tiles.0);
                 continue;
             }
-            if !h.leaves(last - 1) {
-                // Core 1 is at the last one.
+            // Core 1 is quicker at the last few than core 0 would be, unless
+            // its decoder keeps it.
+            let near = last - first <= NEAR && !h.slow();
+            if near || !h.leaves(last - 1) {
                 if h.lost(bus) {
                     hand = None;
                 }
@@ -1098,13 +1125,38 @@ impl Lines {
         panel.idle(bus);
     }
 
-    /// Puts the columns of `half` one after another in `to`.
+    /// Puts the columns of `half` one after another in `to`: half the screen
+    /// goes this way each frame, so four rows a turn and two pixels a word.
     #[inline(always)]
     fn of(tile: &Tile, left: usize, half: u8, to: &mut [u16]) -> Lines {
+        const ROW: usize = size_of::<[u16; COLS]>();
         let first = usize::from(half) - 1;
-        for (x, line) in to.chunks_exact_mut(ROWS).take(COLS / 2).enumerate() {
-            for (to, row) in line.iter_mut().zip(tile) {
-                *to = row[2 * x + first];
+        assert!(to.len() >= COLS / 2 * ROWS);
+        let mut out = to.as_mut_ptr().cast::<u32>();
+        for x in (first..COLS).step_by(2) {
+            let from = tile.as_ptr().cast::<u16>();
+            // SAFETY: column `x` of ROWS rows, and as much of `to`, which is
+            // of whole words.
+            unsafe {
+                core::arch::asm!(
+                    "2:",
+                    "ldrh {a}, [{from}]",
+                    "ldrh {b}, [{from}, #{row}]",
+                    "ldrh {c}, [{from}, #2 * {row}]",
+                    "ldrh {d}, [{from}, #3 * {row}]",
+                    "adds {from}, #4 * {row}",
+                    "orr {a}, {a}, {b}, lsl #16",
+                    "orr {c}, {c}, {d}, lsl #16",
+                    "strd {a}, {c}, [{out}], #8",
+                    "subs {n}, #4",
+                    "bne 2b",
+                    from = inout(reg) from.add(x) => _,
+                    out = inout(reg) out,
+                    n = inout(reg) ROWS => _,
+                    a = out(reg) _, b = out(reg) _, c = out(reg) _, d = out(reg) _,
+                    row = const ROW,
+                    options(nostack),
+                );
             }
         }
         Lines {
@@ -1186,92 +1238,75 @@ fn centred<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color
     );
 }
 
-/// "town" has this one.
+const BRIGHT: u16 = 0xFFFF;
+
+/// A line of words with a dark edge, as what is behind them may be bright.
 #[inline(never)]
-fn line<'a>(scene: &mut Scene<'a>, y: i16, text: Label<'a>, face: Face, color: u16) {
-    centred(scene, y, text, face, color);
+fn edged<'a>(scene: &mut Scene<'a>, at: Rect, text: Label<'a>, face: Face, align: Align) {
+    for (x, y, color) in [(-1, 0, 0), (1, 1, 0), (0, 0, BRIGHT)] {
+        scene.push(
+            Rect::new(at.x + x, at.y + y, at.w, at.h),
+            Paint::Text {
+                text,
+                face,
+                color,
+                align,
+                overflow: Overflow::Ellipsis,
+            },
+        );
+    }
 }
 
-/// Greys of the words.
-const BRIGHT: u16 = 0xFFFF;
-const SOFT: u16 = 0xAD55;
-const FAINT: u16 = 0x8410;
+/// Room for a line in the middle of `x`, its letters `wide` at most: no wider
+/// than it needs, as each tile it is in measures it again.
+#[inline(always)]
+fn around(x: i16, y: i16, text: &str, wide: i16) -> Rect {
+    let w = (text.len() as i16 * wide).min(228);
+    Rect::new(x - w / 2, y, w, 22)
+}
 
-/// What stands over the city: the places' names on the map, where one is,
-/// and of the song playing how far it is. No string of its own, which would
-/// leave with the overlay.
+/// What stands over the city: the other places' names, the words on the one
+/// one is at, and of the song playing how far it is. No string of its own,
+/// which would leave with the overlay.
 #[inline(never)]
 fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>) {
-    for &(area, x, y) in town.signs() {
-        let area = usize::from(area);
-        let at = town.area() == area;
-        let (face, color) = if at {
-            (Face::Body, BRIGHT)
-        } else {
-            (Face::Small, BRIGHT)
-        };
-        // Its shadow first: the land under it is bright.
-        for (by, color) in [(1, 0), (0, color)] {
+    let mut say = |x: i16, y: i16, text: &'static str, face: Face, wide: i16| {
+        let at = around(x, y, text, wide);
+        edged(scene, at, Label::Str(text), face, Align::Center);
+    };
+    for (name, x, y) in town.signs() {
+        say(x, y, name, Face::Small, 10);
+    }
+    // From the last line up.
+    let (x, mut y) = town.tag;
+    for (i, line) in town.words.iter().enumerate().rev() {
+        if i == 0 {
+            say(x, y - 21, line.as_str(), Face::Body, 14);
+        } else if !line.is_empty() {
+            y -= 17;
+            say(x, y, line.as_str(), Face::Small, 10);
+        }
+    }
+    if let (At::Playing, Some(np)) = (town.at(), &state.playing) {
+        let all = np.duration_ms.max(1);
+        let part = np.elapsed_ms.min(all);
+        for (by, played, unplayed) in [(1, 0, 0), (0, BRIGHT, 0xBDF7)] {
             scene.push(
-                Rect::new(x - 60 + by, y + by, 120, 20),
-                Paint::Text {
-                    text: Label::Str(town.names[area].as_str()),
-                    face,
-                    color,
-                    align: Align::Center,
-                    overflow: Overflow::Clip,
+                Rect::new(14 + by, 288 + by, 212, 12),
+                Paint::Wave {
+                    fraction: (u64::from(part) * 1_000 / u64::from(all)) as u16,
+                    phase: (part / 40 % WAVE_PERIOD as u32) as u8,
+                    swell: if np.playing { 255 } else { 0 },
+                    played,
+                    unplayed,
                 },
             );
         }
-    }
-    let [a, b, c] = &town.words;
-    let [a, b, c] = [a, b, c].map(|l| Label::Str(l.as_str()));
-    match town.at() {
-        At::Map | At::Above | At::Artist => {
-            line(scene, 264, a, Face::Body, BRIGHT);
-            line(scene, 288, b, Face::Small, SOFT);
-        }
-        At::Song => {
-            line(scene, 256, a, Face::Body, BRIGHT);
-            line(scene, 277, b, Face::Body, SOFT);
-            line(scene, 300, c, Face::Small, FAINT);
-        }
-        At::Room => {
-            line(scene, 256, a, Face::Body, BRIGHT);
-            line(scene, 279, b, Face::Small, SOFT);
-            line(scene, 300, c, Face::Small, FAINT);
-        }
-        At::Playing => {
-            line(scene, 248, a, Face::Body, BRIGHT);
-            line(scene, 268, b, Face::Body, SOFT);
-            if let Some(np) = &state.playing {
-                let all = np.duration_ms.max(1);
-                let part = np.elapsed_ms.min(all);
-                scene.push(
-                    Rect::new(14, 290, 212, 12),
-                    Paint::Wave {
-                        fraction: (u64::from(part) * 1_000 / u64::from(all)) as u16,
-                        phase: (part / 40 % WAVE_PERIOD as u32) as u8,
-                        swell: if np.playing { 255 } else { 0 },
-                        played: BRIGHT,
-                        unplayed: 0x630C,
-                    },
-                );
-                for (ms, align) in [(part, Align::Left), (np.duration_ms, Align::Right)] {
-                    let s = ms / 1_000;
-                    let time = Buf::format(format_args!("{}:{:02}", s / 60, s % 60));
-                    scene.push(
-                        Rect::new(14, 302, 212, 18),
-                        Paint::Text {
-                            text: Label::Buf(time),
-                            face: Face::Small,
-                            color: SOFT,
-                            align,
-                            overflow: Overflow::Clip,
-                        },
-                    );
-                }
-            }
+        for (ms, x, align) in [(part, 14, Align::Left), (np.duration_ms, 166, Align::Right)] {
+            let s = ms / 1_000;
+            let time = Buf::format(format_args!("{}:{:02}", s / 60, s % 60));
+            let at = Rect::new(x, 301, 60, 18);
+            edged(scene, at, Label::Buf(time), Face::Small, align);
         }
     }
 }
@@ -1311,11 +1346,7 @@ impl View {
             match city.stage {
                 Stage::Lists(n) if usize::from(n) < LISTS => {
                     library::open_list(auto(n));
-                    let lists = &mut parts().1.lists;
-                    let songs = library::get().listed();
-                    let few = songs.len().min(ROOM);
-                    lists.songs[usize::from(n)][..few].copy_from_slice(&songs[..few]);
-                    lists.n[usize::from(n)] = few as u8;
+                    LAND.call(|t| (t.list)(n));
                     city.stage = Stage::Lists(n + 1);
                     return true;
                 }
@@ -1397,7 +1428,7 @@ impl View {
                 crate::with_player(|p| start(p, library::play_list(auto(list), row.into(), seed)));
             }
             Act::Shuffle => {
-                if let Some(songs) = TOWN.call(|t| (t.shuffle)(seed)).flatten() {
+                if let Some(songs) = LAND.call(|t| (t.shuffle)(seed)).flatten() {
                     crate::with_player(|p| {
                         p.set_repeat(Repeat::All);
                         start(p, library::ordered(songs));
@@ -1431,16 +1462,24 @@ fn build_capital(state: &AppState) {
     let (before, here) = parts();
     let (lots, plate) = before.split_at_mut(PLATE_AT);
     // SAFETY: called in `Stage::Town` alone; LOTS lots and a `Plate` of any
-    // value.
-    let (lots, plate, what) = unsafe {
+    // value, and WORK is free as in `go`.
+    let (lots, plate, room, what) = unsafe {
         (
             core::slice::from_raw_parts_mut(lots.as_mut_ptr().cast::<Lot>(), LOTS),
             &mut *plate.as_mut_ptr().cast::<Plate>(),
+            &mut *(*WORK.0.get()).as_mut_ptr().cast::<fence::Room>(),
             here.what.assume_init_mut(),
         )
     };
     if let What::Town(town) = what {
-        town.raise(&neo_ui::rooms::dials(state), lots, plate);
+        if town.unfenced()
+            && let Some(mut lib) = Lib::new(None)
+        {
+            town.fence(&mut lib, lots, room);
+        }
+        if town.rises() {
+            town.raise(&neo_ui::rooms::dials(state), lots, plate);
+        }
     }
 }
 
@@ -1453,6 +1492,108 @@ pub fn tell(state: &AppState) {
     let (name, value) = neo_ui::rooms::room(state, (town.mark(), town.room()));
     town.words[0].put(name);
     town.words[1].put(value.as_str());
+}
+
+/// What the frames take, for the first runs on a player: the emulated one's
+/// times are estimates.
+#[cfg(feature = "meter")]
+mod meter {
+    use super::*;
+    use neo_hal_regs::{Bus, syst};
+
+    /// When this frame began, had its eye moved, had its light, and was drawn:
+    /// the milliseconds, and what was left of the timer that counts them.
+    static AT: [[AtomicU32; 2]; 4] = [const { [const { AtomicU32::new(0) }; 2] }; 4];
+    /// The sums of FRAMES of them, and what is on the screen: a frame, its
+    /// eye, its light and its tiles in us, core 1's tiles, the longest frame.
+    static SUM: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+    static SHOWN: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    const FRAMES: u32 = 32;
+
+    /// Notes the moment.
+    #[inline(always)]
+    pub fn mark(n: usize) {
+        // SAFETY: the board is there since boot, and this drops the handle.
+        let left = unsafe { Board::shared() }.read(syst::CVR);
+        AT[n][0].store(crate::board::now_ms(), Ordering::Relaxed);
+        AT[n][1].store(left, Ordering::Relaxed);
+    }
+
+    /// Two lines of the last FRAMES. A frame's times are known in the next.
+    pub fn show(scene: &mut Scene<'_>) {
+        static LAST: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+        let get = |a: &AtomicU32| a.load(Ordering::Relaxed);
+        // SAFETY: as in `mark`.
+        let all = unsafe { Board::shared() }.read(syst::RVR) + 1;
+        // A moment in ticks of the timer.
+        let at = |n: usize| {
+            let ms = get(&AT[n][0]).wrapping_add(1);
+            ms.wrapping_mul(all).wrapping_sub(get(&AT[n][1]))
+        };
+        let [began, eye] = [0, 1].map(at);
+        let [was, was_eye, was_light] = [0, 1, 2].map(|n| get(&LAST[n]));
+        let frame = began.wrapping_sub(was);
+        let now = [
+            frame,
+            was_eye,
+            was_light,
+            at(3).wrapping_sub(was).wrapping_sub(was_eye + was_light),
+            crate::hand::drew(),
+        ];
+        let us = all / 1_000 + 1;
+        // Away from the city for a while: that was no frame.
+        if frame / us < 500_000 {
+            for (sum, v) in SUM.iter().zip(now) {
+                sum.fetch_add(v, Ordering::Relaxed);
+            }
+            SUM[5].fetch_max(frame, Ordering::Relaxed);
+            if COUNT.fetch_add(1, Ordering::Relaxed) + 1 >= FRAMES {
+                COUNT.store(0, Ordering::Relaxed);
+                for (n, (sum, shown)) in SUM.iter().zip(&SHOWN).enumerate() {
+                    let v = sum.swap(0, Ordering::Relaxed);
+                    let v = match n {
+                        4 => v / FRAMES,
+                        5 => v / us,
+                        _ => v / FRAMES / us,
+                    };
+                    shown.store(v, Ordering::Relaxed);
+                }
+            }
+        }
+        mark(2);
+        LAST[0].store(began, Ordering::Relaxed);
+        LAST[1].store(eye.wrapping_sub(began), Ordering::Relaxed);
+        LAST[2].store(at(2).wrapping_sub(eye), Ordering::Relaxed);
+        let ten = |n: usize| get(&SHOWN[n]) / 100;
+        let part = |n: usize| (ten(n) / 10, ten(n) % 10);
+        let [a, b, c, d, e] = [part(0), part(5), part(1), part(2), part(3)];
+        let status = if neo_hal::panel::deaf() { "deaf" } else { "ok" };
+        scene.push(Rect::new(0, 0, 240, 40), Paint::Fill(0x0841));
+        for (y, text) in [
+            (
+                2,
+                format_args!("{}.{} ms, most {}.{}, panel {status}", a.0, a.1, b.0, b.1),
+            ),
+            (
+                20,
+                format_args!(
+                    "eye {}.{} light {}.{} tiles {}.{} core 1 {}",
+                    c.0,
+                    c.1,
+                    d.0,
+                    d.1,
+                    e.0,
+                    e.1,
+                    get(&SHOWN[4])
+                ),
+            ),
+        ]
+        .map(|(y, t)| (y, Label::Buf(Buf::format(t))))
+        {
+            centred(scene, y, text, Face::Small, 0xFFFF);
+        }
+    }
 }
 
 /// A frame of the city, if one is due while it is built. False when its
@@ -1485,7 +1626,7 @@ pub fn paint<'a>(
     if city.stage == Stage::Town {
         // It asks once a frame at most.
         loop {
-            match TOWN.call(|t| (t.go)(now, heard.then_some(levels), scene, state)) {
+            match TOWN.call(|t| (t.go)(now, heard.then_some(levels))) {
                 Some(ASKS) => _ = super::BROWSE.call(|t| (t.room)(state)),
                 Some(RISES) => {
                     CAPITAL.call(|t| (t.raise)(state));
@@ -1494,9 +1635,13 @@ pub fn paint<'a>(
                 _ => break,
             }
         }
-        LIGHT.call(|t| (t.start)());
+        LIGHT.call(|t| (t.start)(scene, state));
+    } else {
+        LIGHT.call(|t| (t.wait)(scene, ready));
     }
     let drawn = CITY.call(|t| (t.frame)(ui, state, now, fonts, scene, out, ready));
+    #[cfg(feature = "meter")]
+    meter::mark(3);
     #[cfg(neo_hand)]
     if drawn == Some(true) {
         HAND.call(|t| (t.place)());

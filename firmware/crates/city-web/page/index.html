@@ -46,7 +46,8 @@ kbd{font:inherit;font-weight:600}
 <p>Every song is a building. Its shape comes from the song's file, and it gains a floor each time you play it. The houses jump with the music: bass near the song playing, treble further out.</p>
 <h2>What you see</h2>
 <ul><li><b>Colours</b> are genres in the first city, and letters or months in the others.</li>
-<li><b>The brightest building</b> is the song playing.</li>
+<li><b>Dots on the ground</b> go round the neighborhood you are at. Press OK on a city to go down to its neighborhoods.</li>
+<li><b>The brightest building</b> is the song playing, and dots in the air join the songs you heard last.</li>
 <li><b>Beams</b> stand on the next song and your favourites while one plays, and on an artist's songs as you choose.</li></ul>
 <form id="world"><h2>Grow another world</h2>
 <label>World <input id="number" type="number" min="1" max="999999" value="2026" inputmode="numeric"></label>
@@ -64,7 +65,7 @@ kbd{font:inherit;font-weight:600}
 <dt>One number</dt><dd>makes the coast, hills, rivers, roads and cities. Each memory card has its own number, so your world stays the same until you ask for another. This one is 1,024 plots across. The player makes it once and keeps it on the card.</dd>
 <dt>12 landscapes</dt><dd>are mixed from 14 small tiles by warmth, rain and height. The tiles are drawn in letters in the source, so a new one takes a few lines.</dd>
 <dt>8,684 songs</dt><dd>with their real names, tags and lengths, by 1,391 artists. They come from the <a href="https://github.com/mdeff/fma" target="_blank" rel="noopener">FMA dataset</a> (CC BY 4.0).</dd>
-</dl><p style="margin-top:18px">The map, the flight and the drawing are the firmware's own code. It has not run on a real player yet. An emulated player draws a frame of the streets in about 13 ms while a song plays, and the decoder's processor draws part of it.</p>
+</dl><p style="margin-top:18px">The map, the flight and the drawing are the firmware's own code. It has not run on a real player yet. An emulated player draws a frame of the streets in 13 to 15 ms while a song plays, and the decoder's processor draws part of it.</p>
 <p class="bare">The page has these songs' names and not their sound, so each gets a made-up tune of 16 seconds. For real music, choose your own songs.</p>
 <p class="heard">You hear 28 of the songs here, 30 seconds of each. Shuffle plays those first, and they are the Red playlist. Any other song gets a made-up tune of 16 seconds.</p>
 <details class="heard"><summary>Who made the 28 songs</summary><ul id="credits"></ul><p>The clips are cut from the FMA dataset, set to one loudness and packed smaller.</p></details>

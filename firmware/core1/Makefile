@@ -154,14 +154,19 @@ check-emu: check-host
 		$(BUILD)/vectors/$(SPLIT_TEST_VECTOR) $(PROGRAM_OBJ_$(SELF_TEST_PROGRAM))
 	$(PYTHON) harness/check.py emu --build $(BUILD)
 
+# The room that the MP4 program of HAND=1 lends (codecs/aac/aac.c).
+check-lend: check-host
+	$(MAKE) HAND=1 BUILD=$(BUILD)/hand programs
+	$(PYTHON) harness/test_lend.py $(BUILD)/hand $(BUILD)
+
 check-upstream:
 	$(PYTHON) tools/test_check_upstream.py
 	$(PYTHON) tools/check_upstream.py
 
-check: check-upstream check-host check-emu
+check: check-upstream check-host check-emu check-lend
 
 clean:
 	rm -rf -- '$(BUILD)'
 
-.PHONY: all programs vectors check check-upstream check-host check-emu clean
+.PHONY: all programs vectors check check-upstream check-host check-emu check-lend clean
 .SECONDARY:

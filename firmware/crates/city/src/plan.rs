@@ -298,6 +298,7 @@ impl Plan {
     }
 
     /// The sector of a tile, if there is one.
+    #[inline(always)]
     pub fn tile(&self, level: usize, x: i32, z: i32) -> Option<u32> {
         let n = self.tiles(level);
         if !(0..n).contains(&x) || !(0..n).contains(&z) {

@@ -403,7 +403,7 @@ reload.
 | 2 | `CE_ERR_UNSUPPORTED` | the codec is not in this program, or the stream uses a format the codec does not play (for WAV, 8 or 32 bits, float, more than 2 channels, or a rate outside 8 to 192 kHz) | `cmd_status` of OPEN |
 | 3 | `CE_ERR_FORMAT` | the input is malformed | `cmd_status` of OPEN, `seg_status` |
 | 4 | `CE_ERR_IO` | core 0 could not read storage | `in_status` (core 0 writes it), `cmd_status` of OPEN, `seg_status` |
-| 5 | `CE_ERR_STATE` | SEEK with no open stream | `cmd_status` |
+| 5 | `CE_ERR_STATE` | SEEK with no open stream, or an OPEN that needs what the program has lent ("Work lent by core 0") | `cmd_status` |
 | 6 | `CE_ERR_RANGE` | SEEK past `total_frames` | `cmd_status`, `seg_status` |
 | 7 | `CE_ERR_COMMAND` | unknown `cmd` | `cmd_status` |
 | 8 | `CE_ERR_INTERNAL` | a codec broke the plugin contract, for example with an invalid format or a partial frame | `cmd_status`, `seg_status` |
@@ -458,10 +458,19 @@ address core 0 wrote at `0x01020300`, if there is one, and sleeps only if
 that returns 0. The code does one piece of work, a tile of the city, and
 returns, so core 1 looks at its rings again within a millisecond at 480 MHz.
 At boot the program writes three words at `0x01021060`: where its image ends,
-and the bounds of its program RAM that nothing uses. Core 0 puts the code at
+and the bounds of its program RAM that nothing uses. The third is 0 while
+there is none. Core 0 puts the code at
 `0x0001C000` and what it draws from below that, or in that RAM. Core 1 writes
 in that RAM only. The words of both sides are `Ask` and `Told` in
 `crates/plate/src/hand.rs`, and `device/src/hand.rs` is core 0's side.
+
+HE-AAC fills the MP4 program's room, but AAC-LC needs neither the SBR and PS
+code (60,872 bytes, which `mp4.ld.S` links last) nor most of the stream pool
+(104,448 bytes). The first AAC-LC stream lends both, by writing the three
+words then, and the program never takes them back. A later OPEN of a stream
+with SBR gives `CE_ERR_STATE`, and core 0 loads the program again and opens
+the same track. `make check-lend` plays every AAC vector with no access to
+what was lent.
 
 ## Memory ordering
 

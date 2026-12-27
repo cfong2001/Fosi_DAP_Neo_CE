@@ -59,6 +59,9 @@ jobs:
       - name: Unicorn harness against the host harness
         run: make check-emu
 
+      - name: The room AAC lends the city's drawing
+        run: make check-lend
+
       - name: Keep outputs of a failed run
         if: failure()
         uses: actions/upload-artifact@v4

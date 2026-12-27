@@ -19,6 +19,9 @@ fast-panel = []
 # The panel refreshes at 119 Hz instead of stock's 57 (src/panel.rs, INIT).
 # Never run on a player.
 panel-119hz = []
+# The city's twenty transfers a frame go on at speed if VOP.STATUS never says
+# that the bus is at rest (src/panel.rs, Panel::idle).
+city = []
 
 [dependencies]
 neo-core = { path = "../core" }

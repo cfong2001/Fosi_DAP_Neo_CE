@@ -3,10 +3,11 @@
 
 A decoder's core draws tiles of the city where it would sleep, in the RAM its
 program leaves (core1/hand, device/src/hand.rs). Ten songs of SECONDS s, one
-for each program, follow each other, and the city stays on the panel through
+for each program, and one in HE-AAC follow each other, and the city stays on the panel through
 them all. No song has an underrun, core 1 draws under the programs in HELPED
 and under no other. A frame takes under FRAME_MS, or under START_MS as a song
-starts: its program is loaded and its sound buffered first.
+starts: its program is loaded and its sound buffered first. HE-AAC needs the
+room that AAC lent, so its song has the same program loaded again.
 
 Needs: ./build.sh --city, ffmpeg, and the core-1 vectors.
 
@@ -28,8 +29,12 @@ import test_settings_write as tw
 
 SECONDS = 2
 ENOUGH = 40
-FRAME_MS, START_MS = 45, 90
+# Vorbis has the longest start: 44 to 90 ms, as it makes its tables first.
+FRAME_MS, START_MS = 45, 100
 START = 150                         # ms from a change of song that count as its start
+ASK = 0x0102_0300                    # neo_plate::hand::Ask: its entry first
+ASK_STACK = ASK + 11 * 4             # and the top of the stack core 1 draws on
+STACK, PAINT = 2048, 512             # its bytes, and how many of the lowest are watched
 TOLD_DONE = 0x0102_1060 + 6 * 4      # neo_plate::hand::Told::done
 NOISE = ['-f', 'lavfi', '-i', f'anoisesrc=r=44100:d={SECONDS}:c=pink:a=0.3:s=7', '-ac', '2']
 #          8.3 name       program   how ffmpeg makes it, or a vector
@@ -40,10 +45,11 @@ SONGS = [('01WAV   WAV', 'wav', ['-c:a', 'pcm_s16le', '-f', 'wav']),
          ('05DSD   DSF', 'dsd', None),
          ('06MP3   MP3', 'mp3', ['-c:a', 'libmp3lame', '-b:a', '320k', '-f', 'mp3']),
          ('07AAC   M4A', 'mp4', ['-c:a', 'aac', '-b:a', '256k', '-f', 'ipod']),
+         ('07HE    M4A', 'he-aac', 'he_aac_48k_2ch'),
          ('08OGG   OGG', 'vorbis', ['-c:a', 'libvorbis', '-q:a', '8', '-f', 'ogg']),
          ('09OPUS  OPU', 'opus', ['-ar', '48000', '-c:a', 'libopus', '-b:a', '256k', '-f', 'opus']),
          ('10WMA   WMA', 'wma', ['-c:a', 'wmav2', '-b:a', '192k', '-f', 'asf'])]
-HELPED = {'wav', 'flac', 'alac', 'ape', 'dsd', 'mp3', 'vorbis', 'opus'}
+HELPED = {'wav', 'flac', 'alac', 'ape', 'dsd', 'mp3', 'mp4', 'vorbis', 'opus'}
 
 
 def dsf(seconds):
@@ -68,8 +74,9 @@ def song(how):
 
 
 def main():
-    started = time.monotonic()
+    started, painted, deep = time.monotonic(), 0, 0
     songs = [s for s in SONGS if s[1] in (sys.argv[1:] or [s[1]])]
+    names = [name for _, name, _ in songs]
     first = songs[0][0]
     config = tc.CONFIG.replace(b'/M00/S000.FLA', f'/{first[:8].strip()}.{first[8:].strip()}'.encode())
     blocks, total = tw.card([(tc.CFG, config.ljust(4096, b'\n'))] + [(n, song(how)) for n, _, how in songs])
@@ -86,17 +93,30 @@ def main():
         assert p.board.ms < 90_000, f'too few frames: { {n: len(v[0]) for n, v in seen.items()} }'
         under = p.underruns()
         p.laps(10)
-        got = seen[p.board.core1.program]
-        if p.board.core1.program != last:
-            last, since = p.board.core1.program, p.board.ms
+        name = p.board.core1.program
+        if name == 'mp4' and names[p.report()[1]] == 'he-aac':
+            name = 'he-aac'
+        got = seen[name]
+        if name != last:
+            last, since, painted = name, p.board.ms, 0
         got[3 if p.board.ms - since < START else 0] += p.frames()
         # Tiles core 1 has done of the frame under way.
         got[1] = max(got[1], struct.unpack('<I', p.board.highram.read(TOLD_DONE, 4))[0])
         got[2] += p.underruns() - under
+        # How much of its stack the drawing leaves as it was.
+        [entry], [top] = (struct.unpack('<I', p.board.highram.read(at, 4)) for at in (ASK, ASK_STACK))
+        if entry and painted:
+            left = p.board.highram.read(top - STACK, PAINT)
+            deep = max(deep, STACK - PAINT + len(left.lstrip(b'\xa5')))
+        elif entry:
+            p.board.highram.write(top - STACK, b'\xa5' * PAINT)
+        painted = entry
     for name, (ms, tiles, under, starts) in seen.items():
         print(f'  {name:<7} {len(ms):>3} frames, {sum(ms) / len(ms):.1f} ms each, longest {max(ms):.1f}, '
               f'{max(starts, default=0):.1f} at a start; core 1 '
               f'drew up to {tiles} of {tc.STRIPS} tiles; {under} underruns', flush=True)
+    print(f'  the drawing takes {deep} bytes of its stack of {STACK} at most')
+    assert deep < STACK - 256, 'the stack core 1 draws on is short'
     for name, (ms, tiles, under, starts) in seen.items():
         assert under == 0, f'{name}: {under} underruns'
         assert (tiles > 0) == (name in HELPED), f'{name}: core 1 drew {tiles} tiles'

@@ -92,7 +92,6 @@ pub struct Sheet {
     now: [i32; 3],
     run: u32,
     line: i32,
-    words: i32,
     waves: u32,
     levels: [u8; BANDS],
     hues: [Rgb; HUES],
@@ -127,7 +126,6 @@ impl Sheet {
             now: [shine.now.is_some().into(), x.into(), z.into()],
             run: shine.run,
             line: shine.line,
-            words: shine.words,
             waves: shine.wave.len().min(WAVES) as u32,
             levels,
             hues: *shine.hues,
@@ -178,7 +176,6 @@ impl Sheet {
             run: self.run,
             time: 0,
             line: self.line,
-            words: self.words,
         };
         plate.draw((&city, &eye, &shine), tile as usize * COLS, out, || ());
     }

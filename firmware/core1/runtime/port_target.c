@@ -37,7 +37,7 @@ extern uint8_t __ce_arena_start[];
 extern uint8_t __ce_arena_end[];
 #ifdef CE_HAND
 extern uint8_t __ce_image_end[];
-extern uint8_t __ce_stack_bottom[];
+extern uint8_t __ce_told_to[];
 #endif
 
 void ce_main(void);
@@ -98,7 +98,7 @@ void ce_main(void)
 #ifdef CE_HAND
 	CE_TOLD[0] = (uint32_t)__ce_image_end;
 	CE_TOLD[1] = (uint32_t)__ce_arena_end;
-	CE_TOLD[2] = (uint32_t)__ce_stack_bottom;
+	CE_TOLD[2] = (uint32_t)__ce_told_to;
 #endif
 	MAILBOX(CE_MB_A2B_INTEN) = CE_MB_CHANNEL0;
 	NVIC_ISER0 = 1u << CE_MB_A2B_IRQ;
