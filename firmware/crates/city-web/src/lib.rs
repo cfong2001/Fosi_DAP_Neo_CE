@@ -208,7 +208,7 @@ pub struct Page {
 
 impl Page {
     pub fn new() -> Page {
-        let f = neo_ui_assets::Assets::parse(neo_ui_assets::BLOB)
+        let f = neo_ui_assets::Assets::parse(neo_ui_assets::CITY_BLOB)
             .ok()
             .map(|a| &*Box::leak(Box::new(a)));
         let fonts = Fonts {
@@ -680,19 +680,14 @@ impl Page {
             let at = Rect::new(x - 60, y, 120, 20);
             edged(&mut s, at, Label::Str(name), Face::Small, Align::Center);
         }
-        // From the last line up.
-        let (x, mut y) = t.tag;
-        for (i, line) in t.words.iter().enumerate().rev() {
-            if !line.is_empty() {
-                let (face, rows) = if i == 0 {
-                    (Face::Body, 21)
-                } else {
-                    (Face::Small, 17)
-                };
-                y -= rows;
-                let at = Rect::new(x - 114, y, 228, 22);
-                edged(&mut s, at, Label::Str(line.as_str()), face, Align::Center);
-            }
+        for (line, y, large) in t.sky() {
+            let face = match (y, large) {
+                (26, true) => Face::Title,
+                (26, _) => Face::Body,
+                _ => Face::Small,
+            };
+            let at = Rect::new(6, y, 228, 26);
+            edged(&mut s, at, Label::Str(line), face, Align::Center);
         }
         if t.at() == At::Playing && self.playing {
             let song = &self.card.songs[usize::from(self.queue[self.at])];
@@ -721,11 +716,32 @@ impl Page {
                 edged(&mut s, at, Label::Buf(time), Face::Small, align);
             }
         }
+        let state = self.menus.sim.state();
+        if let Some(time) = neo_ui::screens::clock(&state) {
+            let at = Rect::new(12, 6, 80, 18);
+            edged(&mut s, at, Label::Buf(time), Face::Small, Align::Left);
+        }
+        if let Some(b) = state.battery {
+            for (by, ink) in [(1, 0), (0, 0xFFFF)] {
+                s.push(
+                    Rect::new(201 + by, 8 + by, 27, 13),
+                    Paint::Battery {
+                        percent: b.percent,
+                        charging: b.charging,
+                        ink,
+                    },
+                );
+            }
+        }
+        if t.at() == At::Playing && !sound {
+            let at = Rect::new(90, 6, 60, 22);
+            edged(&mut s, at, Label::Str("Paused"), Face::Small, Align::Center);
+        }
         if t.says(now) {
-            s.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
+            s.push(Rect::new(14, 92, 212, 28), Paint::Fill(0x0841));
             line(
                 &mut s,
-                12,
+                96,
                 Label::Str(neo_city::town::EMPTY),
                 Face::Body,
                 0xFFFF,
@@ -760,7 +776,7 @@ impl Page {
 
 /// A line of words with a dark edge, as what is behind them may be bright.
 fn edged<'a>(s: &mut Scene<'a>, at: Rect, text: Label<'a>, face: Face, align: Align) {
-    for (x, y, color) in [(-1, 0, 0), (1, 1, 0), (0, 0, 0xFFFF)] {
+    for (x, y, color) in [(-1, -1, 0), (1, 0, 0), (0, 1, 0), (0, 0, 0xFFFF)] {
         s.push(
             Rect::new(at.x + x, at.y + y, at.w, at.h),
             Paint::Text {

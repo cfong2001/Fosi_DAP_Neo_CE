@@ -31,6 +31,8 @@ pub use generated::*;
 /// The blob, for host tools and tests (the device reads its own copy from
 /// the firmware package).
 pub static BLOB: &[u8] = include_bytes!("../data/ui.blob");
+/// The one the city has: its title face has the letters of most names.
+pub static CITY_BLOB: &[u8] = include_bytes!("../data/city.blob");
 
 pub const MAGIC: [u8; 8] = *b"NEOUIA01";
 pub const VERSION: u32 = 2;
@@ -264,6 +266,11 @@ mod tests {
         assert!(a.faces[1].glyph('…').is_some() && a.faces[1].glyph('Ł').is_some());
         assert!(a.faces[1].glyph('東').is_none());
         assert!(a.faces[3].glyph('Q').is_some() && a.faces[3].glyph('X').is_none());
+        let city = Assets::parse(CITY_BLOB).unwrap();
+        let title = &city.faces[3];
+        assert_eq!((title.ascent, title.line_height), (22, 27));
+        assert!(title.glyph('X').is_some() && title.glyph('7').is_some());
+        assert_eq!(CITY_BLOB.len(), CITY_BLOB_LEN);
     }
 
     #[test]

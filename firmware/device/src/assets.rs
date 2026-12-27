@@ -19,7 +19,11 @@ use neo_ui::text::{GlyphImage, GlyphSource, STOCK_BASELINE, StockFont};
 use crate::programs::Emmc;
 
 /// Room for the blob, in whole sectors.
+#[cfg(not(feature = "city"))]
 const BLOB_MAX: usize = neo_ui::BLOB_LEN.next_multiple_of(512);
+/// Or no more than it takes, as the city has little memory left.
+#[cfg(feature = "city")]
+const BLOB_MAX: usize = neo_ui::CITY_BLOB_LEN;
 /// The stock module that carries it.
 const MODULE: u32 = 61;
 /// Header words of the package: Font B's file offset and length.

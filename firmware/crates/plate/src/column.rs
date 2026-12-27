@@ -490,6 +490,7 @@ impl Run<'_, '_> {
         let (nx, nz) = shine.now.unwrap_or((i16::MIN, i16::MIN));
         let (nx, nz) = (i32::from(nx) >> lots_in, i32::from(nz) >> lots_in);
         let waves = shine.now.is_some();
+        let pick = plate.pick.map(|v| v >> lots_in);
         // Before the song they jump less, or it would be behind them.
         let off = |n: i32, eye: i32| ((n << (10 + half)) - eye).abs();
         let least = off(nx, eye.x).max(off(nz, eye.z)).max(LOT);
@@ -504,7 +505,8 @@ impl Run<'_, '_> {
             let mut out = ex.min(ez).max(at + 1);
             let lot = lots[i as usize];
             let mut tall = plate.talls[lot.up() as usize & 63];
-            let (mut up, mut playing) = (0, false);
+            let playing = (x - pick[0]) | (z - pick[1]) == 0;
+            let mut up = 0;
             if waves && lot.floors() > 0 {
                 let (band, ago) = ((x - nx).abs() << lots_in, (z - nz).abs() << lots_in);
                 let row = (ago as u32 >> STREET) as usize;
@@ -515,7 +517,6 @@ impl Run<'_, '_> {
                     let v = (((i32::from(shine.wave[row][own]) * less) >> 8) * less) >> 8;
                     tall = ((tall * 3) >> 2) + ((v * BAR) >> (8 + city.scale));
                     up = ((v as usize + 40) >> 6).min(ALIGHT);
-                    playing = lot.is_alight() && band | ago == 0;
                 }
             }
             // Most are wholly behind the ones before: their far edge, at

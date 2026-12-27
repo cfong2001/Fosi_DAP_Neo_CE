@@ -279,7 +279,7 @@ fn time(ms: u32) -> Buf {
 }
 
 /// The time, in 24-hour time or with AM and PM as the settings ask.
-fn clock(state: &AppState) -> Option<Buf> {
+pub fn clock(state: &AppState) -> Option<Buf> {
     let (h, m) = state.clock?;
     Some(if state.settings.clock_24h {
         Buf::format(format_args!("{h}:{m:02}"))
@@ -3127,6 +3127,9 @@ fn overlay<'a>(scene: &mut Scene<'a>, ui: &Ui, state: &AppState<'a>, now: u32, p
         && !state.shelved()
         && level.cursor + 2 >= level.top + ui.shown_rows();
     let at: i16 = if low { 188 } else { 272 };
+    // Over the city's progress line.
+    #[cfg(feature = "city")]
+    let at = if ui.city() { 240 } else { at };
     let drop = ui.toast_drop(now, HEIGHT - at + 12);
     let pill = Rect::new(40, at + drop, 160, 40);
     let player = ui.screen() == Screen::NowPlaying;

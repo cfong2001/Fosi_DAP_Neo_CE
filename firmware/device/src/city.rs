@@ -983,8 +983,8 @@ fn frame<'a>(
             seen.1 = seen.1.back(mist);
             // Its string would leave with the overlay the other words are of.
             if town.says(now) {
-                scene.push(Rect::new(14, 8, 212, 28), Paint::Fill(0x0841));
-                centred(scene, 12, Label::Str(town::EMPTY), Face::Body, BRIGHT);
+                scene.push(Rect::new(14, 92, 212, 28), Paint::Fill(0x0841));
+                centred(scene, 96, Label::Str(town::EMPTY), Face::Body, BRIGHT);
             }
             Some(seen)
         }
@@ -1243,7 +1243,8 @@ const BRIGHT: u16 = 0xFFFF;
 /// A line of words with a dark edge, as what is behind them may be bright.
 #[inline(never)]
 fn edged<'a>(scene: &mut Scene<'a>, at: Rect, text: Label<'a>, face: Face, align: Align) {
-    for (x, y, color) in [(-1, 0, 0), (1, 1, 0), (0, 0, BRIGHT)] {
+    // The three dark ones are on every side of the bright one.
+    for (x, y, color) in [(-1, -1, 0), (1, 0, 0), (0, 1, 0), (0, 0, BRIGHT)] {
         scene.push(
             Rect::new(at.x + x, at.y + y, at.w, at.h),
             Paint::Text {
@@ -1262,7 +1263,7 @@ fn edged<'a>(scene: &mut Scene<'a>, at: Rect, text: Label<'a>, face: Face, align
 #[inline(always)]
 fn around(x: i16, y: i16, text: &str, wide: i16) -> Rect {
     let w = (text.len() as i16 * wide).min(228);
-    Rect::new(x - w / 2, y, w, 22)
+    Rect::new(x - w / 2, y, w, 26)
 }
 
 /// What stands over the city: the other places' names, the words on the one
@@ -1277,14 +1278,35 @@ fn words<'a>(scene: &mut Scene<'a>, town: &'static Town, state: &AppState<'a>) {
     for (name, x, y) in town.signs() {
         say(x, y, name, Face::Small, 10);
     }
-    // From the last line up.
-    let (x, mut y) = town.tag;
-    for (i, line) in town.words.iter().enumerate().rev() {
-        if i == 0 {
-            say(x, y - 21, line.as_str(), Face::Body, 14);
-        } else if !line.is_empty() {
-            y -= 17;
-            say(x, y, line.as_str(), Face::Small, 10);
+    // The sky is calm behind them, whatever is below.
+    for (line, y, large) in town.sky() {
+        let (face, wide) = match (y, large) {
+            (26, true) => (Face::Title, 18),
+            (26, _) => (Face::Body, 14),
+            _ => (Face::Small, 10),
+        };
+        say(120, y, line, face, wide);
+    }
+    if town.at() == At::Playing && state.playing.as_ref().is_some_and(|np| !np.playing) {
+        // Copied, as this overlay goes before the words show.
+        let text = Label::Buf(Buf::format(format_args!("Paused")));
+        let at = around(120, 6, "Paused", 10);
+        edged(scene, at, text, Face::Small, Align::Center);
+    }
+    if let Some(time) = neo_ui::screens::clock(state) {
+        let at = Rect::new(12, 6, 80, 18);
+        edged(scene, at, Label::Buf(time), Face::Small, Align::Left);
+    }
+    if let Some(b) = state.battery {
+        for (by, ink) in [(1, 0), (0, BRIGHT)] {
+            scene.push(
+                Rect::new(201 + by, 8 + by, 27, 13),
+                Paint::Battery {
+                    percent: b.percent,
+                    charging: b.charging,
+                    ink,
+                },
+            );
         }
     }
     if let (At::Playing, Some(np)) = (town.at(), &state.playing) {

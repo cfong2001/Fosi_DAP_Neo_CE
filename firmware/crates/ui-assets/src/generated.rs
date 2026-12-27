@@ -94,3 +94,5 @@ pub const SHADOW_DROP: u8 = 4;
 pub const SHADOW_RADIUS: u8 = 10;
 /// Bytes of the blob, for the room the device keeps for it.
 pub const BLOB_LEN: usize = 39416;
+/// And of the one the city has.
+pub const CITY_BLOB_LEN: usize = 41176;

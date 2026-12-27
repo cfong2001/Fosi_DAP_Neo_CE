@@ -31,7 +31,7 @@ SECONDS = 2
 ENOUGH = 40
 # Vorbis has the longest start: 44 to 90 ms, as it makes its tables first.
 FRAME_MS, START_MS = 45, 100
-START = 150                         # ms from a change of song that count as its start
+START = 150                         # ms from a decoder's start, or a change of song, that count as a song's start
 ASK = 0x0102_0300                    # neo_plate::hand::Ask: its entry first
 ASK_STACK = ASK + 11 * 4             # and the top of the stack core 1 draws on
 STACK, PAINT = 2048, 512             # its bytes, and how many of the lowest are watched
@@ -88,7 +88,7 @@ def main():
     # The songs follow each other, round and round, until each has been on
     # show for ENOUGH frames.
     seen = {name: [[], 0, 0, []] for _, name, _ in songs}
-    last, since = None, p.board.ms
+    last, since, engine = None, p.board.ms, None
     while any(len(got[0]) < ENOUGH for got in seen.values()):
         assert p.board.ms < 90_000, f'too few frames: { {n: len(v[0]) for n, v in seen.items()} }'
         under = p.underruns()
@@ -99,6 +99,10 @@ def main():
         got = seen[name]
         if name != last:
             last, since, painted = name, p.board.ms, 0
+        # HE-AAC after AAC is the same program started anew, before the song
+        # is heard and so before its name shows.
+        if p.board.core1.u is not engine:
+            engine, since = p.board.core1.u, p.board.ms
         got[3 if p.board.ms - since < START else 0] += p.frames()
         # Tiles core 1 has done of the frame under way.
         got[1] = max(got[1], struct.unpack('<I', p.board.highram.read(TOLD_DONE, 4))[0])
