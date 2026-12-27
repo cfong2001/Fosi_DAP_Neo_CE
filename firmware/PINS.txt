@@ -5,7 +5,7 @@ neo.img e0ef02ec518e9fc33d210994ac5fda8bbec42ef2d53a72564f68b5392b3d871c
 # The same with albums as a shelf (release/shelf/README.md), by build.sh --shelf.
 shelf/neo.img 4f932dc161ca6e53ec689c5339366f23fa14a864656ee5e0b3cc13b8ddde84e4
 # The same with Music as a map (release/city/README.md), by build.sh --city.
-city/neo.img 1687a43bdc9f8d7b6bc69dd2c7b8ae86944f3436a66a70cef2538b49394c2d13
+city/neo.img aa394b9b3b83a7ad1b4c470233ea43f8dd48fdd0ecc4377f1659f93bbc6a3e47
 # The experiment with the panel's refresh (release/test-119hz/README.md), by
 # build.sh --test-119hz.
 test-119hz/neo.img ba0fe53cc5959e47328f3c5618a0121bb470200884c5d4df0ce13ed662e47f3b
